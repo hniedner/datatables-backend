@@ -78,13 +78,11 @@ from sqlalchemy import BindParameter
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import Date
-from sqlalchemy import Index
 from sqlalchemy import Integer
 from sqlalchemy import MetaData
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import TextClause
-from sqlalchemy import UniqueConstraint
 from sqlalchemy import and_
 from sqlalchemy import bindparam
 from sqlalchemy import create_engine
@@ -6253,18 +6251,39 @@ def lowered(
 
 
 def recorded(*binds: Any) -> list[tuple[str, Any]]:
-    """Every statement sent on ``binds`` from here on, with its parameters."""
+    """Every statement sent on ``binds`` from here on, with its parameters (`explainable`)."""
     sent: list[tuple[str, Any]] = []
     for bind in binds:
-        event.listen(bind, 'before_cursor_execute', lambda *args: sent.append((args[2], args[3])))
+        event.listen(bind, 'before_cursor_execute', lambda *args: sent.append(explainable(args[2], args[3])))
     return sent
+
+
+def explainable(statement: str, parameters: Any) -> tuple[str, Any]:
+    """A statement as the sync engine can explain it: asyncpg's, whose parameters are numbered (`$1::INTEGER`), with
+    its values written in, and no parameters; any other as it was sent."""
+    numbered = re.compile(r'\$(\d+)::')
+    if not numbered.search(statement):
+        return statement, parameters
+    return numbered.sub(lambda found: f'{written(parameters[int(found[1]) - 1])}::', statement), {}
+
+
+def written(value: Any) -> str:
+    """A bound value as PostgreSQL reads it in a statement's text."""
+    if isinstance(value, list):
+        return f'ARRAY[{", ".join(map(written, value))}]'
+    if isinstance(value, str):
+        return "'" + value.replace("'", "''") + "'"
+    return 'NULL' if value is None else str(value)
 
 
 def plan_of(session: Session, statement: str, parameters: Any, settings: dict[str, str]) -> str:
     """PostgreSQL's plan of a statement as it was sent, under ``settings``, on a connection of its own."""
     with session.get_bind().engine.connect() as connection:
         set_locally(connection, settings)
-        return '\n'.join(connection.exec_driver_sql('EXPLAIN ' + statement, parameters).scalars())
+        # without parameters the driver leaves a `%` in the text as it is
+        options = {'no_parameters': not parameters}
+        plan = connection.exec_driver_sql('EXPLAIN ' + statement, parameters, execution_options=options)
+        return '\n'.join(plan.scalars())
 
 
 def limits(statement: str, parameters: Any) -> set[int]:
@@ -6950,6 +6969,15 @@ revisions = Table(
     SQLColumn('current', Boolean),
     SQLColumn('v', Vector(3)),
 )
+#: The same table with the document declared its primary key, which the database does not hold unique
+keyed_by_doc = Table(
+    'dtb_test_vec_items',
+    MetaData(),
+    SQLColumn('id', Integer),
+    SQLColumn('doc', Integer, primary_key=True),
+    SQLColumn('current', Boolean),
+    SQLColumn('v', Vector(3)),
+)
 REVISIONS = [
     *({'id': key, 'doc': key, 'current': True, 'v': [100 + key, 0, 0]} for key in range(1, 101)),
     *({'id': 1_000 + key, 'doc': key, 'current': False, 'v': [101 - key, 0, 0]} for key in range(1, 101)),
@@ -6982,6 +7010,7 @@ def newest() -> Any:
         ),
         pytest.param(newest, {}, id='row_number'),
         pytest.param(lambda: revisions, {'base_filter': revisions.c.current}, id='the table under a base filter'),
+        pytest.param(lambda: keyed_by_doc, {'base_filter': keyed_by_doc.c.current}, id='the key declared primary'),
     ],
 )
 async def test_a_key_that_several_stored_rows_share_is_never_probed(
@@ -6992,7 +7021,8 @@ async def test_a_key_that_several_stored_rows_share_is_never_probed(
     options: dict[str, Any],
 ):
     """PRD-C21 (#704): a source of one row per document over a table of two revisions each, by a condition, `DISTINCT
-    ON`, `row_number()` or a base filter: its unique key is not the table's, so there is no probe, and the answer is
+    ON`, `row_number()` or a base filter, the document declared the table's primary key or not: the database does not
+    hold it unique, so there is no probe, and the answer is
     the 3 nearest current revisions, no document twice. Catches a probe that finds a document again by its key and
     gives it the distance of its old revision, a page of wrong rows that looks right."""
     lowered(monkeypatch, bound=5, probe_rows=20)
@@ -7006,50 +7036,59 @@ async def test_a_key_that_several_stored_rows_share_is_never_probed(
     for response in responses:
         assert (response.error, ids(response), response.recordsFiltered) == (None, [1, 2, 3], 3)
     for sent in (by_sync, by_async):
-        assert steps(session, sent, probe_rows=20) == EXACT
+        assert steps(session, sent, probe_rows=20) == NOT_PROBED
 
 
-def keyed_by(*extra: Any, **column: Any) -> Table:
-    """`dtb_test_vec_items` as declared with a key `id` of ``column``'s options and ``extra`` in the table."""
+def keyed_in_metadata(**column: Any) -> Table:
+    """`dtb_test_vec_items` as an app declares it, its key `id` of ``column``'s options."""
     return Table(
         'dtb_test_vec_items',
         MetaData(),
         SQLColumn('id', Integer, **column),
         SQLColumn('team', String(10)),
         SQLColumn('v', Vector(3)),
-        *extra,
     )
 
 
 @ON_PGVECTOR
+@pytest.mark.parametrize('column', [{}, {'primary_key': True}], ids=['no key declared', 'a primary key declared'])
 @pytest.mark.parametrize(
-    ('built', 'taken'),
+    ('held', 'unique'),
     [
-        pytest.param(lambda: keyed_by(unique=True), PROBED, id='a unique constraint'),
-        pytest.param(lambda: keyed_by(unique=True, index=True), PROBED, id='a unique index'),
-        pytest.param(keyed_by, EXACT, id='nothing, as a reflected table without a primary key'),
-        pytest.param(lambda: keyed_by(UniqueConstraint('id', 'team')), EXACT, id='unique with another column'),
+        pytest.param('ALTER TABLE dtb_test_vec_items ADD PRIMARY KEY (id)', True, id='a primary key'),
+        pytest.param('ALTER TABLE dtb_test_vec_items ADD UNIQUE (id)', True, id='a unique constraint'),
+        pytest.param('CREATE UNIQUE INDEX ON dtb_test_vec_items (id) INCLUDE (team)', True, id='another column stored'),
+        pytest.param('ALTER TABLE dtb_test_vec_items ADD UNIQUE (id) DEFERRABLE', False, id='a deferrable constraint'),
+        pytest.param('ALTER TABLE dtb_test_vec_items ADD UNIQUE (id, team)', False, id='unique with another column'),
         pytest.param(
-            lambda: keyed_by(Index('part', 'id', unique=True, postgresql_where=text("team = 'crimson'"))),
-            EXACT,
-            id='a partial unique index',
+            "CREATE UNIQUE INDEX ON dtb_test_vec_items (id) WHERE team = 'crimson'", False, id='a partial unique index'
         ),
+        pytest.param('CREATE UNIQUE INDEX ON dtb_test_vec_items ((id + 0))', False, id='a unique expression'),
+        pytest.param('CREATE INDEX ON dtb_test_vec_items (id)', False, id='an index that is not unique'),
     ],
 )
-def test_a_probe_needs_a_key_sqlalchemy_knows_to_be_unique(
-    session: Session, monkeypatch: pytest.MonkeyPatch, built: Callable[[], Table], taken: list[str]
+def test_a_probe_needs_a_key_the_database_holds_unique(  # fixtures and the cases of the table
+    session: Session, monkeypatch: pytest.MonkeyPatch, held: str, unique: bool, column: dict[str, Any]
 ):
-    """PRD-C21 (#704): under the app's `unique_key`, a filtered request is probed where the stored table declares that
-    column alone unique for every row, and answered exactly without a probe elsewhere. Catches a key of two columns,
-    a partial unique index and no declaration at all taken for one, and a unique constraint or index not seen."""
+    """PRD-C21 (#704): whether a filtered request is probed is the database's word, whatever the `Table` declares: with
+    a unique index of the key alone over every row, checked at once, it is, and else it is answered exactly. Catches
+    the metadata believed (no probe for a light `Table`, one for a key declared to map a table without any), and a
+    deferrable, partial, wider or computed index taken for one."""
     lowered(monkeypatch, bound=5, probe_rows=20)
-    lined(session, on_a_line(200, lambda key: 101 <= key <= 130))
-    source = built()
+    pgvector_installed(session)
+    session.execute(
+        text('CREATE TABLE dtb_test_vec_items (id integer, label text, team text, active bool, v vector(3))')
+    )
+    session.execute(items.insert(), on_a_line(200, lambda key: 101 <= key <= 130))
+    session.execute(text(held))
+    session.execute(L2_INDEX)
+    session.commit()
+    source = keyed_in_metadata(**column)
     set_locally(session, SORTED)
     sent = recorded(session.get_bind())
     table = over(source, base_filter=source.c.team == 'crimson')
     assert ids(table.fetch_sync(request('id'), session, **nearest(ORIGIN_QUERY))) == [101, 102, 103]
-    assert steps(session, sent, probe_rows=20) == taken
+    assert steps(session, sent, probe_rows=20) == (PROBED if unique else NOT_PROBED)
 
 
 NOT_PROBED = ['count 6', 'indexes', 'count 1001', 'exact']
@@ -7186,6 +7225,56 @@ def test_a_filter_inside_the_childs_source_is_answered_exactly_without_a_probe(
     assert steps(session, sent, probe_rows=20, index='dtb_test_vec_chunks_embedding') == taken
 
 
+@ON_PGVECTOR
+@pytest.mark.parametrize(
+    ('column', 'index', 'options', 'probed'),
+    [
+        pytest.param('vector', '((embedding::vector(3)) vector_l2_ops)', {}, False, id='a cast to vector'),
+        pytest.param('vector', '((embedding::halfvec(3)) halfvec_l2_ops)', HALVED, True, id='the cast to halfvec'),
+        pytest.param('halfvec', '((embedding::halfvec(3)) halfvec_l2_ops)', HALVED, True, id="a halfvec's dimensions"),
+        pytest.param('halfvec(3)', '(embedding halfvec_l2_ops)', HALVED, True, id='a halfvec column'),
+        pytest.param(
+            'vector', '((embedding::vector(3)::halfvec(3)) halfvec_l2_ops)', HALVED, False, id='a cast of a cast'
+        ),
+        pytest.param(
+            'vector(3)',
+            '((l2_normalize(embedding)::halfvec(3)) halfvec_l2_ops)',
+            HALVED,
+            False,
+            id='a computed vector',
+        ),
+    ],
+)
+def test_an_expression_index_serves_a_probe_only_if_it_is_the_expression_of_the_draw(  # noqa: PLR0913, PLR0917  # fixtures and the cases of the table
+    session: Session, monkeypatch: pytest.MonkeyPatch, column: str, index: str, options: dict[str, Any], probed: bool
+):
+    """PRD-C21 (#704): an index over an expression serves the probe where it is the one the library orders by, the
+    column cast to `halfvec(3)` under `vector_type='halfvec'`: the probe then runs, and PostgreSQL can plan it over the
+    index; over any other the request goes to exact. Catches an index of the needed operator class and dimensions that
+    the probe's own expression does not match, under which it sorts the whole table."""
+    lowered(monkeypatch, bound=5, probe_rows=20)
+    created(session, column)
+    rows = on_a_line(200, lambda key: 101 <= key <= 130)
+    session.execute(
+        declared.insert(),
+        [{'id': row['id'], 'label': row['label'], 'team': row['team'], 'embedding': row['v']} for row in rows],
+    )
+    session.execute(text(f'CREATE INDEX dtb_test_vec_items_embedding ON dtb_test_vec_items USING hnsw {index}'))
+    session.commit()
+    sent = recorded(session.get_bind())
+    table = SQLTable(
+        declared,
+        [Column('id')],
+        vector_search=VectorSearch('embedding', 3, distance='l2', top_k=3, **options),
+        base_filter=declared.c.team == 'crimson',
+    )
+    set_locally(session, SORTED)
+    assert ids(table.fetch_sync(request('id'), session, **nearest(ORIGIN_QUERY))) == [101, 102, 103]
+    probes = [each for each in sent if 'dtb_probe' in each[0]]
+    plans = [plan_of(session, *each, PLANNED) for each in probes]
+    assert ['dtb_test_vec_items_embedding' in plan for plan in plans] == [True] * probed
+
+
 def django_sent(table: Any, rows: Any, params: DTParams) -> tuple[Any, list[tuple[str, Any]]]:
     """A DjangoTable's answer to `ORIGIN_QUERY` over ``rows`` under `SORTED`, and the statements it sent, each with its
     values written in."""
@@ -7248,6 +7337,9 @@ def test_djangotable_probes_the_table_of_the_models_own_vector_field(  # noqa: P
     ('model', 'field', 'taken', 'expected'),
     [
         pytest.param('VecMember', 'v', PROBED, [101, 102, 103], id='the vector of a multi-table parent'),
+        pytest.param('VecItemProxy', 'v', ['count 6', 'index'], [1, 2, 3], id='a proxy, which joins nothing'),
+        pytest.param('VecMemberProxy', 'v', PROBED, [101, 102, 103], id='a proxy of a multi-table subclass'),
+        pytest.param('VecProxyMember', 'v', PROBED, [101, 102, 103], id='a multi-table subclass of a proxy'),
         pytest.param('VecNumbered', 'v', EXACT, [899, 898, 897], id='a subclass whose key is not its parent'),
         pytest.param('VecMention', 'doc__v', EXACT, [101, 102, 103], id='the vector across a foreign key'),
         pytest.param(
@@ -7266,18 +7358,18 @@ def test_a_querysets_join_that_leaves_rows_of_the_vectors_table_out_is_a_filter(
 ):
     """PRD-C21 (#704): a QuerySet without a condition whose rows name 30 rows of the vectors' table, all far from the
     query: a multi-table subclass, whose parent's table holds the vector and is probed; one whose own key is not its
-    parent's, and a forward path, answered exactly without a probe. Catches a join taken for no filter, whose index draw walks rows no row of the model
-    names, and a probed parent found by another row's key."""
+    parent's, and a forward path, answered exactly without a probe; a proxy has its model's rows, so one of the
+    vectors' own model is drawn from the index as today. Catches a join taken for no filter, whose index draw walks rows no row of the model
+    names, a proxy taken for a subclass, and a probed parent found by another row's key."""
     from datatables_backend.django import DjangoTable
     from tests.djangoapp import models
 
     lowered(monkeypatch, bound=5, probe_rows=20)
     columns = {
-        'VecMember': 'id AS vecitem_ptr_id',
         'VecNumbered': '1000 - id AS number, id AS vecitem_ptr_id',
         'VecMention': 'id, id AS doc_id',
         'VecLink': 'id, id AS item_id',
-    }[model]
+    }.get(model, 'id AS vecitem_ptr_id')
     pgvector_installed(session)
     items.create(session.connection())
     session.execute(items.insert(), on_a_line(200, lambda key: 101 <= key <= 130))

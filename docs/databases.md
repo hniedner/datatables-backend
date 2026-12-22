@@ -165,16 +165,22 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   answers exactly, up to 500,000 rows with a vector (PRD-C21). `max_exact_rows=10_000`, written out, gives the behaviour of
   2.5.0 back: the index answers every request above it.
 - **When the 1,000 rows are read:** where an HNSW or IVFFlat index of the declared distance without a WHERE clause bounds the
-  reading, and the key is known to be unique in the vectors' table. The library looks the index up in the catalogue
-  (`pg_index`) before each such reading: a role that may not read `pg_catalog`, which PostgreSQL lets every role read, gets the
-  database's error. Else the request goes on to the exact answer, which reads the matching rows alone:
+  reading, and the database holds the key unique in the vectors' table: by a primary key, a unique constraint that is not
+  deferrable, or a unique index, of that column alone and without a WHERE clause. What the `Table` declares does not count, so one
+  without `primary_key=True` is served alike. The library asks the catalogue for both (`pg_index`, one statement) before each such
+  reading: a role that may not read `pg_catalog`, which PostgreSQL lets every role read, gets the
+  database's error; a table that sets `max_exact_rows` asks no catalogue. Else the request goes on to the exact answer, which reads the matching rows alone:
   - a partial index, one on the base filter's own condition included, does not count: it serves only the index's draw above
     500,000 rows or above a `max_exact_rows` the table sets;
+  - an index over another expression than the library orders by does not count (a `vector` column without dimensions, indexed as
+    `(embedding::vector(768))`): give the column its dimensions, or index its cast to `halfvec(768)` and declare
+    `vector_type='halfvec'`;
   - a partitioned table counts with an index on the table itself, which PostgreSQL marks valid once every partition has its
     own (`CREATE INDEX ON ONLY ...` and one `ATTACH PARTITION` each); indexes on the partitions alone do not count;
   - a table that others inherit from (`INHERITS`) and a view do not count;
-  - a key SQLAlchemy does not know as unique on its own (a table reflected without its primary key, one row per document
-    chosen from several revisions by a condition or `DISTINCT ON`): declare the primary key or the unique constraint in the `Table`.
+  - a key the database does not hold unique on its own does not count, one the `Table` declares primary included (a table without a
+    key, or one row per document chosen from several revisions by a condition or `DISTINCT ON`): the key would find another
+    row's distance. Where its values are unique, add a unique index.
 - **What is left to the index**, whose page can then be wrong:
   - more than 500,000 matching rows (child rows under child vectors): the WARNING `datatables_nearest_rows_approximate` says so for each full answer;
   - a table that sets `max_exact_rows`, above that number, with nothing logged;

@@ -72,9 +72,10 @@ class Filtered:
     counted: Select[int]
     ceiling: int
     exact: Select[object]
-    #: The table's declaration and the stored vector column the probe orders by, whose index is looked up before the
-    #: probe runs (``vector_check.index_serves``); None without a probe
-    indexed: tuple[VectorSearch, Expr] | None
+    #: The table's declaration, the stored vector column the probe orders by and the stored key it finds a row again
+    #: by, None for child rows, whose indexes are looked up before the probe runs (``vector_check.probe_serves``); None
+    #: without a probe
+    indexed: tuple[VectorSearch, Expr, Expr | None] | None
 
 
 @dataclass(frozen=True)
@@ -239,7 +240,7 @@ def nearest_unfiltered(
 
 
 def filtered_draws(
-    probe: tuple[RowsSelect, Expr] | None,
+    probe: tuple[RowsSelect, Expr, Expr | None] | None,
     drawn: RowsSelect,
     with_vector: Select[int],
     declaration: VectorSearch,
@@ -247,7 +248,7 @@ def filtered_draws(
     by_child: bool,
 ) -> Filtered:
     """What a filtered draw runs above the bound (``Filtered``): ``probe`` holds the keys ``k`` and the distances
-    ``d`` of the probe's rows the filters leave, and the stored vector column it orders by, None without a probe, and
+    ``d`` of the probe's rows the filters leave, and ``Filtered.indexed``'s two columns, None without a probe, and
     ``drawn`` those of every row they leave, each once for each of its child rows where ``by_child``. The two draws have
     one form, which no vector index serves and PostgreSQL can run on several cores, as it cannot a ``MATERIALIZED``
     CTE's sort (decision 039)."""
@@ -258,7 +259,7 @@ def filtered_draws(
         with_vector_up_to(with_vector, EXACT_CEILING),
         EXACT_CEILING,
         ranked(drawn.subquery('dtb_nearest'), top_k),
-        None if probe is None else (declaration, probe[1]),
+        None if probe is None else (declaration, *probe[1:]),
     )
 
 

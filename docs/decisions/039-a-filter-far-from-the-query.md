@@ -107,12 +107,14 @@ The rows nearest without the filter, the filter applied after the limit: the ind
 - The probe reads the stored table when the source's key and vector are both its columns, and never the filtered source,
   whose rows the index would again find under the filter. It finds a row again by its key, so the key must be one stored
   row's alone: MEASURED, over a table of two revisions a document, a source of the current ones gave each document the distance of its old
-  revision, a full page of wrong rows. So the key is the table's whole primary key or has a unique constraint or a unique index of its own;
+  revision, a full page of wrong rows. So the database must hold the key unique: a valid unique index of that column alone, without a WHERE clause and not
+  deferrable. The `Table`'s declaration is not asked: a light `Table` leaves its key out, and one declared to map a table without a key
+  names a column the database does not hold unique;
   the parent's key of child rows, which are grouped, needs none. A child source that counts as filtered has no probe, since the
   parent's key does not tell which of its child rows the filter keeps.
 - The probe runs only under a valid HNSW or IVFFlat index without a WHERE clause: without one it would sort the whole table,
   which the ceiling does not bound, where the exact answer reads the matching rows alone. The catalogue is asked each time a
-  probe is about to run, with the declaration check's statement; an answer kept would be wrong after a `DROP INDEX` or a `REINDEX`.
+  probe is about to run, for this index and the key's in one statement, which a table with an explicit `max_exact_rows` never sends; an answer kept would be wrong after a `DROP INDEX` or a `REINDEX`.
   PostgreSQL marks a partitioned table's own index valid once every partition has one, so that index is the one asked for.
 - A database view and a row-level security policy show nothing in a statement, and stay a stated limit.
 

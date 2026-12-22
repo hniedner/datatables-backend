@@ -227,6 +227,28 @@ class VecMember(VecItem):
         db_table = 'dtb_test_vec_keys'
 
 
+class VecItemProxy(VecItem):
+    """A proxy of `VecItem`: the same rows of the same table (#704)."""
+
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  # Django reads each model's own Meta
+        proxy = True
+
+
+class VecMemberProxy(VecMember):
+    """A proxy of `VecMember`, whose rows are some of `VecItem`'s as `VecMember`'s are (#704)."""
+
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  # Django reads each model's own Meta
+        proxy = True
+
+
+class VecProxyMember(VecItemProxy):
+    """A multi-table subclass of a proxy, over the same table as `VecMember`: its parent is `VecItem` (#704)."""
+
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  # Django reads each model's own Meta
+        managed = False
+        db_table = 'dtb_test_vec_keys'
+
+
 class VecNumbered(VecItem):
     """A multi-table subclass of `VecItem` with a key of its own beside the pointer to its parent, over the same table
     as `VecMember` (#704)."""

@@ -150,7 +150,7 @@ from ._sqlalchemy.vector import own_draws
 from ._sqlalchemy.vector import probes
 from ._sqlalchemy.vector import with_vector_up_to
 from ._sqlalchemy.vector_check import check_vector
-from ._sqlalchemy.vector_check import index_serves
+from ._sqlalchemy.vector_check import probe_serves
 from .cache import AsyncTotalStore
 from .cache import KeptList
 from .cache import OptionsCache
@@ -1001,9 +1001,9 @@ class SQLTable:
 
     def _survivors(
         self, vector: Query, rows: RowsSelect, dialect: Dialect, probed: Probed | None
-    ) -> tuple[RowsSelect, Expr] | None:
+    ) -> tuple[RowsSelect, Expr, Expr | None] | None:
         """The probe's rows (``nearest_unfiltered``) that every filter leaves, their keys ``k`` and distances ``d``,
-        and the stored vector column they are ordered by:
+        the stored vector column they are ordered by and the stored key, None for child rows, which are grouped by it:
         found by their key among ``rows``, so that a filter means what it means in every other statement. None where
         no stored table can be probed (``seen_inside``), or for a ``top_k`` too large (``probes``)."""
         if probed is None or not probes(vector[0].top_k):
@@ -1012,7 +1012,11 @@ class SQLTable:
         nearest = nearest_unfiltered((key, distance(vector, vectors, dialect)[0]), vectors, fresh_condition())
         read = ranked_key(self._tie_breakers[0], dialect, 'query_vector').column
         joined = rows.join(nearest, found_by == nearest.c.dtb_k)
-        return joined.with_only_columns(read.label('k'), nearest.c.dtb_d.label('d')), vectors
+        return (
+            joined.with_only_columns(read.label('k'), nearest.c.dtb_d.label('d')),
+            vectors,
+            None if self._child else key,
+        )
 
     @cached_property
     def _inside(self) -> tuple[bool, Probed | None]:
@@ -1423,9 +1427,10 @@ async def _filtered_keys(waits: Waits, filtered: Filtered, top_k: int) -> Sequen
 
 
 async def _probed_keys(waits: Waits, filtered: Filtered) -> Sequence[object]:
-    """The keys of the probe's rows that pass the filters, none without a probe or without an index that serves it
-    (``index_serves``): the probe would then read and sort the whole table, which nothing bounds."""
-    if filtered.probe is None or filtered.indexed is None or not await index_serves(waits, *filtered.indexed):
+    """The keys of the probe's rows that pass the filters, none without a probe or without the indexes it needs
+    (``probe_serves``): it would then read and sort the whole table, which nothing bounds, or take one row for
+    another."""
+    if filtered.probe is None or filtered.indexed is None or not await probe_serves(waits, *filtered.indexed):
         return ()
     return (await waits.execute(filtered.probe)).scalars().all()
 

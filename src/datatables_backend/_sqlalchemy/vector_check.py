@@ -75,6 +75,7 @@ _PG_ATTRIBUTE = table(
     sql_column('atttypid', Integer()),
     sql_column('atttypmod', Integer()),
     sql_column('attnum', Integer()),
+    sql_column('attcollation', Integer()),
     sql_column('attisdropped', Boolean()),
     schema='pg_catalog',
 )
@@ -94,7 +95,12 @@ _PG_INDEX = table(
     sql_column('indkey', ARRAY(Integer())),
     sql_column('indclass', ARRAY(Integer())),
     sql_column('indisvalid', Boolean()),
+    sql_column('indisunique', Boolean()),
+    sql_column('indimmediate', Boolean()),
+    sql_column('indnkeyatts', Integer()),
+    sql_column('indcollation', ARRAY(Integer())),
     sql_column('indpred', String()),
+    sql_column('indexprs', String()),
     schema='pg_catalog',
 )
 _PG_DEPEND = table(
@@ -177,25 +183,74 @@ VECTOR_INDEXES = (
     )
 )
 
-#: ``VECTOR_INDEXES`` of a table that holds every row it answers with (``index_serves``): a table others inherit from
-#: (``INHERITS``) has neither their rows in its index nor their keys under its primary key; a partitioned one has both
-_WHOLE_INDEXES = VECTOR_INDEXES.join(_RELATION_CLASS, _RELATION_CLASS.c.oid == _PG_INDEX.c.indrelid).where(
-    or_(sql_cast(_RELATION_CLASS.c.relkind, String()) == literal_column("'p'"), not_(_RELATION_CLASS.c.relhassubclass))
+_KEY = bindparam('key', type_=String())
+_KEYED = _PG_ATTRIBUTE.alias('keyed')
+_UNIQUE = _PG_INDEX.alias('uniquely')
+#: Whether the database holds the key column unique in the table, on its own and at every moment: by a valid unique
+#: index of that plain column alone (it may store others beside it), without a WHERE clause, checked at once (no
+#: deferrable constraint's) and under the column's own collation, by which the probe compares it; true of no key asked
+#: for
+_KEY_IS_UNIQUE = or_(
+    _KEY.is_(None),
+    exists()
+    .where(
+        _UNIQUE.c.indrelid == _RELATION,
+        _UNIQUE.c.indisunique,
+        _UNIQUE.c.indisvalid,
+        _UNIQUE.c.indimmediate,
+        _UNIQUE.c.indpred.is_(None),
+        _UNIQUE.c.indnkeyatts == 1,
+        _UNIQUE.c.indkey[0] == _KEYED.c.attnum,
+        _UNIQUE.c.indcollation[0] == _KEYED.c.attcollation,
+        _KEYED.c.attrelid == _RELATION,
+        _KEYED.c.attname == _KEY,
+    )
+    .correlate(None),
+)
+#: Whether an index is over the expression a draw orders by (``pgvector.distance``), which alone lets PostgreSQL use it:
+#: the plain column, or under ``vector_type='halfvec'`` its cast to ``halfvec(dimensions)``, as PostgreSQL writes both
+#: the index's expression and its type back in one statement
+_IS_THE_DRAWS = or_(
+    _PG_INDEX.c.indkey[0] != 0,
+    and_(
+        _PG_OPCLASS.c.opcname.startswith('halfvec', autoescape=True),
+        func.pg_get_expr(_PG_INDEX.c.indexprs, _PG_INDEX.c.indrelid, type_=String())
+        == func.concat(
+            '(',
+            func.quote_ident(_INDEXED.c.attname),
+            ')::',
+            func.format_type(_FIRST.c.atttypid, _FIRST.c.atttypmod),
+            type_=String(),
+        ),
+    ),
+)
+#: ``VECTOR_INDEXES`` of a table a probe can read (``probe_serves``), none for a key the database does not hold unique,
+#: nor for a table others inherit from (``INHERITS``), which has neither their rows in its index nor their keys under
+#: its primary key; a partitioned one has both
+_PROBE_INDEXES = VECTOR_INDEXES.join(_RELATION_CLASS, _RELATION_CLASS.c.oid == _PG_INDEX.c.indrelid).where(
+    or_(sql_cast(_RELATION_CLASS.c.relkind, String()) == literal_column("'p'"), not_(_RELATION_CLASS.c.relhassubclass)),
+    _KEY_IS_UNIQUE,
+    _IS_THE_DRAWS,
 )
 #: pgvector's access methods, which stop a draw at its candidates
 _METHODS = frozenset({'hnsw', 'ivfflat'})
 
 
-async def index_serves(waits: Waits, declaration: VectorSearch, vectors: Expr) -> bool:
-    """Whether an index gives the nearest rows of the stored column ``vectors`` without reading the table (PRD-C21): a
-    valid HNSW or IVFFlat one without a WHERE clause, for the declared distance over ``vector_type`` of ``dimensions``,
-    read in the catalogue as requests find the table (its schema, the ``schema_translate_map``, the search_path). A
-    partitioned table's is the one on the table itself, valid once every partition has its own."""
+async def probe_serves(waits: Waits, declaration: VectorSearch, vectors: Expr, key: Expr | None) -> bool:
+    """Whether a probe of the stored column ``vectors`` reads a bounded part of its table and finds each row again by
+    its stored ``key``, None for child rows, which are grouped by it (PRD-C21), asked of the catalogue in one statement
+    (``_PROBE_INDEXES``): a valid HNSW or IVFFlat index without a WHERE clause, for the declared distance over
+    ``vector_type`` of ``dimensions`` and over what the draw orders by (``_IS_THE_DRAWS``), and a unique one of ``key``.
+    The database's word, not the ``Table``'s, which may leave a key out or declare one the database does not hold. The
+    table is found as requests find it (its schema, the ``schema_translate_map``, the search_path). A partitioned
+    table's indexes are the ones on the table itself, valid once every partition has its own."""
     column = cast('ColumnClause[object]', vectors)
     held = cast('Table', column.table)
     running = await waits.running(waits.table)
     name = relation_name((held.schema, held.name), running, dialect_of(waits.source, waits.table))
-    indexes = (await waits.execute(_WHOLE_INDEXES.params(relation=name, column=column.name), beside=True)).all()
+    keyed = None if key is None else cast('ColumnClause[object]', key).name
+    asked = _PROBE_INDEXES.params(relation=name, column=column.name, key=keyed)
+    indexes = (await waits.execute(asked, beside=True)).all()
     return not _METHODS.isdisjoint(_serving(declaration, indexes))
 
 

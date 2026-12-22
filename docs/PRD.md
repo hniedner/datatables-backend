@@ -1979,7 +1979,7 @@ in the reverse of the order they come in.
 
 To decide PRD-C10, the filtered count, plus the total count when PRD-C8 does not reuse it, may run before the page
 query; with a query vector, so may the queries by which PRD-C21 finds the nearest rows (its counts, the rows nearest
-without the filter and the lookup of their index, the nearest rows) and, for a short answer, the reading of the database's setting, and with a query text the text matches' query (PRD-F50);
+without the filter and the lookup of the indexes that takes, the nearest rows) and, for a short answer, the reading of the database's setting, and with a query text the text matches' query (PRD-F50);
 these are the only queries that may run before a refusal. With a query vector the filtered count is the number of
 rows kept (PRD-F49, PRD-F50), so `page_out_of_range` is decided by it. On every backend they also run first for a request
 for all rows (`length` `-1`, PRD-P13), which the filtered count decides and, on OpenSearch, sizes. The filtered count
@@ -2198,11 +2198,11 @@ explicit `max_exact_rows` gives the index's answer back.
 Step 2 reads the stored table that holds both the key and the vector (the model's own or its parent's on `DjangoTable`),
 and is left out where a found row could not be told from another or no index bounds the reading: where the key and the
 vector are not columns of one table (a computed vector, SQL text of the app's, a forward path or an annotation), or the
-key is not known to SQLAlchemy as unique there on its own (the whole primary key, a unique constraint, or a unique index
-without a WHERE clause; the `parent_key` of child vectors needs none), for a distinct or grouped QuerySet, a child source
+database does not hold the key unique there on its own (by a valid unique index of that column alone, without a WHERE
+clause and not deferrable, whatever the `Table` declares; the `parent_key` of child vectors needs none), for a distinct or grouped QuerySet, a child source
 that counts as filtered, and a table without a valid HNSW or IVFFlat index of the declared distance over `vector_type`
-without a WHERE clause. The index is looked up in the catalogue by one statement of each query that would run step 2; on
-a partitioned table it is the one on the table itself, valid once every partition has its own, and a table that others inherit
+without a WHERE clause, on the column itself or, under `'halfvec'`, on its cast to `halfvec(dimensions)`. Both indexes are looked up in the catalogue by one statement of each query that would run step 2, and
+never on a table that sets `max_exact_rows`; on a partitioned table they are the ones on the table itself, valid once every partition has its own, and a table that others inherit
 from (`INHERITS`) has none that serves. What a database view or a row-level security policy leaves out is not seen
 (section 5).
 

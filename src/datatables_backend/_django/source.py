@@ -118,7 +118,7 @@ def _leaves_out(query: DjangoQuery) -> bool:
     ``DISTINCT``, a table of its own (``extra()``) or an inner join, by which Django reads a parent's table under
     multi-table inheritance and a relation that is not null; for a model that inherits a table at all, whose rows are
     some of its parent's; and for a vector read across a relation, whose table holds rows no row of the model names."""
-    inherits = query.model._meta.parents
+    inherits = cast('type[Model]', query.model._meta.concrete_model)._meta.parents  # a proxy's names its own model
     return any(map(bool, (query.where, query.distinct, query.extra_tables, inherits))) or _joins_out(query)
 
 

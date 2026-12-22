@@ -9,15 +9,11 @@ from typing import cast
 
 from sqlalchemy import Alias
 from sqlalchemy import Label
-from sqlalchemy import PrimaryKeyConstraint
 from sqlalchemy import Select
 from sqlalchemy import Subquery
 from sqlalchemy import Table
-from sqlalchemy import UniqueConstraint
 
 if TYPE_CHECKING:
-    from sqlalchemy import Constraint
-    from sqlalchemy import Index
     from sqlalchemy.sql import FromClause
 
     from .stored import Expr
@@ -36,7 +32,7 @@ class Origin:
     #: Whether the SQL can leave out rows
     filtered: bool
     #: The name of the source's column that a probed row is found again by, and the stored table's columns of that
-    #: value, unique there, and of the vector; None where no table holds both
+    #: value and of the vector; None where no table holds both
     stored: tuple[str, Expr, Expr] | None = None
 
 
@@ -45,21 +41,15 @@ def seen_inside(
 ) -> tuple[bool, Probed | None]:
     """Whether a table's ``source``, or under child vectors ``child``, the child's source and its ``parent_key``, can
     leave out rows itself (``_filters``), and what a probe of the vector column ``field`` reads (``_probed``): under
-    child vectors the child rows by their ``parent_key``, which the table's ``key`` finds, any number a key, as they are
-    grouped; None beside a child that leaves rows out, as a parent's key does not tell which of its child rows it
-    keeps."""
+    child vectors the child rows by their ``parent_key``, which the table's ``key`` finds; None beside a
+    child that leaves rows out, as a parent's key does not tell which of its child rows it keeps."""
     if child is None:
-        return _filters(source), _found_by_one(_probed(source, key, source.columns[field]))
+        return _filters(source), _probed(source, key, source.columns[field])
     children, parent_key = child
     if _filters(children):
         return True, None
     stored = _probed(children, children.columns[parent_key], children.columns[field])
     return _filters(source), None if stored is None else (key, *stored[1:])
-
-
-def _found_by_one(probed: Probed | None) -> Probed | None:
-    """``probed`` where its stored key is one row's alone (``_unique``), else None."""
-    return probed if probed is not None and _unique(probed[1]) else None
 
 
 def _filters(source: FromClause) -> bool:
@@ -106,29 +96,6 @@ def _stored(key: Expr | None, vectors: Expr | None) -> tuple[Expr, Expr] | None:
         return table.columns[_name(key)], table.columns[_name(vectors)]
     element = cast('object', getattr(held_by, 'element', None))
     return _stored(_selected(element, key), _selected(element, vectors))
-
-
-def _unique(key: Expr) -> bool:
-    """Whether the stored column ``key`` alone tells one row of its table from every other, as SQLAlchemy knows it: its
-    primary key, a unique constraint or a unique index of no part of the rows. A probe finds a row again by its key, so
-    under any other key a row could take the distance of another one that shares it."""
-    table = cast('Table', _held_by(key))  # `_stored` and `Origin` give a table's own column
-    alone = [*map(_constrained, table.constraints), *map(_indexed, table.indexes)]
-    return any(len(columns) == 1 and columns[0] is key for columns in alone)
-
-
-def _constrained(constraint: Constraint) -> list[object]:
-    """The columns a primary key or a unique constraint keeps unique together, none for another constraint."""
-    return list(constraint.columns) if isinstance(constraint, PrimaryKeyConstraint | UniqueConstraint) else []
-
-
-def _indexed(index: Index) -> list[object]:
-    """What a unique index over every row keeps unique together, nothing for another index."""
-    return list(index.expressions) if _whole_and_unique(index) else []
-
-
-def _whole_and_unique(index: Index) -> bool:
-    return bool(index.unique) and index.dialect_options['postgresql'].get('where') is None
 
 
 def _held_by(column: Expr | None) -> object:
