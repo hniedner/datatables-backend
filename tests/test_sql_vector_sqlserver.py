@@ -38,18 +38,23 @@ import math
 import re
 from typing import Any
 from typing import cast
+import uuid
 from xml.etree import ElementTree
 
 import pytest
+from sqlalchemy import CHAR
+from sqlalchemy import UUID
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import DateTime
 from sqlalchemy import Engine
 from sqlalchemy import Integer
 from sqlalchemy import LargeBinary
 from sqlalchemy import MetaData
+from sqlalchemy import Numeric
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import Unicode
+from sqlalchemy import Uuid
 from sqlalchemy import create_engine
 from sqlalchemy import event
 from sqlalchemy import func
@@ -147,6 +152,10 @@ HAS_VECTOR_TYPE = (
 )
 #: The tables the tests own, each dropped before each test
 OWNED = ('dtb_test_vec_items', 'dtb_test_vec_keys', 'dtb_test_vec_chunks', 'dtb_test_vec_passages')
+
+#: The synonym the tests own, and the other database, which they create when it is missing
+ALIAS = 'dtb_test_vec_alias'
+OTHER = 'dtb_test_vec_other'
 
 #: Every distance the declaration names, each answered on SQL Server (inner_product as pgvector's `<#>`, negated)
 DISTANCES: list[Distance] = ['cosine', 'l2', 'inner_product']
@@ -258,6 +267,7 @@ async def server() -> AsyncIterator[Mss]:
     if not SQLSERVER_LEG:
         pytest.skip(NO_SQLSERVER)
     mss = Mss(create_engine(SQL_URLS[0]), async_engine(SQL_URLS[1]))
+    mss.run(f'DROP SYNONYM IF EXISTS {ALIAS}')
     for name in OWNED:
         mss.run(f'DROP TABLE IF EXISTS {name}')
     mss.vector_type = mss.found("SELECT COUNT(*) FROM sys.types WHERE name = 'vector' AND is_user_defined = 0") == [1]
@@ -610,6 +620,96 @@ async def test_the_check_reports_a_missing_vector_column_and_one_that_holds_no_f
         assert [key for key in UNNAMED_KEYS if str(key) in message] == [], message
 
 
+def in_other_database(mss: Mss) -> None:
+    """Two rows with a vector in a new `dtb_test_vec_items` of the database `OTHER`, created when it is missing."""
+    if mss.found(f"SELECT DB_ID('{OTHER}')") == [None]:
+        mss.configure(f'CREATE DATABASE {OTHER}')
+    mss.run(f'DROP TABLE IF EXISTS {OTHER}.dbo.dtb_test_vec_items')
+    mss.run(CREATE.format(kind='VECTOR(3)').replace('dtb_test_vec_items', f'{OTHER}.dbo.dtb_test_vec_items'))
+    mss.run(
+        INSERT.format(kind='VECTOR(3)').replace('dtb_test_vec_items', f'{OTHER}.dbo.dtb_test_vec_items'),
+        [row(1, 'blue', [0, 1, 0]), row(2, 'blue', [1, 0, 0])],
+    )
+
+
+def named_as(name: str, schema: str | None) -> SQLTable:
+    """`searching`'s table under another ``name`` and ``schema``."""
+    source = Table(
+        name, MetaData(), *(SQLColumn(each.name, each.type, primary_key=each.primary_key) for each in vectors.c)
+    )
+    source.schema = schema
+    return SQLTable(source, COLUMNS, vector_search=VectorSearch('embedding', 3))
+
+
+@pytest.mark.parametrize('through', ['its schema', 'a synonym'])
+async def test_the_check_leaves_a_table_of_another_database_unchecked_with_one_warning(
+    mss: Mss, through: str, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25 on SQL Server 2025 (#647): for a table in another database of the server, named by its schema
+    (`schema='dtb_test_vec_other.dbo'`) or through a synonym, whose requests `fetch_sync` and `fetch` answer (asserted
+    first), `check_vector_search_sync` and `check_vector_search` return False, each with one WARNING saying that the
+    column's type is not checked: this database's `sys.columns` does not hold it. Catches the check raising "no such
+    column" for a table every request reads."""
+    in_other_database(mss)
+    if through == 'a synonym':
+        mss.run(f'CREATE SYNONYM {ALIAS} FOR {OTHER}.dbo.dtb_test_vec_items')
+    table = named_as(ALIAS, None) if through == 'a synonym' else named_as('dtb_test_vec_items', f'{OTHER}.dbo')
+    for response in await answered(table, mss, request(*NAMES), **nearest(QUERY)):
+        precondition(sorted(cast('list[int]', ids(response))) == [1, 2], f'answered {ids(response)}')
+    caplog.set_level(logging.WARNING, logger='datatables_backend')
+    assert await checked(table, mss) == [False, False]
+    warned = [each.getMessage() for each in caplog.records if 'datatables_vector_search_check' in each.getMessage()]
+    assert len(warned) == 2, warned
+    assert all('another database' in each and 'not checked' in each for each in warned), warned
+
+
+@pytest.mark.parametrize('through', ['its database and schema', 'a synonym'])
+async def test_the_check_reads_a_table_of_this_database_named_in_full_or_through_a_synonym(mss: Mss, through: str):
+    """PRD-D25 on SQL Server 2025 (#647): a table of the connection's own database, named by the database and the schema
+    (`schema='dtb.dbo'`) or through a synonym, is checked as under its own name: a fitting column returns True, a
+    declaration of other dimensions raises `SchemaError`. Catches either name taken for another database's table and
+    left unchecked."""
+    stored(mss, [row(1, 'blue', [1, 0, 0])])
+    mss.run(f'CREATE SYNONYM {ALIAS} FOR dtb_test_vec_items')
+    own = str(mss.found('SELECT DB_NAME()')[0])
+    table = named_as(ALIAS, None) if through == 'a synonym' else named_as('dtb_test_vec_items', f'{own}.dbo')
+    assert await checked(table, mss) == [True, True]
+    mss.run('DROP TABLE dtb_test_vec_items')
+    mss.run(CREATE.format(kind='VECTOR(4)'))
+    for outcome in await checked(table, mss):
+        assert isinstance(outcome, SchemaError), repr(outcome)
+        assert named_in(str(outcome), 'embedding', '4') == [], str(outcome)
+
+
+@pytest.mark.parametrize('first', ['a request', 'the check'])
+async def test_a_new_engine_asks_a_server_with_vectors_nothing_about_itself(mss: Mss, first: str):
+    """PRD-D25 on SQL Server 2025 (#647): on an engine that has not connected yet, whose first act is a request with a
+    query vector or the check, through the sync and the async form, no statement asks the server's properties: the
+    connection tells its release, which has vectors. Catches the release read before the connection, when the dialect
+    knows none, and the server's edition then asked for."""
+    stored(mss, [row(1, 'blue', [1, 0, 0])])
+    fresh = Mss(create_engine(SQL_URLS[0]), async_engine(SQL_URLS[1]))
+
+    def record(_conn: object, _cursor: object, statement: str, parameters: Any, _context: object, _many: bool) -> None:
+        fresh.sent.append((statement, parameters))
+
+    for each in (fresh.engine, fresh.async_engine.sync_engine):
+        precondition(each.dialect.server_version_info is None, 'the engine has connected')
+        event.listen(each, 'before_cursor_execute', record)
+    try:
+        if first == 'a request':
+            assert [ids(each) for each in await answered(searching(), fresh, request(*NAMES), **nearest(QUERY))] == [
+                [1]
+            ] * 2
+        else:
+            assert await checked(searching(), fresh) == [True, True]
+    finally:
+        fresh.engine.dispose()
+        await fresh.async_engine.dispose()
+    precondition(any('dtb_test_vec_items' in str(each) for each in fresh.sent), 'no statement was recorded')
+    assert [each for each in fresh.statements() if 'SERVERPROPERTY' in each.upper()] == []
+
+
 # -- the bound query vector, at every size (PRD-F49) ------------------------------------------------------------------
 
 #: The 3 rows of `runs_of_zeros` nearest to a vector of ones, by their runs of zeros, in no order of the keys
@@ -705,8 +805,26 @@ async def test_the_vector_columns_declared_type_is_never_read(mss: Mss, declared
 #: a `VARCHAR` under SQL Server's most common collation, a SQL collation, against which an `NVARCHAR` value compares
 #: only after converting the column (no index seek); and an `NVARCHAR` holding a character (`Ω`) no `VARCHAR` of a
 #: Latin collation holds, which a `VARCHAR` value turns into `?`
+#: `Numeric` without a precision declares no digits, though SQL Server's bare `NUMERIC` holds 18; and a UUID is stored
+#: as `UNIQUEIDENTIFIER`, or as 32 hexadecimal digits (`native_uuid=False`)
 KEY_KINDS = [
     pytest.param('INT', Integer(), lambda key: key, id='an INT key'),
+    pytest.param('NUMERIC(20, 0)', Numeric(20, 0), lambda key: 10**18 + key, id='a NUMERIC key'),
+    pytest.param(
+        'NUMERIC(38, 0)', Numeric(scale=0), lambda key: 10**18 + key, id='a NUMERIC key declared without a precision'
+    ),
+    pytest.param('CHAR(10)', CHAR(10), lambda key: f'k{key}'.ljust(10), id='a CHAR key'),
+    pytest.param('UNIQUEIDENTIFIER', Uuid(), lambda key: uuid.UUID(int=key), id='a Uuid key'),
+    pytest.param('UNIQUEIDENTIFIER', UUID(), lambda key: uuid.UUID(int=key), id='a UUID key'),
+    pytest.param(
+        'CHAR(32)', Uuid(native_uuid=False), lambda key: uuid.UUID(int=key), id='a UUID key stored as 32 hex digits'
+    ),
+    pytest.param(
+        'CHAR(32)',
+        Uuid(as_uuid=False, native_uuid=False),
+        lambda key: str(uuid.UUID(int=key)),
+        id='a UUID key stored as 32 hex digits, read as text',
+    ),
     pytest.param(
         'VARCHAR(10) COLLATE SQL_Latin1_General_CP1_CI_AS', String(10), lambda key: f'k{key}', id='a VARCHAR key'
     ),
@@ -732,11 +850,18 @@ def keyed_table(declared: TypeEngine[Any], **options: Any) -> SQLTable:
     )
 
 
+def key_stored(kind: str, key: object) -> object:
+    """``key`` as a column of the type ``kind`` stores it: a UUID in a `CHAR(32)` as its hexadecimal digits."""
+    return uuid.UUID(str(key)).hex if kind == 'CHAR(32)' else key
+
+
 def spread(mss: Mss, kind: str, key_of: Callable[[int], object]) -> list[object]:
     """`SPREAD`'s 1,200 rows in `dtb_test_vec_keys`, keyed by ``kind`` (``key_of`` each), whose l2 distances to the
     origin are 1 to 1,200 in no order of the keys; and the keys nearest to the origin first."""
     mss.run(CREATE_KEYS.format(key=kind))
-    mss.run(INSERT_KEYS, [(key_of(key), f'item {key}', [value, 0, 0]) for key, value in SPREAD.items()])
+    mss.run(
+        INSERT_KEYS, [(key_stored(kind, key_of(key)), f'item {key}', [value, 0, 0]) for key, value in SPREAD.items()]
+    )
     return [key_of(key) for key in sorted(SPREAD, key=SPREAD.__getitem__)]
 
 
@@ -749,15 +874,16 @@ def reading_keys(sent: Sequence[tuple[str, Any]]) -> list[tuple[str, Any]]:
 async def test_the_page_reads_up_to_1000_drawn_keys_in_one_statement_whose_text_is_the_same_for_any_number(
     mss: Mss, kind: str, declared: TypeEngine[Any], key_of: Callable[[int], object]
 ):
-    """PRD-F49, PRD-D25 on SQL Server 2025 (#647): `top_k` 3 and 1,000 draw that many keys (an `INT`, a `VARCHAR`, an
-    `NVARCHAR` holding `Ω`) and the page reads them all back nearest first (`length` 1,000), and under a client's order
+    """PRD-F49, PRD-D25 on SQL Server 2025 (#647): `top_k` 3 and 1,000 draw that many keys (`KEY_KINDS`, each kind of
+    key a draw takes: whole numbers, text, UUIDs) and the page reads them all back nearest first (`length` 1,000), and under a client's order
     (by key, descending, in the key's own order) reads every key of the draw and cuts its window (from 5, 10 rows);
     each request sends three statements that read the table, the total, the draw and the page (two where the window
     starts past the draw's end, as the empty page runs none: PRD-C3), and the page's text is the same for 3 keys as for
     1,000, through `fetch_sync` and `fetch`. Catches a page bound to `ranked`'s 256 keys, a
     page read in batches, a list of one bound key each (a statement SQL Server compiles again for each number of keys,
     and refuses past 2,100 parameters), keys read back in another type (an `NVARCHAR` key read as `VARCHAR` loses its
-    `Ω`: no row found), and a window cut from the whole table under an order."""
+    `Ω`, a UUID stored as 32 digits is sent as 36 characters: no row found; a `NUMERIC` of 19 digits read as SQL
+    Server's bare `NUMERIC`: an error), and a window cut from the whole table under an order."""
     nearest_keys = cast('list[Any]', spread(mss, kind, key_of))
     every = request('id', 'label', length=1000)
     ordered = request('id', 'label', order=[{'column': 0, 'dir': 'desc'}], start=5, length=10)
@@ -777,6 +903,39 @@ async def test_the_page_reads_up_to_1000_drawn_keys_in_one_statement_whose_text_
                 if case == 'nearest first':
                     pages.setdefault(top_k, set()).add(read[-1][0])
     assert pages[3] == pages[1000], (pages[3], pages[1000])
+
+
+@pytest.mark.parametrize(
+    ('kind', 'collation', 'prefix'),
+    [
+        pytest.param('VARCHAR', 'Cyrillic_General_CI_AS', 'ключ', id='a VARCHAR key in a Cyrillic code page'),
+        pytest.param('VARCHAR', 'Latin1_General_100_CI_AS_SC_UTF8', '鍵', id='a VARCHAR key in UTF-8'),
+        pytest.param('NVARCHAR', 'Cyrillic_General_CI_AS', 'ключ', id='an NVARCHAR key'),
+    ],
+)
+@pytest.mark.parametrize('declares', [True, False], ids=['the collation declared', 'the collation not declared'])
+async def test_a_key_of_another_collation_than_the_databases_is_read_back(
+    mss: Mss, kind: str, collation: str, prefix: str, declares: bool
+):
+    """PRD-F49, #602 on SQL Server 2025 (#647): a text key whose collation, or whose code page, is not the database's
+    (Latin), holding characters the database's code page lacks, is drawn, read back and shown with its distance,
+    whether or not the SQLAlchemy type declares the collation, through `fetch_sync` and `fetch`. Catches the drawn keys
+    converted to the database's code page (`?`: the row is lost, and `recordsFiltered` still counts it), and two
+    collations compared with neither named (error 468)."""
+    names = [f'{prefix}{place}' for place in (3, 1, 2)]
+    mss.run(CREATE_KEYS.format(key=f'{kind}(40) COLLATE {collation}'))
+    mss.run(INSERT_KEYS, [(name, 'x', [place, 0, 0]) for place, name in enumerate(names, 1)])
+    precondition(
+        sorted(mss.found('SELECT id FROM dtb_test_vec_keys')) == sorted(names), 'the keys are stored otherwise'
+    )
+    named = collation if declares else None
+    declared = Unicode(40, collation=named) if kind == 'NVARCHAR' else String(40, collation=named)
+    table = keyed_table(declared, distance_column=DISTANCE)
+    for response in await answered(table, mss, request('id', 'label'), **nearest([0, 0, 0])):
+        assert [(each['id'], each[DISTANCE]) for each in response.data] == list(
+            zip(names, (1.0, 2.0, 3.0), strict=True)
+        )
+        assert response.recordsFiltered == 3
 
 
 #: The rows of the index-seek test, 100,000 inserted in one statement: enough that SQL Server seeks 1,000 keys through
@@ -1505,3 +1664,89 @@ async def test_a_stored_zero_vector_under_cosine_is_never_nearest_and_its_row_sh
     ]
     for response in await answered(table, mss, request(*NAMES), **nearest(TOWARD_X), query_text='kiwi'):
         assert [(each['id'], *(each[name] for name in shown)) for each in response.data] == expected
+
+
+# TEMPORARY PROBE, removed in the next push
+def test_probe(mss: Mss):  # noqa: C901
+    out: list[str] = []
+
+    def ask(label: str, sql: str, *binds: object) -> None:
+        try:
+            out.append(f'{label}: {mss.found(sql, *binds)!r}'[:400])
+        except Exception as error:
+            out.append(f'{label}: ERROR {error!s}'[:400])
+
+    big, small = 3e38, 1e-30
+    pairs = {
+        'big same': ([big] * 3, [big] * 3),
+        'big opposite': ([big] * 3, [-big] * 3),
+        'big unit': ([big] * 3, [1.0, 0, 0]),
+        'one big unit': ([big, 0, 0], [1.0, 0, 0]),
+        'small same': ([small] * 3, [small] * 3),
+        'small unit': ([small] * 3, [1.0, 0, 0]),
+        'small big': ([small] * 3, [big] * 3),
+        '1e19': ([1e19] * 3, [1.0, 0, 0]),
+        '1e18': ([1e18] * 3, [1.0, 0, 0]),
+        '1e-20': ([1e-20] * 3, [1.0, 0, 0]),
+        '1e-22': ([1e-22] * 3, [1.0, 0, 0]),
+        '1e-23': ([1e-23] * 3, [1.0, 0, 0]),
+        '1e-45': ([1e-45] * 3, [1.0, 0, 0]),
+        'big cancel': ([big, big, 0], [big, -big, 0]),
+    }
+    v = 'CAST(CAST(? AS NVARCHAR(MAX)) AS VECTOR(3))'
+    mss.run(CREATE.format(kind='VECTOR(3)'))
+    for key, (label, (a, b)) in enumerate(pairs.items()):
+        mss.run(INSERT.format(kind='VECTOR(3)'), [row(key, 'crimson', a)])
+        ask(f'{label} norm', f"SELECT VECTOR_NORM(embedding, 'norm2') FROM dtb_test_vec_items WHERE id = {key}")  # noqa: S608
+        ask(f'{label} stored', f'SELECT CAST(embedding AS NVARCHAR(MAX)) FROM dtb_test_vec_items WHERE id = {key}')  # noqa: S608
+        for metric in ('cosine', 'euclidean', 'dot'):
+            ask(
+                f'{label} {metric}',
+                f"SELECT VECTOR_DISTANCE('{metric}', embedding, {v}) FROM dtb_test_vec_items WHERE id = {key}",  # noqa: S608
+                b,
+            )
+            ask(
+                f'{label} {metric} kept',
+                f"SELECT id FROM dtb_test_vec_items WHERE id = {key} AND VECTOR_DISTANCE('{metric}', embedding, {v}) IS NULL",  # noqa: S608
+                b,
+            )
+    typed = "SELECT id FROM dtb_test_vec_keys WHERE id IN (SELECT value FROM OPENJSON(CAST(? AS NVARCHAR(MAX))) WITH (value {type} '$'))"
+    forms = {
+        'varchar': typed.format(type='VARCHAR(8000)'),
+        'nvarchar': typed.format(type='NVARCHAR(4000)'),
+        'isnull': 'SELECT id FROM dtb_test_vec_keys WHERE id IN (SELECT ISNULL(c.id, j.value) FROM '
+        "OPENJSON(CAST(? AS NVARCHAR(MAX))) WITH (value NVARCHAR(4000) '$') AS j LEFT OUTER JOIN "
+        '(SELECT TOP 0 id FROM dtb_test_vec_keys) AS c ON 1 = 1)',
+        'collate': 'SELECT id FROM dtb_test_vec_keys WHERE id IN (SELECT CAST(value COLLATE Cyrillic_General_CI_AS AS '
+        "VARCHAR(8000)) FROM OPENJSON(CAST(? AS NVARCHAR(MAX))) WITH (value NVARCHAR(4000) '$'))",
+    }
+    kinds: dict[str, tuple[str, Callable[[int], object]]] = {
+        'INT': ('value', lambda n: n),
+        'BIGINT': ('value', lambda n: n),
+        'NUMERIC(20, 0)': ('value', lambda n: n),
+        'UNIQUEIDENTIFIER': (
+            "CONVERT(UNIQUEIDENTIFIER, CONCAT('00000000-0000-0000-0000-', RIGHT(CONCAT('000000000000', value), 12)))",
+            lambda n: f'00000000-0000-0000-0000-{n:012d}',
+        ),
+        'CHAR(32)': ("RIGHT(CONCAT(REPLICATE('0', 32), value), 32)", lambda n: f'{n:032d}'),
+        'VARCHAR(20)': ("CONCAT('k', value)", lambda n: f'k{n}'),
+        'NVARCHAR(20)': ("CONCAT(N'\u03a9', value)", lambda n: f'\u03a9{n}'),
+        'VARCHAR(20) COLLATE Cyrillic_General_CI_AS': ("CONCAT(N'ключ', value)", lambda n: f'ключ{n}'),
+        'VARCHAR(40) COLLATE Latin1_General_100_CI_AS_SC_UTF8': ("CONCAT(N'鍵', value)", lambda n: f'鍵{n}'),
+        'VARCHAR(20) COLLATE Latin1_General_BIN2': ("CONCAT('k', value)", lambda n: f'k{n}'),
+        'NVARCHAR(20) COLLATE Cyrillic_General_CI_AS': ("CONCAT(N'ключ', value)", lambda n: f'ключ{n}'),
+    }
+    for kind, (expression, key_of) in kinds.items():
+        mss.run('DROP TABLE IF EXISTS dtb_test_vec_keys')
+        mss.run(CREATE_KEYS.format(key=kind))
+        mss.run(f'INSERT INTO dtb_test_vec_keys (id, label) SELECT {expression}, value FROM GENERATE_SERIES(1, 100000)')  # noqa: S608
+        for count in (3, 1000):
+            keys = json.dumps([key_of(n) for n in range(1, count + 1)])
+            for name, form in forms.items():
+                try:
+                    out.append(
+                        f'{kind} {count} {name}: {len(mss.found(form, keys))} by {operators_on_keys(mss, form, [keys])}'
+                    )
+                except Exception as error:
+                    out.append(f'{kind} {count} {name}: ERROR {error!s}'[:300])
+    raise AssertionError('PROBE\n' + '\n'.join(out))
