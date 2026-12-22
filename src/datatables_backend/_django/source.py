@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
+from collections.abc import Sized
 import re
 from typing import TYPE_CHECKING
 from typing import Protocol
@@ -12,6 +14,8 @@ from typing import cast
 from typing import final
 
 from django.conf import settings
+from django.db.models.expressions import Col
+from django.db.models.sql.constants import INNER
 from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
@@ -30,6 +34,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql import column as sql_column
 from sqlalchemy.types import NullType
 
+from .._sqlalchemy.inside import Origin
 from ..protocol import SchemaError
 
 if TYPE_CHECKING:
@@ -40,6 +45,7 @@ if TYPE_CHECKING:
     from sqlalchemy import ColumnClause
     from sqlalchemy import FromClause
     from sqlalchemy.sql.compiler import SQLCompiler
+    from sqlalchemy.sql.elements import KeyedColumnElement
     from sqlalchemy.types import TypeEngine
 
 #: The column of the subquery that holds the row's primary key: the tie-breaker of every order (PRD-O3) unless the
@@ -54,16 +60,24 @@ TEXT_SCORE = 'dtb_text_score'
 #: Django's SQL placeholders: ``%s`` for a parameter and ``%%`` for a percent sign
 _DJANGO_PLACEHOLDER = re.compile(r'%(%|s)')
 
+#: ``Origin.stored``: the select's name for the value a probed row is found again by, and a table's columns of that
+#: value and of the vector
+type StoredVector = tuple[str, KeyedColumnElement[object], KeyedColumnElement[object]]
+
 
 class DjangoQuery(Protocol):
     """What the table reads of a QuerySet's ``query`` (Django's ``Query``, which its stubs leave thin)."""
 
+    model: type[Model]
+    base_table: str | None
+    where: Sized
     is_sliced: bool
     combinator: str | None
     distinct: bool
     distinct_fields: tuple[str, ...]
     extra_tables: tuple[str, ...]
     alias_map: Mapping[str, object]
+    alias_refcount: Mapping[str, int]
     annotations: Mapping[str, object]
     group_by: Sequence[object] | bool | None
 
@@ -75,7 +89,12 @@ class _Compiler(Protocol):
 
 
 def selectable(
-    values: QuerySet[Model], vector: str | None = None, *, name: str = 'dtb_rows', binds: str = 'dtb_p'
+    values: QuerySet[Model],
+    vector: str | None = None,
+    *,
+    name: str = 'dtb_rows',
+    binds: str = 'dtb_p',
+    stored: StoredVector | None = None,
 ) -> FromClause:
     """``values``'s SQL as a subquery of typed columns (``_DjangoSQL``): Django's ``%s`` placeholders become named binds
     sent as they are (``NullType``), so each parameter reaches the driver as Django would send it, ``%%`` becomes ``%``,
@@ -84,12 +103,38 @@ def selectable(
     primary key, the tie-breaker of ``SQLTable``. The vector column, which only the draw reads, is untyped, as the
     distance operator types what it computes, and keyed by its declared path, ``vector``, so that ``vector_search``
     names it and so do the draw's messages. The subquery is ``name``d and its binds named from ``binds``, so that two
-    of them, the rows and a query text's (``DjangoTable._text_source``), can meet in one statement."""
+    of them, the rows and a query text's (``DjangoTable._text_source``), can meet in one statement.
+    ``stored`` is what a probe of the nearest rows reads (``Origin.stored``), and ``_leaves_out`` says whether the SQL
+    leaves rows out (PRD-C21)."""
     query = cast('DjangoQuery', cast('object', values.query))
     sql, params = query.get_compiler(using=values.db, elide_empty=False).as_sql()
     bound = [bindparam(f'{binds}{index}', value, type_=NullType()) for index, value in enumerate(params)]
     typed = [_typed(alias, query.annotations[alias], vector) for alias in query.annotations if alias.startswith('dtb_')]
-    return _DjangoSQL(sql, bound).columns(*typed).subquery(name)
+    return _DjangoSQL(sql, bound, Origin(_leaves_out(query), stored)).columns(*typed).subquery(name)
+
+
+def _leaves_out(query: DjangoQuery) -> bool:
+    """Whether the compiled ``query`` can leave out rows of the table its vectors are in: by a condition, a
+    ``DISTINCT``, a table of its own (``extra()``) or an inner join, by which Django reads a parent's table under
+    multi-table inheritance and a relation that is not null; for a model that inherits a table at all, whose rows are
+    some of its parent's; and for a vector read across a relation, whose table holds rows no row of the model names."""
+    inherits = cast('type[Model]', query.model._meta.concrete_model)._meta.parents  # a proxy's names its own model
+    return any(map(bool, (query.where, query.distinct, query.extra_tables, inherits))) or _joins_out(query)
+
+
+def _joins_out(query: DjangoQuery) -> bool:
+    """Whether the compiled ``query`` joins a table by an inner join (one no column reads, which a path to a foreign
+    key's own column leaves behind, is not written), or reads the vector from a joined one."""
+    written = [join for alias, join in query.alias_map.items() if query.alias_refcount[alias]]
+    return any(getattr(join, 'join_type', None) == INNER for join in written) or not _on_the_model(query)
+
+
+def _on_the_model(query: DjangoQuery) -> bool:
+    """Whether the vector, where one is selected, is read from the model's own table alone."""
+    if VECTOR not in query.annotations:
+        return True
+    read = cast('Selected', query.annotations[VECTOR]).flatten()
+    return all(getattr(each, 'alias', None) == query.base_table for each in read if isinstance(each, Col))
 
 
 def _typed(alias: str, expression: object, vector: str | None) -> ColumnClause[object]:
@@ -111,8 +156,10 @@ class _DjangoSQL(TextClause):
     __visit_name__ = 'dtb_django_sql'
     inherit_cache = True  # TextClause's cache key: the SQL and the binds
 
-    def __init__(self, sql: str, binds: Sequence[BindParameter[None]]) -> None:  # pyright: ignore[reportMissingSuperCall]  # TextClause's parses the binds
+    def __init__(self, sql: str, binds: Sequence[BindParameter[None]], origin: Origin) -> None:  # pyright: ignore[reportMissingSuperCall]  # TextClause's parses the binds
         self.text = sql
+        #: What ``SQLTable`` cannot read from the text (PRD-C21)
+        self.origin: Origin = origin
         self.binds: tuple[BindParameter[None], ...] = tuple(binds)
         self._bindparams = {bind.key: bind for bind in binds}
 
@@ -136,6 +183,7 @@ class Selected(Protocol):
     output_field: Field[object, object]
 
     def get_source_expressions(self) -> Sequence[object | None]: ...
+    def flatten(self) -> Iterator[object]: ...
 
 
 class _Related(Protocol):

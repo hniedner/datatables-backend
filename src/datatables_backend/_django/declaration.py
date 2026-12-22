@@ -11,6 +11,7 @@ from typing import cast
 from django.core.exceptions import FieldDoesNotExist
 from django.core.exceptions import FieldError
 from django.db.models import Aggregate
+from django.db.models import CompositePrimaryKey
 from django.db.models import Expression
 from django.db.models import Field
 from django.db.models import ForeignObject
@@ -39,10 +40,12 @@ from .source import TEXT_MATCH
 from .source import TEXT_SCORE
 from .source import DjangoQuery
 from .source import Selected
+from .source import StoredVector
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from django.db.models import OneToOneField
     from sqlalchemy import ColumnElement
     from sqlalchemy import FromClause
 
@@ -418,14 +421,47 @@ def _unknown(reader: str, path: str, model: type[Model]) -> SchemaError:
     )
 
 
-def own_field(model: type[Model], name: str, annotations: Mapping[str, Expression]) -> Field[object, object] | None:
-    """The field ``name`` of ``model`` itself, or None for a forward path or an annotation, which no table holds, and
-    for a field whose model's ``db_table`` is quoted already (``'reports"."document'``, Django's way to name a schema),
-    which no plain table name holds."""
-    if name in annotations or '__' in name:
+def own_vector(model: type[Model], name: str | None, annotations: Mapping[str, Expression]) -> StoredVector | None:
+    """The table of ``model`` that holds its vector field ``name``, as its columns of the key and the vector, under
+    ``KEY``: a parent's table under multi-table inheritance. None for no field, a forward path or an annotation, which
+    no table of the model holds, for a key of several columns, and for a field whose model's ``db_table`` is quoted
+    already (``'reports"."document'``, Django's way to name a schema), which no plain table name holds."""
+    if name is None or name in annotations or '__' in name:
         return None
-    field = cast('Field[object, object]', model._meta.get_field(name))
-    return None if '"' in field.model._meta.db_table else field
+    return _columns_of(cast('Field[object, object]', model._meta.get_field(name)))
+
+
+def _columns_of(field: Field[object, object]) -> StoredVector | None:
+    """The key and ``field`` as columns of the table of ``field``'s own model; None for a key of several columns and a
+    quoted ``db_table`` (``own_vector``)."""
+    owner = field.model._meta
+    if isinstance(owner.pk, CompositePrimaryKey) or '"' in owner.db_table:
+        return None
+    key = cast('Field[object, object]', owner.pk).column
+    held = Table(
+        owner.db_table, MetaData(), SQLColumn(key, NullType(), primary_key=True), SQLColumn(field.column, NullType())
+    )
+    return KEY, held.c[key], held.c[field.column]
+
+
+def stored_under(queryset: QuerySet[Model], stored: StoredVector | None, name: str | None) -> StoredVector | None:
+    """``stored``, of the vector field ``name``, where a probed row is a row of ``queryset`` by its primary key, and
+    PostgreSQL can read that row without computing the others; None for a distinct or a grouped one, which every draw
+    computes in full, and for a model whose key is not its parent's (``_shares_key``)."""
+    query = cast('DjangoQuery', cast('object', queryset.query))
+    if stored is None or query.distinct or query.group_by is not None:
+        return None
+    owner = queryset.model._meta.get_field(cast('str', name)).model
+    return stored if _shares_key(queryset.model, owner) else None
+
+
+def _shares_key(model: type[Model], owner: type[Model]) -> bool:
+    """Whether a row of ``model`` has the primary key of its row in ``owner``, itself or a parent under multi-table
+    inheritance: not where the pointer to the parent is not the key (one declared beside it, a second parent)."""
+    link: OneToOneField[Model] | None = model._meta.get_ancestor_link(owner)
+    if link is None:
+        return True
+    return link.primary_key and _shares_key(cast('type[Model]', link.remote_field.model), owner)
 
 
 def check_queryset(model: type[Model], queryset: object) -> None:

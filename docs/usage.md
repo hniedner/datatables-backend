@@ -559,25 +559,26 @@ How many rows, and how exact:
 - **`top_k`** (1 to 1,000) is the most rows one request keeps: `recordsFiltered` is their number, never more, and the
   pages run through them. A user sees other rows by narrowing the filters, which the nearest rows are then drawn
   under; an app whose users page further declares a larger `top_k`.
-- **`max_exact_rows`** (10,000 by default, at least `top_k`) decides how the nearest rows are found. When at most that
+- **`max_exact_rows`** (unset by default, which means 10,000) decides how the nearest rows are found. When at most that
   many rows with a vector match the request's filters, every one of them is measured and sorted: the answer is exact,
-  and needs no vector index (PRD-C21). Above it, the database answers with its vector index, which is fast and may
-  miss some of the true nearest rows. Raise the bound when
-  exact answers matter more than the cost of sorting that many distances, and lower it when that sort is too slow
-  (with an index serving the filters, under about 40 ms up to 10,000 matching rows,
-  [decision 029](decisions/029-search-by-meaning.md)).
-
-  **Under a filter whose rows lie far from the query, the index can return wrong rows: a full page with nothing logged at
-  a small `top_k`, a short one with a WARNING at the default 100** ([#704](https://github.com/hniedner/datatables-backend/issues/704)): a user filters by a category about
-  another subject than the words they search for, and the index, which walks the rows nearest the query, finds hardly
-  any that the filter keeps. Measured at 100,000 rows of 768 dimensions, a filter keeping the 30% farthest from the
-  query: 1 to 6% of the true nearest 10 rows came back, on a full page. If your users filter a search by meaning,
-  declare a bound above the rows with a vector a filter can leave (over a child table, the chunks of those rows), `VectorSearch('embedding', 1536, max_exact_rows=40_000)`: every
-  answer under it is exact, in 85 to 90 ms at 30,000 matching rows of 768 dimensions, a time that grows with the
-  matching rows ([the entry](databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows)).
+  and needs no vector index (PRD-C21; with an index serving the filters, under about 40 ms at 10,000 matching rows,
+  [decision 029](decisions/029-search-by-meaning.md)). Above it, a request without a filter is answered by the
+  vector index, which is fast and may miss some of the true nearest rows.
+- **Filters.** An index applies a filter after its search, so when a user filters by a category about another subject
+  than the words they search for, it can return a full page of wrong rows. Leave `max_exact_rows` unset, and above 10,000
+  matching rows a request with a filter (a scope and the base filter are filters too) takes the 1,000 rows nearest
+  without it and keeps those that pass; when they are fewer than `top_k`, or `top_k` is above 100, every matching row
+  is measured, up to 500,000. The first takes about 15 ms at 768 dimensions; the second 0.2 s at 100,000 matching
+  rows and about 1 s at 500,000, with PostgreSQL's two default parallel workers, a time that grows with the dimensions too. Above 500,000 the index
+  answers alone, and a WARNING says so (below). A number you set yourself is the only bound: above it the index answers every request, filtered
+  or not, with nothing logged; `max_exact_rows=10_000` is how 2.5.0 answered. Set one when you would rather have a fast page than the right one, or one above 500,000 when you accept the time.
+  A source that is no `Table` (a select, a join) counts as filtered, whatever it holds. A filter inside a database view is not seen: declare it as `base_filter` instead
+  ([the entry](databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows)).
 - **The index.** Above `max_exact_rows`, create the index for the declared distance, or each request reads and sorts
   every matching row: `CREATE INDEX ON documents USING hnsw (embedding vector_cosine_ops);` (`vector_l2_ops` for `'l2'`,
-  `vector_ip_ops` for `'inner_product'`). An index holds at most 2,000 dimensions
+  `vector_ip_ops` for `'inner_product'`). A filtered request reads its 1,000 rows only through an index without a WHERE
+  clause; a partial one (`WHERE tenant_id = 7`) serves only above 500,000 matching rows, or above a `max_exact_rows` you
+  set, and until then every matching row is measured. An index holds at most 2,000 dimensions
   ([the entry](databases.md#pgvector-the-versions-the-library-takes-and-the-bounds-it-checks)).
 - **More dimensions: half precision.** An index in `halfvec` holds up to 4,000 dimensions. Declare
   `vector_type='halfvec'`, and either store the column as `halfvec(3072)` with an index under `halfvec_cosine_ops`, or
@@ -588,8 +589,9 @@ How many rows, and how exact:
   as pgvector casts the query vector to `halfvec`, but such an element then fails in the database; the check below
   names the fix.
 - **pgvector before 1.0.0 needs one setting**, a setup step, not a fix for a rare case: at 0.8.x's defaults, which
-  managed services ship, the index answers at most 40 rows (`hnsw.ef_search`), fewer under a filter, so with the default
-  `top_k` of 100 every request above `max_exact_rows` raises `SchemaError`, unfiltered ones too. Turn the setting on
+  managed services ship, the index answers at most 40 rows (`hnsw.ef_search`), so with the default
+  `top_k` of 100 every request above `max_exact_rows` that the index answers raises `SchemaError`, and every filtered one
+  is measured row by row, where most of a search's own category could be served in about 15 ms. Turn the setting on
   for the database (as its owner; `app` stands for its name) or for the role the app logs in as
   (`ALTER ROLE app_user SET ...`), in two statements of one session, then reconnect:
 
@@ -623,17 +625,23 @@ database other than PostgreSQL, SQLite, DuckDB, Oracle, MariaDB or SQL Server 20
 the extension in another schema than `extension_schema` (or, with none declared, in one the search_path does not
 reach), a vector column that is missing, of other dimensions or of a type neither `vector_type` takes, and both iterative scans off, with the statements above. The last is reported
 whatever the table's size and index, so on 0.8.x it fails while a small table's requests still work: they raise only
-once more than `max_exact_rows` rows match a request. One WARNING on the `datatables_backend` logger,
+once more than `max_exact_rows` rows match a request that the index answers. One WARNING on the `datatables_backend` logger,
 `datatables_vector_search_check`, names each finding that costs speed or that it could not check: no index on the
 column, an index for another distance, an index whose own iterative scan is off while the other's is on, an HNSW index
 under `strict_order`, a `halfvec` column under `'vector'`, a column declared without dimensions, a source that is no
 table (a join, a select, an alias) or a view. It returns `False` exactly when it logged a WARNING, and `True` when it found nothing (PRD-D25). `DjangoTable`
 has the same check, which takes a QuerySet ([on Django](django.md)).
 
-While the app runs, two WARNINGs on the `datatables_backend` logger tell of a page with fewer rows than expected:
-`datatables_nearest_rows_short`, an index answer above the bound with fewer than `top_k` rows (PRD-C21), and
-`datatables_nearest_rows_lost`, nearest rows the page could not find again by the key
-([the entry](databases.md#a-nearest-row-the-page-cannot-find-again-is-logged-as-lost)).
+While the app runs, three WARNINGs on the `datatables_backend` logger tell of a page that is not what it seems:
+
+- `datatables_nearest_rows_short`, an index answer above the bound with fewer than `top_k` rows (PRD-C21).
+- `datatables_nearest_rows_approximate`, on PostgreSQL a full index answer to a filtered request that more than 500,000
+  rows with a vector match, on a table that leaves `max_exact_rows` unset: under a filter far from the query most of its
+  rows can be wrong. Its `extra` holds `vector_field`, `max_exact_rows`, `top_k`, `rows`, `cause` (`filtered`), under
+  child vectors `drawn`, and `fix`, what to do: narrow the rows, or set `max_exact_rows` above the rows the filter
+  leaves.
+- `datatables_nearest_rows_lost`, nearest rows the page could not find again by the key
+  ([the entry](databases.md#a-nearest-row-the-page-cannot-find-again-is-logged-as-lost)).
 
 ### On SQLite with sqlite-vec
 
@@ -808,8 +816,9 @@ documents = SQLTable(
 ```
 
 Requests and their filters are the documents', as without chunks, and `recordsFiltered` counts documents. Up to
-`max_exact_rows` chunks with a vector under a request's filters the nearest documents are exact. Above it, one draw takes
-`max_exact_rows` chunks the index serves and ranks the documents among them; when those chunks hold fewer than `top_k`
+`max_exact_rows` chunks with a vector under a request's filters the nearest documents are exact. Above it, a filtered
+request is answered from the 1,000 nearest chunks or exactly, as over a table's own vectors; where the index answers, one draw takes
+`max_exact_rows` chunks it serves and ranks the documents among them; when those chunks hold fewer than `top_k`
 documents (a few long documents near the query), the documents found are kept and the WARNING
 `datatables_nearest_rows_short` gives `cause` `capped`. A larger `max_exact_rows` then finds more, at the cost of a
 larger draw (PRD-D26). `check_vector_search` checks the chunk table's column and index. `DjangoTable` names the chunks

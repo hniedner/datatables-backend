@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql import FromClause
     from sqlalchemy.sql import Select
     from sqlalchemy.sql.expression import CTE
+    from sqlalchemy.sql.expression import Subquery
     from sqlalchemy.types import TypeEngine
 
     from .stored import Expr
@@ -44,6 +45,14 @@ NEAREST_KEYS = 'dtb_nearest_keys'
 QUERY_TEXT = 'dtb_query_text'
 #: A full-text query as SQL: its match condition and its score, a higher score ranking better (PRD-F50)
 type TextQuery = tuple[ColumnElement[bool], ColumnElement[object]]
+#: The most rows with a vector a filtered draw above the bound is answered exactly for (PRD-C21); child rows under child
+#: vectors
+EXACT_CEILING = 500_000
+#: The rows a filtered draw's probe takes from the index before the filters apply (PRD-C21); child rows under child
+#: vectors
+PROBE_ROWS = 1_000
+#: The largest ``top_k`` a filtered draw is probed for (PRD-C21)
+PROBE_TOP_K = 100
 #: What loses a nearest row between the draw and the page on SQL (``lost_rows``): a row deleted or changed between the
 #: two statements, or a key column declared with another type than the database stores (a shorter text, a text over a
 #: ``CHAR(n)`` column), whose array of keys cannot find them all
@@ -54,15 +63,32 @@ LOST_ROWS = (
 
 
 @dataclass(frozen=True)
+class Filtered:
+    """What a filtered draw above the bound runs before the one an index serves (PRD-C21, #704): the ``probe``, None
+    where none can or may run, which answers with ``top_k`` rows and else misses; then ``counted``, as
+    ``Nearest.counted`` but at most ``ceiling`` + 1, and the ``exact`` draw for at most ``ceiling`` rows."""
+
+    probe: Select[object] | None
+    counted: Select[int]
+    ceiling: int
+    exact: Select[object]
+    #: The table's declaration, the stored vector column the probe orders by and the stored key it finds a row again
+    #: by, None for child rows, whose indexes are looked up before the probe runs (``vector_check.probe_serves``); None
+    #: without a probe
+    indexed: tuple[VectorSearch, Expr, Expr | None] | None
+
+
+@dataclass(frozen=True)
 class Nearest:
     """A query vector's draw (PRD-F49, PRD-C21), built before any statement runs. ``counted`` counts the rows with a
-    vector the filters leave, at most ``exact_up_to`` + 1: at most ``exact_up_to`` take the ``exact`` draw, more the
-    one an ``index`` serves. Each reads the keys of at most ``top_k`` rows with a usable vector, nearest first, a tie by
-    the key (PRD-O10). ``window`` is the page's start and length. ``by_rank``: the page comes in the draw's order and
-    reads only its own keys; under an applied order it reads every key of the draw and cuts its own window. ``field`` is
-    the vector column's name, which the WARNING of a short draw gives (PRD-C21), and ``vector_type`` pgvector's type as
-    the statements name it (``pgvector_names``), which reading the settings after a short draw casts to. On a database
-    that answers every request exact (``exact.EXACT``) ``counted`` is None: the ``exact`` draw answers at every size,
+    vector the filters leave, at most ``exact_up_to`` + 1: at most ``exact_up_to`` take the ``exact`` draw, more what
+    ``filtered`` finds, if it is set, else the one an ``index`` serves. Each reads the keys of at most ``top_k`` rows
+    with a usable vector, nearest first, a tie by the key (PRD-O10). ``window`` is the page's start and length.
+    ``by_rank``: the page comes in the draw's order and reads only its own keys; under an applied order it reads every
+    key of the draw and cuts its own window. ``field`` is the vector column's name, which the WARNING of a short draw
+    gives (PRD-C21), and ``vector_type`` pgvector's type as the statements name it (``pgvector_names``), which reading
+    the settings after a short draw casts to. On a database that answers every request exact (``exact.EXACT``)
+    ``counted`` is None: the ``exact`` draw answers at every size,
     each row its key and its distance (``exact.exact_draw``). For a query text alone (PRD-F50) ``exact`` and
     ``index`` are None: the draw is the text half's."""
 
@@ -81,6 +107,9 @@ class Nearest:
     #: Under child vectors (PRD-D26), the child rows the ``index`` draw takes, ``exact_up_to``, whose keys come each
     #: with the number of child rows drawn; None for the table's own column
     capped_at: int | None = None
+    #: What a draw with a filter runs above the bound before the ``index`` draw (PRD-C21); None for a draw without one,
+    #: under a declared ``max_exact_rows``, and on every database but PostgreSQL
+    filtered: Filtered | None = None
 
 
 def without_collation(stored: TypeEngine[object]) -> TypeEngine[object]:
@@ -126,6 +155,23 @@ def log_short(nearest: Nearest, found: int, *, cause: Literal['short', 'capped']
     """The WARNING ``datatables_nearest_rows_short`` of a draw kept with fewer than ``top_k`` rows: ``cause`` ``short``
     for an index's short answer (PRD-C21), ``capped`` for a draw of ``max_exact_rows`` child rows (PRD-D26), and under
     child vectors ``drawn``, the child rows drawn."""
+    log.warning('datatables_nearest_rows_short', extra=_told(nearest, found, cause, drawn))
+
+
+def log_approximate(nearest: Nearest, found: int, *, drawn: int | None) -> None:
+    """The WARNING ``datatables_nearest_rows_approximate`` of a filtered draw above the ceiling that the index
+    answered in full (PRD-C21): nothing in the answer tells how many of its rows are the nearest. ``fix`` says what the
+    app can do."""
+    fix = (
+        f'More than {EXACT_CEILING:,} rows with a vector match, so the index answered under the filter, and the rows '
+        'can be far from the nearest. Narrow the rows with another filter or a scope, or set max_exact_rows above the '
+        'rows the filter leaves and accept the time.'
+    )
+    log.warning('datatables_nearest_rows_approximate', extra={**_told(nearest, found, 'filtered', drawn), 'fix': fix})
+
+
+def _told(nearest: Nearest, found: int, cause: str, drawn: int | None) -> dict[str, object]:
+    """The fields of a WARNING of a draw of ``found`` rows: names and numbers the server declared or counted."""
     extra: dict[str, object] = {
         'vector_field': nearest.field,
         'max_exact_rows': nearest.exact_up_to,
@@ -133,9 +179,7 @@ def log_short(nearest: Nearest, found: int, *, cause: Literal['short', 'capped']
         'rows': found,
         'cause': cause,
     }
-    if drawn is not None:
-        extra['drawn'] = drawn
-    log.warning('datatables_nearest_rows_short', extra=extra)
+    return extra if drawn is None else {**extra, 'drawn': drawn}
 
 
 _NAN = sql_cast(literal_column("'NaN'"), DOUBLE_PRECISION)
@@ -172,6 +216,59 @@ def child_draws(
     return _nearest_rows(within, declaration.top_k), _nearest_rows(served, declaration.top_k).add_columns(taken)
 
 
+def with_vector_up_to(with_vector: Select[int], most: int) -> Select[int]:
+    """The count of ``with_vector``, the rows with a vector the filters leave, cut at ``most`` + 1 (PRD-C21)."""
+    return select(func.count()).select_from(with_vector.limit(most + 1).subquery())
+
+
+def probes(top_k: int) -> bool:
+    """Whether a filtered draw of ``top_k`` rows is probed (PRD-C21): of more, 1,000 rows under a filter seldom hold
+    enough."""
+    return top_k <= PROBE_TOP_K
+
+
+def nearest_unfiltered(
+    columns: tuple[Expr, ColumnElement[float]], vectors: Expr, condition: ColumnElement[bool]
+) -> CTE:
+    """The probe's rows (PRD-C21, #704): the key ``dtb_k`` and the distance ``dtb_d``, named so that no name in an app's
+    text filter can mean them, of the ``PROBE_ROWS`` rows of the stored
+    table nearest to the query vector, as the index gives them, read before any filter applies. ``condition`` is
+    ``pgvector.fresh_condition``'s."""
+    key, distance = columns
+    nearest = select(key.label('dtb_k'), distance.label('dtb_d')).where(vectors.is_not(None), condition)
+    return nearest.order_by(distance).limit(PROBE_ROWS).cte('dtb_probe').prefix_with('MATERIALIZED')
+
+
+def filtered_draws(
+    probe: tuple[RowsSelect, Expr, Expr | None] | None,
+    drawn: RowsSelect,
+    with_vector: Select[int],
+    declaration: VectorSearch,
+    *,
+    by_child: bool,
+) -> Filtered:
+    """What a filtered draw runs above the bound (``Filtered``): ``probe`` holds the keys ``k`` and the distances
+    ``d`` of the probe's rows the filters leave, and ``Filtered.indexed``'s two columns, None without a probe, and
+    ``drawn`` those of every row they leave, each once for each of its child rows where ``by_child``. The two draws have
+    one form, which no vector index serves and PostgreSQL can run on several cores, as it cannot a ``MATERIALIZED``
+    CTE's sort (decision 039)."""
+    top_k = declaration.top_k
+    ranked = _nearest_rows if by_child else _in_order
+    return Filtered(
+        None if probe is None else ranked(probe[0].subquery('dtb_nearest'), top_k),
+        with_vector_up_to(with_vector, EXACT_CEILING),
+        EXACT_CEILING,
+        ranked(drawn.subquery('dtb_nearest'), top_k),
+        None if probe is None else (declaration, *probe[1:]),
+    )
+
+
+def _in_order(drawn: Subquery, top_k: int) -> Select[object]:
+    """The keys of the ``top_k`` rows nearest in ``drawn``, a tie by the key (PRD-O10). ``+ 0``: PostgreSQL would else
+    read ``ORDER BY d, k`` from a vector index and sort only the ties."""
+    return select(drawn.c.k).where(drawn.c.d < _NAN).order_by(drawn.c.d + 0, drawn.c.k).limit(top_k)
+
+
 def best_children(
     scored: RowsSelect,
     top_k: int,
@@ -189,7 +286,7 @@ def best_children(
     return select(children.c.k).group_by(children.c.k).order_by(best_first(best), children.c.k).limit(top_k)
 
 
-def _nearest_rows(drawn: CTE, top_k: int) -> Select[object]:
+def _nearest_rows(drawn: CTE | Subquery, top_k: int) -> Select[object]:
     """The keys of the ``top_k`` rows whose nearest child row in ``drawn`` is nearest, a tie by the key (PRD-D26,
     PRD-O10). Each row's distance is the least of its child rows': at or below 10,000 child rows the grouping costs
     as ``DISTINCT ON`` does (decision 029), which SQLAlchemy 2.1 spells otherwise than 2.0."""

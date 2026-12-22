@@ -1,5 +1,6 @@
-"""``check_vector_search``'s findings in PostgreSQL's catalogue (PRD-D25); those of a database that answers every
-request exact (SQLite, DuckDB, Oracle, MariaDB, SQL Server) are its ``ExactEngine.check``'s."""
+"""``check_vector_search``'s findings in PostgreSQL's catalogue (PRD-D25), and the index a probe needs (PRD-C21); the
+findings of a database that answers every request exact (SQLite, DuckDB, Oracle, MariaDB, SQL Server) are its
+``ExactEngine.check``'s."""
 
 from __future__ import annotations
 
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
     from ..columns import VectorSearch
     from ..columns import VectorType
     from .running import Waits
+    from .stored import Expr
 
 log = logging.getLogger('datatables_backend')
 
@@ -73,6 +75,7 @@ _PG_ATTRIBUTE = table(
     sql_column('atttypid', Integer()),
     sql_column('atttypmod', Integer()),
     sql_column('attnum', Integer()),
+    sql_column('attcollation', Integer()),
     sql_column('attisdropped', Boolean()),
     schema='pg_catalog',
 )
@@ -82,6 +85,7 @@ _PG_CLASS = table(
     sql_column('oid', Integer()),
     sql_column('relkind', String()),
     sql_column('relam', Integer()),
+    sql_column('relhassubclass', Boolean()),
     schema='pg_catalog',
 )
 _PG_INDEX = table(
@@ -91,7 +95,12 @@ _PG_INDEX = table(
     sql_column('indkey', ARRAY(Integer())),
     sql_column('indclass', ARRAY(Integer())),
     sql_column('indisvalid', Boolean()),
+    sql_column('indisunique', Boolean()),
+    sql_column('indimmediate', Boolean()),
+    sql_column('indnkeyatts', Integer()),
+    sql_column('indcollation', ARRAY(Integer())),
     sql_column('indpred', String()),
+    sql_column('indexprs', String()),
     schema='pg_catalog',
 )
 _PG_DEPEND = table(
@@ -173,6 +182,83 @@ VECTOR_INDEXES = (
         ),
     )
 )
+
+_KEY = bindparam('key', type_=String())
+_KEYED = _PG_ATTRIBUTE.alias('keyed')
+_UNIQUE = _PG_INDEX.alias('uniquely')
+#: Whether the database holds the key column unique in the table, on its own and at every moment: by a valid unique
+#: index of that plain column alone (it may store others beside it), without a WHERE clause, checked at once (no
+#: deferrable constraint's) and under the column's own collation, by which the probe compares it; true of no key asked
+#: for
+_KEY_IS_UNIQUE = or_(
+    _KEY.is_(None),
+    exists()
+    .where(
+        _UNIQUE.c.indrelid == _RELATION,
+        _UNIQUE.c.indisunique,
+        _UNIQUE.c.indisvalid,
+        _UNIQUE.c.indimmediate,
+        _UNIQUE.c.indpred.is_(None),
+        _UNIQUE.c.indnkeyatts == 1,
+        _UNIQUE.c.indkey[0] == _KEYED.c.attnum,
+        _UNIQUE.c.indcollation[0] == _KEYED.c.attcollation,
+        _KEYED.c.attrelid == _RELATION,
+        _KEYED.c.attname == _KEY,
+    )
+    .correlate(None),
+)
+#: Whether an index is over the expression a draw orders by (``pgvector.distance``), which alone lets PostgreSQL use it:
+#: the plain column, or under ``vector_type='halfvec'`` its cast to ``halfvec(dimensions)``, as PostgreSQL writes both
+#: the index's expression and its type back in one statement
+_IS_THE_DRAWS = or_(
+    _PG_INDEX.c.indkey[0] != 0,
+    and_(
+        _PG_OPCLASS.c.opcname.startswith('halfvec', autoescape=True),
+        func.pg_get_expr(_PG_INDEX.c.indexprs, _PG_INDEX.c.indrelid, type_=String())
+        == func.concat(
+            '(',
+            func.quote_ident(_INDEXED.c.attname),
+            ')::',
+            func.format_type(_FIRST.c.atttypid, _FIRST.c.atttypmod),
+            type_=String(),
+        ),
+    ),
+)
+#: ``VECTOR_INDEXES`` of a table a probe can read (``probe_serves``), none for a key the database does not hold unique,
+#: nor for a table others inherit from (``INHERITS``), which has neither their rows in its index nor their keys under
+#: its primary key; a partitioned one has both
+_PROBE_INDEXES = VECTOR_INDEXES.join(_RELATION_CLASS, _RELATION_CLASS.c.oid == _PG_INDEX.c.indrelid).where(
+    or_(sql_cast(_RELATION_CLASS.c.relkind, String()) == literal_column("'p'"), not_(_RELATION_CLASS.c.relhassubclass)),
+    _KEY_IS_UNIQUE,
+    _IS_THE_DRAWS,
+)
+#: pgvector's access methods, which stop a draw at its candidates
+_METHODS = frozenset({'hnsw', 'ivfflat'})
+
+
+async def probe_serves(waits: Waits, declaration: VectorSearch, vectors: Expr, key: Expr | None) -> bool:
+    """Whether a probe of the stored column ``vectors`` reads a bounded part of its table and finds each row again by
+    its stored ``key``, None for child rows, which are grouped by it (PRD-C21), asked of the catalogue in one statement
+    (``_PROBE_INDEXES``): a valid HNSW or IVFFlat index without a WHERE clause, for the declared distance over
+    ``vector_type`` of ``dimensions`` and over what the draw orders by (``_IS_THE_DRAWS``), and a unique one of ``key``.
+    The database's word, not the ``Table``'s, which may leave a key out or declare one the database does not hold. The
+    table is found as requests find it (its schema, the ``schema_translate_map``, the search_path). A partitioned
+    table's indexes are the ones on the table itself, valid once every partition has its own."""
+    column = cast('ColumnClause[object]', vectors)
+    held = cast('Table', column.table)
+    running = await waits.running(waits.table)
+    name = relation_name((held.schema, held.name), running, dialect_of(waits.source, waits.table))
+    keyed = None if key is None else cast('ColumnClause[object]', key).name
+    asked = _PROBE_INDEXES.params(relation=name, column=column.name, key=keyed)
+    indexes = (await waits.execute(asked, beside=True)).all()
+    return not _METHODS.isdisjoint(_serving(declaration, indexes))
+
+
+def _serving(declaration: VectorSearch, indexes: Sequence[Row[str, str, str, int, bool]]) -> list[str]:
+    """The access methods of the ``indexes`` that serve every draw of ``declaration`` (PRD-D25): those under its
+    distance's operator class of ``vector_type`` over its dimensions, without a WHERE clause."""
+    needed = (_operator_class(declaration.vector_type, declaration.distance), declaration.dimensions, True)
+    return [method for method, operator_class, _, held, whole in indexes if (operator_class, held, whole) == needed]
 
 
 async def check_vector(waits: Waits, declaration: VectorSearch | None, vectors: tuple[FromClause, bool]) -> bool:
@@ -383,8 +469,7 @@ def index_findings(
             f'the column {column} has no index, so above max_exact_rows the nearest rows sort every row the filters '
             'leave; that is right for a table that stays at or below max_exact_rows.'
         ]
-    needed = (_operator_class(declaration.vector_type, declaration.distance), declaration.dimensions, True)
-    serving = [method for method, operator_class, _, held, whole in indexes if (operator_class, held, whole) == needed]
+    serving = _serving(declaration, indexes)
     if not serving:
         return [_unserved(column, declaration, indexes)]
     return _scan_findings(column, serving, settings)

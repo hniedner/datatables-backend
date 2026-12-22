@@ -218,6 +218,62 @@ class VecLink(models.Model):
         db_table = 'dtb_test_vec_keys'
 
 
+class VecMember(VecItem):
+    """A multi-table subclass of `VecItem`, over `dtb_test_vec_keys` as the test of a filter inside a QuerySet's joins
+    creates it: its rows are some of `VecItem`'s, whose table holds the vector (#704)."""
+
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  # Django reads each model's own Meta
+        managed = False
+        db_table = 'dtb_test_vec_keys'
+
+
+class VecItemProxy(VecItem):
+    """A proxy of `VecItem`: the same rows of the same table (#704)."""
+
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  # Django reads each model's own Meta
+        proxy = True
+
+
+class VecMemberProxy(VecMember):
+    """A proxy of `VecMember`, whose rows are some of `VecItem`'s as `VecMember`'s are (#704)."""
+
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  # Django reads each model's own Meta
+        proxy = True
+
+
+class VecProxyMember(VecItemProxy):
+    """A multi-table subclass of a proxy, over the same table as `VecMember`: its parent is `VecItem` (#704)."""
+
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  # Django reads each model's own Meta
+        managed = False
+        db_table = 'dtb_test_vec_keys'
+
+
+class VecNumbered(VecItem):
+    """A multi-table subclass of `VecItem` with a key of its own beside the pointer to its parent, over the same table
+    as `VecMember` (#704)."""
+
+    number = models.IntegerField(primary_key=True)
+    vecitem_ptr = models.OneToOneField(VecItem, on_delete=models.DO_NOTHING, parent_link=True)
+
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  # Django reads each model's own Meta
+        managed = False
+        db_table = 'dtb_test_vec_keys'
+
+
+class VecMention(models.Model):
+    """A row that names a `VecItem` by a foreign key that is not null, over the same table as `VecMember` (#704)."""
+
+    id = models.IntegerField(primary_key=True)
+    doc = models.ForeignKey(VecItem, on_delete=models.DO_NOTHING, related_name='mentions')
+
+    objects: ClassVar[models.Manager['VecMention']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_vec_keys'
+
+
 class VecQuotedItem(models.Model):
     """`VecColumnItem` named by a `db_table` that is quoted already, Django's way to name a schema
     (`'public"."dtb_test_vec_items'`): DjangoTable's check cannot name such a table and says so (#587)."""

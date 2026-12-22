@@ -123,7 +123,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   DATABASE` statement that turns one on (for the role the app logs in as: a role's settings apply at login, not after
   `SET ROLE`); a short draw with one on is kept, with the WARNING `datatables_nearest_rows_short`. On pgvector before
   1.0.0 the setting is a setup step, not a fix for a rare case: at the defaults every request above the bound comes
-  back short, unfiltered too. The statement takes two steps for a role without superuser, as on managed services:
+  back short, but a filtered one of a table that leaves `max_exact_rows` unset, which is then answered exactly, and slower. The statement takes two steps for a role without superuser, as on managed services:
   until the session has used the vector type, PostgreSQL does not know the setting and refuses to store it
   (`permission denied to set parameter "hnsw.iterative_scan"`), so run `SELECT CAST('[0]' AS vector);` first in the
   same session, then `ALTER DATABASE app SET hnsw.iterative_scan = relaxed_order;`, then reconnect. The error message,
@@ -132,10 +132,11 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `check_vector_search` logs a WARNING for an HNSW index under it. The setting applies to the app's own vector queries
   too, whose `ORDER BY ... LIMIT` then gets rows slightly out of distance order: sort them again by the distance, as
   the library sorts its own draw. `ivfflat.iterative_scan` takes only `off` and `relaxed_order` (MEASURED on 0.8.7). Even with the scan on, a draw stops at `hnsw.max_scan_tuples` (20,000 by default)
-  tuples, so a filter that keeps a small share of the rows gets a short draw once `top_k` divided by that share passes
-  20,000 (`top_k` 100 under a filter keeping 0.5% of the rows); raise `hnsw.max_scan_tuples`, or `max_exact_rows` so
-  that such a filter is answered exactly. The library sets no pgvector setting itself.
-- **Example:** on pgvector 0.8.7 with an HNSW index, `top_k` 100 and a filter keeping 10% of a million rows: about 4
+  tuples, so an index's draw under a filter that keeps a small share of the rows is short once `top_k` divided by that share passes
+  20,000 (`top_k` 100 under a filter keeping 0.5% of the rows); raise `hnsw.max_scan_tuples`. With `max_exact_rows`
+  unset a filtered request up to 500,000 matching rows does not depend on it
+  ([the next entry](#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows)). The library sets no pgvector setting itself.
+- **Example:** on pgvector 0.8.7 with an HNSW index, `top_k` 100, `max_exact_rows=10_000` and a filter keeping 10% of a million rows: about 4
   rows come back and the request raises; after `ALTER DATABASE app SET hnsw.iterative_scan = relaxed_order` and a new
   connection, 100 rows come back. On pgvector 1.0.0, unfiltered, 1,000,000 child rows, a draw of 10,000: `strict_order`
   kept 0.906 of the true best 100, `relaxed_order` 0.998, and on one query `strict_order` kept none at every draw from
@@ -156,31 +157,67 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 ### A filter far from the query can fill the page with wrong rows
 
-- **What you see:** above `max_exact_rows`, when an HNSW index answers and the rows the request's filters keep lie far
-  from the query vector, the answer holds few or none of the true nearest rows. With a small `top_k` (10) the page is full
-  and nothing is logged; at the default `top_k` of 100 the answer mostly comes back short, with the WARNING
-  `datatables_nearest_rows_short`, which tells that rows are missing and not that the rows shown are wrong. The index
-  walks the rows nearest the query and keeps those the filter lets through; far from the query it meets few
-  before it stops at its bounds (`hnsw.max_scan_tuples`, `hnsw.scan_mem_multiplier`), and those in hardly any order. A filter that kept 30% of the
-  rows and had nothing to do with the vectors lost no more than a request without one; in decision 029 one that kept
-  10% did (0.75 to 0.78 against 0.91 to 0.99).
-- **Example:** 100,000 rows of 768 dimensions, a filter keeping the 30% farthest from the query, two data sets: a page
-  of 10 held 1% and 6% of the true nearest rows, full in 28 and 30 of 30 queries; at `top_k` 100, 1% and 3%, nearly
-  all short; at 1,000 PostgreSQL chose the exact plan, and every row was right. `strict_order` and `relaxed_order` do
-  the same, and the best of the settings tried (`hnsw.ef_search` 1,000, `hnsw.max_scan_tuples` 200,000,
-  `hnsw.scan_mem_multiplier` 8) reached 17% and 32% at `top_k` 10, 32% and 50% at 100.
-- **What to do:** declare a `max_exact_rows` above the rows with a vector a filter can leave (under child vectors, their
-  child rows, which the bound counts there). With 40,000 every one of these requests was exact, on the data set of the
-  1%, in 85 to 90 ms for 30,000 matching rows; the time grows with the matching rows. At `top_k` 100
-  an exact request took 0.27 s at 100,000 matching rows of 768 dimensions, 1.1 s at 300,000 and 2.8 s at 1,000,000,
-  warm (a `halfvec` column 0.26, 0.75 and 1.1 s). A partial index on the filter's rows and a table partitioned by the
-  filter's column, pgvector's own ways to filter, do not mend it: 22% (5 queries) and 40% of the true nearest 10 at the
-  defaults, 42% and 77% at larger settings.
-- **How it is known:** MEASURED 2026-12-22 on pgvector 1.0.0, PostgreSQL 18, through `fetch_sync`, the plans read by
-  `auto_explain`, on synthetic clusters: how often real data does this is not known. pgvector 0.8.7 with
-  `relaxed_order`, `halfvec` and child vectors under the index do the same (2 to 8% at `top_k` 10); 0.8.7 with its scan
-  off raises, as the entry above says. IVFFlat is not measured, so it is not known to be free of it. OpenSearch and
-  Elasticsearch have [an entry of their own](#under-a-filter-far-from-the-query-opensearch-and-elasticsearch-can-fill-the-page-with-wrong-documents). The defect is [#704](https://github.com/hniedner/datatables-backend/issues/704).
+- **What you see:** by default, nothing up to 500,000 matching rows but the time some requests take. An HNSW index walks the rows nearest the query and
+  applies the filter to what it meets, so under a filter whose rows lie far from the query it stops at its bounds
+  (`hnsw.max_scan_tuples`, `hnsw.scan_mem_multiplier`) with few of them, in hardly any order: a full page of wrong rows, with
+  nothing to tell. So above 10,000 matching rows, on a table that leaves `max_exact_rows` unset, the library reads the
+  1,000 rows nearest without the filter and applies it to them (`top_k` up to 100); when fewer than `top_k` are left it
+  answers exactly, up to 500,000 rows with a vector (PRD-C21). `max_exact_rows=10_000`, written out, gives the behaviour of
+  2.5.0 back: the index answers every request above it.
+- **When the 1,000 rows are read:** where an HNSW or IVFFlat index of the declared distance without a WHERE clause bounds the
+  reading, and the database holds the key unique in the vectors' table: by a primary key, a unique constraint that is not
+  deferrable, or a unique index, of that column alone and without a WHERE clause. What the `Table` declares does not count, so one
+  without `primary_key=True` is served alike. The library asks the catalogue for both (`pg_index`, one statement) before each such
+  reading: a role that may not read `pg_catalog`, which PostgreSQL lets every role read, gets the
+  database's error; a table that sets `max_exact_rows` asks no catalogue. Else the request goes on to the exact answer, which reads the matching rows alone:
+  - a partial index, one on the base filter's own condition included, does not count: it serves only the index's draw above
+    500,000 rows or above a `max_exact_rows` the table sets;
+  - an index over another expression than the library orders by does not count (a `vector` column without dimensions, indexed as
+    `(embedding::vector(768))`): give the column its dimensions, or index its cast to `halfvec(768)` and declare
+    `vector_type='halfvec'`;
+  - a partitioned table counts with an index on the table itself, which PostgreSQL marks valid once every partition has its
+    own (`CREATE INDEX ON ONLY ...` and one `ATTACH PARTITION` each); indexes on the partitions alone do not count;
+  - a table that others inherit from (`INHERITS`) and a view do not count;
+  - a key the database does not hold unique on its own does not count, one the `Table` declares primary included (a table without a
+    key, or one row per document chosen from several revisions by a condition or `DISTINCT ON`): the key would find another
+    row's distance. Where its values are unique, add a unique index.
+- **What is left to the index**, whose page can then be wrong:
+  - more than 500,000 matching rows (child rows under child vectors): the WARNING `datatables_nearest_rows_approximate` says so for each full answer;
+  - a table that sets `max_exact_rows`, above that number, with nothing logged;
+  - a filter the library cannot see, inside a database view or a row-level security policy, in a request that has no
+    other: nothing is logged. Declare the view's condition as `base_filter` over its table, or set `max_exact_rows` above
+    the view's rows. (With another filter a view is measured exactly, as it has no index; under a policy the 1,000 rows are read
+    under the policy, so they can be wrong too.)
+- **What it costs:** the 1,000 nearest rows took 15 to 17 ms at 768 dimensions. A request they cannot serve then
+  measures every matching row: 206 ms at 100,000 rows of 768 dimensions and 960 ms at 500,000, warm, with two parallel workers
+  (282 and 1,417 ms without), the count beside it 6 and 22 ms. The time grows with the matching rows and with the
+  dimensions. PostgreSQL takes the workers from `max_parallel_workers_per_gather` (2 by default) and
+  `max_parallel_workers`, so several such requests at once share them, and with none free one core does the work. A
+  `top_k` above 100 is always answered this way, as 1,000 rows seldom hold enough.
+  A source that is no `Table` (a select, a join) counts as filtered also in a request without a filter, as no
+  statement shows whether it leaves rows out: the 1,000 rows, which all pass, usually answer it, and with a `top_k` above 100, or a key
+  and a vector of two tables, every row is measured. Where that is too slow, set `max_exact_rows=10_000`, or
+  declare the vector table's own key column as `unique_key`.
+- **How often a request is served by the 1,000 rows:** 140,416 abstracts at `top_k` 100: of those asked under the
+  abstract's own category 99.6%, under a filter that has nothing to do with the vectors 55% where it keeps 10% of the
+  rows and all where it keeps 30% or 50%, and under other categories than its own 14%. An answer so served has the index's own recall, not an exact
+  one's: 0.989 to 0.999 of the true nearest rows on the mean, at worst 0.88 at `top_k` 100 and 0.40 at `top_k` 10. The index's draw under the filter,
+  which these requests got before, held 0.728 under other categories, and less than half of the rows for 23% of them.
+- **What to do:** set the iterative scan to `relaxed_order` ([the entry above](#with-pgvector-08x-a-search-by-meaning-above-max_exact_rows-can-raise-until-an-iterative-scan-is-on)):
+  with the scan off the index gives 40 rows in place of the 1,000, which never serve a `top_k` of 100, so every such request is
+  answered exactly; under `strict_order` the rows served hold fewer of the true nearest (0.90 to 0.94 on the mean, at worst 0.51).
+  Above 500,000 matching rows, narrow the rows with another filter or a scope, or set `max_exact_rows` above the rows
+  the filter leaves and accept the time. A partial index on the filter's rows or a table partitioned by the filter's column,
+  pgvector's own ways to filter, do not mend it: the query is as far from the rows they hold (22% and 40% of the true
+  nearest 10 on synthetic clusters). An index on the filter's column makes the counts and the exact answer cheaper.
+- **How it is known:** MEASURED 2026-12-22 on pgvector 1.0.0, PostgreSQL 18, 4 CPUs, HNSW at its defaults, `relaxed_order`
+  ([decision 039](decisions/039-a-filter-far-from-the-query.md)); pgvector 0.8.7 with `relaxed_order` serves the same share. On an IVFFlat
+  index (374 lists, the default probes, one run) about as many are served and they hold less: 0.80 to 0.93 of the true nearest 100 on the
+  mean, at worst 0.44, and at `top_k` 10 at worst none, as such an index misses more of the 1,000 nearest: raise `ivfflat.probes`, or use HNSW.
+  The branches are pinned by `tests/test_sql_vector.py` (from
+  `test_a_far_filter_is_answered_exactly_where_the_index_draw_loses_its_rows` on), which CI's three PostgreSQL jobs run.
+  That a row-level security policy acts as a view's condition does is INFERRED, not run. OpenSearch and
+  Elasticsearch have [an entry of their own](#under-a-filter-far-from-the-query-opensearch-and-elasticsearch-can-fill-the-page-with-wrong-documents).
 - **Requirement:** PRD-C21.
 
 ### A server backend reads pgvector's settings only once it has used a vector
@@ -209,7 +246,9 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 - **Example:** under `relaxed_order`, a draw whose index order puts a row at distance 0.31 before one at 0.30 is
   answered 0.30 first.
 - **How it is known:** the incremental sort is MEASURED (EXPLAIN on pgvector 1.0.0, PostgreSQL 18, 2026-12-20) and
-  pinned by `tests/test_sql_vector.py` (`test_above_max_exact_rows_the_index_answer_is_ranked_again_by_distance`). pgvector's
+  pinned by `tests/test_sql_vector.py` (`test_above_max_exact_rows_the_index_answer_is_ranked_again_by_distance`). The
+  exact answer above the bound carries `+ 0` for another reason: no vector index can order by it
+  (`test_the_exact_draw_above_the_bound_takes_no_vector_index_and_can_run_in_parallel`). pgvector's
   README gives the same form, a materialized CTE re-sorted by `distance + 0`, "needed for Postgres 17+" (documented:
   https://github.com/pgvector/pgvector/tree/v0.8.7#iterative-index-scans, opened 2026-12-20).
 - **Requirement:** PRD-O10.
@@ -301,7 +340,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 ### Under an aggregating annotation or `distinct()`, DjangoTable's draw sorts every row
 
 - **What you see:** a `DjangoTable` whose annotations aggregate (a `Count` over a relation), or that is given a
-  `distinct()` QuerySet, answers a query vector exactly also above `max_exact_rows`, and as slowly as an exact draw:
+  `distinct()` QuerySet, answers a query vector exactly at every size, and as slowly as an exact draw:
   PostgreSQL does not flatten a subquery that groups or is distinct into the draw, so no index orders it and every
   row the filters leave is sorted. Otherwise the draw uses the index through the QuerySet's subquery. A request
   without a query vector does not select the vector column, so it pays nothing for it.

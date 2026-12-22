@@ -27,6 +27,7 @@ from ..sqlalchemy import ChildVectors
 from .declaration import repeats_rows
 from .source import VECTOR
 from .source import DjangoQuery
+from .source import StoredVector
 from .source import selectable
 from .source import unread_kind
 
@@ -51,6 +52,8 @@ class NearestChild:
     #: Each column and the field of the related model it reads
     columns: tuple[tuple[Column, str], ...]
     only: Q | None
+    #: The child's table as ``Origin.stored`` names it, which a probe of the nearest rows reads (PRD-C21)
+    stored: StoredVector
 
     def children(self, alias: str) -> ChildVectors:
         """The child vectors over the related model's rows on Django's database ``alias``, as Django's SQL selects
@@ -65,7 +68,11 @@ class NearestChild:
         rows = self._kept(every.order_by())
         expressions, shown = self._selected()
         source = selectable(
-            cast('QuerySet[Model]', rows.values(**expressions)), self.path, name='dtb_children', binds='dtb_ch'
+            cast('QuerySet[Model]', rows.values(**expressions)),
+            self.path,
+            name='dtb_children',
+            binds='dtb_ch',
+            stored=self.stored,
         )
         return ChildVectors(source, _PARENT, columns=shown, unique_key=_TIE if shown else None)
 
@@ -121,7 +128,9 @@ def nearest_child(
     relation, vector = path.split('__')
     rel = cast('ManyToOneRel', cast('object', model._meta.get_field(relation)))  # `vector_location` checked it
     related = rel.related_model
-    return NearestChild(related, rel.field.name, vector, path, _shown_fields(related, relation, shown), kept)
+    child = cast('ChildVectors', declared[1])  # `_child_path` checked it
+    stored = _PARENT, child.source.columns[child.parent_key], child.source.columns[path]
+    return NearestChild(related, rel.field.name, vector, path, _shown_fields(related, relation, shown), kept, stored)
 
 
 def _checked_filter(only: object) -> Q | None:

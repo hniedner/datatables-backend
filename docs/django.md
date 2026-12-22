@@ -71,8 +71,14 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
 - **Search by meaning.** On PostgreSQL with pgvector, `vector_search=VectorSearch('embedding', 1536)` names the
   vector field as a column's `field` names its own (a field, a forward path or an annotation), and `fetch_sync(...,
   query_vector=...)` ranks the rows by it, as on `SQLTable`; on any other database a query vector raises
-  `SchemaError` (`SQLTable` runs the search on several of them). **When a filter can leave more rows than
-  `max_exact_rows` (10,000 by default), raise it above them: beyond it a page can be full of wrong rows** ([the entry](databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows)).
+  `SchemaError` (`SQLTable` runs the search on several of them). Leave `max_exact_rows` unset where requests are filtered, the
+  QuerySet's own `filter()` and its manager's included: above 10,000 matching rows a filtered request then takes the filter's rows
+  among the 1,000 nearest of the model's table, or every matching one, and a page is not filled with wrong rows
+  ([the entry](databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows)). Under a forward path, an
+  annotation, a `distinct()` or grouped QuerySet, a `nearest_child_filter`, or without an index over the whole table, every matching row is
+  measured, up to 500,000. A QuerySet whose SQL joins another table by an inner join (a column across a foreign key that is not
+  null, a multi-table subclass) and one whose vector is across a relation count as filtered without a `filter()` too; `max_exact_rows=10_000`
+  has the index answer every request above it.
   pgvector's `VectorField` works as it is: the
   vector is read by the draw only, never as a value. Under an aggregating annotation or a `distinct()` QuerySet the draw sorts
   every row ([Databases](databases.md#under-an-aggregating-annotation-or-distinct-djangotables-draw-sorts-every-row)).

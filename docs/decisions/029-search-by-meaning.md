@@ -57,7 +57,8 @@ returned rows by (distance, key).
   and 0.855-0.861 (relaxed), no short draw; at N 1,000 and ef_search 40, 3 of 30 draws short. This is the residual
   risk: full draws holding 65 to 86% of the true best rows, with nothing to tell. CORRECTED 2026-12-22 (#704): on
   other data, 100,000 rows in 20 clusters and a filter keeping the 30% farthest from the query, full draws of 10 held
-  1 and 6% (databases.md, "A filter far from the query can fill the page with wrong rows").
+  1 and 6%; [decision 039](039-a-filter-far-from-the-query.md) measures it on real data and changes what a filtered
+  request above T gets.
 - MEASURED: PostgreSQL picks the exact plan (bitmap scan and sort) by its cost estimate. At N 100 and 1,000 it ran
   the 1% filter (10,058 rows; on 1.0.0 at N 100, on both at N 1,000) and the 3% region (30,018 rows) exactly:
   recall 1.000, 35 and 76 ms. Raising ef_search to 1,000 moved the 10% region at N 1,000 to the exact plan too
@@ -237,7 +238,7 @@ returned rows by (distance, key).
    floor (pgvector before 0.8.0), anything else keeps the draw as found, its count the rows kept, with one log line
    of server-declared names. No exact rerun (its cost is unbounded and a client can trigger it with a correlated
    filter) and no error code (the user cannot fix it; the codes are frozen). A full draw under a filter correlated
-   with the vectors can hold 65-86% of the true best rows, unnoticed: a stated limit (1 to 6% measured since: #704). A later release can strengthen
+   with the vectors can hold 65-86% of the true best rows, unnoticed: a stated limit (1 to 6% measured since: #704; decision 039 answers it exactly or from the unfiltered draw). A later release can strengthen
    an unpromised case in a minor release; it could not weaken a promise.
 3. **Ranked in the engine.** An outer `ORDER BY distance, key` on SQL, so the database's comparator orders ties in
    both shapes (a Python tie-break orders text by code point, the exact shape by collation: rows would swap places
