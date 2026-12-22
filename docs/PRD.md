@@ -862,7 +862,9 @@ keeps the child rows the draw ranks and the child row shown alike, so both read 
 child vectors, columns that are no sequence of `Column`, or a filter that is no `Q` raise `TypeError`; a child column of
 another path, a field Django converts in Python, a type the table does not read (`GenericIPAddressField`, `FileField`,
 `DurationField`), a related model whose primary key is several columns, and a filter that is no filter of the related
-model or crosses a many-valued relation of it raise `SchemaError`, when the table is built.
+model or crosses a many-valued relation of it raise `SchemaError`, when the table is built. The child vectors are the
+related model's table, narrowed by `nearest_child_filter` alone, not by its default manager, which decides the child
+texts of PRD-F50's `child_text` (`docs/differences.md`).
 
 On `SearchTable` the child vectors are a `nested` field of the mapping: `nested_vectors='chunks'` names it, and
 `vector_search`'s `field` is the vector field's full path in it (`'chunks.embedding'`), a `knn_vector` or a
@@ -1647,8 +1649,16 @@ may be in a child table that holds any number of texts per row: `child_text=Chil
 (PRD-D26), with the same rules, raised when the table is built, and `full_text_search`'s pair is then over the child's
 columns. The child rows are joined to the rows every filter leaves, a row's score is that of its best-matching child
 row, each row is once in the text half, and the fusion is by row; `child_text` needs no `child_vectors`. On
-`DjangoTable` a text across a reverse relation stays refused as above, and on `SearchTable` the app's query can be a
-`nested` one. On `SearchTable` the text
+`DjangoTable`, `child_text='chunks'` names one many-valued relation of the model, a reverse foreign key or a
+many-to-many as a QuerySet filter names it, and the pair is then over the related model's own fields: the related rows
+are those its default manager gives on the request QuerySet's database, without its `Meta.ordering`, and the rules of
+`ChildText` hold. A `child_text` that is no `str` or beside no `full_text_search` raises `TypeError`; one that names
+no reverse foreign key or many-to-many (a field, a forward foreign key, a reverse one-to-one, an unknown name), a
+`GenericRelation` or a path of several hops, one beside a `unique_key` other than the primary key, and a pair that
+aggregates or reads no field of the related model raise `SchemaError`, when the table is built and, for the pair, on
+each request, with a message that never shows the text; a pair across a many-valued relation without `child_text`
+stays refused as above, its message naming `child_text`. On `SearchTable` the app's query can be a `nested` one. On
+`SearchTable` the text
 half is the hits of the app's query under every filter, by `_score` and then the key, at most `top_k`, whose `_id`s join
 the nearest documents' (a document of another index that shares an `_id` is one row of the fusion, section 5). Each row
 of either half scores `1/(60 + place)` for each half it is in, its place counted from 1, the sum taken exactly; the rows

@@ -1039,7 +1039,7 @@ as `by_words` above is over the document's. The library scores each chunk first 
 `bm25()` inside an aggregate, so the form a query would write by hand, `max(bm25(...))` with `GROUP BY`, raises
 there. 77 ms where a word was in 100,000 of 1,000,000 chunks
 ([decision 031](decisions/031-child-vectors-and-full-text-on-sqlite.md#a-text-ranking-over-a-child-table-643)).
-`DjangoTable` has no `child_text` (a pair across a reverse relation raises, as below; #678), and on `SearchTable` the
+`DjangoTable` names the relation instead ([below](#over-a-child-tables-texts-on-django)), and on `SearchTable` the
 callable returns a `nested` query over the chunks, with `score_mode: max`.
 
 On `DjangoTable` the callable returns Django expressions over the QuerySet's fields and the table's `annotations` and is
@@ -1114,6 +1114,39 @@ The limits, plainly ([differences.md](differences.md#search-by-meaning) gives ea
   takes the nearest rows again under the new filter: a count of 3 can be followed by up to `top_k` rows.
 - If pgvector is installed in a schema the search_path does not reach, declare it:
   `VectorSearch('embedding', 1536, extension_schema='extensions')`.
+
+### Over a child table's texts on Django
+
+When a `Chunk` model holds the text, with `document = ForeignKey(Document, related_name='chunks')`, name the relation
+with `child_text`, as a QuerySet filter names it, and write the callable over the chunk model's own fields; a document
+then scores as its best-matching chunk, with the chunk's `search_vector` built in the english configuration:
+
+```python
+from functools import reduce
+import operator
+
+from django.contrib.postgres.search import SearchQuery, SearchRank
+from django.db.models import F, Q
+
+
+def by_chunk_words(text):
+    # any of the words, each once, from the first 255 characters; over the chunk's own fields
+    first = set(text.strip()[:255].split())  # never empty: the table passes no blank text
+    words = reduce(operator.or_, (SearchQuery(word, config='english') for word in first))
+    return Q(search_vector=words), SearchRank(F('search_vector'), words)
+
+
+documents = DjangoTable(Document, columns, full_text_search=FullTextSearch(by_chunk_words), child_text='chunks')
+```
+
+The text half is then the documents with a matching chunk under every filter of the request's QuerySet, each once by
+its best chunk's score, at most `top_k`; with a query vector the fusion is by document, as without chunks (PRD-F50).
+The relation is a reverse foreign key or a many-to-many, and the chunks are those the chunk model's default manager
+gives, on the QuerySet's database: a manager that hides deleted chunks hides them from the ranking too. The callable
+returns the chunk's own match and score; an aggregate in it (`Max(...)`) raises `SchemaError`, as the table keeps
+each document's best chunk itself, and so does a `child_text` that names a field, a forward foreign key, a reverse
+one-to-one, a `GenericRelation` or a path of several hops. `child_text` needs no `vector_search`, and its chunks need
+not be those of `VectorSearch('chunks__embedding', ...)`.
 
 [databases-iterative-scan]: databases.md#with-pgvector-08x-a-search-by-meaning-above-max_exact_rows-can-raise-until-an-iterative-scan-is-on
 [databases-sqlite-vec]: databases.md#a-stored-value-that-is-no-vector-fails-a-search-by-meaning-with-sqlite-vecs-own-error

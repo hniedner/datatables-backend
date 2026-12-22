@@ -271,6 +271,61 @@ class VecChunk(models.Model):
         ordering = ('document__label', '-id')
 
 
+class VisibleChunkManager(models.Manager['VisibleChunk']):
+    """A soft-delete manager, as an app hides its deleted rows: the default manager of `VisibleChunk`, so the chunks
+    it hides are no chunks of a document to the app (#678)."""
+
+    def get_queryset(self) -> models.QuerySet['VisibleChunk']:
+        return super().get_queryset().filter(hidden=False)
+
+
+class VisibleChunk(models.Model):
+    """`VecChunk`'s rows, `dtb_test_vec_chunks`, under a default manager that hides each chunk marked `hidden`
+    (`VisibleChunkManager`): `VecDocument` reaches them by the reverse foreign key `visible_chunks`, which a full-text
+    ranking over the child texts reads through that manager (#678). tests/test_django.py creates the table on every
+    leg (`VEC_TABLES`)."""
+
+    id = models.IntegerField(primary_key=True)
+    document = models.ForeignKey(VecDocument, models.DO_NOTHING, db_column='parent_id', related_name='visible_chunks')
+    body = models.CharField(max_length=40, null=True)
+    hidden = models.BooleanField(null=True)
+
+    objects: ClassVar[VisibleChunkManager] = VisibleChunkManager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_vec_chunks'
+
+
+def _words_field() -> 'models.Field[Any, Any]':  # quoted: Django's Field takes no subscript at run time before 3.14
+    """A PostgreSQL `tsvector` column `words`, as django.contrib.postgres's `SearchVectorField` declares one; that
+    module imports a PostgreSQL driver, which only the PostgreSQL legs install, so another leg (which never reads the
+    field) declares a text field in its place."""
+    try:
+        from django.contrib.postgres.search import SearchVectorField
+    except ImportError:  # no PostgreSQL driver: not a PostgreSQL leg
+        return models.TextField(null=True, db_column='words')
+    return SearchVectorField(null=True, db_column='words')
+
+
+class VecPassage(models.Model):
+    """The child texts of `VecItem` (#678), `dtb_test_vec_chunks` as tests/test_sql_vector.py's `chunk_texts` holds
+    them on PostgreSQL: the foreign key `item` the column `parent_id`, the text `body`, and its generated tsvector
+    `words`, read by the field `search_vector`. `VecItem` reaches them by the reverse foreign key `chunks`, the name
+    docs/usage.md's recipe gives it."""
+
+    id = models.IntegerField(primary_key=True)
+    item = models.ForeignKey(VecItem, models.DO_NOTHING, db_column='parent_id', related_name='chunks')
+    body = models.TextField(null=True)
+    search_vector = _words_field()
+
+    objects: ClassVar[models.Manager['VecPassage']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_vec_chunks'
+
+
 class Folder(models.Model):
     """A model reaching `Leaf`'s vector field by each relation PRD-D26 names, for the tests of what DjangoTable takes
     and refuses as child vectors when it is built; its table is never created. `leaves` is the shape taken (a

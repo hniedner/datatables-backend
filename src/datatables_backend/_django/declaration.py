@@ -213,7 +213,7 @@ def vector_location(
         return None, None
     child = _child_vectors(model, vector_search.field, annotated)
     if child is not None:
-        _check_child_key(model, columns, unique_key, annotated)
+        check_child_key(model, columns, unique_key, annotated)
         return None, child
     _ = _path_field(model, 'vector_search', vector_search.field, annotated)
     return vector_search.field, None
@@ -285,23 +285,23 @@ def _child_table(child: type[Model], path: str) -> str:
     return table
 
 
-def _check_child_key(
+def check_child_key(
     model: type[Model],
     columns: Sequence[Column],
     unique_key: str | Sequence[str] | None,
     annotated: Mapping[str, Field[object, object]],
+    child: str = 'vector_search names child vectors',
 ) -> None:
-    """Raises ``SchemaError`` when ``unique_key`` names another column than the model's primary key beside child
-    vectors (PRD-D26): the rows are joined to their chunks on the table's key, and the foreign key holds the primary
-    key."""
+    """Raises ``SchemaError`` when ``unique_key`` names another column than the model's primary key beside a child
+    (child vectors, PRD-D26, or child texts, PRD-F50): the rows are joined to their child rows on the table's key, and
+    the relation holds the primary key. ``child`` says which child the table declares."""
     if unique_key is None:
         return
     names = [unique_key] if isinstance(unique_key, str) else list(unique_key)
     if not _names_the_primary_key(model, columns, names, annotated):
         raise SchemaError(
-            f'unique_key names {", ".join(names)}, and vector_search names child vectors, whose foreign key holds the '
-            "model's primary key, which the rows are joined to their chunks on: leave unique_key unset, or name the "
-            "primary key's column."
+            f"unique_key names {', '.join(names)}, and {child}, whose relation holds the model's primary key, which "
+            "the rows are joined to their child rows on: leave unique_key unset, or name the primary key's column."
         )
 
 

@@ -75,8 +75,12 @@ past 9999).
   can appear, and the two rankings are fused by rank, not by score: a row's place in each counts, its score in neither,
   since a distance and a full-text score have no common scale. A text alone ranks the rows by the full-text ranking alone, capped at `top_k` as a query vector's rows are,
   where the search box would filter them all; `MongoTable` has none. A
-  text in a child table, a row scored by its best child (`child_text`), is read by `SQLTable` only: `DjangoTable` has
-  none yet (#678), and on the search engines the app's query is a `nested` one.
+  text in a child table, a row scored by its best child (`child_text`), is read by `SQLTable` from one table
+  (`ChildText`), by `DjangoTable` through a named reverse foreign key or many-to-many, and on the search engines the
+  app's query is a `nested` one. `DjangoTable` reads its text children through the related model's default manager, so
+  a manager that hides deleted rows hides them from the ranking, and its vector children from the related model's
+  table, narrowed only by `nearest_child_filter`, as the vector draw has read them since 2.3.0: one model's two kinds of
+  children can differ by what its manager hides (#678).
 - Vectors in a child table, any number per row (PRD-D26), are read by `SQLTable`, by `DjangoTable` through a reverse
   foreign key, and by `SearchTable` from a `nested` field (`nested_vectors`). On PostgreSQL, above `max_exact_rows`
   child rows with a vector, one draw takes that many child rows from the index; when a few rows hold them all, fewer
