@@ -24,14 +24,14 @@ two engine facts the evaluator and the short answer lean on, and the declaration
 `check_vector_search_sync` (PRD-D25), SQLTable's and DjangoTable's, against what the catalogue and the settings
 hold, and docs/usage.md's route of a search by meaning as written, and a query text fused with the nearest rows (PRD-F50,
 PRD-O11: the fused order, filters, counts, paging, panes, the total cache, the reading of the text, DjangoTable's
-answer; `FUSED` holds each case's reckoning; the refusals of its declaration and of the app's mistakes run on every
-leg, on SQLite, as the first part's do). Each setup that a test leans
+answer, a text half over a child table's tsvectors (#643); `FUSED` holds each case's reckoning; the refusals of its
+declaration, `ChildText`'s among them, and of the app's mistakes run on every leg, on SQLite, as the first part's do). Each setup that a test leans
 on is asserted first with `precondition`, whose `Failed` no xfail names. The reference property's vector leg
 (tests/test_reference_properties.py) holds the answer against the filters, the order, NULL and zero vectors and the
 bound in combinations these tests do not list.
 
 The tables: `dtb_test_vec_items`, `dtb_test_vec_keys` and `dtb_test_vec_chunks`, the child table of child vectors
-(PRD-D26), (tests/conftest.py, PGVECTOR_TABLES), created only by the tests of the second part; the first part's are never created, so a refusal that came after a statement fails as the database's
+(PRD-D26) and of child texts (#643), (tests/conftest.py, PGVECTOR_TABLES), created only by the tests of the second part; the first part's are never created, so a refusal that came after a statement fails as the database's
 missing table too. The extension schema's tests own the database `dtb_test_vec_ext` on the leg's server
 (`EXTENSION_DATABASE`, created when it is missing), its schema `Ext-Vec` with pgvector, and its `dtb_test_vec_items`,
 in `public` and in `Ext-Vec`. The declaration check's tests create `dtb_test_vec_items` in raw SQL as each case needs
@@ -84,6 +84,7 @@ from sqlalchemy import func
 from sqlalchemy import select
 from sqlalchemy import text
 from sqlalchemy.dialects import registry
+from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.dialects.sqlite.aiosqlite import SQLiteDialect_aiosqlite
 from sqlalchemy.dialects.sqlite.pysqlite import SQLiteDialect_pysqlite
 from sqlalchemy.engine import Connection
@@ -104,6 +105,7 @@ from datatables_backend import FullTextSearch
 from datatables_backend import SchemaError
 from datatables_backend import VectorSearch
 from datatables_backend import parse_request
+from datatables_backend.sqlalchemy import ChildText
 from datatables_backend.sqlalchemy import ChildVectors
 from datatables_backend.sqlalchemy import SQLTable
 
@@ -185,6 +187,30 @@ def by_children(**options: Any) -> SQLTable:
     return SQLTable(
         parents, ITEM_COLUMNS, vector_search=VectorSearch('embedding', 3, **options), child_vectors=child_vectors()
     )
+
+
+#: A child table of texts (PRD-F50 over a child table, #643): `parent_id` holding the parent's key, `body` its text and
+#: `words` the tsvector PostgreSQL generates from it. Only `test_a_query_text_over_child_tsvectors_...` creates it
+chunk_texts = Table(
+    'dtb_test_vec_chunks',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('parent_id', Integer),
+    SQLColumn('body', String(40)),
+    SQLColumn('words', TSVECTOR),
+)
+
+
+def child_text(source: object = chunk_texts, parent_key: object = 'parent_id') -> Any:
+    """`ChildText(source, parent_key)` (#643), `chunk_texts` under its `parent_id` by default."""
+    return ChildText(cast('Any', source), cast('Any', parent_key))
+
+
+def at_chunk_position(text: Any) -> tuple[Any, Any]:
+    """`at_position` over `chunk_texts`' `body`: a child row matches where its body holds the text, nearer its start
+    scoring higher."""
+    position = func.strpos(chunk_texts.c.body, text, type_=Integer)
+    return position > 0, -position
 
 
 # -- the first part: refusals before any query, on SQLite (PRD-D25, PRD-F49) ---------------------------------------
@@ -470,6 +496,80 @@ def test_child_vectors_name_the_childs_vector_column_which_the_parent_need_not_h
     `ChildVectors(chunks, 'parent_id')`. Catches the field still required of the parent's source, which refuses every
     table whose vectors live only in a child table."""
     assert isinstance(by_children(), SQLTable)
+
+
+def texts_in(**options: Any) -> SQLTable:
+    """`items`, ranked by its own vector column, built with ``options`` (#643's declaration)."""
+    return SQLTable(items, ITEM_COLUMNS, vector_search=VectorSearch('v', 3), **options)
+
+
+#: `chunk_texts` with its `parent_id` declared a text: another kind of key than `items`' whole number
+text_keyed_chunk_texts = Table(
+    'dtb_test_vec_chunks', MetaData(), SQLColumn('parent_id', String(10)), SQLColumn('body', String(40))
+)
+BY_CHUNK_POSITION = {'full_text_search': FullTextSearch(at_chunk_position)}
+
+
+@pytest.mark.parametrize(
+    ('table', 'error', 'named'),
+    [
+        pytest.param(
+            lambda: texts_in(**BY_CHUNK_POSITION, child_text=child_text('dtb_test_vec_chunks')),
+            TypeError,
+            'source',
+            id="a source that is no FromClause, the child table's name",
+        ),
+        pytest.param(
+            lambda: texts_in(**BY_CHUNK_POSITION, child_text=child_text(chunk_texts, '')),
+            ValueError,
+            'parent_key',
+            id='an empty parent_key',
+        ),
+        pytest.param(
+            lambda: texts_in(**BY_CHUNK_POSITION, child_text=child_text(chunk_texts, 5)),
+            TypeError,
+            'parent_key',
+            id='a parent_key that is no str',
+        ),
+        pytest.param(
+            lambda: texts_in(**BY_CHUNK_POSITION, child_text=chunk_texts),
+            TypeError,
+            'ChildText(',
+            id='the child table itself, no ChildText',
+        ),
+        pytest.param(
+            lambda: texts_in(child_text=child_text()), TypeError, 'full_text_search', id='no full_text_search beside it'
+        ),
+        pytest.param(
+            lambda: texts_in(**BY_CHUNK_POSITION, child_text=child_text(chunk_texts, 'item_id')),
+            SchemaError,
+            'item_id',
+            id='a parent_key the child lacks',
+        ),
+        pytest.param(
+            # PostgreSQL would refuse `text = integer` at the first request, its error carrying the request's values
+            lambda: texts_in(**BY_CHUNK_POSITION, child_text=child_text(text_keyed_chunk_texts)),
+            SchemaError,
+            'parent_id',
+            id="a parent_key of another kind than the table's key",
+        ),
+    ],
+)
+def test_child_text_that_breaks_a_rule_raises_when_the_table_is_built(
+    table: Callable[[], SQLTable], error: type[Exception], named: str
+):
+    """#643, PRD-F50 over a child table, by PRD-D26's rules for `ChildVectors`: a `ChildText` whose `source` is no
+    `FromClause` raises `TypeError` naming `source`, an empty `parent_key` `ValueError` and one that is no str
+    `TypeError`, each naming `parent_key`; `child_text` that is no `ChildText` raises `TypeError` naming
+    `ChildText(`, the fix; `child_text` without `full_text_search` `TypeError` naming `full_text_search`; a child
+    without `parent_key`, or with one of another kind than the table's key, `SchemaError` naming the column; each when
+    the table is built (tests/test_sql_vector_sqlite.py's fusion over child texts holds the declaration that is taken).
+    Catches a rule left to the first request with a text (where the database's error carries the request's bound
+    values), the child table taken for a declaration, and child texts silently ignored without a ranking to read
+    them."""
+    error_raised = raised(table)
+    assert isinstance(error_raised, error), repr(error_raised)
+    assert named in str(error_raised), error_raised
 
 
 @pytest.mark.parametrize(
@@ -4351,6 +4451,81 @@ async def test_postgresqls_full_text_match_and_rank_take_the_text_as_the_tables_
     ]
     for response in responses:
         assert ids(response) == [2, 4, 1]
+
+
+#: `chunk_texts` as PostgreSQL holds it: `words` generated from `body`
+CHUNK_TEXTS_TABLE = text(
+    'CREATE TABLE dtb_test_vec_chunks (id integer PRIMARY KEY, parent_id integer, body text, '
+    "words tsvector GENERATED ALWAYS AS (to_tsvector('simple', body)) STORED)"
+)
+#: The child texts of `FUSION_ROWS`' rows, (key, parent, body): `kiwi` said n times ranks the higher the larger n
+#: (`ts_rank_cd`, asserted first). Each parent's best: 3 its second (7, its first 2), 2 one of two (6, and 5),
+#: 4 and 6 tied (4, 6's text the lower key), 1 (3), 5 (1); 4's other text matches no `kiwi`
+CHILD_WORDS = [
+    (31, 3, 'kiwi ' * 2),
+    (32, 3, 'kiwi ' * 7),
+    (21, 2, 'kiwi ' * 6),
+    (22, 2, 'kiwi ' * 6),
+    (23, 2, 'kiwi ' * 5),
+    (11, 1, 'kiwi ' * 3),
+    (44, 4, 'fig'),
+    (45, 4, 'kiwi ' * 4),
+    (40, 6, 'kiwi ' * 4),
+    (51, 5, 'kiwi'),
+]
+#: Each parent's best rank of `kiwi` over its child texts, best first and a tie by the parent's key
+BEST_CHILD_RANKS = text(
+    "SELECT parent_id, max(ts_rank_cd(words, websearch_to_tsquery('simple', 'kiwi'))) AS best "
+    "FROM dtb_test_vec_chunks WHERE words @@ websearch_to_tsquery('simple', 'kiwi') "
+    'GROUP BY parent_id ORDER BY best DESC, parent_id'
+)
+
+
+def chunk_words(text: Any) -> tuple[Any, Any]:
+    """`web_search` over the child's generated tsvector `words` (#643): the form an adopter writes for child texts."""
+    query = func.websearch_to_tsquery('simple', text)
+    return chunk_texts.c.words.op('@@', return_type=Boolean())(query), func.ts_rank_cd(chunk_texts.c.words, query)
+
+
+@ON_PGVECTOR
+async def test_a_query_text_over_child_tsvectors_ranks_each_row_by_its_best_child_and_is_fused_by_row(
+    session: Session, async_session: AsyncSession
+):
+    """#643, PRD-F50 over a child table on PostgreSQL: `items` ranked by its own vector column, with `child_text` over
+    `chunk_texts` and the adopter's form over its tsvector (`chunk_words`). The text half is the parents with a child
+    text that matches, each scored once by its best child: 3, 2, 4 (`BEST_CHILD_RANKS`, asserted first: 3, 2, 4, 6,
+    1, 5, with 4 and 6 tied); the nearest rows are 4, 2, 3. Sums: 4 = 1/61 + 1/63 = 3, 4 first by its nearest place;
+    2 = 1/62 + 1/62, less; so 4, 3, 2, `recordsTotal` 6 and `recordsFiltered` 3, through `fetch_sync` and `fetch`.
+    PostgreSQL adds to SQLite's tests (tests/test_sql_vector_sqlite.py) its tsvector, its rank and its own rules for a
+    grouped statement. Catches a statement PostgreSQL refuses (a score or a key outside the grouping), a parent
+    ranked by its worst child (2, 4, 6: answering 4, 2, 3), repeated per matching child (3, 2, 2, its repeat fused
+    once) or the `top_k` cut taken in child rows (3, 2), each answering 3, 2, 4, and a tie broken by the child's key
+    (3, 2, 6: 3, 2, 4)."""
+    loaded(session, FUSION_ROWS)
+    session.execute(CHUNK_TEXTS_TABLE)
+    session.execute(
+        chunk_texts.insert(), [{'id': key, 'parent_id': owner, 'body': body} for key, owner, body in CHILD_WORDS]
+    )
+    session.commit()
+    best = session.execute(BEST_CHILD_RANKS).all()
+    precondition(
+        [owner for owner, _ in best] == [3, 2, 4, 6, 1, 5] and best[2][1] == best[3][1],
+        f'ts_rank_cd ranks the parents otherwise: {best}',
+    )
+    table = SQLTable(
+        items,
+        ITEM_COLUMNS,
+        vector_search=VectorSearch('v', 3, distance='l2', top_k=3),
+        full_text_search=FullTextSearch(chunk_words),
+        child_text=child_text(),
+    )
+    params = request(*ITEM_NAMES)
+    responses = [
+        table.fetch_sync(params, session, **nearest(ORIGIN), **fused_text('kiwi')),
+        await table.fetch(params, async_session, **nearest(ORIGIN), **fused_text('kiwi')),
+    ]
+    for response in responses:
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([4, 3, 2], 6, 3)
 
 
 @ON_PGVECTOR

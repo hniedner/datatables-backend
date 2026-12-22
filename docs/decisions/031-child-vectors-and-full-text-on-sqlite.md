@@ -134,6 +134,24 @@ Two forms of the draw, with and without an index on `child(parent_id)` (SQLAlche
 - Not measured: Linux, child rows scattered rather than side by side, the distance-first form cold through the
   library's subquery (the `MATERIALIZED` CTE has the same plan, so its figures are INFERRED to hold).
 
+## A text ranking over a child table (#643)
+
+Issue #643 ranks a row by its best-matching row of a child table of texts (`child_text=ChildText(...)`), the text half
+grouped by the row. MEASURED 2026-12-21 on the setup above, 1,000,000 child rows (`chunks(id INTEGER PRIMARY KEY,
+doc_id, body)`, eight words from 5,000 each, one word in 10% of them and one in 0.1%) of 333,333 rows (`docs`, an
+index on `n`), an FTS5 table over the chunks, `LIMIT 100`, warm, p50 over 5 requests:
+
+- `max(-bm25(chunks_fts))` with `GROUP BY` raises `unable to use function bm25 in the requested context`, and so does
+  the same `max()` in a correlated subquery for each row: the two forms #643 named to compare.
+- What works computes the score first, `SELECT k, -bm25(chunks_fts) AS s FROM docs JOIN chunks ... JOIN chunks_fts
+  ... WHERE <filters> AND chunks_fts MATCH ?` in a subquery that ends in `LIMIT -1`, and groups after it: `SELECT k
+  FROM (...) GROUP BY k ORDER BY max(s) DESC NULLS LAST, k LIMIT 100`. Without the `LIMIT -1`, SQLite flattens the
+  subquery into the grouping and raises the same error, so on SQLite the barrier is a matter of correctness.
+- Time: 77 ms where the word is in 10% of the chunks, 46 ms when a filter leaves 30% of the rows and 32 ms at 3%; 2.1
+  ms for the word in 0.1%. The plan reads the FTS5 index first, then each chunk and its row by their keys.
+- PostgreSQL takes the same shape without the barrier: it needs none, and a negative `LIMIT` is refused there
+  (INFERRED, not run here); CI's pgvector leg runs the form.
+
 ## What the build takes from this
 
 1. **The library changes nothing for FTS5.** The callable's condition joins the FTS5 table to the rows, and the usage
@@ -155,3 +173,5 @@ Two forms of the draw, with and without an index on `child(parent_id)` (SQLAlche
    cold disk about 3 s, but up to about 15 s when a filter leaves 30% and SQLite follows the index on the child's key.
 5. **The check** counts the malformed vectors of the child table under child vectors, and checks nothing of the text
    half.
+6. **A text over a child table is scored first and grouped after** (#643), behind `LIMIT -1` on SQLite, where FTS5
+   refuses `bm25()` inside an aggregate.

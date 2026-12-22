@@ -128,6 +128,17 @@ def child_draws(
     return _nearest_rows(within, declaration.top_k), _nearest_rows(served, declaration.top_k).add_columns(taken)
 
 
+def best_children(scored: RowsSelect, top_k: int, *, unflattened: bool) -> Select[object]:
+    """Under child text (PRD-F50, #643), the keys of the ``top_k`` rows whose best-matching child row in ``scored``
+    scores highest, a tie by the key, a NULL score last: ``scored`` holds a row's key ``k`` and score ``s`` for each of
+    its matching child rows, and is grouped after it is computed. ``unflattened`` keeps SQLite from folding the scores
+    into the grouping (``LIMIT -1``): FTS5 refuses ``bm25()`` inside an aggregate, so a folded statement raises
+    (decision 031); PostgreSQL needs no such barrier."""
+    children = (scored.limit(-1) if unflattened else scored).subquery('dtb_matched')
+    best = func.max(children.c.s)
+    return select(children.c.k).group_by(children.c.k).order_by(best.desc().nulls_last(), children.c.k).limit(top_k)
+
+
 def _nearest_rows(drawn: CTE, top_k: int) -> Select[object]:
     """The keys of the ``top_k`` rows whose nearest child row in ``drawn`` is nearest, a tie by the key (PRD-D26,
     PRD-O10). Each row's distance is the least of its child rows': at or below 10,000 child rows the grouping costs

@@ -1576,7 +1576,14 @@ the QuerySet's fields and the table's `annotations`, built with the text on each
 when the table is built, so that a query that returns no pair raises `TypeError` and one that reads across a many-valued
 relation, which would repeat rows, `SchemaError` there; they are selected in a subquery of their own, so no cache key
 holds the text. The text half is the rows that match the condition under every filter, best score first, a tie broken by
-the unique key, at most `top_k`; the vector half is the nearest rows of PRD-F49 and PRD-C21. On `SearchTable` the text
+the unique key, at most `top_k`; the vector half is the nearest rows of PRD-F49 and PRD-C21. On `SQLTable` the text
+may be in a child table that holds any number of texts per row: `child_text=ChildText(source, parent_key)` from
+`datatables_backend.sqlalchemy`, beside `full_text_search`, names it as `ChildVectors` names a child of vectors
+(PRD-D26), with the same rules, raised when the table is built, and `full_text_search`'s pair is then over the child's
+columns. The child rows are joined to the rows every filter leaves, a row's score is that of its best-matching child
+row, each row is once in the text half, and the fusion is by row; `child_text` needs no `child_vectors`. On
+`DjangoTable` a text across a reverse relation stays refused as above, and on `SearchTable` the app's query can be a
+`nested` one. On `SearchTable` the text
 half is the hits of the app's query under every filter, by `_score` and then the key, at most `top_k`, whose `_id`s join
 the nearest documents' (a document of another index that shares an `_id` is one row of the fusion, section 5). Each row
 of either half scores `1/(60 + place)` for each half it is in, its place counted from 1, the sum taken exactly; the rows

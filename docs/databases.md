@@ -552,6 +552,9 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `AND`, `unterminated string` for a stray `"`, `no such column: apple` for `-apple`, and so for `(`, `+`, `!`, `'`, `.`
   and `name:word`. `bm25()` in a statement whose FROM does not name the FTS5 table with its MATCH returns 0, with no
   error. A SQLite built without FTS5 fails with `no such module: fts5`.
+  Inside an aggregate, `max(bm25(...))` under `GROUP BY` or in a correlated subquery, FTS5 raises `unable to use
+  function bm25 in the requested context`; the library scores a child table's texts (`child_text`) in a subquery and
+  groups after it, so its own statement never asks that.
 - **What to do:** quote each word and join the words with `OR`, in SQL, as the callable's recipe does, and let its
   condition join the FTS5 table to the rows by the `rowid`
   ([the recipe](usage.md#fused-with-a-full-text-ranking)); `SELECT sqlite_compileoption_used('ENABLE_FTS5')` tells

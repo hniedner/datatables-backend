@@ -874,8 +874,8 @@ The table is then declared as on PostgreSQL, with `full_text_search=FullTextSear
   table with its MATCH, so the condition carries the join, and only the text half's statement reads the FTS5 table.
   `content_rowid` names the table's INTEGER PRIMARY KEY, which the condition joins on; for a table keyed otherwise,
   leave `content_rowid` out and join on the table's `rowid`, declared on its `Table` as
-  `Column('rowid', Integer, system=True)`, which `CREATE TABLE` leaves out. `bm25()` is lower for a better match, so its negation is
-  the score.
+  `Column('rowid', Integer, system=True)`, which `CREATE TABLE` leaves out. `bm25()` is lower for a better match, so
+  its negation is the score.
 - **Each word is quoted, and the words are joined by `OR`.** FTS5 reads its own syntax in a MATCH text and raises on
   much of what a user types (a stray `"`, `AND` at the end, `it's`, `a.b`, `-word`, `name:word`); a text quoted word by
   word never raises, whatever it holds ([decision 031](decisions/031-child-vectors-and-full-text-on-sqlite.md)). A text
@@ -885,6 +885,39 @@ The table is then declared as on PostgreSQL, with `full_text_search=FullTextSear
 - **A SQLite built without FTS5** cannot create the table, and a statement that reads one fails with `no such
   module: fts5`; `SELECT sqlite_compileoption_used('ENABLE_FTS5')` tells. `check_vector_search` checks the vectors
   only, not the text half, on every database.
+
+Where the text is in a child table of chunks, as the vectors often are ([above](#over-a-child-table-of-chunks)),
+declare that table and the column that holds the document's key with `ChildText`; the callable's pair is then over
+the chunk table's columns, and a document scores as its best-matching chunk. On SQLite with an FTS5 table over the
+chunks:
+
+```python
+from sqlalchemy import Column, Integer, MetaData, String, Table, and_, func, literal
+
+# CREATE VIRTUAL TABLE chunk_fts USING fts5(body, content='chunk', content_rowid='id')
+chunk_fts = Table('chunk_fts', MetaData(), Column('rowid', Integer), Column('chunk_fts', String))
+
+
+def by_chunk_words(text):
+    spaced = func.trim(func.replace(func.replace(text, '\n', ' '), '\r', ' '))
+    quoted = func.replace(spaced, '"', '""')
+    words = literal('"', String()) + func.replace(quoted, ' ', '" OR "', type_=String()) + literal('"', String())
+    matched = and_(chunk_fts.c.rowid == chunk.c.id, chunk_fts.c.chunk_fts.match(words))
+    return matched, -func.bm25(chunk_fts.c.chunk_fts)
+```
+
+The table takes it beside its vectors, `full_text_search=FullTextSearch(by_chunk_words)` and
+`child_text=ChildText(chunk, 'document_id')`, with `ChildText` from `datatables_backend.sqlalchemy`.
+
+The text half is then the documents with a matching chunk under every filter of the request, each by its best
+chunk's score, at most `top_k`; the fusion is by document, as without chunks (PRD-F50). `child_text` does not need
+`child_vectors`: the vectors may be the document's own. On PostgreSQL the pair is over the chunk table's `tsvector`,
+as `by_words` above is over the document's. The library scores each chunk first and groups after: FTS5 refuses
+`bm25()` inside an aggregate, so the form a query would write by hand, `max(bm25(...))` with `GROUP BY`, raises
+there. 77 ms where a word was in 100,000 of 1,000,000 chunks
+([decision 031](decisions/031-child-vectors-and-full-text-on-sqlite.md#a-text-ranking-over-a-child-table-643)).
+`DjangoTable` has no `child_text` (a pair across a reverse relation raises, as below; #678), and on `SearchTable` the
+callable returns a `nested` query over the chunks, with `score_mode: max`.
 
 On `DjangoTable` the callable returns Django expressions over the QuerySet's fields and the table's `annotations` and is
 called with the text on each request, which Django binds, and once when the table is built, to check it (one across a
