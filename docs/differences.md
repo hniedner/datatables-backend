@@ -51,8 +51,9 @@ past 9999).
   values, fixed or flexible; another format (FLOAT64, INT8, BINARY), a sparse column, and a stored value of another
   length or format fail with Oracle's own error, which `check_vector_search` reports. It needs Oracle Database 23.4 or
   later (READ) and python-oracledb: SQLAlchemy's cx_Oracle dialect, `extension_schema` and `vector_type='halfvec'`
-  raise. A query text's half is the app's callable, as everywhere; Oracle Text was not tested
-  ([the entry][databases-oracle-text]).
+  raise. A query text's half is the app's callable, as everywhere; over an Oracle Text index, words joined by
+  punctuation without a space are one phrase, a text of stopwords alone finds nothing, and a row is found from the
+  index's next sync on ([the recipe and its limits][databases-oracle-text]).
 - On MariaDB every answer is exact too: its vector index serves only a bare `ORDER BY` of the distance, which no
   statement of the library's is, and `max_exact_rows` has no effect. A request reads every row the filters leave:
   0.39 s warm at 100,000 rows of 768 dimensions on the default 128 MB buffer pool, 0.008 s under a filter that keeps 1
@@ -251,7 +252,7 @@ past 9999).
 [databases-duckdb-zero]: databases.md#before-duckdb-20-a-zero-vector-ranks-farthest-under-cosine
 [databases-duckdb-fts]: databases.md#duckdbs-full-text-index-ranks-a-query-text-and-follows-no-change-to-the-table
 [databases-oracle-exact]: databases.md#every-statement-ordered-by-a-distance-asks-for-fetch-exact-as-a-plain-fetch-first-takes-a-vector-index
-[databases-oracle-text]: databases.md#oracle-text-was-not-tested-see-694
+[databases-oracle-text]: databases.md#oracle-text-ranks-a-query-text-by-contains-and-score-given-each-word-in-braces
 [databases-mariadb-name]: databases.md#the-dialect-name-is-the-urls
 [databases-mariadb-version]: databases.md#a-search-by-meaning-needs-mariadb-117-or-later
 [databases-mariadb-vector]: databases.md#a-search-by-meaning-reads-a-vectorn-column-which-sqlalchemy-cannot-reflect

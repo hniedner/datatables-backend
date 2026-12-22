@@ -1126,12 +1126,84 @@ unless an entry says otherwise.
   23.26.4.
 - **Requirement:** PRD-D25.
 
-### Oracle Text was not tested; see #694
+### Oracle Text ranks a query text by `CONTAINS` and `SCORE`, given each word in braces
 
-- **What you see:** a query text's half runs the app's `FullTextSearch` callable, as on every database, and the tests
-  prove it on Oracle with `INSTR` and `REGEXP_INSTR`. Oracle Text (`CONTAINS`, `SCORE`) was not tested: CI's slim image
-  has none ([#694](https://github.com/hniedner/datatables-backend/issues/694)).
-- **How it is known:** MEASURED 2026-12-21: the image has no `CTXSYS` user.
+- **What you see:** with a query text ranked by Oracle Text (PRD-F50), `CONTAINS` and `SCORE` run in every statement
+  the library builds: the text half of a fusion, a text alone, and a child table's texts grouped to their row. A
+  `CONTAINS` given the user's text as it is reads it as Oracle Text's own query syntax, where punctuation and words such
+  as `near` and `within` are operators, and fails the request with `DRG-50901` (a syntax error) on much of what a user
+  types.
+- **What to do:** put each word in braces, which makes everything in it plain text, and join the words with `,`
+  (`ACCUM`), which ranks a row by how many of them it holds, then by how often. `SCORE`'s label has to be the same
+  literal number in both calls (`literal_column('1')`; bound, it raises `ORA-29909`), which no other `CONTAINS` of the
+  request may use (`ORA-29907`), one in a `base_filter` or a `scope` included.
+
+```python
+from string import punctuation
+
+from sqlalchemy import String, distinct, func, literal, literal_column, select, text as sql
+
+from datatables_backend import FullTextSearch
+from datatables_backend.sqlalchemy import Column, SQLTable
+
+# CREATE INDEX documents_title ON documents (title) INDEXTYPE IS CTXSYS.CONTEXT PARAMETERS ('SYNC (ON COMMIT)')
+
+
+def by_words(text):
+    # any of the words, each once, from the first 255 characters: `Kiwi, kiwi fig` is `{FIG},{KIWI}`
+    # BINARY keeps out the session's own sort (NLS_SORT), under which a space can equal any punctuation character
+    spaced = func.trim(func.regexp_replace(text, '[[:space:]\u00a0]+', ' ').collate('BINARY'))
+    first = func.json_array(func.substr(spaced, 1, 255)).collate('BINARY')
+    typed = select(func.replace(first, ' ', '","').label('words')).subquery('typed')
+    split = sql("json_table(typed.words, '$[*]' COLUMNS (word PATH '$'))")
+    word = func.rtrim(func.ltrim(func.upper(literal_column('word').collate('BINARY')), punctuation), punctuation)
+    listed = func.listagg(distinct(func.replace(word, '}', '}}')), literal_column("'},{'"))
+    braced = literal('{', String()) + func.coalesce(listed, '!', type_=String()) + literal('}', String())
+    words = select(braced).select_from(typed, split).scalar_subquery()
+    label = literal_column('1')
+    return func.contains(documents_table.c.title, words, label) > 0, func.score(label)
+
+
+documents = SQLTable(documents_table, [Column('id'), Column('title')], full_text_search=FullTextSearch(by_words))
+```
+
+- **Each word once:** `ACCUM` counts a repeated word as another word matched, so `kiwi kiwi kiwi fig` would rank a row
+  that holds `kiwi` alone above one that holds `fig` alone. The recipe splits the text in SQL (`JSON_TABLE`) and keeps
+  each word once (`LISTAGG(DISTINCT ...)`), whatever its case and the ASCII punctuation around it. An index whose lexer
+  tells case apart (`MIXED_CASE`) needs the recipe without `func.upper`. A text with no word left becomes `{!}`, which
+  finds nothing, as an empty pair of braces raises `DRG-50901`.
+- **The first 255 characters** of the text, once its spaces are single, are searched, as in the other recipes; the
+  vector still reads the whole text. The cut can split the last word, which then matches nothing.
+- **A session that compares linguistically** (`NLS_COMP=LINGUISTIC` with an `NLS_SORT` such as `GENERIC_M_CI`) gets the
+  same answers. Those sorts ignore punctuation, so without `.collate('BINARY')` a `REPLACE` of the space replaced the
+  brackets and quotes of the JSON too, and every text found nothing, with no error.
+- **What it does not find:** words joined by punctuation without a space are one phrase, so `kiwi,fig` finds
+  `kiwi fig` and not `fig kiwi`, while `kiwi, fig` finds either word. A text of stopwords alone (`the and of`) finds
+  nothing, as the default index leaves them out. The default lexer does not segment Chinese: a run of characters
+  between spaces or punctuation is one word, so `中文` does not find `中文测试`. A word finds its own form only:
+  `kiwis` does not find `kiwi`.
+- **When a row is found:** an index created with `SYNC (ON COMMIT)` finds a row once its insert is committed. Any other
+  answers from its last sync: an index created without `PARAMETERS`, which Oracle syncs by itself in the background,
+  found a new row about 2 s after its commit.
+- **What it costs:** Oracle Text scores every row a word matches before the best `top_k` are kept. Whole requests, warm
+  medians, on short texts (9 or 10 words), the fusion beside a 3-dimensional vector (a longer one adds
+  [its own cost](decisions/035-search-by-meaning-on-oracle.md)):
+
+  | Text (rows it matches) | Alone, 100,000 rows | Fused, 100,000 rows | Alone, 1,000,000 rows | Fused, 1,000,000 rows |
+  |---|---|---|---|---|
+  | a word in 100 rows | 3 to 4 ms | 13 ms | 11 to 13 ms | 95 to 111 ms |
+  | a word in 25% of the rows | 12 ms | 21 to 22 ms | 103 to 115 ms | 184 to 201 ms |
+  | a sentence of 20 words (28%) | 13 ms | 22 ms | 110 to 123 ms | 196 to 211 ms |
+
+  Keeping each word once added at most 0.3 ms to a text, 1,000 characters included.
+- **How it is known:** MEASURED 2026-12-22 on Oracle Database Free 23.26.4 (`gvenzl/oracle-free:23.26.4-faststart`; its
+  slim image has no Oracle Text) with python-oracledb 26.2.0 and SQLAlchemy 2.0.31 and 2.1.10. The recipe is pinned as
+  printed by the `oracle_text` tests of `tests/test_sql_vector_oracle.py`, on both legs of the `oracle` job: the order,
+  the repeated word, the phrase, the stopwords, the no-break space, four linguistic sorts, and that no text of their
+  list raises (every ASCII punctuation character, every reserved word, texts of 1,000 characters). By hand: the two
+  errors of the label, the Chinese text and `kiwis`, the `MIXED_CASE` lexer, the sync times (6 inserts) and the costs
+  (a container with 4 CPUs on a machine it shared; the range of the medians of 2 runs at 100,000 rows and 3 at
+  1,000,000, 21 requests each).
 - **Requirement:** PRD-F50.
 
 ## Every SQL database

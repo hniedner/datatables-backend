@@ -494,10 +494,9 @@ cases are written for contributors in CONTRIBUTING.md, "Releases".
 holds only `contents: read`. `scripts/release_tag.py SHA` names the tag `v<version>` when the merge sets a new
 `__version__` and the tag does not exist yet, and the job writes the tag, with the commands that create it, to its
 summary. It creates no tag and dispatches nothing: the owner pushes an annotated tag, and that push starts
-`release.yml` (section 2). Who merged is no longer read, so `release_tag.py` takes no merger or owner argument. A
-second tag ruleset on `refs/tags/v*` restricts creation to repository admins (the `creation` rule, the Repository
-admin role as its one bypass actor), beside "release tags" (27804950), which still blocks deletion, update and
-non-fast-forward. **Reason:** it removes the privileged `workflow_run` job (`contents: write`, `actions: write`), and
+`release.yml` (section 2). Who merged is no longer read, so `release_tag.py` takes no merger or owner argument. The
+tag ruleset "release tags" (27804950) on `refs/tags/v*` restricts creation, update and deletion to repository admins
+(the Repository admin role is its one bypass actor; RUN 2026-12-22, `gh api .../rulesets/27804950`). **Reason:** it removes the privileged `workflow_run` job (`contents: write`, `actions: write`), and
 with it the only path by which the Actions token could create a `v*` tag and start `release.yml` on it.
 **Cost:** one tag push by the
 owner per release. What follows is the design of 2026-11-29: "CI must pass on the merge itself" still holds for the

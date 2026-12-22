@@ -741,8 +741,8 @@ python-oracledb sends as a VECTOR, so a vector of any length is one bound value.
   another length or format fail every request whose filters keep the row with Oracle's own error: run
   `check_vector_search` after loading data. It reads the column's type in `ALL_TAB_COLUMNS` and, for a flexible column,
   counts such values over the whole table and gives the condition that finds them.
-- **A query text** is ranked by the app's `FullTextSearch` callable over Oracle's SQL (`INSTR`, `REGEXP_INSTR`); Oracle
-  Text was not tested ([the entry](databases.md#oracle-text-was-not-tested-see-694)).
+- **A query text** is ranked by the app's `FullTextSearch` callable. Over an Oracle Text index, `CONTAINS` and `SCORE`
+  rank it, given each word in braces ([the recipe](databases.md#oracle-text-ranks-a-query-text-by-contains-and-score-given-each-word-in-braces)).
 
 ### On MariaDB
 
