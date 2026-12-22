@@ -14,7 +14,7 @@ past 9999).
 ## Search by meaning
 
 - Only `SQLTable` on PostgreSQL with pgvector, `DjangoTable` over it, `SQLTable` on SQLite with the sqlite-vec
-  extension and on DuckDB, and `SearchTable` on OpenSearch and Elasticsearch run a search by meaning (`query_vector`), which is not in
+  extension, on DuckDB and on Oracle, and `SearchTable` on OpenSearch and Elasticsearch run a search by meaning (`query_vector`), which is not in
   the `SyncTable` and `AsyncTable` Protocols. MongoDB has none: its `$vectorSearch` needs a separate search process and
   an index that names every filter field, and takes no text-contains filter. MySQL Community stores vectors but has no
   distance function. `DjangoTable` on SQLite has none, as Django has no vector field there.
@@ -42,6 +42,16 @@ past 9999).
   error, which `check_vector_search` counts. Before DuckDB 2.0, a zero vector under cosine ranks as the farthest row
   instead of taking no part ([the entry][databases-duckdb-zero]). DuckDB's full-text index (`fts`) is a copy the app
   builds again after a change ([the entry][databases-duckdb-fts]).
+- On Oracle every answer is exact too, with any vector index on the column: an HNSW or IVF index serves a plain `FETCH
+  FIRST` approximately, so the library writes `FETCH EXACT` ([the entry][databases-oracle-exact]), and `max_exact_rows`
+  has no effect. A request reads every row the filters leave, about 0.94 s warm at 1,000,000 rows of 768 dimensions
+  and 0.026 s under a filter that keeps 1 row in 50 through an index on its column
+  ([decision 035](decisions/035-search-by-meaning-on-oracle.md)). The vector column is a dense `VECTOR` of FLOAT32
+  values, fixed or flexible; another format (FLOAT64, INT8, BINARY), a sparse column, and a stored value of another
+  length or format fail with Oracle's own error, which `check_vector_search` reports. It needs Oracle Database 23.4 or
+  later (READ) and python-oracledb: SQLAlchemy's cx_Oracle dialect, `extension_schema` and `vector_type='halfvec'`
+  raise. A query text's half is the app's callable, as everywhere; Oracle Text was not tested
+  ([the entry][databases-oracle-text]).
 - On the search engines the nearest documents are the engine's answer at every size: the library has no exact side there, so
   `max_exact_rows` raises when the table is built. An answer of fewer than `top_k` documents is kept as found, with no
   error and no WARNING: without a count of the matching documents, which a nearest-documents search does not give
@@ -209,3 +219,5 @@ past 9999).
 [usage-sqlite-vec]: usage.md#on-sqlite-with-sqlite-vec
 [databases-duckdb-zero]: databases.md#before-duckdb-20-a-zero-vector-ranks-farthest-under-cosine
 [databases-duckdb-fts]: databases.md#duckdbs-full-text-index-ranks-a-query-text-and-follows-no-change-to-the-table
+[databases-oracle-exact]: databases.md#every-statement-ordered-by-a-distance-asks-for-fetch-exact-as-a-plain-fetch-first-takes-a-vector-index
+[databases-oracle-text]: databases.md#oracle-text-was-not-tested-see-694

@@ -1,25 +1,31 @@
 """Search by meaning on the databases that answer every request exact, with no index (PRD-D25, PRD-C21, decisions
-030 and 034): SQLite with sqlite-vec and DuckDB. Each is an ``ExactEngine``, what the draw, the page and the check read
-of it; which databases run a search by meaning, and what each refuses, is ``unanswered``'s. PostgreSQL's draws, the
-exact one and the one an index serves, are ``vector``'s and ``pgvector``'s."""
+030, 034 and 035): SQLite with sqlite-vec, DuckDB and Oracle. Each is an ``ExactEngine``, what the draw, the page and
+the check read of it; which databases run a search by meaning, and what each refuses, is ``unanswered``'s.
+PostgreSQL's draws, the exact one and the one an index serves, are ``vector``'s and ``pgvector``'s."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from dataclasses import field
 import math
 from typing import TYPE_CHECKING
 from typing import cast
 
 from . import duckdb_vec
+from . import oracle_vec
 from . import sqlite_vec
 from .vector import a_number
 from .vector import in_array
+from .vector import in_list
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
     from collections.abc import Callable
     from collections.abc import Iterable
+    from collections.abc import Mapping
+    from collections.abc import Sequence
 
+    from sqlalchemy.engine import Dialect
     from sqlalchemy.sql import FromClause
     from sqlalchemy.sql import Select
     from sqlalchemy.sql.elements import ColumnElement
@@ -30,6 +36,13 @@ if TYPE_CHECKING:
     from .stored import Expr
     from .stored import RowsSelect
     from .vector import Query
+
+
+def _limited(drawn: RowsSelect, top_k: int) -> Select[object]:
+    """The ``top_k`` nearest of ``drawn``'s keys ``k`` and distances ``d``, ``ORDER BY d NULLS LAST, k LIMIT top_k``
+    (SQLite, DuckDB): each orders by the label, so the distance is computed once a row."""
+    selected = drawn.selected_columns
+    return cast('Select[object]', drawn.order_by(selected.d.nulls_last(), selected.k).limit(top_k))
 
 
 @dataclass(frozen=True)
@@ -55,6 +68,13 @@ class ExactEngine:
     unflattened: bool
     #: ``check_vector_search``'s findings
     check: Callable[[Waits, VectorSearch, FromClause], Awaitable[bool]]
+    #: The draw's statement over a ``RowsSelect`` of keys ``k`` and distances ``d``, its ``top_k`` given
+    #: (``exact_draw``; on Oracle ``oracle_vec.nearest_first``)
+    nearest_first: Callable[[RowsSelect, int], Select[object]] = _limited
+    #: The keys a statement binds as ``NEAREST_KEYS``, a draw's given: on Oracle padded (``oracle_vec.padded``)
+    bound_keys: Callable[[Sequence[object]], list[object]] = list
+    #: The drivers of its dialect it runs no search by meaning on, each with its message
+    refused_drivers: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
 def _not_null(computed: ColumnElement[float]) -> ColumnElement[bool]:
@@ -87,38 +107,63 @@ EXACT: dict[str, ExactEngine] = {
         unflattened=False,
         check=duckdb_vec.check_duckdb,
     ),
+    'oracle': ExactEngine(
+        name='Oracle',
+        refusals=oracle_vec.NOT_ON_ORACLE,
+        distance=oracle_vec.distance,
+        usable=oracle_vec.usable,
+        nearest_children=oracle_vec.nearest_children,
+        in_draw=in_list,
+        raw_keys=False,
+        unflattened=False,
+        check=oracle_vec.check_oracle,
+        nearest_first=oracle_vec.nearest_first,
+        bound_keys=oracle_vec.padded,
+        refused_drivers=oracle_vec.REFUSED_DRIVERS,
+    ),
 }
 
 
-def unanswered(dialect: str, declaration: VectorSearch, *, subject: str) -> str | None:
+def unanswered(dialect: Dialect, declaration: VectorSearch, *, subject: str) -> str | None:
     """The message of what a database cannot answer of a search by meaning, or None (PRD-D25): ``subject`` is what
     asks (``query_vector``, ``vector_search``). PostgreSQL with pgvector answers all of it, child vectors (PRD-D26)
-    and a query text (PRD-F50) included; an ``ExactEngine`` all but its ``refusals``; no other database any."""
-    if dialect == 'postgresql':
+    and a query text (PRD-F50) included; an ``ExactEngine`` all but its ``refusals``, on a driver it does not refuse;
+    no other database any."""
+    if dialect.name == 'postgresql':
         return None
-    engine = EXACT.get(dialect)
+    engine = EXACT.get(dialect.name)
     if engine is None:
         return (
-            f'{subject} needs PostgreSQL with pgvector, SQLite with sqlite-vec or DuckDB, and this table reads a '
-            f'{dialect} database: a search by meaning runs where the vectors are stored. Elsewhere, find the nearest '
-            'rows in the store that holds the vectors and pass their keys as ranked.'
+            f'{subject} needs PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB or Oracle 23.4 or later, and '
+            f'this table reads a {dialect.name} database: a search by meaning runs where the vectors are stored. '
+            'Elsewhere, find the nearest rows in the store that holds the vectors and pass their keys as ranked.'
         )
-    return _refused(engine, declaration, subject)
+    return _refused(engine, dialect.driver, declaration, subject)
 
 
-def _refused(engine: ExactEngine, declaration: VectorSearch, subject: str) -> str | None:
-    """The message of what ``engine`` refuses of ``declaration`` (``ExactEngine.refusals``), or None."""
+def _refused(engine: ExactEngine, driver: str, declaration: VectorSearch, subject: str) -> str | None:
+    """The message of what ``engine`` refuses of ``declaration`` (``ExactEngine.refusals``) and of ``driver``
+    (``ExactEngine.refused_drivers``), or None."""
     found = [message for refused, message in engine.refusals if refused(declaration)]
+    if driver in engine.refused_drivers:
+        found.append(engine.refused_drivers[driver])
     return f'On {engine.name}, {subject} cannot be answered: ' + ' '.join(found) if found else None
 
 
-def exact_draw(drawn: RowsSelect, top_k: int) -> Select[object]:
+def exact_draw(drawn: RowsSelect, engine: ExactEngine, top_k: int) -> Select[object]:
     """The draw over ``drawn``'s keys ``k`` and distances ``d``, the rows with a vector the filters leave: the
-    ``top_k`` nearest, a tie by the key, a distance that is no number last (NULL, and NaN, which DuckDB sorts after
-    every number and before NULL), which the reader drops (``drawn_keys``). Testing the distance in ``WHERE`` would
-    compute it twice a row (decisions 030 and 034)."""
-    selected = drawn.selected_columns
-    return cast('Select[object]', drawn.order_by(selected.d.nulls_last(), selected.k).limit(top_k))
+    ``top_k`` nearest as the database writes them (``ExactEngine.nearest_first``), a tie by the key, a distance that
+    is no number last (NULL, and NaN, which DuckDB and Oracle sort after every number and before NULL), which the
+    reader drops (``drawn_keys``). Testing the distance in ``WHERE`` would compute it twice a row (decisions 030, 034
+    and 035)."""
+    return engine.nearest_first(drawn, top_k)
+
+
+def bound_keys(dialect: Dialect, keys: Sequence[object]) -> list[object]:
+    """The keys a statement on ``dialect`` binds as ``NEAREST_KEYS``, a draw's (``ExactEngine.bound_keys``): as they
+    are but on Oracle."""
+    engine = EXACT.get(dialect.name)
+    return list(keys) if engine is None else engine.bound_keys(keys)
 
 
 def drawn_keys(rows: Iterable[tuple[object, object]]) -> list[object]:

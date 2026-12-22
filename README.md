@@ -26,7 +26,7 @@ expects.
   has a ceiling ([Safety](#safety)).
 - **A user's mistake is an answer, not a crash:** a bad date, number or filter comes back with one of eight stable
   error codes and a message that says how to fix it.
-- **Rows found by meaning:** on PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB, OpenSearch and
+- **Rows found by meaning:** on PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB, Oracle, OpenSearch and
   Elasticsearch, the table finds the rows nearest to the vector of the user's words in its own vector column, under every filter and scope ([the recipe][usage-vector]);
   from a search that runs elsewhere (passages in another table, a vector database, a k-NN query), the keys it found go
   to `fetch` as `ranked`, and the table shows those rows in that order ([the recipe][usage-ranked]).
@@ -209,7 +209,7 @@ opensearch-py 2.6, elasticsearch-py 8.19, PyMongo 4.13, Django 5.2 and FastAPI 0
 | MySQL | pymysql, aiomysql, mysqlclient 2.3 (sync only) | 8.4 | supported |  |
 | MariaDB | pymysql, aiomysql, mysqlclient 2.3 (sync only) | 12.3 | supported |  |
 | SQL Server | pyodbc (ODBC Driver 18), aioodbc (ODBC Driver 18) | 2025 and 2022 | supported |  |
-| Oracle Database | python-oracledb (sync and async) | 23.26.4 | supported |  |
+| Oracle Database | python-oracledb (sync and async) | 23.26.4 | supported | A search by meaning needs Oracle Database 23.4 or later. |
 | OpenSearch | opensearch-py (sync and async) | 3.10.0 and 2.19.7 | supported |  |
 | Elasticsearch | elasticsearch-py (sync and async) | 9.5.7 and 8.19.26 | supported | An 8.x server needs elasticsearch-py 8.19 (`elasticsearch<9`); client 9 refuses it. |
 | MongoDB | pymongo (sync and async) | 9.0.9 and 8.0.40 | supported |  |

@@ -685,8 +685,9 @@ time and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the ru
 
 ## Oracle
 
-CI's `oracle` job runs `tests/test_sql.py`, `tests/test_sql_search.py` and `tests/test_reference_properties.py` on
-Oracle Database Free 23.26.4 through python-oracledb, sync and async (`oracle+oracledb` and `oracle+oracledb_async`).
+CI's `oracle` job runs `tests/test_sql.py`, `tests/test_sql_search.py`, `tests/test_reference_properties.py` and
+`tests/test_sql_vector_oracle.py` on Oracle Database Free 23.26.4 through python-oracledb in its thin mode, sync and
+async (`oracle+oracledb` and `oracle+oracledb_async`).
 The measurements below are of that release with python-oracledb 26.2.0 and SQLAlchemy 2.1.9, MEASURED 2026-12-16
 unless an entry says otherwise.
 
@@ -783,6 +784,89 @@ unless an entry says otherwise.
   through `TO_CHAR(..., 'TZH:TZM')`); the UTC-day tests run on the zoned column in the `oracle` job, among them
   SPEC-F42.2's test, with a value stored at -05:00.
 - **Requirement:** PRD-F21, PRD-F42.
+
+### A search by meaning reads a dense `VECTOR` of FLOAT32 values, with the query vector bound natively
+
+- **What you see:** `vector_search` runs on a `VECTOR(n, FLOAT32)` column, and on a flexible one (`VECTOR(*, *)`,
+  `VECTOR(n, *)`, `VECTOR(*, FLOAT32)`) that holds FLOAT32 vectors of `n` dimensions. The distance is Oracle's
+  `VECTOR_DISTANCE` under `COSINE`, `EUCLIDEAN` or `DOT`; Oracle's `DOT` is the inner product negated, as pgvector's
+  `<#>`. The query vector is bound as one `array('f')`, which python-oracledb sends as a VECTOR, through a type that
+  passes it on untouched, so the column's SQLAlchemy type is never read: a `LargeBinary`, the `NullType` SQLAlchemy
+  2.0 reflects a VECTOR as, and 2.1's `oracle.VECTOR` answer alike. A vector's text bound as a `VARCHAR2` or a `CLOB`
+  would fail above 32,767 bytes with `ORA-01460`, which a vector of 3,072 dimensions passes as JSON (63,329 bytes). A
+  zero vector under cosine has a NaN distance, which Oracle sorts after every number and before NULL; the library
+  leaves those rows out, as it does a NULL vector. A stored value of another format or length, or a sparse column, fails
+  every request whose filters keep its row with Oracle's own error, unwrapped, which `check_vector_search` reports
+  (reading the column's type in `ALL_TAB_COLUMNS`, and counting a flexible column's values with
+  `VECTOR_DIMENSION_COUNT(embedding) <> n OR VECTOR_DIMENSION_FORMAT(embedding) <> 'FLOAT32'`):
+
+  | Stored value | Oracle's error |
+  |---|---|
+  | a FLOAT64 or INT8 vector | `ORA-51812: The vector SQL function VECTOR_DISTANCE() requires all input vectors to have the same dimension format` |
+  | a vector of another length | `ORA-51808: VECTOR_DISTANCE() or COSINE_DISTANCE() requires all vectors to have the same dimension count` |
+  | a sparse vector | `ORA-51834: Distance computation between sparse and dense vector is not supported.` |
+
+  SQLAlchemy's cx_Oracle dialect is refused with `SchemaError` naming python-oracledb, before any statement: the draw
+  needs the native bind.
+- **Example:** `VectorSearch('embedding', 3072)` over `embedding VECTOR(3072, FLOAT32)` answers through `fetch` and
+  `fetch_sync`, with the column declared `LargeBinary`, `NullType` or reflected.
+- **How it is known:** MEASURED 2026-12-21 (the 32,767-byte bound of a text bind, through SQLAlchemy 2.0.31 and
+  2.1.10, sync and async; [decision 035](decisions/035-search-by-meaning-on-oracle.md)) and 2026-12-22 (the errors, by
+  hand); pinned by `tests/test_sql_vector_oracle.py`, in thin mode, the only mode CI runs. That cx_Oracle binds no
+  VECTOR is INFERRED from its last release, 8.3, which came before Oracle's VECTOR type.
+- **Requirement:** PRD-D25, PRD-F49.
+
+### Every statement ordered by a distance asks for `FETCH EXACT`, as a plain `FETCH FIRST` takes a vector index
+
+- **What you see:** Oracle serves `ORDER BY VECTOR_DISTANCE(...) FETCH FIRST n ROWS ONLY` from an HNSW or IVF index on
+  the column, approximate, though the query asks for no approximation: at 20,000 rows of 768 dimensions under an HNSW
+  index, it found 72 of the exact 100 nearest. The library's draws, its own column's and the child vectors', end in
+  `FETCH EXACT FIRST n ROWS ONLY`, which no index serves, so every answer is exact with any index on the column and
+  `max_exact_rows` has no effect. The draw orders the distances of a subquery: Oracle's SQLAlchemy dialect writes a
+  labelled distance again in an `ORDER BY` of the same query, and Oracle computes it twice, 500 ms against 340 ms at
+  200,000 rows of 768 dimensions. A query whose metric differs from the index's (an index under `COSINE`, a query under
+  `EUCLIDEAN` or `DOT`) runs a full scan, exact, even under `FETCH APPROX`. The draw reads every row the filters
+  leave: 935 ms warm at 1,000,000 rows of 768 dimensions, 26 ms under a filter that keeps 1 row in 50 through an index
+  on its column.
+- **Example:** with `CREATE VECTOR INDEX ... ORGANIZATION INMEMORY NEIGHBOR GRAPH DISTANCE COSINE` on the column, the
+  top 100 of a request are the exact top 100.
+- **How it is known:** MEASURED 2026-12-21 on Oracle Database Free 23.26.4 in a container with 2 CPUs, its data files
+  on tmpfs (the plans, the recall and the times; decisions [035](decisions/035-search-by-meaning-on-oracle.md) and
+  [036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)), and 2026-12-22 (the repeated distance); pinned by
+  `test_every_distance_ordered_statement_is_exact_with_an_approximate_index_on_the_column`, under an HNSW and an IVF
+  index.
+- **Requirement:** PRD-C21.
+
+### The page binds its keys in a list padded to the next power of two
+
+- **What you see:** Oracle takes no array of keys in one bind, so the page reads a draw's keys through an `IN` list of
+  bound keys, one each. A list as long as the draw is a new statement for each number of keys, which Oracle parses
+  again; the library pads the list to the next power of two, at most 1,000 (Oracle's most in one list), with the last
+  key repeated, which matches its row once, so eleven lengths serve every draw. The row fields' statement (#602), the
+  panes' counts under a query vector, and a query text alone, which 2.4.0 bound unpadded, bind their keys alike.
+- **Example:** a draw of 100 keys binds 128: the 100 and the 100th 28 more times.
+- **How it is known:** MEASURED 2026-12-21 on Oracle Database Free 23.26.4: 1,000 statements of 1 to 1,000 keys each
+  were hard-parsed about 1,050 times unpadded, in 8.4 to 9.1 s, and padded 19 times the first time and never again,
+  in 4.8 to 4.9 s, leaving 11 cursors ([decision 035](decisions/035-search-by-meaning-on-oracle.md)); pinned by
+  `test_the_page_binds_the_drawn_keys_in_a_list_padded_to_the_next_power_of_two_by_the_last_key` and
+  `test_a_query_text_alone_binds_its_kept_keys_in_a_list_padded_to_the_next_power_of_two`.
+- **Requirement:** PRD-F49.
+
+### A search by meaning needs Oracle Database 23.4 or later
+
+- **What you see:** Oracle's `VECTOR` type and `VECTOR_DISTANCE` came with release 23.4 (Oracle Database 23ai). On an
+  older release no `VECTOR` column can be created (`ORA-00902: invalid datatype`), so there is nothing to search.
+- **How it is known:** READ in Oracle's documentation of the `VECTOR` type; not run on an older release. CI runs
+  23.26.4.
+- **Requirement:** PRD-D25.
+
+### Oracle Text was not tested; see #694
+
+- **What you see:** a query text's half runs the app's `FullTextSearch` callable, as on every database, and the tests
+  prove it on Oracle with `INSTR` and `REGEXP_INSTR`. Oracle Text (`CONTAINS`, `SCORE`) was not tested: CI's slim image
+  has none ([#694](https://github.com/hniedner/datatables-backend/issues/694)).
+- **How it is known:** MEASURED 2026-12-21: the image has no `CTXSYS` user.
+- **Requirement:** PRD-F50.
 
 ## Every SQL database
 

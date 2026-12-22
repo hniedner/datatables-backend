@@ -99,6 +99,13 @@ def in_array(key: Expr, stored: TypeEngine[object]) -> ColumnElement[bool]:
     return key == any_(sql_cast(bindparam(NEAREST_KEYS, type_=array), array))
 
 
+def in_list(key: Expr, stored: TypeEngine[object]) -> ColumnElement[bool]:
+    """The rows whose key ``key`` is among a draw's keys, bound as ``NEAREST_KEYS`` when the statement runs: one bound
+    key each in an ``IN`` list, in the type the key column stores, at most 1,000 (Oracle, and a query text alone on
+    MySQL, MariaDB and SQL Server, which take no array)."""
+    return key.in_(bindparam(NEAREST_KEYS, expanding=True, type_=without_collation(stored)))
+
+
 def log_short(nearest: Nearest, found: int, *, cause: Literal['short', 'capped'], drawn: int | None) -> None:
     """The WARNING ``datatables_nearest_rows_short`` of a draw kept with fewer than ``top_k`` rows: ``cause`` ``short``
     for an index's short answer (PRD-C21), ``capped`` for a draw of ``max_exact_rows`` child rows (PRD-D26), and under

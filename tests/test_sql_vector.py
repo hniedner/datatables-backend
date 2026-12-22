@@ -1275,8 +1275,8 @@ ACCEPTED = [
 ]
 
 
-#: What the refusal of a database without a search by meaning names: those that run one (#640, #648)
-WITH_VECTORS = ('PostgreSQL', 'SQLite', 'DuckDB')
+#: What the refusal of a database without a search by meaning names: those that run one (#640, #648, #646)
+WITH_VECTORS = ('PostgreSQL', 'SQLite', 'DuckDB', 'Oracle')
 
 
 @pytest.mark.parametrize(('vector', 'options'), ACCEPTED)
@@ -1285,10 +1285,11 @@ async def test_a_query_vector_on_a_database_without_vectors_raises_before_any_qu
 ):
     """PRD-D25: on a database the library runs no search by meaning on (`NoVectors`, MySQL's name) a query vector
     raises `SchemaError` before any statement, through `fetch_sync` and `fetch`, with a message that names the
-    databases that run one, PostgreSQL, SQLite (#640) and DuckDB (#648); and every vector the rules of PRD-F49 accept
-    reaches that refusal, with the same message as a plain list of floats, so it passed every rule first. Catches a
-    query sent to a database without vectors (it fails there as the missing table, or worse, as a query that runs), a
-    message that leaves out what to use (one that names PostgreSQL and SQLite alone), and an accepted vector refused: a
+    databases that run one, PostgreSQL, SQLite (#640), DuckDB (#648) and Oracle (#646); and every vector the rules of
+    PRD-F49 accept reaches that refusal, with the same message as a plain list of floats, so it passed every rule
+    first. Catches a query sent to a database without vectors (it fails there as the missing table, or worse, as a
+    query that runs), a message that leaves out what to use (one that names PostgreSQL, SQLite and DuckDB alone), and
+    an accepted vector refused: a
     tuple, an array of a numerical library, `Fraction`s, the largest magnitude, a zero vector under a distance whose
     value is a number, under `vector_type='halfvec'` an element pgvector rounds into halfvec's range or to a step above
     0 (a bound of 65,504 applied before the rounding, or a zero test that compares with half's smallest step, 5.96e-8,
@@ -1611,10 +1612,10 @@ async def test_a_declaration_check_that_cannot_start_raises_before_any_statement
     """PRD-D25: `check_vector_search_sync` and `check_vector_search` raise before any statement: on SQLite a table
     without `vector_search` raises `TypeError` naming it (so an app's own tests on SQLite find it), and on a database
     the library runs no search by meaning on (`NoVectors`) a declaration raises `SchemaError` naming the databases
-    that run one, PostgreSQL, SQLite (#640) and DuckDB (#648), read from the dialect alone. Catches a check that
-    returns True for a table with nothing to check (the adopter reads it as verified), the dialect left to a catalogue
-    query that fails as the database's own error, a probe sent to find the dialect, and a message that leaves one of
-    them out."""
+    that run one, PostgreSQL, SQLite (#640), DuckDB (#648) and Oracle (#646), read from the dialect alone. Catches a
+    check that returns True for a table with nothing to check (the adopter reads it as verified), the dialect left to
+    a catalogue query that fails as the database's own error, a probe sent to find the dialect, and a message that
+    leaves one of them out."""
     sessions = no_vectors if without_vectors else memory
     error, named = expected
     synced = raised(lambda: table().check_vector_search_sync(sessions.session))

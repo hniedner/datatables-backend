@@ -607,8 +607,9 @@ async with engine.connect() as connection:  # check_vector_search_sync on a sync
 ```
 
 On PostgreSQL it reads only the catalogue and the settings; on SQLite and DuckDB it reads every row of the table
-([below](#on-sqlite-with-sqlite-vec)), so at start-up it costs a full scan there. One `SchemaError` lists everything
-by which a request can raise: a database other than PostgreSQL, SQLite or DuckDB, no pgvector or one before 0.8.0,
+([below](#on-sqlite-with-sqlite-vec)), so at start-up it costs a full scan there, and on Oracle the catalogue and,
+for a flexible column, every row ([below](#on-oracle)). One `SchemaError` lists everything
+by which a request can raise: a database other than PostgreSQL, SQLite, DuckDB or Oracle, no pgvector or one before 0.8.0,
 the extension in another schema than `extension_schema` (or, with none declared, in one the search_path does not
 reach), a vector column that is missing, of other dimensions or of a type neither `vector_type` takes, and both iterative scans off, with the statements above. The last is reported
 whatever the table's size and index, so on 0.8.x it fails while a small table's requests still work: they raise only
@@ -703,6 +704,30 @@ vector to `FLOAT[dimensions]`. What differs from PostgreSQL ([the limits](differ
   `check_vector_search_sync` after loading data, which counts them over the whole table and gives the condition that
   finds them.
 - **Only `fetch_sync`** runs, as DuckDB has no async driver ([the entry](databases.md#only-fetch_sync-runs)).
+
+### On Oracle
+
+The same declaration runs on Oracle Database 23.4 or later through python-oracledb (`oracle+oracledb://` for
+`fetch_sync`, `oracle+oracledb_async://` for `fetch`), with no extension: Oracle computes the three distances with
+`VECTOR_DISTANCE`. The vector column is a dense `VECTOR` of FLOAT32 values (`embedding VECTOR(768, FLOAT32)`), or a
+flexible one (`VECTOR(*, *)`) holding such vectors; its SQLAlchemy type does not matter (`LargeBinary`, or the
+`NullType` SQLAlchemy 2.0 reflects it as, serves). The library binds the query vector as one `array('f')`, which
+python-oracledb sends as a VECTOR, so a vector of any length is one bound value. What differs from PostgreSQL
+([the limits](differences.md#search-by-meaning)):
+
+- **Every answer is exact**, with any vector index on the column, and `max_exact_rows` has no effect: about 0.94 s warm
+  at 1,000,000 rows of 768 dimensions, 0.026 s under a filter that keeps 1 row in 50 through an index on its column
+  ([decision 035](decisions/035-search-by-meaning-on-oracle.md)). An HNSW or IVF index on the column serves no request
+  of the library's ([the entry](databases.md#every-statement-ordered-by-a-distance-asks-for-fetch-exact-as-a-plain-fetch-first-takes-a-vector-index)).
+- **All three distances** run (`'inner_product'` as Oracle's `DOT`, the inner product negated), and child vectors, a
+  query text and the row fields run as on PostgreSQL; `extension_schema`, `vector_type='halfvec'` and a table on
+  SQLAlchemy's cx_Oracle dialect raise `SchemaError`.
+- **A column of another format** (FLOAT64, INT8, BINARY), a sparse one, and, in a flexible column, a stored value of
+  another length or format fail every request whose filters keep the row with Oracle's own error: run
+  `check_vector_search` after loading data. It reads the column's type in `ALL_TAB_COLUMNS` and, for a flexible column,
+  counts such values over the whole table and gives the condition that finds them.
+- **A query text** is ranked by the app's `FullTextSearch` callable over Oracle's SQL (`INSTR`, `REGEXP_INSTR`); Oracle
+  Text was not tested ([the entry](databases.md#oracle-text-was-not-tested-see-694)).
 
 ### Over a child table of chunks
 
@@ -1093,8 +1118,8 @@ each half, are one row of the fusion (section 5 of the PRD).
 
 The limits, plainly ([differences.md](differences.md#search-by-meaning) gives each reason):
 
-- Only `SQLTable` on PostgreSQL with pgvector 0.8.0 or later, on SQLite with sqlite-vec and on DuckDB 1.1 or later,
-  `DjangoTable` over PostgreSQL, and `SearchTable` on OpenSearch and Elasticsearch. On another database a request with a query vector
+- Only `SQLTable` on PostgreSQL with pgvector 0.8.0 or later, on SQLite with sqlite-vec, on DuckDB 1.1 or later and
+  on Oracle 23.4 or later through python-oracledb, `DjangoTable` over PostgreSQL, and `SearchTable` on OpenSearch and Elasticsearch. On another database a request with a query vector
   raises `SchemaError` before any query, after the app's own mistakes above, so the app's tests on any database find
   those. `query_vector` is not in the `SyncTable` and
   `AsyncTable` Protocols.
