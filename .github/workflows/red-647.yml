@@ -1,0 +1,14 @@
+name: CI red 647
+
+# Temporary, for #647, removed before its pull request: runs the whole of CI on a push to this branch, which has no
+# pull request yet, so that the sqlserver legs show the new tests' reds (no local SQL Server runs on arm64).
+on:
+  push:
+    branches: [feat/sqlserver-vectors-647]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
