@@ -90,5 +90,6 @@ scripts were run by hand and are not kept in the repository; the figures are cop
 
 ## A query text
 
-- MEASURED: CI's slim image has no Oracle Text (no `CTXSYS` user). A query text's half runs the app's `FullTextSearch`
-  callable, proven with `INSTR` and `REGEXP_INSTR`; Oracle Text is #694's, with no recipe and no escaping rules here.
+- MEASURED: the slim image has no Oracle Text (no `CTXSYS` user). A query text's half runs the app's `FullTextSearch`
+  callable, proven here with `INSTR` and `REGEXP_INSTR`; the recipe for Oracle Text, its limits and its cost are in
+  [Databases](../databases.md#oracle-text-ranks-a-query-text-by-contains-and-score-given-each-word-in-braces) (#694), and CI runs it on the regular image.
