@@ -55,7 +55,10 @@ class NearestChild:
         Raises:
             SchemaError: the filter is no filter of the related model, or it crosses a many-valued relation.
         """
-        rows = self._kept(QuerySet(model=self.related, using=alias))  # every row, as the child's table holds them
+        # every row, as the child's table holds them, without the model's `Meta.ordering`: PostgreSQL flattens no
+        # subquery that sorts, so the draw could not use the index
+        every: QuerySet[Model] = QuerySet(model=self.related, using=alias)
+        rows = self._kept(every.order_by())
         expressions, shown = self._selected()
         source = selectable(
             cast('QuerySet[Model]', rows.values(**expressions)), self.path, name='dtb_children', binds='dtb_ch'

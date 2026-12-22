@@ -4848,6 +4848,43 @@ async def test_djangotable_ranks_and_shows_each_rows_nearest_chunk_among_those_i
         assert [(row['id'], *(row[name] for name in fields)) for row in response.data] == expected
 
 
+@ON_PGVECTOR
+async def test_djangotables_child_rows_carry_no_order_of_the_related_models_meta(
+    session: Session, django_configured: None
+):
+    """#682, PRD-D26: `VecChunk` declares `Meta.ordering` across its foreign key; DjangoTable with
+    `nearest_child_columns` and `nearest_child_filter` answers a query vector through `fetch_sync` and `fetch` with
+    statements that read the child rows' select (`dtb_children`) and hold none of Django's ORDER BY. Catches the
+    related model's default order carried into that select: PostgreSQL does not flatten a subquery that sorts, so the
+    draw cannot use the chunks' index and every request sorts the chunk table, joined to its parents, once a statement
+    (the rows stay right, so only the statements tell)."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    shown_loaded(session, FAMILY_PARENTS, SHOWN_CHUNKS)
+    table = await sync_to_async_built(
+        lambda: by_shown_chunks(top_k=10, nearest_child_columns=CHUNK_FIELDS, nearest_child_filter=visible())
+    )
+    sent: list[str] = []
+
+    def record(execute: Callable[..., Any], sql: str, *args: Any) -> Any:
+        sent.append(sql)
+        return execute(sql, *args)
+
+    # Django's thread-sensitive calls share one thread, so `fetch` runs on the connection the wrapper is on
+    wrappers = await sync_to_async(lambda: connections['reference'].execute_wrappers)()
+    wrappers.append(record)
+    try:
+        answers = await django_answers(table, request(*ITEM_NAMES), **nearest(FAMILY_QUERY))
+    finally:
+        wrappers.remove(record)
+    assert [response.recordsFiltered for response in answers] == [5, 5]
+    children = [statement for statement in sent if 'dtb_children' in statement]
+    assert len(children) >= 4, sent  # each answer's draw and its fields
+    assert [statement for statement in children if 'ORDER BY "' in statement] == []
+
+
 #: pgvector's l2 between two vectors near float32's largest overflows to infinity
 INFINITE_L2 = text("SELECT CAST('[3e38,0,0]' AS vector) <-> CAST('[-3e38,0,0]' AS vector)")
 

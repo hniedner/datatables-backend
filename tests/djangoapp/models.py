@@ -245,7 +245,8 @@ class VecChunk(models.Model):
     `parent_id` (its `attname` would be `document_id`), the vector field `meaning` the column `embedding`, so a
     child read by a field's name instead of its column finds no such column. `body` and `hidden` are the text a row
     shows of its nearest chunk and the flag that hides a chunk (#682); only the tests that read them create them
-    (`shown_chunks` in tests/test_sql_vector.py, `VEC_TABLES` in tests/test_django.py)."""
+    (`shown_chunks` in tests/test_sql_vector.py, `VEC_TABLES` in tests/test_django.py). Its default order, across the
+    foreign key, is one the child rows a request reads must not carry (#682)."""
 
     id = models.IntegerField(primary_key=True)
     document = models.ForeignKey(VecDocument, models.DO_NOTHING, db_column='parent_id', related_name='chunks')
@@ -258,6 +259,7 @@ class VecChunk(models.Model):
     class Meta:
         managed = False
         db_table = 'dtb_test_vec_chunks'
+        ordering = ('document__label', '-id')
 
 
 class Folder(models.Model):
