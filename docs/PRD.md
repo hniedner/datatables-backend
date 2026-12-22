@@ -683,7 +683,8 @@ to the query vector as `distance` defines it (the cosine distance, the L2 distan
 `float`; it is `None` for a request without a query vector, for a row without a usable vector, and for a distance that
 is no finite number. A row only a query text's half found carries its distance too (PRD-F50). The field is read for the
 page's rows by one more statement after the page's, run only for a request with a query vector on a table that
-declares such fields (a row changed between the two shows `None`), is no declared column (it is never searched or ordered by, PRD-D6), and a name a
+declares such fields (a row deleted or left without a vector between the two shows `None`, one embedded again its new
+distance), is no declared column (it is never searched or ordered by, PRD-D6), and a name a
 declared column has raises `SchemaError` when the table is built; `DjangoTable` takes it as `SQLTable` does, and
 `SearchTable` refuses it with `ValueError` (#681).
 A declaration that breaks one of these rules, or names an empty `field` or `extension_schema`, raises `TypeError` or

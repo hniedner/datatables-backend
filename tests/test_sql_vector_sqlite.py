@@ -1784,6 +1784,33 @@ async def test_each_row_carries_its_nearest_usable_childs_columns_and_distance_u
             assert response.to_dict()['data'] == expected, case
 
 
+async def test_a_child_that_is_a_join_ties_by_its_primary_key_of_one_column_as_the_join_names_it(
+    sqlite_vec: VecEngines,
+):
+    """#602, PRD-D26 on SQLite: a child table that is a join of the chunk table with its own rows (the shape of a
+    joined-table inheritance), whose primary key reduces to one column, answers a query vector without a `unique_key`
+    with each row's nearest usable child's columns and distance, as the chunk table alone does. A join names its
+    columns `<table>_<column>`, where its primary key's column keeps the table's own name. Catches the tie column looked
+    up by the table's name in the join, which raised `KeyError` on every request with a query vector."""
+    noted_family(sqlite_vec, OWN_KEY, NOTED_PARENTS, NOTED_CHILDREN, [0, 0, 0])
+    best = nearest_noted(NOTED_CHILDREN, 'cosine')
+    chunk = OWN_KEY.table
+    texts = chunk.alias('dtb_texts')
+    joined = chunk.join(texts, texts.c.id == chunk.c.id)
+    table = SQLTable(
+        parents,
+        COLUMNS,
+        vector_search=VectorSearch('dtb_test_vec_chunks_embedding', 3, distance_column=DISTANCE),
+        child_vectors=ChildVectors(
+            joined, 'dtb_test_vec_chunks_parent_id', columns=[Column('chunk_text', field='dtb_texts_body')]
+        ),
+    )
+    drawn = sorted(best, key=lambda key: (best[key][0], key))
+    expected = [{'id': key, DISTANCE: close_to(best[key][0]), 'chunk_text': best[key][1][2]} for key in drawn]
+    for response in await answered(table, sqlite_vec, request(*NAMES), **nearest(QUERY)):
+        assert [{name: row[name] for name in ('id', DISTANCE, 'chunk_text')} for row in response.data] == expected
+
+
 #: `FUSION_ROWS` as parents of child vectors: each vector a child `near` beside a `far` one; parent 1, which has no
 #: vector, a child without a vector and one without a distance under l2 (a NaN element)
 FUSION_NOTED: list[Noted] = [

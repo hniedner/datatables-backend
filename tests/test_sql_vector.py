@@ -595,6 +595,17 @@ unvectored_chunks = Table(
             'unique_key',
             id='child columns without a unique_key beside a child key of two columns',
         ),
+        pytest.param(
+            lambda: SQLTable(
+                parents,
+                ITEM_COLUMNS,
+                vector_search=VectorSearch('embedding', 3),
+                child_vectors=ChildVectors(cast('Any', noted_chunks), 'parent_id', unique_key='position'),
+            ),
+            SchemaError,
+            'position',
+            id='a unique_key the child lacks, without child columns',
+        ),
     ],
 )
 def test_child_vectors_that_break_a_rule_raise_when_the_table_is_built(

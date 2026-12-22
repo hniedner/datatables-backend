@@ -141,6 +141,7 @@ def shown_fields(
             child lacks, or child columns beside no ``unique_key`` and a primary key that is not one column.
     """
     source, parent_key, columns, unique_key = child or (None, '', (), None)
+    _check_child_key_column(source, unique_key)
     names = (*distance, *(column.name for column in columns))
     if not names:
         return None
@@ -178,25 +179,35 @@ def _child_columns(
     return _tie_of(source, unique_key), columns
 
 
+def _check_child_key_column(source: FromClause | None, unique_key: str | None) -> None:
+    """``SchemaError`` when the child table has no column ``unique_key``, whether or not it shows child columns."""
+    if source is not None and unique_key is not None and unique_key not in source.columns:
+        raise SchemaError(f'The child table of child_vectors has no column {unique_key} (its unique_key)')
+
+
 def _tie_of(source: FromClause, unique_key: str | None) -> str:
-    """The child's column that decides a tie (``ChildVectors.unique_key``): ``unique_key``, else the child's primary
-    key of one column.
+    """The child's column that decides a tie (``ChildVectors.unique_key``): ``unique_key``, checked, else the child's
+    primary key of one column, by the name the child gives it (a join names it ``<table>_<column>``).
 
     Raises:
-        SchemaError: the child has no column ``unique_key``, or none is named and its primary key is not one column.
+        SchemaError: none is named and the child's primary key is not one column of its own.
     """
     if unique_key is not None:
-        if unique_key not in source.columns:
-            raise SchemaError(f'The child table of child_vectors has no column {unique_key} (its unique_key)')
         return unique_key
-    primary = list(source.primary_key)
-    if len(primary) != 1:
+    named = _primary_names(source)
+    if len(named) != 1:
         raise SchemaError(
             'The child table of child_vectors has no primary key of one column to decide between two child rows at '
             "the same distance: pass ChildVectors(..., unique_key=...), naming the child's column that tells a row's "
             'child rows apart.'
         )
-    return primary[0].key
+    return named[0]
+
+
+def _primary_names(source: FromClause) -> list[str]:
+    """The names the child gives the columns of its primary key, each once (a join names them ``<table>_<column>``)."""
+    primary = list(source.primary_key)
+    return [name for name, column in source.columns.items() if any(column is each for each in primary)]
 
 
 def fields_statement(

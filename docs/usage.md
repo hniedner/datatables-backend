@@ -768,8 +768,8 @@ The fields are no columns of the request: list them in the client as columns tha
 searches by one is refused, as for any name the table does not declare. `DjangoTable` takes `distance_column` and no
 chunk columns yet (#682), and `SearchTable` refuses `distance_column` (#681).
 
-They are read in one more statement once the page is read, for its rows alone, each row ranked once; a row changed
-between the two statements shows `None`. Without an index on the chunk table's document key that statement reads the
+They are read in one more statement once the page is read, for its rows alone, each row ranked once; a row deleted
+or left without a vector between the two statements shows `None`, and one embedded again its new distance. Without an index on the chunk table's document key that statement reads the
 whole chunk table, once a page: at 1,000,000 chunks of 768 dimensions and a page of 100, 600 ms more a request on
 SQLite and 27 to 39 ms on PostgreSQL, against 16 ms and 3 ms with the index ([decision
 033](decisions/033-the-nearest-childs-columns.md)).

@@ -83,8 +83,8 @@ usable distance, a tie by the child's key, and read the distance and the child's
   subquery with its order applied again outside it. The order's terms are expressions over the source with each
   database's placement of NULL and the tie-breaker; applying them again outside would select and relabel each of them,
   where the second statement leaves the page statement as it was, with its key read last. It costs one round trip, and
-  a row changed or deleted between the two statements shows `None`, as a row changed between the draw and the page is
-  already lost (PRD-F49).
+  a row deleted or left without a vector between the two statements shows `None` (one embedded again shows its new
+  distance), as a row changed between the draw and the page is already lost (PRD-F49).
 - The library asks for no index, as decision 031 does not: an index on the child table's parent key turns one read of
   the child table a page into an index search (the usage guide gives the cost).
 
