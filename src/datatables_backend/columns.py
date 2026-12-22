@@ -118,7 +118,7 @@ class VectorSearch:
     dimensions: int
     _: KW_ONLY
     distance: Distance = 'cosine'
-    top_k: int = DEFAULT_TOP_K
+    top_k: int = 100  # DEFAULT_TOP_K, written out: the API check reads a name as another default
     max_exact_rows: int | None = None
     extension_schema: str | None = None
     vector_type: VectorType = 'vector'
