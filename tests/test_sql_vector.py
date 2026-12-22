@@ -7146,7 +7146,7 @@ def test_a_probe_needs_a_key_the_database_holds_unique(  # fixtures and the case
 ):
     """PRD-C21 (#704): whether a filtered request is probed is the database's word, whatever the `Table` declares: with
     a unique index of the key alone over every row, checked at once, it is, and else it is answered exactly, beside
-    other tables, made before and after, with unique keys of their own and a column `id`. Catches the metadata
+    other tables with a column `id`, one made before and one after, the later unique on another column. Catches the metadata
     believed (no probe for a light `Table`, one for a key declared to map a table without any), a deferrable,
     partial, wider or computed index taken for one, and the unique index of another column or another table taken
     for the key's."""
