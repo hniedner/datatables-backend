@@ -14,10 +14,11 @@ past 9999).
 ## Search by meaning
 
 - Only `SQLTable` on PostgreSQL with pgvector, `DjangoTable` over it, `SQLTable` on SQLite with the sqlite-vec
-  extension, on DuckDB and on Oracle, and `SearchTable` on OpenSearch and Elasticsearch run a search by meaning (`query_vector`), which is not in
+  extension, on DuckDB, on Oracle and on MariaDB, and `SearchTable` on OpenSearch and Elasticsearch run a search by meaning (`query_vector`), which is not in
   the `SyncTable` and `AsyncTable` Protocols. MongoDB has none: its `$vectorSearch` needs a separate search process and
   an index that names every filter field, and takes no text-contains filter. MySQL Community stores vectors but has no
-  distance function. `DjangoTable` on SQLite has none, as Django has no vector field there.
+  distance function, so MySQL stays refused, under the dialect name MariaDB shares
+  ([the entry][databases-mariadb-name]). `DjangoTable` on SQLite has none, as Django has no vector field there.
 - On SQLite every answer is exact, so `max_exact_rows` has no effect, and its cost is reading every row the filters
   leave: about 0.1 s a request at 100,000 rows of 768 dimensions and 1.2 s at 1,000,000, warm on a laptop; from a cold
   disk 2.7 s unfiltered at 1,000,000 rows, but up to 23 s when a filter leaves 30% of them and SQLite reads those rows
@@ -52,6 +53,17 @@ past 9999).
   later (READ) and python-oracledb: SQLAlchemy's cx_Oracle dialect, `extension_schema` and `vector_type='halfvec'`
   raise. A query text's half is the app's callable, as everywhere; Oracle Text was not tested
   ([the entry][databases-oracle-text]).
+- On MariaDB every answer is exact too: its vector index serves only a bare `ORDER BY` of the distance, which no
+  statement of the library's is, and `max_exact_rows` has no effect. A request reads every row the filters leave:
+  0.39 s warm at 100,000 rows of 768 dimensions on the default 128 MB buffer pool, 0.008 s under a filter that keeps 1
+  row in 50 through an index on its column, and several seconds at a million (INFERRED)
+  ([decision 037](decisions/037-search-by-meaning-on-mariadb.md)). That is no advice to answer a large table exact:
+  the draw MariaDB's index serves is [#692](https://github.com/hniedner/datatables-backend/issues/692), and until then
+  such a table belongs on PostgreSQL with pgvector. There is no inner product, as MariaDB has no function for it:
+  `distance='inner_product'` raises, as do `extension_schema` and `vector_type='halfvec'`. It needs MariaDB 11.7 or
+  later ([the entry][databases-mariadb-version]), and SQLAlchemy cannot reflect a `VECTOR` column
+  ([the entry][databases-mariadb-vector]). A zero vector under cosine comes back from MariaDB as 0.0, the nearest
+  distance; the library leaves its row out, as everywhere ([the entry][databases-mariadb-nan]).
 - On the search engines the nearest documents are the engine's answer at every size: the library has no exact side there, so
   `max_exact_rows` raises when the table is built. An answer of fewer than `top_k` documents is kept as found, with no
   error and no WARNING: without a count of the matching documents, which a nearest-documents search does not give
@@ -221,3 +233,7 @@ past 9999).
 [databases-duckdb-fts]: databases.md#duckdbs-full-text-index-ranks-a-query-text-and-follows-no-change-to-the-table
 [databases-oracle-exact]: databases.md#every-statement-ordered-by-a-distance-asks-for-fetch-exact-as-a-plain-fetch-first-takes-a-vector-index
 [databases-oracle-text]: databases.md#oracle-text-was-not-tested-see-694
+[databases-mariadb-name]: databases.md#the-dialect-name-is-the-urls
+[databases-mariadb-version]: databases.md#a-search-by-meaning-needs-mariadb-117-or-later
+[databases-mariadb-vector]: databases.md#a-search-by-meaning-reads-a-vectorn-column-which-sqlalchemy-cannot-reflect
+[databases-mariadb-nan]: databases.md#a-zero-vectors-cosine-distance-is-a-nan-that-mariadb-sends-as-00

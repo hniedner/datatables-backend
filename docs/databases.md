@@ -350,11 +350,15 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 - **What you see:** SQLAlchemy names the dialect `mariadb` only for a `mariadb+` URL (`mariadb+pymysql://`,
   `mariadb+aiomysql://`); a `mysql+` URL against a MariaDB server keeps the name `mysql`. The library's MariaDB
-  branches (its NULL ordering and its day text) follow the name, so name the server in the URL.
-- **Example:** `mysql+pymysql://` against MariaDB takes the MySQL branches.
+  branches (its NULL ordering and its day text) follow the name, so name the server in the URL. A search by meaning
+  follows the server instead: SQLAlchemy learns it is MariaDB (`is_mariadb`) on the engine's first connection, which a
+  request with a query vector, or `check_vector_search`, opens before it decides.
+- **Example:** `mysql+pymysql://` against MariaDB takes the MySQL branches, and runs a search by meaning.
 - **How it is known:** the `mariadb+` URLs MEASURED 2026-11-24 (the dialect name read in a local run against 12.3.3,
-  CI's `mariadb` job); a `mysql+` URL against a MariaDB server: READ in SQLAlchemy's `_mariadb_shim`, not run.
-- **Requirement:** PRD-Q2.
+  CI's `mariadb` job); a `mysql+` URL against a MariaDB server: READ in SQLAlchemy's `_mariadb_shim`, and MEASURED
+  2026-12-22 for a search by meaning (the name `mysql` and `is_mariadb` False before the first connection), pinned by
+  `test_a_mysql_url_on_a_mariadb_server_runs_the_search_by_meaning`.
+- **Requirement:** PRD-Q2, PRD-D25.
 
 ### A list of two or more text constants is compared with a `DECIMAL` column as doubles
 
@@ -368,6 +372,82 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `tests/test_reference_properties.py`, which CI's `mariadb` job runs, failed against a mutant that bound the number as
   text (a one-off run of the property). Not measured on MySQL.
 - **Requirement:** PRD-F20, PRD-F25.
+
+### A search by meaning reads a `VECTOR(n)` column, which SQLAlchemy cannot reflect
+
+- **What you see:** `vector_search` runs on a `VECTOR(n)` column of float32 values, under cosine
+  (`VEC_DISTANCE_COSINE`) and l2 (`VEC_DISTANCE_EUCLIDEAN`); MariaDB has no inner product, so `'inner_product'` raises
+  `SchemaError`, as do `extension_schema` and `vector_type='halfvec'`. The column's SQLAlchemy type is never read, but
+  SQLAlchemy has no type for it: reflecting a table that has one warns `Did not recognize type 'vector'` and raises
+  `TypeError: NullType() takes no arguments`. Declare the table (the vector column as `LargeBinary`, or any type), or
+  give the engine's dialect a type for the name before reflecting:
+  `engine.dialect.ischema_names = {**engine.dialect.ischema_names, 'vector': LargeBinary}`, which reflects the column
+  as `LargeBinary` on that engine alone. MariaDB refuses NaN, infinity, a number float32 cannot hold and another
+  length when it stores a value, so no stored value is malformed; a column of other dimensions than the declaration's
+  gives every distance as NULL, with no error, so each request answers no row: `check_vector_search` reads the
+  column's type in `information_schema.COLUMNS` and reports it.
+- **Example:** `VectorSearch('embedding', 768)` over `embedding VECTOR(768)` answers through `fetch` and `fetch_sync`,
+  with the column declared `LargeBinary`, `NullType` or `String`.
+- **How it is known:** MEASURED 2026-12-22 on MariaDB 12.3.3 with SQLAlchemy 2.1.10 (the reflection and its
+  workaround, by hand; [decision 037](decisions/037-search-by-meaning-on-mariadb.md)); pinned by
+  `tests/test_sql_vector_mariadb.py`
+  (`test_the_vector_columns_declared_type_is_never_read_as_no_table_with_one_can_be_reflected`,
+  `test_the_check_returns_true_for_a_vector_column_of_the_declared_dimensions`), which CI's `mariadb` and
+  `mariadb-mysqlclient` jobs run.
+- **Requirement:** PRD-D25.
+
+### The query vector is bound as one JSON array text, which `VEC_FromText` reads
+
+- **What you see:** the library binds the query vector as one text, its JSON array, and the statement reads it with
+  `VEC_FromText(...)`; it is never written into the SQL, so a statement's text does not depend on the vector. That
+  form runs on every driver CI runs: PyMySQL and mysqlclient (sync), aiomysql (`fetch`); the vector's float32 bytes
+  bound as they are fail on aiomysql (`TypeError: 'str' object is not callable`). PyMySQL and mysqlclient
+  write the bound values into the statement on the client, so the server parses each request as a new text and keeps
+  no plan per vector. MariaDB Connector/Python (`mariadb+mariadbconnector://`) and asyncmy were not tested.
+- **Example:** a vector of 16,000 dimensions, the most `VectorSearch` takes (MariaDB's `VECTOR` holds up to 16,383),
+  is one bound value.
+- **How it is known:** MEASURED 2026-12-22 on MariaDB 12.3.3 through PyMySQL and aiomysql, at 768 and 16,000
+  dimensions, and the bytes by hand ([decision 037](decisions/037-search-by-meaning-on-mariadb.md)); mysqlclient by
+  CI's `mariadb-mysqlclient` job; that PyMySQL and mysqlclient write the values in on the client READ in their
+  `Cursor.execute`; pinned by
+  `test_the_query_vector_is_bound_as_one_json_text_at_every_size`, which CI runs through PyMySQL, mysqlclient and
+  aiomysql.
+- **Requirement:** PRD-F49.
+
+### A zero vector's cosine distance is a NaN that MariaDB sends as 0.0
+
+- **What you see:** under cosine, a zero vector's distance is NaN, which MariaDB sends as 0.0 and sorts before every
+  number, so it would be the nearest row. The one test that tells it is `d = d`, false for it and for NULL. So every statement the library computes a
+  distance in (the draw, the child rows' draw, the row fields' statement, a pane's draw) filters it by `d = d` in a
+  derived table before it orders, groups, ranks or reads a distance: the row takes no part, as a NULL vector takes
+  none, and a parent whose only child vectors are such takes none. The same filter stands in for `NULLS LAST`, which
+  MariaDB lacks, and makes MariaDB read the query vector once instead of once a row: 0.39 s against 12.1 s at
+  100,000 rows of 768 dimensions. MariaDB's documentation does not describe the NaN.
+- **Example:** rows of `[0, 0, 0]` and `[1, 0, 0]`, a query of `[1, 0, 0]` under cosine: `SELECT VEC_DISTANCE_COSINE`
+  gives 0.0 for both, and the library answers the second alone.
+- **How it is known:** MEASURED 2026-12-22 on MariaDB 12.3.3 ([decision 037](decisions/037-search-by-meaning-on-mariadb.md));
+  guarded by a live test in every MariaDB leg of CI (`tests/test_sql_vector_mariadb.py`, its `UNDISTANCED_CASES`,
+  which first asserts that MariaDB still gives the 0.0), so a release that changes it fails there.
+- **Requirement:** PRD-F49, PRD-D26.
+
+### What a search by meaning runs on MariaDB
+
+- **What you see:** every shape runs, exact: a table's own vector column, child vectors (a parent's distance is its
+  nearest child's), the distance and the nearest child's columns as row fields (#602), a query text fused with the
+  nearest rows, and a query text over child texts, each through the app's `FullTextSearch` callable over portable SQL
+  (`INSTR`, `REGEXP_INSTR`). MariaDB's own full-text index (`MATCH ... AGAINST` over a `FULLTEXT` index) was not
+  tested, and there is no recipe for it.
+- **How it is known:** MEASURED 2026-12-22 on MariaDB 12.3.3, pinned by `tests/test_sql_vector_mariadb.py`.
+- **Requirement:** PRD-D25, PRD-D26, PRD-F50.
+
+### A search by meaning needs MariaDB 11.7 or later
+
+- **What you see:** the `VECTOR` type and the `VEC_DISTANCE_*` functions came with MariaDB Community Server 11.7 and
+  MariaDB Enterprise Server 11.4.5-3. On an older server no `VECTOR` column can be created, and a request with a query
+  vector fails with the server's own error naming `VEC_FromText` or the distance function, unwrapped.
+- **How it is known:** the releases READ in MariaDB's documentation of the vector type
+  (https://mariadb.com/kb/en/vector); what an older server answers INFERRED, not run. CI runs 12.3.3.
+- **Requirement:** PRD-D25.
 
 ## SQL Server
 
