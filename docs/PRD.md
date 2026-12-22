@@ -664,7 +664,7 @@ not supported.
 A table may declare one vector column, with its dimensions and its distance, that a query vector is compared with.
 
 The declaration is `VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None,
-extension_schema=None, vector_type='vector')`, passed as `vector_search=`. `SQLTable` takes it on PostgreSQL with
+extension_schema=None, vector_type='vector', distance_column=None)`, passed as `vector_search=`. `SQLTable` takes it on PostgreSQL with
 pgvector 0.8.0 or later (`docs/databases.md` gives the versions tested and pgvector's bounds), and `DjangoTable` over
 it, and on SQLite with the sqlite-vec extension, which the app loads on each connection, over a BLOB column of
 `dimensions` float32 values; `SearchTable` takes it on OpenSearch and Elasticsearch, and `MongoTable` has none. `field` is the
@@ -678,6 +678,14 @@ is installed in; `None`, the default, lets the search_path find it, and a schema
 the vector type in every statement. `vector_type` is pgvector's type the distance is computed in: `'vector'`, the
 default, or `'halfvec'` for a `halfvec` column or for a `vector` column under a `halfvec(dimensions)` expression index;
 under `'halfvec'` both the column and the query vector are cast to `halfvec(dimensions)`, the one form that serves both.
+`distance_column` names a row field, not a source column, under which every row of every answer carries its distance
+to the query vector as `distance` defines it (the cosine distance, the L2 distance, the inner product negated), a
+`float`; it is `None` for a request without a query vector, for a row without a usable vector, and for a distance that
+is no finite number. A row only a query text's half found carries its distance too (PRD-F50). The field is read for the
+page's rows by one more statement after the page's, run only for a request with a query vector on a table that
+declares such fields (a row changed between the two shows `None`), is no declared column (it is never searched or ordered by, PRD-D6), and a name a
+declared column has raises `SchemaError` when the table is built; `DjangoTable` takes it as `SQLTable` does, and
+`SearchTable` refuses it with `ValueError` (#681).
 A declaration that breaks one of these rules, or names an empty `field` or `extension_schema`, raises `TypeError` or
 `ValueError` when it is built. A `fetch` with a query vector on another dialect raises `SchemaError` before any query,
 naming PostgreSQL with pgvector and SQLite with sqlite-vec, after the app's mistakes of PRD-F49, so that an app's own
@@ -783,7 +791,8 @@ supported and raises. With `nested_vectors` on OpenSearch the check reads the se
 A table's vector column may be in a child table that holds any number of vectors per row, and a row's distance is that
 of its nearest vector.
 
-The declaration is `ChildVectors(source, parent_key)` from `datatables_backend.sqlalchemy`, passed as `child_vectors=`
+The declaration is `ChildVectors(source, parent_key, *, columns=(), unique_key=None)` from
+`datatables_backend.sqlalchemy`, passed as `child_vectors=`
 to `SQLTable` beside `vector_search` (PRD-D25). `source` is the child table (any `FromClause`), `vector_search`'s
 `field` then names its vector column, and `parent_key` names its column that holds the parent row's unique key
 (PRD-F49); neither is shown. A child source without `field` or `parent_key`, or a `parent_key` declared as another
@@ -799,8 +808,22 @@ drawn child rows hold fewer than `top_k` rows, no second draw runs: a draw of `m
 rows found and logs `datatables_nearest_rows_short` with `cause` `capped`, and a shorter one is PRD-C21's short answer;
 under child vectors that WARNING also gives `drawn`, the number of child rows drawn. On SQLite every child row with a
 vector the join leaves is measured, at every size (PRD-C21): `max_exact_rows` has no effect, and no draw is capped.
-`check_vector_search` looks the vector column and its index up in the child's table. No column of a row's nearest
-child row is returned (#602); `docs/differences.md` states it and the capped draw.
+`check_vector_search` looks the vector column and its index up in the child's table; `docs/differences.md` states the
+capped draw.
+
+`columns` are `Column`s of the child, each a row field holding that column of the row's nearest child row with a usable
+vector (`distance_column`, PRD-D25, is that child row's distance); every row of every answer carries them, `None` as
+PRD-D25 says for the distance. A tie in distance goes to the lower `unique_key`, a child column that needs to be unique
+only among one row's child rows; `None`, the default, takes the child's primary key when it is one column. They are
+read for the page's rows once the page is read, the distance of each of their child rows computed once, and each row
+ranked once (decision 033). Above `max_exact_rows` on PostgreSQL a row's nearest child row can be one the draw did not
+take, so the distance shown can be nearer than the one the row was ranked by, and rows nearest first can show their
+distances out of order. A child column is shown, never searched or
+ordered by: `searchable` is not read, and `options`, `search_value`, `many` or `orderable=True` raise `ValueError` when
+it is declared, as `columns` that hold no `Column` or a `unique_key` that is no `str` raise `TypeError`. A child column
+whose name a declared column, another child column or `distance_column` has, a field or a `unique_key` the child
+lacks, and child columns beside no `unique_key` and a primary key that is not one column raise `SchemaError` when the
+table is built. `DjangoTable` declares no child columns yet (#682).
 
 On `DjangoTable` the child is named by `vector_search`'s field path, with no declaration of its own:
 `VectorSearch('chunks__embedding', 768)`. The path is exactly two parts: a reverse foreign key of the model (the
@@ -1812,7 +1835,8 @@ SQL pages with OFFSET/LIMIT.
 
 SQL selects only the declared columns.
 
-With the list's order (PRD-O9), the key is also selected, under a private label, and never reaches the row.
+With the list's order (PRD-O9) or a query vector, the key is also selected, under a private label, and never reaches
+the row. The child columns `ChildVectors` declares (PRD-D26) are declared columns of the child.
 
 - **Reason:** Undeclared columns never leave the database; the key is read to rank the rows (PRD-O9) and goes no
   further.
@@ -3195,9 +3219,10 @@ decides. Each difference is stated here; every other answer is the same.
   that. Every count is taken under the request's filters, and the query vector is one of them.
   - **Between:** A search by meaning and the other filters
   - **Requirement:** PRD-R8
-- The rows of a search by meaning carry no score: the rank is their order while the request applies none. A score is
-  part of the answer's wire format and differs by distance and by engine; adding one later is a minor release
-  (decision 029).
+- The rows of a search by meaning carry no score: the rank is their order while the request applies none. On SQL a
+  table may show each row's distance (`distance_column`, PRD-D25), as the declared distance defines it, which is no
+  field of the request: no order by it is offered, and the search engines refuse it, as their score differs by
+  distance and by engine (#681, decision 029).
   - **Between:** A search by meaning and a vector store's own answer
   - **Requirement:** PRD-O10
 - On `SearchTable` the nearest documents are found again by `_id`, which is unique per index only: over several

@@ -92,6 +92,10 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   foreign key to another column than the primary key or to the model itself, an inherited vector field, a hop before
   or after it, or a `unique_key` other than the primary key raises `SchemaError` when the table is built, naming the
   part and the shape that works.
+- **The distance in the rows.** `VectorSearch(..., distance_column='distance')` gives every row that field, its
+  distance under a query vector and `None` without one, over the model's own vector field or its chunks, as on
+  `SQLTable` ([the usage guide](usage.md#the-distance-and-the-nearest-chunk-in-the-rows)). The nearest chunk's own
+  fields are not shown yet (#682).
 - **The QuerySet.** Pass a QuerySet of the table's model, as the view would list it: filtered, through a manager,
   with `select_related` or `defer` if you like. The table selects the declared columns itself and pages, orders and
   counts the rows, so pass the QuerySet whole: not sliced, not combined (`union`) and not `values()`. A QuerySet that

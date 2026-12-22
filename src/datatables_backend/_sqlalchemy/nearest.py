@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.sql import FromClause
     from sqlalchemy.sql.elements import ColumnElement
-    from sqlalchemy.sql.expression import CTE
+    from sqlalchemy.sql.expression import Subquery
 
     from .stored import Expr
     from .stored import RowsSelect
@@ -223,23 +223,20 @@ def fields_statement(
     return _nearest_child(shown, _child_distances(shown, keyed, computed), usable)
 
 
-def _child_distances(shown: Shown, keyed: RowsSelect, computed: ColumnElement[float]) -> CTE:
+def _child_distances(shown: Shown, keyed: RowsSelect, computed: ColumnElement[float]) -> Subquery:
     """``keyed``, each child row of the page's rows with its row's key ``k``, with its ``parent_key`` ``p``, its
-    ``unique_key`` ``t`` and its distance ``d``, in a ``MATERIALIZED`` CTE: computed once per child row, where a
-    window over a subquery computes it twice on SQLite, and carries no vector or child column through a sort
-    (MEASURED, decision 033)."""
+    ``unique_key`` ``t`` and its distance ``d``: the window over it carries no vector or child column through its sort.
+    A plain subquery, which any SQLite since window functions (3.25) runs: a ``MATERIALIZED`` CTE (SQLite 3.35) would
+    compute the distance once a child row instead of twice, which the page's few child rows do not need (MEASURED,
+    decision 033)."""
     child = cast('FromClause', shown.child)
-    return (
-        keyed.add_columns(
-            child.columns[shown.parent_key].label('p'), child.columns[shown.tie].label('t'), computed.label('d')
-        )
-        .cte('dtb_child_distances')
-        .prefix_with('MATERIALIZED')
-    )
+    return keyed.add_columns(
+        child.columns[shown.parent_key].label('p'), child.columns[shown.tie].label('t'), computed.label('d')
+    ).subquery('dtb_child_distances')
 
 
 def _nearest_child(
-    shown: Shown, distances: CTE, usable: Callable[[ColumnElement[float]], ColumnElement[bool]]
+    shown: Shown, distances: Subquery, usable: Callable[[ColumnElement[float]], ColumnElement[bool]]
 ) -> RowsSelect:
     """Each row's key, its least usable distance among its child rows in ``distances`` and the child columns of that
     child row, a tie by the child's ``unique_key``: ranked once per row, an unusable distance last and its row then
