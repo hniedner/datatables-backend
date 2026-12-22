@@ -891,6 +891,7 @@ class SQLTable:
             (None, filters.conditions) if apart is None else (apart[0], [*apart[2], *filters.listed])
         )
         within = [] if query == (None, None) else [self._in_draw(dialect, by_vector=query[0] is not None)]
+        within = _broken_within(dialect, within)
         counts = {
             key: (
                 column,
@@ -1334,6 +1335,10 @@ class SQLTable:
 
 
 # -- a query vector's draw, read (PRD-F49, PRD-C21) ---
+
+
+def _broken_within(dialect: Dialect, within: list[ColumnElement[bool]]) -> list[ColumnElement[bool]]:
+    return [] if dialect.name == 'mssql' else within
 
 
 async def _drawn_keys(waits: Waits, nearest: Nearest) -> Sequence[object]:

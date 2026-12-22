@@ -36,14 +36,13 @@ from sqlalchemy.types import UserDefinedType
 from ..protocol import SchemaError
 from .ranked import key_kind
 from .running import dialect_of
-from .running import translated_schema
 from .vector import NEAREST_KEYS
-from .vector import table_names
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from collections.abc import Sequence
 
+    from sqlalchemy import Table
     from sqlalchemy.engine import Dialect
     from sqlalchemy.sql import FromClause
     from sqlalchemy.sql import Select
@@ -275,11 +274,9 @@ async def check_sqlserver(waits: Waits, declaration: VectorSearch, source: FromC
 async def _located(waits: Waits, declaration: VectorSearch, source: FromClause) -> tuple[str, str] | None:
     """The name of the table a request reads for ``source`` and its database (``_resolved``); None, after one WARNING,
     for a source that is no ``Table`` or a table of a linked server."""
-    names = table_names(declaration, source)
-    if names is None:
-        return None
+    names = (cast('Table', source).schema, cast('Table', source).name)
     dialect = dialect_of(waits.source, waits.table)
-    named = _qualified(dialect, translated_schema(names[0], await waits.running(source)), names[1])
+    named = _qualified(dialect, names[0], names[1])
     relation, database, server = (await waits.execute(_resolved(named), beside=True)).one()
     if server is None:
         return relation, database
