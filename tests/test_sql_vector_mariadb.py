@@ -251,7 +251,7 @@ async def maria() -> AsyncIterator[Maria]:
     if not MARIADB_LEG:
         pytest.skip(NO_MARIADB)
     # mysqlclient sends bytes as a plain string literal, which MariaDB refuses for a VECTOR column (1292) unless
-    # `binary_prefix` marks it `_binary`; PyMySQL and aiomysql mark it themselves
+    # `binary_prefix` marks it `_binary`; PyMySQL marks it itself (only this sync engine writes rows)
     binary = {'binary_prefix': True} if make_url(SQL_URLS[0]).get_driver_name() == 'mysqldb' else {}
     maria = Maria(create_engine(SQL_URLS[0], connect_args=binary), async_engine(SQL_URLS[1]))
     for name in OWNED:
