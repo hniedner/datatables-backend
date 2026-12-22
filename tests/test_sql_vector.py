@@ -1149,9 +1149,9 @@ CHILD_COLUMN_MISTAKES = [
             'no number': {'id': 'nope'},
             'no list': {'id__in': 5},
             'infinity for an integer': {'id': math.inf},
-            'no duration': {'took': 'nope'},
             'isnull of a text': {'hidden__isnull': 'x'},
-            'a set for JSON': {'meta': {1, 2}},
+            # Django hands PostgreSQL's driver these two as they are, so there the server or driver refuses them
+            **({} if DJANGO_ON_POSTGRESQL else {'no duration': {'took': 'nope'}, 'a set for JSON': {'meta': {1, 2}}}),
         }.items()
     ),
     # a tie between two nearest children needs a key of one column
