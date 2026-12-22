@@ -468,16 +468,19 @@ def row_keys(response: DTResponse) -> list[Any]:
             {'top_k': 6}, {'max_result_window': 5}, ('top_k', 'max_result_window'), id='top_k-above-the-window'
         ),
         pytest.param({'field': '_id'}, {}, ('_id',), id='the-document-id'),
+        # #602: the engines' rows carry no distance in this release
+        pytest.param({'distance_column': 'distance'}, {}, ('distance_column',), id='distance_column'),
     ],
 )
 def test_a_vector_declaration_the_search_engine_cannot_answer_raises_value_error_when_the_table_is_built(
     declared: dict[str, Any], options: dict[str, Any], named: tuple[str, ...]
 ):
     """PRD-D25: on `SearchTable` a set `max_exact_rows` or `extension_schema`, `vector_type='halfvec'`, a `top_k`
-    above the table's `max_result_window`, and the `field` `_id` raise `ValueError` when the table is built, naming
-    what to change: the engines have no exact side, no extension and no half precision in this release, a draw past
-    the window fails on the cluster, and `_id` is no vector field. Catches a declaration taken and ignored (a
-    `max_exact_rows` that promises exact rows the engine does not give) and one left to fail at the first request."""
+    above the table's `max_result_window`, the `field` `_id` and a `distance_column` (#602) raise `ValueError` when
+    the table is built, naming what to change: the engines have no exact side, no extension, no half precision and no
+    distance column in this release, a draw past the window fails on the cluster, and `_id` is no vector field. Catches
+    a declaration taken and ignored (a `max_exact_rows` that promises exact rows the engine does not give, a distance
+    column whose field no row carries) and one left to fail at the first request."""
     vector = {'field': FIELD, 'dimensions': 3, **declared}
     declaration = VectorSearch(vector.pop('field'), vector.pop('dimensions'), **vector)
     with pytest.raises(ValueError) as raised:

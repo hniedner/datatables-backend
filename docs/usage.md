@@ -707,8 +707,8 @@ Requests and their filters are the documents', as without chunks, and `recordsFi
 documents (a few long documents near the query), the documents found are kept and the WARNING
 `datatables_nearest_rows_short` gives `cause` `capped`. A larger `max_exact_rows` then finds more, at the cost of a
 larger draw (PRD-D26). `check_vector_search` checks the chunk table's column and index. `DjangoTable` names the chunks
-by a path across the reverse foreign key, `VectorSearch('chunks__embedding', 1536)` ([on Django](django.md)), and a
-row carries no column of its nearest chunk.
+by a path across the reverse foreign key, `VectorSearch('chunks__embedding', 1536)` ([on Django](django.md)), and
+shows no column of a row's nearest chunk yet (#682).
 
 On SQLite with sqlite-vec the same declaration measures every chunk with a vector that the request's documents have,
 at every size, so `max_exact_rows` has no effect and no draw is capped. It needs no index: unfiltered at 1,000,000
@@ -739,6 +739,40 @@ later. On
 Elasticsearch `nested_vectors` changes no request; it tells `check_vector_search` what the mapping must hold, and the
 check raises on OpenSearch, where a nested field without it finds no row ([the
 entry](databases.md#a-nested-vector-field-needs-nested_vectors-or-every-search-by-meaning-finds-nothing)).
+
+### The distance and the nearest chunk in the rows
+
+On SQL each row can show its distance to the query vector, and the columns of its nearest chunk:
+
+```python
+documents = SQLTable(
+    document,
+    [Column('id'), Column('title')],
+    vector_search=VectorSearch('embedding', 1536, distance_column='distance'),
+    child_vectors=ChildVectors(
+        chunk, 'document_id', columns=[Column('chunk_text', field='text'), Column('page')], unique_key='position'
+    ),
+)
+```
+
+Every row of every answer then carries `distance`, `chunk_text` and `page`, so a client's columns always find their
+data: under a query vector the distance as the declared distance defines it (the cosine distance, the L2 distance,
+the inner product negated) and the columns of the nearest chunk with a usable vector, the lower `unique_key` on a tie;
+`None` for a request without a query vector, for a row without a usable vector, and for a distance that is no finite
+number. A row only a query text found carries its own distance and nearest chunk too. `unique_key` needs to be unique
+only among one document's chunks; without it the chunk table's primary key decides, when it is one column. A table's
+own vector column takes `distance_column` alone. `row_hooks` see the fields.
+
+The fields are no columns of the request: list them in the client as columns that only render, with
+`orderable: false`, and leave them out of SearchBuilder, SearchPanes and ColumnControl; a request that sorts or
+searches by one is refused, as for any name the table does not declare. `DjangoTable` takes `distance_column` and no
+chunk columns yet (#682), and `SearchTable` refuses `distance_column` (#681).
+
+They are read in one more statement once the page is read, for its rows alone, each row ranked once; a row deleted
+or left without a vector between the two statements shows `None`, and one embedded again its new distance. Without an index on the chunk table's document key that statement reads the
+whole chunk table, once a page: at 1,000,000 chunks of 768 dimensions and a page of 100, 600 ms more a request on
+SQLite and 27 to 39 ms on PostgreSQL, against 16 ms and 3 ms with the index ([decision
+033](decisions/033-the-nearest-childs-columns.md)).
 
 ### On OpenSearch and Elasticsearch
 
@@ -998,7 +1032,9 @@ The limits, plainly ([differences.md](differences.md#search-by-meaning) gives ea
   `AsyncTable` Protocols.
 - A row without a vector (not yet embedded, NULL), or with a zero vector under cosine, is never found by meaning,
   however well it matches the filters.
-- The rows carry no score: the rank is their order while the request applies none.
+- The rows carry no score: the rank is their order while the request applies none. On SQL they can carry their
+  distance and their nearest chunk's columns ([below](#the-distance-and-the-nearest-chunk-in-the-rows)), shown, never
+  searched or ordered by.
 - `ranked` and `query_vector` are not passed together (`TypeError`).
 - The check takes an expression index over the vector column of the right type and operator class as serving, also one
   whose expression is more than the plain cast (`l2_normalize(...)`), which no request uses. It reports an index with a

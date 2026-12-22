@@ -78,9 +78,16 @@ past 9999).
   OpenSearch before 3.5.0 a nested draw finds no row under any filter other than exact values, as the engine's nested
   `knn` query finds no document under it (fixed in 3.5.0, [the entry][databases-nested]), and filtering after the draw
   would keep few of the nearest.
-- The rows carry no score: the rank is their order while the request applies none. A score is part of the answer's
-  wire format and differs by distance and by engine; adding one later is a minor release
-  ([decision 029](decisions/029-search-by-meaning.md#settled-in-review-with-reasons-listed-in-the-release-text-when-built)).
+- The rows carry no score: the rank is their order while the request applies none. On SQL a table may show each row's
+  distance as a row field (`distance_column`), as the declared distance defines it; `SearchTable` refuses it, as an
+  engine's score differs by distance and by engine (#681,
+  [decision 029](decisions/029-search-by-meaning.md#settled-in-review-with-reasons-listed-in-the-release-text-when-built)).
+  The distance and a nearest child's columns (`ChildVectors(columns=...)`) are shown, never searched or ordered by,
+  as they are no field of the source's rows. `DjangoTable` shows no child columns yet (#682).
+- Above `max_exact_rows` on PostgreSQL, under child vectors, a row's nearest child row shown can be one the draw did
+  not take: its distance is then nearer than the one the row was ranked by, so rows nearest first can show their
+  distances out of order. The library does not sort them again, as the order is the draw's
+  ([decision 033](decisions/033-the-nearest-childs-columns.md)).
 
 [databases-nested]: databases.md#a-nested-vector-field-needs-nested_vectors-or-every-search-by-meaning-finds-nothing
 [databases-iterative-scan]: databases.md#with-pgvector-08x-a-search-by-meaning-above-max_exact_rows-can-raise-until-an-iterative-scan-is-on

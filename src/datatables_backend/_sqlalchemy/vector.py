@@ -106,6 +106,12 @@ def log_short(nearest: Nearest, found: int, *, cause: Literal['short', 'capped']
 _NAN = sql_cast(literal_column("'NaN'"), DOUBLE_PRECISION)
 
 
+def a_number(computed: ColumnElement[float]) -> ColumnElement[bool]:
+    """Whether a distance on PostgreSQL is a number: neither NULL nor NaN (a zero vector under cosine), which sorts
+    above every number."""
+    return computed < _NAN
+
+
 def own_draws(
     drawn: RowsSelect, distance: ColumnElement[float], declaration: VectorSearch
 ) -> tuple[Select[object], Select[object]]:

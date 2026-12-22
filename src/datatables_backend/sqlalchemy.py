@@ -11,6 +11,7 @@ from collections.abc import Collection
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
+from dataclasses import field
 from dataclasses import replace
 from functools import cached_property
 from functools import partial
@@ -99,6 +100,11 @@ from ._sqlalchemy.lists import Listed
 from ._sqlalchemy.lists import over_cap
 from ._sqlalchemy.lists import read_counted
 from ._sqlalchemy.lists import read_list
+from ._sqlalchemy.nearest import Shown
+from ._sqlalchemy.nearest import check_child_key
+from ._sqlalchemy.nearest import checked_child_columns
+from ._sqlalchemy.nearest import fields_statement
+from ._sqlalchemy.nearest import shown_fields
 from ._sqlalchemy.pgvector import check_scans
 from ._sqlalchemy.pgvector import distance
 from ._sqlalchemy.pgvector import fresh_condition
@@ -130,6 +136,7 @@ from ._sqlalchemy.vector import QUERY_TEXT
 from ._sqlalchemy.vector import Nearest
 from ._sqlalchemy.vector import Query
 from ._sqlalchemy.vector import TextQuery
+from ._sqlalchemy.vector import a_number
 from ._sqlalchemy.vector import best_children
 from ._sqlalchemy.vector import child_draws
 from ._sqlalchemy.vector import log_short
@@ -237,11 +244,30 @@ class ChildVectors(_Child):
     Attributes:
         source: The child table, a ``FromClause``.
         parent_key: The child's name for its column that holds the row's unique key.
+        columns: Columns of the child, each shown as a row field holding the value of the row's nearest child row
+            with a usable vector (#602): ``Column('chunk_text', field='text')``. Every row of every answer carries
+            them, ``None`` for a request without a query vector or a row without a usable vector. They are shown,
+            never searched or ordered by: ``searchable`` is not read, and ``options``, ``search_value``, ``many`` or
+            ``orderable=True`` raise ``ValueError``. Kept as a tuple.
+        unique_key: The child's column that tells a row's child rows apart, which decides between two child rows at
+            the same distance, the lower first; it needs to be unique only among one row's child rows. ``None``, the
+            default, takes the child table's primary key when it is one column; with ``columns`` and a primary key of
+            several columns or none, the table raises ``SchemaError``.
 
     Raises:
-        TypeError: ``source`` is no ``FromClause``, or ``parent_key`` no ``str``.
-        ValueError: ``parent_key`` is empty.
+        TypeError: ``source`` is no ``FromClause``, ``parent_key`` or ``unique_key`` no ``str``, or ``columns`` holds
+            something that is no ``Column``.
+        ValueError: ``parent_key`` or ``unique_key`` is empty, or a child column is declared with ``options``,
+            ``search_value``, ``many`` or ``orderable=True``.
     """
+
+    columns: Sequence[Column] = field(default=(), kw_only=True)
+    unique_key: str | None = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        object.__setattr__(self, 'columns', checked_child_columns(self.columns))
+        check_child_key(self.unique_key)
 
 
 @final
@@ -290,6 +316,9 @@ class _Statements:
     #: With a query vector and a selection in the pane ``searchPanesLast`` names: that pane's key and its own draw,
     #: taken without its selection, whose keys its counts take (PRD-R8). Drawn only when its counts are read
     last_nearest: tuple[str, Nearest] | None = None
+    #: With a query vector on a table that shows row fields (#602), the statement of the page's fields, which takes the
+    #: page's keys as ``NEAREST_KEYS``; None otherwise
+    fields: RowsSelect | None = None
 
 
 @dataclass(frozen=True)
@@ -421,6 +450,8 @@ class SQLTable:
         #: The most rows a query text ranks (PRD-F50), checked by ``full_text_query`` above
         self._text_top_k: int = text_top_k(cast('FullTextSearch[object] | None', full_text_search), self._vector_search)
         self._child_text: ChildText | None = _check_child_text(child_text, full_text_search, self._tie_breakers[0])
+        #: The row fields of a search by meaning, the distance and the nearest child's columns (#602), None for none
+        self._shown: Shown | None = _shown_of(self._columns, self._vector_search, self._child)
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
@@ -630,7 +661,16 @@ class SQLTable:
         page = statements.page
         if page is None or past_the_end:
             return ()
-        return await self._page(waits, page, statements, drawn)
+        return self._with_empty(await self._page(waits, page, statements, drawn), statements)
+
+    def _with_empty(
+        self, rows: Sequence[Mapping[str, object]], statements: _Statements
+    ) -> Sequence[Mapping[str, object]]:
+        """``rows`` with every row field None (#602) on a table that shows them, for a request that reads none: one
+        without a query vector."""
+        if self._shown is None or statements.fields is not None:
+            return rows
+        return [self._shown.empty(row) for row in rows]
 
     def _counted_here(self, statements: _Statements) -> bool:
         """Whether the request's filtered count is taken here, not read as the stored total (PRD-C8)."""
@@ -645,7 +685,7 @@ class SQLTable:
         (``_nearest_page``)."""
         ranking, nearest = statements.ranking, statements.nearest
         if nearest is not None:
-            return await self._nearest_page(waits, page, nearest, drawn)
+            return await self._nearest_page(waits, page, statements, drawn)
         result = await waits.execute(page)
         if ranking is None:
             # A row's keys are the labels of the declared columns, each a `str`; SQLAlchemy types them wider
@@ -656,25 +696,42 @@ class SQLTable:
         return [dict(zip(names, row[:-1], strict=True)) for row in rows[start : start + length]]
 
     async def _nearest_page(
-        self, waits: Waits, page: RowsSelect, nearest: Nearest, drawn: Sequence[object]
+        self, waits: Waits, page: RowsSelect, statements: _Statements, drawn: Sequence[object]
     ) -> Sequence[Mapping[str, object]]:
-        """The page of a query vector's rows (PRD-F49): in the draw's order the statement takes the window's keys, with
-        the key read last, and the rows come in the draw's order; under an applied order it takes every key of the
+        """The page of a query vector's rows (PRD-F49), with the key read last: in the draw's order the statement takes
+        the window's keys, and the rows come in the draw's order; under an applied order it takes every key of the
         draw and cuts its own window. The keys are read and bound in the type the key column stores, so each comes
-        back as it was drawn; a page that finds fewer rows than the window's keys logs ``lost_rows``."""
+        back as it was drawn; a page that finds fewer rows than the window's keys logs ``lost_rows``. On a table that
+        shows row fields (#602) they are read for the page's keys (``_with_fields``)."""
+        nearest = cast('Nearest', statements.nearest)
         window = draw_window(drawn, nearest.window, by_rank=True)
         result = await waits.execute(
             page.params({NEAREST_KEYS: list(draw_window(drawn, nearest.window, by_rank=nearest.by_rank))})
         )
-        if not nearest.by_rank:
-            rows = cast('Sequence[Mapping[str, object]]', result.mappings().all())
-        else:
-            names = [column.name for column in self._columns]
-            read = ranked_rows(result.all(), window, lambda row: row[-1])
-            rows = [dict(zip(names, row[:-1], strict=True)) for row in read]
-        if len(rows) < len(window):
-            lost_rows(len(window) - len(rows), self._tie_breakers[0].key, LOST_ROWS)
-        return rows
+        read = result.all()
+        if nearest.by_rank:
+            read = ranked_rows(read, window, lambda row: row[-1])
+        if len(read) < len(window):
+            lost_rows(len(window) - len(read), self._tie_breakers[0].key, LOST_ROWS)
+        return await self._with_fields(waits, statements.fields, read)
+
+    async def _with_fields(
+        self, waits: Waits, fields: RowsSelect | None, read: Sequence[Sequence[object]]
+    ) -> Sequence[Mapping[str, object]]:
+        """The rows of the page ``read``, each its declared columns and then its key, each with its distance and its
+        nearest child's columns, read by ``fields`` for those keys (#602); a row the statement does not find has no
+        usable vector. Without ``fields`` or rows, the rows as they are."""
+        rows = self._named(read)
+        if fields is None or not rows:
+            return rows
+        keys = [row[-1] for row in read]
+        found = (await waits.execute(fields.params({NEAREST_KEYS: keys}))).all()
+        return cast('Shown', self._shown).filled_all(rows, keys, found)
+
+    def _named(self, read: Sequence[Sequence[object]]) -> list[dict[str, object]]:
+        """The rows ``read``, each its declared columns' values and then its key, as rows by the columns' names."""
+        names = [column.name for column in self._columns]
+        return [dict(zip(names, row[:-1], strict=True)) for row in read]
 
     # -- building ---------------------------------------------------------------------------------------------------
 
@@ -711,6 +768,7 @@ class SQLTable:
         length = params.max_length if all_rows else params.length
         length = bounded_length(length, params.start, self._bound, filters=narrows)
         page, ranking, nearest = self._page_of(filters, dialect, (params.start, length), (vector, text))
+        fields = self._fields_of(vector, dialect)
         # The panes' counts are built only for a request that asks for them (PRD-R8)
         asked = counts_asked(params, filtered=narrows)
         counts, last_nearest = self._pane_counts(filters, dialect, lists.panes, (vector, text)) if asked else ({}, None)
@@ -726,6 +784,7 @@ class SQLTable:
             ranking=ranking,
             nearest=nearest,
             last_nearest=last_nearest,
+            fields=fields,
         )
 
     def _filters(
@@ -764,12 +823,26 @@ class SQLTable:
         if length:
             keyed = rows.where(self._in_draw(dialect))
             key = self._drawn_key(dialect).label(_RANKED_KEY)
-            page = (
-                self._ordered(keyed, request, dialect).offset(start).limit(length)
-                if request.order
-                else keyed.add_columns(key)
-            )
+            keyed = keyed.add_columns(key)
+            page = self._ordered(keyed, request, dialect).offset(start).limit(length) if request.order else keyed
         return page, None, self._with_text(nearest, rows, dialect, text)
+
+    def _fields_of(self, vector: Query | None, dialect: Dialect) -> RowsSelect | None:
+        """The statement of the page's row fields under ``vector`` (#602, ``fields_statement``): over the rows whose
+        key is among the page's, bound as ``NEAREST_KEYS``, and their vectors with a usable distance, a number on
+        PostgreSQL (where the statement holds the vector, so it takes ``fresh_condition``), not NULL on SQLite. None
+        without a query vector or row fields."""
+        if vector is None or self._shown is None:
+            return None
+        declaration = vector[0]
+        vectors = self._vectors.columns[declaration.field]
+        if dialect.name == 'sqlite':
+            computed, fresh, usable = sqlite_distance(vector, vectors), [], _not_null
+        else:
+            computed, fresh, usable = distance(vector, vectors, dialect)[0], [fresh_condition()], a_number
+        rows = (self._source, self._tie_breakers[0], self._drawn_key(dialect))
+        conditions = [self._in_draw(dialect), vectors.is_not(None), *fresh]
+        return fields_statement(self._shown, rows, computed, (conditions, usable))
 
     def _pane_counts(
         self,
@@ -887,9 +960,8 @@ class SQLTable:
             .where(vectors.is_not(None))
         )
         draw = exact_draw(drawn if self._child is None else nearest_children(drawn), declaration.top_k)
-        exact_up_to = declaration.exact_up_to
-        field = declaration.field
-        return Nearest(None, exact_up_to, draw, draw, window, not request.order, declaration.top_k, field, '')
+        exact_up_to, named = declaration.exact_up_to, declaration.field
+        return Nearest(None, exact_up_to, draw, draw, window, not request.order, declaration.top_k, named, '')
 
     def _with_children(self, rows: RowsSelect, child: _Child | None = None) -> RowsSelect:
         """``rows`` and, under child vectors (PRD-D26) or ``child``, joined to their child rows on the child's
@@ -1284,6 +1356,20 @@ async def _short(waits: Waits, nearest: Nearest, found: int, *, drawn: int | Non
 
 
 # -- SQL helpers ---
+
+
+def _not_null(computed: ColumnElement[float]) -> ColumnElement[bool]:
+    """Whether a distance on SQLite is usable: sqlite-vec gives NULL for a zero vector under cosine."""
+    return computed.is_not(None)
+
+
+def _shown_of(
+    columns: Sequence[Column], vector_search: VectorSearch | None, child: ChildVectors | None
+) -> Shown | None:
+    """The row fields of a table's ``columns`` with ``vector_search`` and ``child`` (#602, ``shown_fields``)."""
+    named = None if vector_search is None else vector_search.distance_column
+    children = None if child is None else (child.source, child.parent_key, child.columns, child.unique_key)
+    return shown_fields(columns, () if named is None else (named,), children)
 
 
 def _check_child_vectors(child_vectors: object, vector_search: object, key: Expr) -> ChildVectors | None:

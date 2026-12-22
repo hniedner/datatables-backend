@@ -66,6 +66,8 @@ from .columns import VectorSearch
 from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import SchemaError
+from .rows import RowHooks
+from .rows import check_row_hooks
 from .sqlalchemy import ChildVectors
 from .sqlalchemy import SQLTable
 
@@ -75,7 +77,6 @@ if TYPE_CHECKING:
 
     from .cache import OptionsCache
     from .cache import TotalStore
-    from .rows import RowHooks
 
 __all__ = ['DjangoTable']
 
@@ -147,10 +148,12 @@ class DjangoTable:
         #: Where the vectors are when ``vector_search``'s path crosses a reverse foreign key (PRD-D26), else None
         self._child: ChildVectors | None = child
         self._full_text: FullTextSearch[tuple[object, object]] | None = check_full_text(full_text_search, vector_search)
+        #: The row hooks by whether a request has a query vector: without one its SQLTable has no ``vector_search``,
+        #: so the distance field is None first, and every row carries it as under a query vector (#602)
+        self._hooks: dict[bool, RowHooks | None] = {True: row_hooks, False: _without_distance(row_hooks, vector_search)}
         self._sql_table: partial[SQLTable] = partial(
             SQLTable,
             unique_key=unique_key,
-            row_hooks=row_hooks,
             total_cache=total_cache,
             max_options=max_options,
             options_cache=options_cache,
@@ -285,6 +288,7 @@ class DjangoTable:
         return self._sql_table(
             source,
             columns,
+            row_hooks=self._hooks[vector],
             vector_search=self._vector_search if vector else None,
             full_text_search=self._full_text_of(queryset, source, text),
             child_vectors=self._child if vector else None,
@@ -346,3 +350,20 @@ def _check_vector_database(alias: str) -> None:
             'DjangoTable runs a search by meaning on PostgreSQL with pgvector, and this database is SQLite, for which '
             'Django has no vector field: answer a SQLite table with sqlite-vec through SQLTable over SQLAlchemy.'
         )
+
+
+def _without_distance(row_hooks: RowHooks | None, vector_search: VectorSearch | None) -> RowHooks | None:
+    """``row_hooks`` for a request without a query vector (#602): with ``vector_search``'s ``distance_column``, each row
+    takes that field as None before the app's ``shape`` sees it; otherwise as they are. A ``row_hooks`` that is no
+    ``RowHooks`` is left to SQLTable's ``TypeError``."""
+    name = vector_search.distance_column if isinstance(vector_search, VectorSearch) else None
+    if name is None or not isinstance(row_hooks, RowHooks | None):  # pyright: ignore[reportUnnecessaryIsInstance]  # an app's mistake
+        return row_hooks
+    hooks = check_row_hooks(row_hooks)
+    shape = hooks.shape
+
+    def filled(row: dict[str, object]) -> dict[str, object]:
+        with_field = {**row, name: None}
+        return shape(with_field) if shape else with_field
+
+    return replace(hooks, shape=filled)

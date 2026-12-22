@@ -73,7 +73,8 @@ def engine_vector(vector_search: object, window: int) -> VectorSearch | None:
 
 def _engine_refusals(declaration: VectorSearch, window: int) -> list[str]:
     """What a search engine's table refuses in ``declaration``, each with its reason (PRD-D25): SQL's exact side and
-    pgvector's settings, the document id, and a draw larger than a search reads."""
+    pgvector's settings, the document id, the distance as a row field (#602, not yet on the engines), and a draw
+    larger than a search reads."""
     found = (
         (
             declaration.max_exact_rows is not None,
@@ -82,6 +83,10 @@ def _engine_refusals(declaration: VectorSearch, window: int) -> list[str]:
         (declaration.extension_schema is not None, "extension_schema is set, and it names pgvector's schema"),
         (declaration.vector_type != 'vector', f"vector_type is '{declaration.vector_type}', a type of pgvector's"),
         (declaration.field == DOCUMENT_ID, 'field is _id, the document id, which holds no vector'),
+        (
+            declaration.distance_column is not None,
+            'distance_column is set, and a search engine answers a score, not the distance SQL shows (#681)',
+        ),
         (
             declaration.top_k > window,
             f'top_k is {declaration.top_k}, above max_result_window, {window}, the most hits a search reads',

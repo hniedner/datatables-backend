@@ -1112,6 +1112,66 @@ async def test_a_query_text_alone_answers_the_top_k_matches_best_score_first(
         )
 
 
+# -- the distance column (#602) ----------------------------------------------------------------------------------------
+# A query vector reaches DjangoTable on PostgreSQL only (tests/test_sql_vector.py holds its distances there); a plain
+# request runs on every leg.
+
+#: The vector tables of tests/djangoapp/models.py (`VecItem`, `VecDocument`, `VecChunk`) without their vector columns,
+#: which a request without a query vector never reads, so every leg's database creates them
+VEC_TABLES = (
+    'CREATE TABLE dtb_test_vec_items (id INTEGER PRIMARY KEY, label VARCHAR(20), team VARCHAR(10), active BOOLEAN)',
+    'CREATE TABLE dtb_test_vec_chunks (id INTEGER PRIMARY KEY, parent_id INTEGER)',
+)
+
+
+@pytest.fixture
+def vec_rows(django_configured: None) -> Iterator[None]:
+    """`VEC_TABLES` on the database of `default`, with two rows of `dtb_test_vec_items`, dropped at the end."""
+    from django.db import connections
+
+    def dropped() -> None:
+        with connections['default'].cursor() as cursor:
+            for name in ('dtb_test_vec_chunks', 'dtb_test_vec_items'):
+                cursor.execute(f'DROP TABLE IF EXISTS {name}')
+
+    dropped()
+    with connections['default'].cursor() as cursor:
+        for statement in VEC_TABLES:
+            cursor.execute(statement)
+        cursor.executemany(
+            'INSERT INTO dtb_test_vec_items (id, label, team, active) VALUES (%s, %s, %s, %s)',
+            [(1, 'item 1', 'red', True), (2, 'item 2', 'blue', False)],
+        )
+    try:
+        yield
+    finally:
+        dropped()
+
+
+@pytest.mark.parametrize(
+    ('model', 'field'),
+    [
+        pytest.param('VecItem', 'v', id='its own vector field'),
+        pytest.param('VecDocument', 'chunks__meaning', id='a path'),
+    ],
+)
+def test_a_plain_request_carries_the_distance_column_as_none_on_every_row(vec_rows: None, model: str, field: str):
+    """#602, PRD-D25, PRD-D26: `DjangoTable` passes `distance_column` on, over its own vector field and over the path to
+    child vectors, so a request without a query vector answers each row with the field, None. Catches the declaration
+    dropped on DjangoTable's way to SQLTable (rows without the field, unlike SQLTable's), and a field added only where a
+    query vector was given."""
+    from datatables_backend import VectorSearch
+
+    declared = getattr(app(), model)
+    columns = [Column('id'), Column('label'), Column('team')]
+    table = django_table(declared, columns, vector_search=VectorSearch(field, 3, distance_column='distance'))
+    answer = table.fetch_sync(request('id', 'label', 'team'), declared.objects.all())
+    assert answer.data == [
+        {'id': 1, 'label': 'item 1', 'team': 'red', 'distance': None},
+        {'id': 2, 'label': 'item 2', 'team': 'blue', 'distance': None},
+    ]
+
+
 class AsyncStore:
     """A total store whose methods are coroutines (an `AsyncTotalStore`), as one over an async cache client is."""
 
