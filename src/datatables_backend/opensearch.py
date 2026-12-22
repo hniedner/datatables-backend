@@ -76,6 +76,14 @@ from ._opensearch.declaration import check_orderable
 from ._opensearch.declaration import check_unused_kinds
 from ._opensearch.declaration import checked_key
 from ._opensearch.declaration import held_column
+from ._opensearch.fields import Document
+from ._opensearch.fields import NestedVectors
+from ._opensearch.fields import RowFields
+from ._opensearch.fields import document_of
+from ._opensearch.fields import fields_body
+from ._opensearch.fields import found_fields
+from ._opensearch.fields import nested_path
+from ._opensearch.fields import row_fields
 from ._opensearch.lists import counts_body
 from ._opensearch.lists import list_body
 from ._opensearch.lists import pane_apart
@@ -159,6 +167,7 @@ __all__ = [
     'AsyncVectorMappingClient',
     'IndexColumn',
     'MappingClient',
+    'NestedVectors',
     'NumberKind',
     'SearchClient',
     'SearchTable',
@@ -402,10 +411,12 @@ class SearchTable:
             Raises ``TypeError`` unless a bool.
         vector_search: The index's vector field, a ``VectorSearch``, which a ``query_vector`` passed to ``fetch`` is
             compared with (PRD-D25): ``field`` names a ``knn_vector`` field, and ``dimensions`` and ``distance`` are its
-            mapping's (``check_vector_search`` compares them; the mapping's space ranks). ``TypeError`` unless a
-            ``VectorSearch`` or None; ``ValueError`` when it sets ``max_exact_rows``, ``extension_schema`` or
-            ``distance_column``, sets ``vector_type='halfvec'``, names ``_id``, or has a ``top_k`` above
-            ``max_result_window``.
+            mapping's (``check_vector_search`` compares them; the mapping's space ranks). Its ``distance_column``
+            names a row field holding each row's distance as ``distance`` defines it, read by one ``script_score``
+            search of the page's documents after the page's (#681), so the cluster must allow inline scripts; a name a
+            declared column has raises ``SchemaError``. ``TypeError`` unless a ``VectorSearch`` or None;
+            ``ValueError`` when it sets ``max_exact_rows`` or ``extension_schema``, sets ``vector_type='halfvec'``,
+            names ``_id``, or has a ``top_k`` above ``max_result_window``.
         full_text_search: The index's full-text ranking, a ``FullTextSearch``, which ranks a ``query_text`` passed to
             ``fetch`` alone, or fused with the nearest documents beside a query vector (PRD-F50). Its ``query`` takes
             the text and returns a query, which the text half puts in ``bool.must`` beside the request's filters in
@@ -415,9 +426,11 @@ class SearchTable:
         nested_vectors: The ``nested`` field that holds the documents' vectors, any number per document, whose path
             ``vector_search``'s ``field`` is under (``'chunks'`` for ``'chunks.embedding'``, PRD-D26): a document's
             distance is that of its nearest vector. On OpenSearch the draw is a ``nested`` query around the ``knn``
-            query; on Elasticsearch it changes no request and tells the check what the mapping must hold. Raises
-            ``TypeError`` unless a ``str`` or None, or beside no ``vector_search``, and ``ValueError`` when empty or
-            when ``field`` is not under it.
+            query; on Elasticsearch it changes no request and tells the check what the mapping must hold. A
+            ``NestedVectors('chunks', columns=[...])`` names it with columns of the nearest nested object (#681), read
+            by the same search as the distance; a column named as a declared column or a row field raises
+            ``SchemaError``. Raises ``TypeError`` unless a ``str``, a ``NestedVectors`` or None, or beside no
+            ``vector_search``, and ``ValueError`` when empty or when ``field`` is not under it.
     """
 
     def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
@@ -435,7 +448,7 @@ class SearchTable:
         searchbuilder_options: bool = False,
         vector_search: VectorSearch | None = None,
         full_text_search: FullTextSearch[Mapping[str, object]] | None = None,
-        nested_vectors: str | None = None,
+        nested_vectors: str | NestedVectors | None = None,
     ) -> None:
         self._options_cache: OptionsCache | None = check_options_cache(options_cache)
         self._searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
@@ -456,7 +469,10 @@ class SearchTable:
         check_number_kinds(self._columns)
         check_options(self._columns, describe, unlistable)
         self._vector_search: VectorSearch | None = engine_vector(vector_search, self._max_result_window)
-        self._nested: str | None = check_nested(nested_vectors, self._vector_search)
+        self._nested: str | None = check_nested(nested_path(nested_vectors), self._vector_search)
+        #: The row fields (#681), and each row's before the fields search fills them: None for every one
+        self._fields: RowFields = row_fields(self._columns, self._vector_search, nested_vectors)
+        self._no_fields: Mapping[str, object] = self._fields.unread
         self._full_text: FullTextSearch[Mapping[str, object]] | None = engine_full_text(
             full_text_search, self._vector_search, self._max_result_window
         )
@@ -509,7 +525,9 @@ class SearchTable:
         (PRD-F49, PRD-O10, PRD-C21). It is a filter, so ``recordsTotal`` and the caches' keys do not change, and
         ``recordsFiltered`` is the number of hits kept. One search draws them, every filter inside its ``knn`` clause;
         the page and the counts find them again by ``_id`` under the same filters. It is checked as ``SQLTable.fetch``
-        checks it, before any request; the draw takes the form of the engine the client serves.
+        checks it, before any request; the draw takes the form of the engine the client serves. On a table that
+        declares row fields (``distance_column``, ``NestedVectors`` columns), one ``script_score`` search of the page's
+        documents after the page's fills them; every row of every other answer carries them as None (#681).
 
         ``query_text`` is the user's text, on a table built with ``full_text_search``: the documents are at most
         ``top_k``, the text's best matches alone, or beside a ``query_vector`` the best when the text's matches and the
@@ -651,7 +669,18 @@ class SearchTable:
             hits = ranked_rows(hits, window, hit_id)
         if len(hits) < len(window):
             lost_rows(len(window) - len(hits), DOCUMENT_ID, LOST_DOCUMENTS)
-        return self._rows(hits)
+        return self._rows(hits, await self._row_fields(nearest.vector, hits, waits))
+
+    async def _row_fields(
+        self, vector: Vector | None, hits: Sequence[Hit], waits: _Waits
+    ) -> Mapping[Document, Mapping[str, object]]:
+        """The row fields of the page's ``hits`` by document (#681), read by one search after the page's, for a request
+        with a query vector on a table that declares them and a page that holds rows; else none."""
+        if not self._fields.names or vector is None or not hits:
+            return {}
+        body = fields_body(self._fields, vector, hits)
+        answered = self._hits(await waits.search(index=self._index, body=body), 'row fields')
+        return found_fields(self._fields, vector, answered)
 
     def fetch_sync(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
@@ -903,7 +932,7 @@ class SearchTable:
         if last_pane is not None and last_pane[0] in lists.panes:
             pane, _, without = last_pane
             last = pane, draw_of(vector, matched, without, key, self._text_top_k), without
-        return Nearest(draw_of(vector, matched, within, key, self._text_top_k), within, not request.order, last)
+        return Nearest(draw_of(vector, matched, within, key, self._text_top_k), within, not request.order, last, vector)
 
     def _limits(self, scope: Mapping[str, object] | None) -> list[Query]:
         """The base filter and the scope, which limit every count; an empty mapping is no clause, which OpenSearch would
@@ -1120,16 +1149,21 @@ class SearchTable:
         total, filtered = counts
         return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=data)
 
-    def _rows(self, hits: Sequence[Hit]) -> list[dict[str, object]]:
-        """The page's rows of ``hits``, in their order, each shaped by the row hooks."""
-        return [self._row_hooks.apply(self._row(hit)) for hit in hits]
+    def _rows(
+        self, hits: Sequence[Hit], fields: Mapping[Document, Mapping[str, object]] | None = None
+    ) -> list[dict[str, object]]:
+        """The page's rows of ``hits``, in their order, each with its row fields (``fields`` holds those the fields
+        search read, None for any other, #681), then shaped by the row hooks."""
+        found = fields or {}
+        return [self._row_hooks.apply({**self._row(hit), **found.get(document_of(hit), {})}) for hit in hits]
 
     def _row(self, hit: Hit) -> dict[str, object]:
         source = hit.get('_source') or {}
-        return {
+        shown = {
             column.name: hit.get(DOCUMENT_ID) if column.source == DOCUMENT_ID else value_at(source, column.source)
             for column in self._columns
         }
+        return {**shown, **self._no_fields}
 
 
 # -- the vector check's call of the client (PRD-D25) ---

@@ -812,14 +812,36 @@ The fields are no columns of the request: list them in the client as columns tha
 `orderable: false`, and leave them out of SearchBuilder, SearchPanes and ColumnControl; a request that sorts or
 searches by one is refused, as for any name the table does not declare. `DjangoTable` takes `distance_column`, and the
 chunk columns as `nearest_child_columns` by their path (`chunks__text`), with a `Q` over the chunks that bounds the
-chunks ranked and shown alike, `nearest_child_filter` ([on Django](django.md)); `SearchTable` refuses
-`distance_column` (#681).
+chunks ranked and shown alike, `nearest_child_filter` ([on Django](django.md)).
 
 They are read in one more statement once the page is read, for its rows alone, each row ranked once; a row deleted
 or left without a vector between the two statements shows `None`, and one embedded again its new distance. Without an index on the chunk table's document key that statement reads the
 whole chunk table, once a page: at 1,000,000 chunks of 768 dimensions and a page of 100, 600 ms more a request on
 SQLite and 27 to 39 ms on PostgreSQL, against 16 ms and 3 ms with the index ([decision
 033](decisions/033-the-nearest-childs-columns.md)).
+
+On OpenSearch and Elasticsearch `NestedVectors` names the nested field with the nearest chunk's columns, each by its
+full path, as the vector field is:
+
+```python
+documents = SearchTable(
+    'documents',
+    [IndexColumn('id', text='keyword'), IndexColumn('title', text='text')],
+    unique_key='id',
+    vector_search=VectorSearch('chunks.embedding', 1536, distance_column='distance'),
+    nested_vectors=NestedVectors(
+        'chunks', columns=[Column('chunk_text', field='chunks.text'), Column('page', field='chunks.page')]
+    ),
+)
+```
+
+The rows carry the fields as on SQL; a tie in distance goes to the chunk stored first, and no `unique_key` is
+declared. They are read by one `script_score` search of the page's documents after the page's, which needs inline
+scripts on the cluster ([the entry](databases.md#the-row-fields-of-a-search-by-meaning-need-inline-scripts)). The
+distance comes back in single precision, from the stored vectors, so on an index that quantizes them it can differ
+from the one the draw ranked by. The chunk columns cost most of that search: 11 to 167 ms for a page of 100 documents
+of 20 chunks each, 1.1 to 1.7 s for 1,000 ([the differences](differences.md)); a table that shows the distance alone
+pays a few ms.
 
 ### On OpenSearch and Elasticsearch
 
@@ -1042,7 +1064,7 @@ as `by_words` above is over the document's. The library scores each chunk first 
 `bm25()` inside an aggregate, so the form a query would write by hand, `max(bm25(...))` with `GROUP BY`, raises
 there. 77 ms where a word was in 100,000 of 1,000,000 chunks
 ([decision 031](decisions/031-child-vectors-and-full-text-on-sqlite.md#a-text-ranking-over-a-child-table-643)).
-`DjangoTable` has no `child_text` (a pair across a reverse relation raises, as below; #678), and on `SearchTable` the
+`DjangoTable` names the relation instead ([below](#over-a-child-tables-texts-on-django)), and on `SearchTable` the
 callable returns a `nested` query over the chunks, with `score_mode: max`.
 
 On `DjangoTable` the callable returns Django expressions over the QuerySet's fields and the table's `annotations` and is
@@ -1117,6 +1139,39 @@ The limits, plainly ([differences.md](differences.md#search-by-meaning) gives ea
   takes the nearest rows again under the new filter: a count of 3 can be followed by up to `top_k` rows.
 - If pgvector is installed in a schema the search_path does not reach, declare it:
   `VectorSearch('embedding', 1536, extension_schema='extensions')`.
+
+### Over a child table's texts on Django
+
+When a `Chunk` model holds the text, with `document = ForeignKey(Document, related_name='chunks')`, name the relation
+with `child_text`, as a QuerySet filter names it, and write the callable over the chunk model's own fields; a document
+then scores as its best-matching chunk, with the chunk's `search_vector` built in the english configuration:
+
+```python
+from functools import reduce
+import operator
+
+from django.contrib.postgres.search import SearchQuery, SearchRank
+from django.db.models import F, Q
+
+
+def by_chunk_words(text):
+    # any of the words, each once, from the first 255 characters; over the chunk's own fields
+    first = set(text.strip()[:255].split())  # never empty: the table passes no blank text
+    words = reduce(operator.or_, (SearchQuery(word, config='english') for word in first))
+    return Q(search_vector=words), SearchRank(F('search_vector'), words)
+
+
+documents = DjangoTable(Document, columns, full_text_search=FullTextSearch(by_chunk_words), child_text='chunks')
+```
+
+The text half is then the documents with a matching chunk under every filter of the request's QuerySet, each once by
+its best chunk's score, at most `top_k`; with a query vector the fusion is by document, as without chunks (PRD-F50).
+The relation is a reverse foreign key or a many-to-many, and the chunks are those the chunk model's default manager
+gives, on the QuerySet's database: a manager that hides deleted chunks hides them from the ranking too. The callable
+returns the chunk's own match and score; an aggregate in it (`Max(...)`) raises `SchemaError`, as the table keeps
+each document's best chunk itself, and so does a `child_text` that names a field, a forward foreign key, a reverse
+one-to-one, a `GenericRelation` or a path of several hops. `child_text` needs no `vector_search`, and its chunks need
+not be those of `VectorSearch('chunks__embedding', ...)`.
 
 [databases-iterative-scan]: databases.md#with-pgvector-08x-a-search-by-meaning-above-max_exact_rows-can-raise-until-an-iterative-scan-is-on
 [databases-sqlite-vec]: databases.md#a-stored-value-that-is-no-vector-fails-a-search-by-meaning-with-sqlite-vecs-own-error

@@ -116,7 +116,7 @@ class VectorSearch:
             inner product negated (pgvector's ``<#>``), a ``float``; ``None`` for a request without a query vector, a
             row without a usable vector, or a distance that is no finite number. The field is shown, never searched
             or ordered by, and named like no declared column. ``None``, the default, adds no field. Taken by
-            ``SQLTable`` and ``DjangoTable``; ``SearchTable`` raises ``ValueError``.
+            ``SQLTable``, ``DjangoTable`` and ``SearchTable``.
 
     Raises:
         TypeError: an argument of the wrong type (a bool is no whole number).

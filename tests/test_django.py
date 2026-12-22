@@ -20,6 +20,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from types import ModuleType
@@ -37,6 +38,7 @@ from sqlalchemy.orm import Session
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
+from datatables_backend import FullTextSearch
 from datatables_backend import OptionsCache
 from datatables_backend import RowHooks
 from datatables_backend import SchemaError
@@ -50,6 +52,7 @@ from .conftest import DJANGO_OTHER_DATABASE
 from .conftest import DJANGO_VENDOR
 from .conftest import IN_MEMORY
 from .conftest import SQL_URLS
+from .conftest import by_child_text
 from .conftest import criterion
 from .conftest import ranking
 from .conftest import request
@@ -1124,10 +1127,10 @@ VEC_TABLES = (
 )
 
 
-@pytest.fixture
-def vec_rows(django_configured: None) -> Iterator[None]:
-    """`VEC_TABLES` on the database of `default`, with two rows of `dtb_test_vec_items` and a visible chunk of each,
-    dropped at the end."""
+@contextmanager
+def vec_tables(items: list[tuple[Any, ...]], chunks: list[tuple[Any, ...]]) -> Iterator[None]:
+    """`VEC_TABLES` on the database of `default`, holding ``items`` (key, label, team, active) and ``chunks`` (key,
+    parent, body, hidden), dropped at the end."""
     from django.db import connections
 
     def dropped() -> None:
@@ -1139,18 +1142,24 @@ def vec_rows(django_configured: None) -> Iterator[None]:
     with connections['default'].cursor() as cursor:
         for statement in VEC_TABLES:
             cursor.execute(statement)
+        cursor.executemany('INSERT INTO dtb_test_vec_items (id, label, team, active) VALUES (%s, %s, %s, %s)', items)
         cursor.executemany(
-            'INSERT INTO dtb_test_vec_items (id, label, team, active) VALUES (%s, %s, %s, %s)',
-            [(1, 'item 1', 'red', True), (2, 'item 2', 'blue', False)],
-        )
-        cursor.executemany(
-            'INSERT INTO dtb_test_vec_chunks (id, parent_id, body, hidden) VALUES (%s, %s, %s, %s)',
-            [(11, 1, 'chunk 11', False), (21, 2, 'chunk 21', False)],
+            'INSERT INTO dtb_test_vec_chunks (id, parent_id, body, hidden) VALUES (%s, %s, %s, %s)', chunks
         )
     try:
         yield
     finally:
         dropped()
+
+
+@pytest.fixture
+def vec_rows(django_configured: None) -> Iterator[None]:
+    """`VEC_TABLES` with two rows of `dtb_test_vec_items` and a visible chunk of each (`vec_tables`)."""
+    with vec_tables(
+        [(1, 'item 1', 'red', True), (2, 'item 2', 'blue', False)],
+        [(11, 1, 'chunk 11', False), (21, 2, 'chunk 21', False)],
+    ):
+        yield
 
 
 @pytest.mark.parametrize(
@@ -1229,6 +1238,300 @@ def test_a_plain_request_carries_the_nearest_chunks_columns_as_none_on_every_row
     )
     answer = table.fetch_sync(request('id', 'label', 'team'), document.objects.all())
     assert [list(row.items()) for row in answer.data] == expected
+
+
+# -- a query text over the texts of a many-valued relation (PRD-F50, #678) --------------------------------------------
+# `child_text` names a reverse foreign key or a many-to-many of the model; the full-text ranking's pair is then over the
+# related model's own fields, and a row scores as its best-matching related row. These run on every leg with a ranking
+# every Django backend runs (`StrIndex`); tests/test_sql_vector.py holds PostgreSQL's tsvector, the fusion with a query
+# vector and the usage guide's recipe.
+
+
+def words_in(field: str) -> Callable[[str], tuple[Any, Any]]:
+    """`by_title` over ``field`` of the model the pair is read on: a row matches where the field holds the text, and
+    scores the higher the nearer the field's start the text is."""
+
+    def pair(text: str) -> tuple[Any, Any]:
+        from django.db.models import Q
+        from django.db.models import Value
+        from django.db.models.functions import StrIndex
+
+        return Q(**{f'{field}__contains': text}), StrIndex(field, Value(text)) * Value(-1)
+
+    return pair
+
+
+#: The documents (key, label, team, active) the child texts rank
+CHILD_DOCUMENTS = [
+    (key, f'item {key}', team, None) for key, team in enumerate(('red', 'blue', 'red', 'red', 'blue', 'red'), 1)
+]
+#: Their chunks (key, document, body, hidden). For `kiwi` a chunk scores minus the text's place in its body: document 1
+#: by its second chunk (at 5; its first matches nothing), 2 by its first of two matches (at 1, the other at 3), 3 by its
+#: second, of the higher key (at 3, its first at 7), 4 by its only one (at 3, tied with 3's best, of a lower key than
+#: it); 5 has none, and 6 matches only by its hidden chunk (at 1)
+CHILD_CHUNKS = [
+    (11, 1, 'a fig', False),
+    (12, 1, 'xxxxkiwi', False),
+    (21, 2, 'kiwi', False),
+    (22, 2, 'xxkiwi', False),
+    (31, 3, 'xxxxxxkiwi', False),
+    (39, 3, 'xxkiwi', False),
+    (33, 4, 'xxkiwi', False),
+    (61, 6, 'a plum', False),
+    (62, 6, 'kiwi', True),
+]
+
+
+@pytest.fixture
+def child_rows(django_configured: None) -> Iterator[None]:
+    """`CHILD_DOCUMENTS` and `CHILD_CHUNKS` in `VEC_TABLES` (`vec_tables`)."""
+    with vec_tables(CHILD_DOCUMENTS, CHILD_CHUNKS):
+        yield
+
+
+def by_chunk_text(relation: str, **keywords: Any) -> Any:
+    """DjangoTable over `VecDocument`, its columns `id`, `label` and `team`, ranking a query text by `words_in('body')`
+    over the rows of ``relation`` (`child_text`) with `top_k` 10, and ``keywords``."""
+    return django_table(
+        app().VecDocument,
+        [Column('id'), Column('label'), Column('team')],
+        full_text_search=words_search(words_in('body'), 10),
+        **by_child_text(relation),
+        **keywords,
+    )
+
+
+@pytest.mark.parametrize(
+    ('relation', 'kept', 'expected', 'total'),
+    [
+        pytest.param('visible_chunks', {}, [2, 3, 4, 1], 6, id='through a soft-delete manager'),
+        pytest.param('chunks', {}, [2, 6, 3, 4, 1], 6, id='through a manager that hides nothing'),
+        pytest.param('visible_chunks', {'team': 'red'}, [3, 4, 1], 4, id="under the QuerySet's filter"),
+    ],
+)
+async def test_a_query_text_over_child_texts_ranks_each_row_once_by_its_best_child(
+    child_rows: None, relation: str, kept: dict[str, str], expected: list[int], total: int
+):
+    """PRD-F50, #678: `DjangoTable(VecDocument, ..., full_text_search=FullTextSearch(pair, top_k=10),
+    child_text=relation)`, its pair over the chunk's own `body`, answers `kiwi` without a query vector through
+    `fetch_sync` and `fetch` with the documents that have a matching chunk among those the QuerySet selects, each once,
+    scored by its best chunk, best first, a tie by the document's key (`CHILD_CHUNKS`): 2, 3, 4, 1 through
+    `visible_chunks`, whose model's default manager hides the hidden chunks, so document 6 does not match; 2, 6, 3, 4, 1
+    through `chunks`, whose manager hides nothing; 3, 4, 1 under the QuerySet's `team='red'`; `recordsTotal` the
+    QuerySet's documents and `recordsFiltered` those kept. Catches a document scored by its worst chunk or its first
+    (2, 4, 1, 3), by the sum of its chunks (4, 2, 1, 3), a tie broken by the chunk's key (2, 4, 3, 1), a document repeated
+    per matching chunk (2 twice), the chunks read past their model's default manager (6 second through
+    `visible_chunks`), a document without a matching chunk kept (5), the QuerySet's filter left out of the text half
+    (2 under `red`), and the counts taken in chunks."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    params = request('id', 'label', 'team')
+    rows = app().VecDocument.objects.filter(**kept)
+    try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
+        table = await sync_to_async(lambda: by_chunk_text(relation))()
+        synced = await sync_to_async(lambda: table.fetch_sync(params, rows, query_text='kiwi'))()
+        fetched = await table.fetch(params, rows, query_text='kiwi')
+    finally:
+        await sync_to_async(connections.close_all)()
+    for response in (synced, fetched):
+        assert response.error is None, response.error
+        assert ([row['id'] for row in response.data], response.recordsTotal, response.recordsFiltered) == (
+            expected,
+            total,
+            len(expected),
+        )
+
+
+@pytest.mark.parametrize(
+    ('alias', 'expected', 'total'),
+    [
+        pytest.param('default', ['Plain', 'Zoë again'], 6, id="the default database's"),
+        pytest.param(IN_MEMORY[1], ['Other one'], 2, id="another alias's"),
+    ],
+)
+def test_a_many_to_many_child_text_ranks_each_row_once_by_its_best_related_row_on_the_querysets_database(
+    books: None, alias: str, expected: list[str], total: int
+):
+    """PRD-F50, #678: `child_text='tags'`, a many-to-many, with the pair over `Tag`'s own `name`, answers `t` with
+    the books that have a matching tag, each once by its best, on the QuerySet's database: on `default`, Plain (its tags
+    t1 and t2, both at 1) before Zoë again (`xt`, at 2), and not 50% off (`fig`); on `memory_two`, an in-memory SQLite
+    database of its own on every leg, its book Other one (`xt`) alone. Catches a many-to-many refused, a book repeated
+    per matching tag (Plain twice), and, on the PostgreSQL leg, the tags' statement compiled for the `default`
+    database instead of the QuerySet's (PostgreSQL's SQL, whose `::` SQLite refuses); where `default` is SQLite or
+    MySQL the same SQL runs on SQLite, so it cannot tell them apart."""
+    models = app()
+    if alias == 'default':
+        models.Book.objects.get(title='Zoë again').tags.add(models.Tag.objects.create(name='xt'))
+        models.Book.objects.get(title='50% off').tags.add(models.Tag.objects.create(name='fig'))
+    else:
+        recreate_tables(alias)
+        other = models.Book.objects.using(alias).create(title='Other one')
+        other.tags.add(models.Tag.objects.using(alias).create(name='xt'))
+        models.Book.objects.using(alias).create(title='Other two')
+    table = django_table(
+        models.Book,
+        [Column('title'), Column('id')],
+        full_text_search=words_search(words_in('name'), 10),
+        **by_child_text('tags'),
+    )
+    answer = table.fetch_sync(request('title', 'id'), models.Book.objects.using(alias).all(), query_text='t')
+    assert answer.error is None, answer.error
+    assert (answered(answer), answer.recordsTotal, answer.recordsFiltered) == (expected, total, len(expected))
+
+
+#: Django's ORDER BY of `VecChunk`'s `Meta.ordering`, `document__label` first, in any database's quotes: its parent's
+#: label, across the join Django adds for it (`-id` after it is the column's place, where the select holds it)
+CHUNK_ORDER = re.compile(r'ORDER BY [`"]dtb_test_vec_items[`"]\.[`"]label[`"] ASC')
+
+
+def test_the_child_texts_carry_no_order_of_the_related_models_meta(child_rows: None):
+    """#678, PRD-F50: `VecChunk` declares `Meta.ordering` across its foreign key (asserted first: Django's SQL of its
+    rows holds it); `child_text='chunks'` answers `kiwi` (2, 6, 3, 4, 1) with statements that read the chunk table and
+    hold none of that order. Catches the related model's default order carried into the chunks' select: PostgreSQL
+    does not flatten a subquery that sorts, so each request sorts the chunk table joined to its documents (the rows stay
+    right, so only the statements tell)."""
+    from django.db import connections
+
+    models = app()
+    held = CHUNK_ORDER.search(str(models.VecChunk.objects.values('id').query))
+    assert held is not None, "VecChunk's Meta.ordering is no longer in Django's SQL of its rows"
+    table = by_chunk_text('chunks')
+    sent: list[str] = []
+
+    def record(execute: Callable[..., Any], sql: str, *args: Any) -> Any:
+        sent.append(sql)
+        return execute(sql, *args)
+
+    with connections['default'].execute_wrapper(record):
+        answer = table.fetch_sync(request('id', 'label', 'team'), models.VecDocument.objects.all(), query_text='kiwi')
+    assert answer.error is None, answer.error
+    assert [row['id'] for row in answer.data] == [2, 6, 3, 4, 1]
+    assert any('dtb_test_vec_chunks' in statement for statement in sent), sent
+    assert [statement for statement in sent if CHUNK_ORDER.search(statement)] == []
+
+
+def max_of(field: str) -> Callable[[str], tuple[Any, Any]]:
+    """`words_in(field)` whose score is the related rows' own aggregate (`Max`), which the table computes itself."""
+
+    def pair(text: str) -> tuple[Any, Any]:
+        from django.db.models import Max
+        from django.db.models import Q
+        from django.db.models import Value
+        from django.db.models.functions import StrIndex
+
+        return Q(**{f'{field}__contains': text}), Max(StrIndex(field, Value(text)))
+
+    return pair
+
+
+#: A child text the table cannot rank by, refused when it is built: the model and `child_text`, the pair (None for no
+#: `full_text_search`), the error and what its message names: the keyword and, for a relation, the name declared
+CHILD_TEXT_REFUSALS = [
+    pytest.param(('Book', 'author'), words_in('name'), SchemaError, ('child_text', 'author'), id='a forward foreign key'),
+    pytest.param(('Book', 'title'), words_in('title'), SchemaError, ('child_text', 'title'), id='a field'),
+    pytest.param(('Book', 'nope'), words_in('title'), SchemaError, ('child_text', 'nope'), id='no field of the model'),
+    pytest.param(('Author', 'profile'), words_in('city'), SchemaError, ('child_text', 'profile'), id='a reverse one-to-one'),
+    pytest.param(('Book', 'notes'), words_in('text'), SchemaError, ('child_text', 'notes'), id='a GenericRelation'),
+    pytest.param(('Book', 'tags__book'), words_in('title'), SchemaError, ('child_text', 'tags__book'), id='two hops'),
+    pytest.param(('Book', 'tags'), max_of('name'), SchemaError, ('full_text_search',), id='an aggregate in the pair'),
+    pytest.param(('Book', 'tags'), None, TypeError, ('full_text_search',), id='no full_text_search'),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(('declared', 'query', 'error', 'named'), CHILD_TEXT_REFUSALS)
+def test_a_child_text_the_table_cannot_rank_by_raises_when_it_is_built(
+    django_configured: None,
+    declared: tuple[str, str],
+    query: Callable[[str], tuple[Any, Any]] | None,
+    error: type[Exception],
+    named: tuple[str, ...],
+):
+    """#678, PRD-F50, as PRD-D26 refuses child vectors of another shape: `child_text` that names no many-valued
+    relation of the model (a forward foreign key, a field, an unknown name, a reverse one-to-one, which holds one row),
+    a GenericRelation (whose join would leave out its content type), a path of two hops, or a pair whose score is an
+    aggregate of its own (the table takes each row's best itself) raises `SchemaError` when the table is built, naming
+    `child_text` and the name declared (the pair's: `full_text_search`); `child_text` without `full_text_search`
+    raises `TypeError` naming it, which Python's own "unexpected keyword argument 'child_text'" does not. Catches each
+    left to the first request with a text, answered as no child text, or raised without its fix. The shapes taken, a
+    reverse foreign key and a many-to-many, are answered above."""
+    model, relation = declared
+    keywords: dict[str, Any] = {} if query is None else {'full_text_search': FullTextSearch(query)}
+    try:
+        django_table(getattr(app(), model), [Column('id')], **by_child_text(relation), **keywords)
+    except Exception as found:  # the outcome, asserted below
+        refusal: Exception | None = found
+    else:
+        refusal = None
+    assert type(refusal) is error, repr(refusal)
+    assert [name for name in named if name not in str(refusal)] == [], refusal
+
+
+@pytest.mark.parametrize(
+    ('keywords', 'error', 'named'),
+    [
+        pytest.param({'child_text': ['chunks']}, TypeError, ('child_text', 'str'), id='a child_text that is no str'),
+        pytest.param(
+            {'child_text': 'chunks', 'unique_key': 'label'},
+            SchemaError,
+            ('unique_key', 'child_text'),
+            id='a unique_key other than the primary key',
+        ),
+    ],
+)
+def test_a_child_text_beside_a_mistake_of_its_own_raises_when_built(
+    django_configured: None, keywords: dict[str, Any], error: type[Exception], named: tuple[str, ...]
+):
+    """#678, PRD-F50: `child_text` that is no `str` raises `TypeError`, and one beside a `unique_key` other than the
+    primary key `SchemaError`, as PRD-D26 refuses that key beside child vectors, each naming both when the table is
+    built. Catches a list taken for a name (Django's own error at the first request), and the related rows joined to
+    the rows on the unique key, whose values their relation does not hold (rows ranked by other rows' texts)."""
+    with pytest.raises(error) as caught:
+        django_table(
+            app().VecDocument,
+            [Column('id'), Column('label')],
+            full_text_search=words_search(words_in('body')),
+            **keywords,
+        )
+    assert [name for name in named if name not in str(caught.value)] == [], caught.value
+
+
+#: A query text no message may show (PRD-F50)
+UNSAID = 'kiwi-unsaid-678'
+
+
+@pytest.mark.parametrize(
+    ('relation', 'refused'),
+    [
+        pytest.param('tags', max_of('name'), id='an aggregate beside child_text'),
+        pytest.param(None, words_in('tags__name'), id='across a many-valued relation without child_text'),
+    ],
+)
+def test_a_pair_the_table_refuses_on_a_request_raises_without_the_query_text(
+    books: None, relation: str | None, refused: Callable[[str], tuple[Any, Any]]
+):
+    """PRD-F50, #678: an app's query that returns a pair the table takes when it is built and, on a request, one it
+    refuses (an aggregate beside `child_text='tags'`; a pair across the tags without it) raises `SchemaError` on that
+    request, and its message holds no part of the query text, which is the user's. Catches the refused expression
+    quoted in the message (its `Value` holds the text, as an annotation's refusal quotes its expressions), and a
+    refusal made only when the table is built, which leaves the request to the database's own error."""
+    calls: list[str] = []
+    taken = words_in('name' if relation else 'title')
+
+    def query(text: str) -> tuple[Any, Any]:
+        calls.append(text)
+        return taken(text) if len(calls) == 1 else refused(text)
+
+    child: dict[str, Any] = {} if relation is None else by_child_text(relation)
+    table = django_table(app().Book, [Column('id')], full_text_search=FullTextSearch(query), **child)
+    try:
+        table.fetch_sync(request('id'), app().Book.objects.all(), query_text=UNSAID)
+    except Exception as found:  # the outcome, asserted below
+        refusal: Exception | None = found
+    else:
+        refusal = None
+    assert isinstance(refusal, SchemaError), repr(refusal)
+    assert 'unsaid' not in str(refusal), refusal
 
 
 class AsyncStore:

@@ -119,6 +119,7 @@ from .conftest import SQL_URLS
 from .conftest import Store
 from .conftest import Vector
 from .conftest import async_engine
+from .conftest import by_child_text
 from .conftest import criterion
 from .conftest import logged_text
 from .conftest import nearest
@@ -5346,9 +5347,10 @@ def test_a_djangotable_full_text_query_that_raises_raises_type_error_without_the
 def test_a_djangotable_full_text_query_across_a_many_valued_relation_raises_schema_error_when_built(
     django_configured: None,
 ):
-    """PRD-F50, PRD-D25: a full-text query over a many-valued relation (a book's tags) would repeat a row in the text
-    half and in the page, so `DjangoTable` refuses it with `SchemaError` naming `full_text_search` when it is built, as
-    it refuses such a column. Catches the text half's rows repeated, a book counted and shown once per tag."""
+    """PRD-F50, PRD-D25, #678: a full-text query over a many-valued relation (a book's tags) would repeat a row in the
+    text half and in the page, so `DjangoTable` refuses it with `SchemaError` naming `full_text_search` when it is
+    built, as it refuses such a column, and `child_text`, which ranks a book by its best tag. Catches the text half's
+    rows repeated, a book counted and shown once per tag, and a refusal that does not name the fix."""
     from django.db.models import Q
     from django.db.models import Value
     from django.db.models.functions import StrIndex
@@ -5368,7 +5370,7 @@ def test_a_djangotable_full_text_query_across_a_many_valued_relation_raises_sche
         )
     )
     assert isinstance(error, SchemaError), repr(error)
-    assert 'full_text_search' in str(error), error
+    assert [name for name in ('full_text_search', 'child_text') if name not in str(error)] == [], error
 
 
 @pytest.mark.parametrize(('declared', 'keywords', 'named'), TEXT_MISTAKES)
@@ -5895,6 +5897,161 @@ async def test_the_usage_guides_djangotable_recipe_as_printed_finds_a_sentence_b
     assert (ids(found), found.recordsFiltered) == ([3, 1, 5], 3)
     assert odd.errorCode is None, odd.error
     assert ids(late) == [3, 1, 5]
+
+
+def django_chunk_words(text: str) -> tuple[Any, Any]:
+    """`chunk_words` in Django's expressions over `VecPassage`'s own field `search_vector` (#678): the same match and
+    cover density rank, built with the text on each request."""
+    from django.contrib.postgres.search import SearchQuery
+    from django.contrib.postgres.search import SearchRank
+    from django.db.models import F
+    from django.db.models import Q
+
+    query = SearchQuery(text, config='simple', search_type='websearch')
+    return Q(search_vector=query), SearchRank(F('search_vector'), query, cover_density=True)
+
+
+def child_texts_loaded(session: Session, table: TextClause, passages: list[tuple[int, int, str]]) -> None:
+    """`FUSION_ROWS` in `items`, and ``passages`` (key, parent, body) in the child table ``table`` creates, committed."""
+    loaded(session, FUSION_ROWS)
+    session.execute(table)
+    session.execute(
+        chunk_texts.insert(), [{'id': key, 'parent_id': owner, 'body': body} for key, owner, body in passages]
+    )
+    session.commit()
+
+
+@ON_PGVECTOR
+async def test_djangotable_ranks_each_row_by_its_best_child_tsvector_alone_and_fused_as_sqltable_does(
+    session: Session, django_configured: None
+):
+    """#678, PRD-F50 over a child table on PostgreSQL: DjangoTable over `VecItem` with `child_text='chunks'` (its
+    reverse foreign key from `VecPassage`) and `django_chunk_words`, over the passage's own `search_vector`, answers
+    `kiwi` through `fetch_sync` and `fetch` on Django's alias `reference` as SQLTable with `ChildText` and
+    `chunk_words` answers it over the same rows (the whole answer): fused with the query vector 4, 3, 2, and alone 3, 2,
+    4 (`CHILD_WORDS`' best ranks, asserted first on SQLTable's answer). PostgreSQL adds to the other legs' tests
+    (tests/test_django.py) its tsvector, Django's `SearchRank` and its own rules for a grouped statement. Catches
+    DjangoTable's child texts refused on PostgreSQL or with a query vector, `SearchRank`'s score grouped in a
+    statement PostgreSQL refuses, a row ranked by its worst or its first passage or repeated per passage, the fusion
+    taken by passage, and the text half of either request read otherwise than SQLTable's."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    child_texts_loaded(session, CHUNK_TEXTS_TABLE, CHILD_WORDS)
+    declaration = VectorSearch('v', 3, distance='l2', top_k=3)
+    by_rows = SQLTable(
+        items,
+        ITEM_COLUMNS,
+        vector_search=declaration,
+        full_text_search=FullTextSearch(chunk_words),
+        child_text=child_text(),
+    )
+    cases = [({**nearest(ORIGIN), **fused_text('kiwi')}, [4, 3, 2]), (fused_text('kiwi'), [3, 2, 4])]
+    expected = [by_rows.fetch_sync(request(*ITEM_NAMES), session, **extra) for extra, _ in cases]
+    precondition([ids(answer) for answer in expected] == [keys for _, keys in cases], f"SQLTable's answers: {expected}")
+    rows = VecItem.objects.using('reference').all()
+    answers: list[Any] = []
+    try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
+        table = await sync_to_async(
+            lambda: DjangoTable(
+                VecItem,
+                ITEM_COLUMNS,
+                vector_search=declaration,
+                full_text_search=FullTextSearch(django_chunk_words),
+                **by_child_text('chunks'),
+            )
+        )()
+        for extra, _ in cases:
+            answers.append(
+                await sync_to_async(lambda extra=extra: table.fetch_sync(request(*ITEM_NAMES), rows, **extra))()
+            )
+            answers.append(await table.fetch(request(*ITEM_NAMES), rows, **extra))
+    finally:
+        await sync_to_async(connections.close_all)()
+    assert [answer.model_dump_json() for answer in answers] == [
+        answer.model_dump_json() for answer in expected for _ in range(2)
+    ]
+
+
+#: The heading of docs/usage.md's section on a child table's texts on `DjangoTable` (#678), whose one Python block that
+#: holds `child_text=` is the recipe: a callable `by_chunk_words` and a `DjangoTable(Document, columns, ...)` over it
+CHILD_TEXT_SECTION = "### Over a child table's texts on Django"
+#: `chunk_texts` with `words` generated in the english configuration, which the guide's Django recipes read words in
+ENGLISH_CHUNK_TEXTS_TABLE = text(
+    'CREATE TABLE dtb_test_vec_chunks (id integer PRIMARY KEY, parent_id integer, body text, '
+    "words tsvector GENERATED ALWAYS AS (to_tsvector('english', body)) STORED)"
+)
+#: Passages of `FUSION_ROWS`' rows: row 6's second says `kiwi` three times, row 3's once, so a constant score's order
+#: (the key's) is not theirs; rows 1 and 5, whose own labels say `kiwi`, have passages without it
+SENTENCE_PASSAGES = [
+    (61, 6, 'a fig'),
+    (62, 6, 'kiwi and kiwi and kiwi'),
+    (31, 3, 'one kiwi'),
+    (11, 1, 'a plum'),
+    (51, 5, 'figs'),
+]
+
+
+class Built:
+    """A stand-in for `DjangoTable` in the guide's recipe: it keeps the keywords the recipe builds its table with."""
+
+    def __init__(self) -> None:
+        self.keywords: list[dict[str, Any]] = []
+
+    def __call__(self, *args: Any, **keywords: Any) -> None:
+        self.keywords.append(keywords)
+
+
+@ON_PGVECTOR
+async def test_the_usage_guides_djangotable_child_text_recipe_as_printed_finds_a_row_by_its_childs_words(
+    session: Session, django_configured: None
+):
+    """#678, PRD-F50: docs/usage.md's DjangoTable recipe over a child table's texts (`CHILD_TEXT_SECTION`), run as
+    printed with `Document` the model `VecItem` and `DjangoTable` a stand-in that keeps its keywords, declares
+    `full_text_search` and `child_text`; DjangoTable over `VecItem` built with those two, whose `chunks` are its
+    passages, ranks a sentence that holds `kiwi` among words no passage holds by the passages' words, a text alone
+    through `fetch_sync` on Django's alias `reference`: row 6 (its second passage says `kiwi` three times) before row 3
+    (once), `recordsFiltered` 2, and neither row 1 nor 5, whose own labels say `kiwi` and whose passages do not; a text
+    of PostgreSQL's query syntax is answered. Catches a guide without the recipe or whose recipe no longer runs as
+    printed, one that asks for every word (no row for a sentence), whose score is constant or negated (3, 6), and one
+    that raises on a user's text."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    precondition(f'\n{CHILD_TEXT_SECTION}\n' in USAGE, f'docs/usage.md has no section {CHILD_TEXT_SECTION!r}')
+    section = re.split(r'\n#{2,4} ', USAGE.split(f'\n{CHILD_TEXT_SECTION}\n', 1)[1], maxsplit=1)[0]
+    blocks = [each for each in re.findall(r'```python\n(.*?)```', section, re.DOTALL) if 'child_text=' in each]
+    precondition(len(blocks) == 1, f'{len(blocks)} blocks of the DjangoTable recipe over child texts')
+    built = Built()
+    recipe: dict[str, Any] = {
+        '__name__': 'recipe',
+        'Document': VecItem,
+        'columns': ITEM_COLUMNS,
+        'DjangoTable': built,
+        'FullTextSearch': FullTextSearch,
+        'VectorSearch': VectorSearch,
+    }
+    exec(compile(blocks[0], 'docs/usage.md', 'exec'), recipe)  # noqa: S102
+    precondition(len(built.keywords) == 1, f'the recipe builds {len(built.keywords)} tables')
+    declared: dict[str, Any] = {name: built.keywords[0].get(name) for name in ('full_text_search', 'child_text')}
+    child_texts_loaded(session, ENGLISH_CHUNK_TEXTS_TABLE, SENTENCE_PASSAGES)
+    rows = VecItem.objects.using('reference').all()
+    try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
+        table = await sync_to_async(lambda: DjangoTable(VecItem, ITEM_COLUMNS, **declared))()
+        found = await sync_to_async(lambda: table.fetch_sync(request(*ITEM_NAMES), rows, query_text=KIWI_SENTENCE))()
+        odd = await sync_to_async(lambda: table.fetch_sync(request(*ITEM_NAMES), rows, query_text="a & 'b' !c:*"))()
+    finally:
+        await sync_to_async(connections.close_all)()
+    assert (ids(found), found.recordsFiltered) == ([6, 3], 2)
+    assert odd.errorCode is None, odd.error
 
 
 @ON_PGVECTOR

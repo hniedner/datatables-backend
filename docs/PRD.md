@@ -689,7 +689,7 @@ page's rows by one more statement after the page's, run only for a request with 
 declares such fields (a row deleted or left without a vector between the two shows `None`, one embedded again its new
 distance), is no declared column (it is never searched or ordered by, PRD-D6), and a name a
 declared column has raises `SchemaError` when the table is built; `DjangoTable` takes it as `SQLTable` does, and
-`SearchTable` refuses it with `ValueError` (#681).
+`SearchTable` as the paragraph on the engines below says.
 A declaration that breaks one of these rules, or names an empty `field` or `extension_schema`, raises `TypeError` or
 `ValueError` when it is built. A `fetch` with a query vector on another dialect raises `SchemaError` before any query,
 naming PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB and Oracle, after the app's mistakes of PRD-F49, so that an app's own
@@ -721,6 +721,14 @@ without the check: the rows come ranked by the mapping's space. A set `max_exact
 built: the engines have no exact side in this release (PRD-C21). The rows are found again by the hit's `_id`, so any
 `unique_key` serves, one of several columns included. Which engine a client serves is told by its library
 (elasticsearch-py serves Elasticsearch alone), and the nearest-rows query is written in that engine's form.
+On `SearchTable` `distance_column` is read by one `script_score` search after the page's, of the page's documents
+alone (each index's `_id`s under a `term` on `_index`, as an `_id` repeats across indices) that hold the vector field,
+on both engines: its inline Painless script scores each document from its stored vector and the query vector, at least
+0 and never NaN (the cosine clamped to [-1, 1] plus 2, 1/(1 + the L2 distance), the inner product as
+`max_inner_product` scores it, whatever similarity the mapping names, and 0 for no distance: a stored vector of no
+length under cosine, an inner product that is no finite number), and the library reads the distance back from that
+score, a single-precision number (#681). A row the search does not answer shows `None`. A cluster that refuses inline scripts fails such a request
+with the server's error.
 
 The declaration check is `SQLTable.check_vector_search(source)` (`check_vector_search_sync` for a sync source). It is
 optional, and nothing else depends on it; on PostgreSQL it reads only the catalogue and the settings, on SQLite and
@@ -867,7 +875,9 @@ keeps the child rows the draw ranks and the child row shown alike, so both read 
 child vectors, columns that are no sequence of `Column`, or a filter that is no `Q` raise `TypeError`; a child column of
 another path, a field Django converts in Python, a type the table does not read (`GenericIPAddressField`, `FileField`,
 `DurationField`), a related model whose primary key is several columns, and a filter that is no filter of the related
-model or crosses a many-valued relation of it raise `SchemaError`, when the table is built.
+model or crosses a many-valued relation of it raise `SchemaError`, when the table is built. The child vectors are the
+related model's table, narrowed by `nearest_child_filter` alone, not by its default manager, which decides the child
+texts of PRD-F50's `child_text` (`docs/differences.md`).
 
 On `SearchTable` the child vectors are a `nested` field of the mapping: `nested_vectors='chunks'` names it, and
 `vector_search`'s `field` is the vector field's full path in it (`'chunks.embedding'`), a `knn_vector` or a
@@ -878,7 +888,15 @@ OpenSearch a `nested` query, scored by the best of the document's vectors, aroun
 top-level `knn` on the field's path, which ranks so on its own. The engines count documents, not vectors, so a draw
 holds `top_k` documents whenever that many match, and none is capped; a document without a nested vector is never
 among them. On Elasticsearch `nested_vectors` changes no request and tells the check what the mapping must hold
-(PRD-D25).
+(PRD-D25). `nested_vectors=NestedVectors('chunks', columns=[Column('chunk_text', field='chunks.text')])` from
+`datatables_backend.opensearch` (and `datatables_backend.elasticsearch`) names the same field with child columns
+(#681): each `field` is the full path under it, as `vector_search`'s is (a `ChildVectors` column names the child's own
+column), and the fields search (PRD-D25) reads them from the `_source` of one inner hit of a `nested` query of the
+script, scored by the best nested vector, so the nearest; a tie in distance goes to the nested object stored first
+(its lower `_nested.offset`), and no `unique_key` is declared. A path that is no `str` or columns that are no
+sequence of `Column` raise `TypeError`, and an empty path, a column whose field is not a full path under it, or one
+with `options`, `search_value`, `many` or `orderable=True` raise `ValueError`, when it is built; a name a declared
+column, another child column or `distance_column` has raises `SchemaError` when the table is built.
 
 - **Reason:** A document split into chunks keeps one vector per chunk, and its best chunk is what makes it relevant.
   Under a filter, the exact grouping of the child rows (each row's nearest) costs less than repeated larger draws up
@@ -1645,13 +1663,22 @@ may be in a child table that holds any number of texts per row: `child_text=Chil
 (PRD-D26), with the same rules, raised when the table is built, and `full_text_search`'s pair is then over the child's
 columns. The child rows are joined to the rows every filter leaves, a row's score is that of its best-matching child
 row, each row is once in the text half, and the fusion is by row; `child_text` needs no `child_vectors`. On
-`DjangoTable` a text across a reverse relation stays refused as above, and on `SearchTable` the app's query can be a
-`nested` one. On `SearchTable` the text
+`DjangoTable`, `child_text='chunks'` names one many-valued relation of the model, a reverse foreign key or a
+many-to-many as a QuerySet filter names it, and the pair is then over the related model's own fields: the related rows
+are those its default manager gives on the request QuerySet's database, without its `Meta.ordering`, and the rules of
+`ChildText` hold. A `child_text` that is no `str` or beside no `full_text_search` raises `TypeError`; one that names
+no reverse foreign key or many-to-many (a field, a forward foreign key, a reverse one-to-one, an unknown name), a
+`GenericRelation` or a path of several hops, one beside a `unique_key` other than the primary key, and a pair that
+aggregates or reads no field of the related model raise `SchemaError`, when the table is built and, for the pair, on
+each request, with a message that never shows the text; a pair across a many-valued relation without `child_text`
+stays refused as above, its message naming `child_text`. On `SearchTable` the app's query can be a `nested` one. On
+`SearchTable` the text
 half is the hits of the app's query under every filter, by `_score` and then the key, at most `top_k`, whose `_id`s join
 the nearest documents' (a document of another index that shares an `_id` is one row of the fusion, section 5). Each row
 of either half scores `1/(60 + place)` for each half it is in, its place counted from 1, the sum taken exactly; the rows
 kept are the `top_k` best. A row found by one half alone is kept, so a row without a usable vector can enter through the
-text half. It is a filter as a query vector is: `recordsTotal` and every cache key are unchanged, the shortcut of PRD-C8
+text half; on every table that declares them, `SearchTable` with `NestedVectors` included, it carries its row fields
+(PRD-D25, PRD-D26) as any other row does. It is a filter as a query vector is: `recordsTotal` and every cache key are unchanged, the shortcut of PRD-C8
 is not taken, `recordsFiltered` is the number of rows kept, and a bounded filtered count (PRD-C20) cuts it. The text is
 the user's: a control character (PRD-F15) is answered `invalid_character` and more than 1,000 code points
 `value_too_long`, with a message of its own that names the bound, before anything is sent; any other text that is
@@ -3259,8 +3286,8 @@ decides. Each difference is stated here; every other answer is the same.
   - **Requirement:** PRD-R8
 - The rows of a search by meaning carry no score: the rank is their order while the request applies none. On SQL a
   table may show each row's distance (`distance_column`, PRD-D25), as the declared distance defines it, which is no
-  field of the request: no order by it is offered, and the search engines refuse it, as their score differs by
-  distance and by engine (#681, decision 029).
+  field of the request: no order by it is offered. The search engines read it from a score of their own script
+  (#681).
   - **Between:** A search by meaning and a vector store's own answer
   - **Requirement:** PRD-O10
 - On `SearchTable` the nearest documents are found again by `_id`, which is unique per index only: over several
