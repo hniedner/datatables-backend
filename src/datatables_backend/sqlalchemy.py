@@ -380,10 +380,9 @@ class SQLTable:
             ``None``, the default, counts every match and leaves the key out. Raises ``TypeError`` or ``ValueError``
             unless None or a whole number of at least 1.
         vector_search: The table's vector column, a ``VectorSearch``, which a ``query_vector`` passed to ``fetch`` is
-            compared with, on PostgreSQL with pgvector 0.8.0 or later, on SQLite with sqlite-vec or on DuckDB
-            (PRD-D25). Raises
-            ``TypeError`` unless a ``VectorSearch`` or None, and ``SchemaError`` when the source has no column of its
-            ``field``.
+            compared with, on a database that runs a search by meaning (PRD-D25 names them, and docs/databases.md gives
+            each one's rules). Raises ``TypeError`` unless a ``VectorSearch`` or None, and ``SchemaError`` when the
+            source has no column of its ``field``.
         full_text_search: The table's full-text ranking, a ``FullTextSearch``, which ranks a ``query_text`` passed to
             ``fetch`` alone, or fused with the nearest rows beside a query vector (PRD-F50). Its ``query`` is called
             here, once, with a bind parameter in place of the text, and returns a pair of SQL expressions over the
@@ -872,7 +871,8 @@ class SQLTable:
         else:
             computed, fresh, usable, kept = distance(vector, vectors, dialect)[0], [fresh_condition()], a_number, None
         rows = (self._source, self._tie_breakers[0], self._drawn_key(dialect))
-        conditions = [self._in_draw(dialect, by_vector=True), vectors.is_not(None), *fresh]
+        with_vector = vectors.is_not(None) if exact is None else exact.has_vector(declaration, vectors)
+        conditions = [self._in_draw(dialect, by_vector=True), with_vector, *fresh]
         return fields_statement(self._shown, rows, computed, (conditions, usable), kept=kept)
 
     def _pane_counts(
@@ -991,7 +991,7 @@ class SQLTable:
         drawn = (
             self._with_children(rows)
             .with_only_columns(self._drawn_key(dialect).label('k'), computed.label('d'))
-            .where(vectors.is_not(None))
+            .where(engine.has_vector(declaration, vectors))
         )
         grouped = drawn if self._child is None else engine.nearest_children(drawn)
         draw = exact_draw(grouped, engine, declaration.top_k)

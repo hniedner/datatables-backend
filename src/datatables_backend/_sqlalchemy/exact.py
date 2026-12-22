@@ -84,6 +84,9 @@ class ExactEngine:
     #: Whether the server runs a search by meaning, the message where it does not, read before a query vector's first
     #: statement (SQL Server before 2025: ``mssql_vec.has_vectors``)
     capable: Callable[[Waits], Awaitable[str | None]] | None = None
+    #: Whether a row's vector takes part, the declaration and the vector column given: not NULL, and on SQL Server
+    #: under cosine no zero vector (``mssql_vec.has_vector``)
+    has_vector: Callable[[VectorSearch, Expr], ColumnElement[bool]] = lambda _, vectors: vectors.is_not(None)
     #: The rows of a statement whose distance ``d`` is usable, filtered before anything groups, ranks or reads them
     #: (``mariadb_vec.kept``: MariaDB's hidden NaN; ``mssql_vec.kept``: SQL Server's NULL, sorted first); None where
     #: an unusable distance sorts last and is dropped when read
@@ -159,6 +162,7 @@ EXACT: dict[str, ExactEngine] = {
         check=mssql_vec.check_sqlserver,
         nearest_first=mssql_vec.nearest_first,
         kept=mssql_vec.kept,
+        has_vector=mssql_vec.has_vector,
         in_text_draw=in_list,
         capable=mssql_vec.has_vectors,
     ),

@@ -17,8 +17,8 @@ from sqlalchemy import Integer
 from sqlalchemy import String
 from sqlalchemy import Unicode
 from sqlalchemy import UnicodeText
+from sqlalchemy import and_
 from sqlalchemy import bindparam
-from sqlalchemy import case
 from sqlalchemy import cast as sql_cast
 from sqlalchemy import func
 from sqlalchemy import literal_column
@@ -158,18 +158,23 @@ def _as_text(bound: ColumnElement[object]) -> ColumnElement[object]:
 def distance(query: Query, vectors: Expr) -> ColumnElement[float]:
     """The distance of a row's vector, ``vectors``, to the query vector by ``VECTOR_DISTANCE`` under the declared
     distance's metric, the query vector bound as the text of a JSON array of its values, cast to ``NVARCHAR(MAX)`` and
-    then to ``VECTOR(dimensions)``: the column's declared type is never read. Under cosine a zero vector, which SQL
-    Server answers as 1.0, has no distance (NULL), as on the other databases: ``VECTOR_NORM`` tells it apart, at a cost
-    decision 038 measured."""
+    then to ``VECTOR(dimensions)``: the column's declared type is never read. SQL Server casts the vector once a
+    statement; inside a ``CASE`` it would cast it once a row (decision 038), so a zero vector is left out by the row's
+    condition (``has_vector``), not by its distance."""
     declaration, floats = query
     bound = bindparam(QUERY_VECTOR, json.dumps(list(floats)), type_=UnicodeText())
     vector = sql_cast(_as_text(cast('ColumnElement[object]', bound)), _Vector(declaration.dimensions))
     metric = literal_column(f"'{_METRICS[declaration.distance]}'", String())
-    computed = Function('VECTOR_DISTANCE', metric, vectors, vector, type_=Float())
+    return Function('VECTOR_DISTANCE', metric, vectors, vector, type_=Float())
+
+
+def has_vector(declaration: VectorSearch, vectors: Expr) -> ColumnElement[bool]:
+    """Whether a row's vector, ``vectors``, takes part: not NULL, and under cosine not a zero vector, whose distance SQL
+    Server gives as 1.0, a number, where it has no direction to compare (``VECTOR_NORM``, decision 038)."""
     if declaration.distance != 'cosine':
-        return computed
+        return vectors.is_not(None)
     norm = Function('VECTOR_NORM', vectors, literal_column("'norm2'", String()), type_=Float())
-    return case((norm > literal_column('0', Integer()), computed), else_=None)
+    return and_(vectors.is_not(None), norm > literal_column('0', Integer()))
 
 
 def usable(computed: ColumnElement[float]) -> ColumnElement[bool]:
