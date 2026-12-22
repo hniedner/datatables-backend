@@ -22,6 +22,10 @@ if TYPE_CHECKING:
 #: A draw: the search of the nearest documents, and with a query text the search of its matches, whose ids are fused
 #: with the nearest ones (PRD-F50)
 type Draw = tuple[Query | None, Query | None]
+#: The neighbours a draw under a filter asks its engine for, the most either takes (#704, decision 039): the engine
+#: walks its graph from the query and keeps what passes the filter, so where the documents that pass lie far from the
+#: query it stops, asked for ``top_k``, before it has met the nearest of them, and fills the page with others
+FILTERED_NEIGHBOURS = 10_000
 
 
 @dataclass(frozen=True)
@@ -94,9 +98,10 @@ def _engine_refusals(declaration: VectorSearch, window: int) -> list[str]:
 
 def _draw_body(vector: Vector, query: Query, key: list[Query]) -> Query:
     """The search of a query vector's nearest documents under ``query`` (PRD-F49, decision 029): one query-level
-    ``knn`` clause of ``k`` = ``top_k`` with the filters inside it (none when nothing filters), sorted by the score and
-    then the key, which orders ties (measured in 219 of 219 runs); no ``_source``, as only the ids are read, and no
-    total, which counts about ``k`` per shard."""
+    ``knn`` clause with the filters inside it (none when nothing filters), of which ``size`` takes ``top_k`` however
+    many neighbours the clause asks for (``_neighbours``), sorted by the score and then the key, which orders ties
+    (measured in 219 of 219 runs); no ``_source``, as only the ids are read, and no total, which counts about ``k`` per
+    shard."""
     return {
         'size': vector.declaration.top_k,
         **_knn(vector, query),
@@ -111,17 +116,27 @@ def _knn(vector: Vector, query: Query) -> Query:
     {field: {vector, k, filter}}, Elasticsearch's top-level ``knn`` {field, query_vector, k, num_candidates, filter}
     (decision 029)."""
     declaration = vector.declaration
-    knn: Query = {'k': declaration.top_k}
-    if query != all_of(()):
+    filtered = query != all_of(())
+    knn = _neighbours(vector, filtered=filtered)
+    if filtered:
         knn['filter'] = query
     if vector.elastic:
-        candidates = {'num_candidates': _candidates(declaration.top_k)}
-        return {'knn': {'field': declaration.field, 'query_vector': list(vector.floats), **candidates, **knn}}
+        return {'knn': {'field': declaration.field, 'query_vector': list(vector.floats), **knn}}
     clause: Query = {'knn': {declaration.field: {'vector': list(vector.floats), **knn}}}
     if vector.nested is None:
         return {'query': clause}
     # without the wrapper OpenSearch answers a nested field's knn with no hit and no error (MEASURED, #601)
     return {'query': {'nested': {'path': vector.nested, 'score_mode': 'max', 'query': clause}}}
+
+
+def _neighbours(vector: Vector, *, filtered: bool) -> Query:
+    """How many neighbours a draw's ``knn`` clause asks for: ``FILTERED_NEIGHBOURS`` under a filter, else ``top_k``;
+    on Elasticsearch with the candidates each shard considers, as many under a filter, else ``_candidates``'."""
+    top_k = vector.declaration.top_k
+    asked = FILTERED_NEIGHBOURS if filtered else top_k
+    if not vector.elastic:
+        return {'k': asked}
+    return {'k': asked, 'num_candidates': FILTERED_NEIGHBOURS if filtered else _candidates(top_k)}
 
 
 def check_nested(nested_vectors: object, vector_search: VectorSearch | None) -> str | None:
@@ -233,9 +248,9 @@ def _text_body(matched: Query, query: Query, key: list[Query], top_k: int) -> Qu
 
 
 def _candidates(top_k: int) -> int:
-    """Elasticsearch's ``num_candidates`` for a draw of ``top_k``: twice it, at least 100 and at most 10,000, as the
-    spike measured (recall 0.96 to 1.0 there, decision 029; far less under a filter far from the query, #704), where
-    Elasticsearch's own default is 1.5 times ``k``."""
+    """Elasticsearch's ``num_candidates`` for a draw of ``top_k`` without a filter: twice it, at least 100 and at
+    most 10,000, as the spike measured (recall 0.96 to 1.0 there, decision 029), where Elasticsearch's own default is
+    1.5 times ``k``."""
     return min(max(2 * top_k, 100), 10_000)
 
 

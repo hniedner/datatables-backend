@@ -17,11 +17,13 @@ from contextlib import contextmanager
 import logging
 import math
 import os
+import random
 import re
 import time
 from typing import Any
 from typing import cast
 
+from elasticsearch import Elasticsearch
 import pytest
 
 from datatables_backend import Column
@@ -2667,6 +2669,111 @@ async def test_a_query_text_is_fused_with_the_nearest_documents_by_reciprocal_ra
     for response in responses:
         assert ids(response) == ['b', 'a', 'g', 'e']
         assert (response.recordsTotal, response.recordsFiltered) == (len(VECTOR_DOCUMENTS), 4)
+
+
+# -- a filter whose documents lie far from the query (PRD-F49, #704) ---
+
+FAR_INDEX = 'dtb-test-docs-vector-far'  # owned by this module too: deleted and recreated on every run
+FAR_DIMENSIONS = 8
+FAR_TOP_K = 10
+#: The far index's query vector, the first axis
+FAR_QUERY = [1.0, *[0.0] * (FAR_DIMENSIONS - 1)]
+
+
+def far_documents() -> list[tuple[bool, list[float]]]:
+    """Whether each document passes the filter (`far`), and its vector of length 1, in the order they are indexed.
+
+    50 documents lie beside `FAR_QUERY` and don't pass. All others pass: 3,000 at a right angle to it (a cosine of about
+    0), then 300 behind it (about -0.5), then the 20 nearest of those that pass (about 0.3), indexed last. Those 20 lie
+    nearer the 300 than anything else, so the index's graph reaches them through the 300 alone; a search that starts
+    beside the query meets the 3,000 first and, asked for few neighbours, stops before it takes a step through the 300,
+    which are farther than what it holds."""
+    rng = random.Random(704)  # noqa: S311 - seeded synthetic vectors, no secret
+
+    def around(*centre: float) -> list[float]:
+        spread = [number + 0.02 * rng.gauss(0, 1) for number in (*centre, *[0.0] * (FAR_DIMENSIONS - len(centre)))]
+        length = math.hypot(*spread)
+        return [number / length for number in spread]
+
+    def aside() -> list[float]:
+        direction = [rng.gauss(0, 1) for _ in range(FAR_DIMENSIONS - 2)]
+        length = math.hypot(*direction)
+        return around(0.0, 0.0, *(number / length for number in direction))
+
+    first = [(False, around(1.0)) for _ in range(50)] + [(True, aside()) for _ in range(3_000)]
+    rng.shuffle(first)
+    behind = [(True, around(-0.5, 0.87)) for _ in range(300)]
+    return [*first, *behind, *((True, around(0.3, 0.95)) for _ in range(20))]
+
+
+@pytest.fixture
+def far_client() -> Iterator[SearchClient]:
+    """`FAR_INDEX`, holding `far_documents` in one segment: one bulk request with the index's own refreshes off, as the
+    graph of a segment depends on the documents beside each other in it. The vectors are indexed under Lucene's HNSW on
+    both engines, unquantized on Elasticsearch, whose default rounds them."""
+    client = search_client()
+    if client.indices.exists(index=FAR_INDEX):  # left by an interrupted run
+        client.indices.delete(index=FAR_INDEX)
+    vector: dict[str, Any] = (
+        {
+            'type': 'dense_vector',
+            'dims': FAR_DIMENSIONS,
+            'index': True,
+            'similarity': 'cosine',
+            'index_options': {'type': 'hnsw'},
+        }
+        if ELASTIC
+        else {
+            'type': 'knn_vector',
+            'dimension': FAR_DIMENSIONS,
+            'method': {'name': 'hnsw', 'engine': 'lucene', 'space_type': 'cosinesimil'},
+        }
+    )
+    settings: dict[str, Any] = {'number_of_replicas': 0, 'number_of_shards': 1, 'refresh_interval': '-1'}
+    mapping = {'properties': {'id': {'type': 'keyword'}, 'far': {'type': 'boolean'}, 'embedding': vector}}
+    client.indices.create(
+        index=FAR_INDEX, body={'mappings': mapping, 'settings': settings | ({} if ELASTIC else {'knn': True})}
+    )
+    actions: list[dict[str, Any]] = []
+    for number, (far, embedding) in enumerate(far_documents()):
+        actions += [{'index': {'_index': FAR_INDEX}}, {'id': f'{number:04}', 'far': far, 'embedding': embedding}]
+    if isinstance(client, Elasticsearch):  # it has no `params`, and takes the actions as `operations`
+        answer = client.bulk(operations=actions, refresh=True)
+    else:
+        answer = client.bulk(body=actions, params={'refresh': 'true'})
+    assert not answer['errors'], answer
+    yield client
+    client.indices.delete(index=FAR_INDEX)
+    client.close()
+
+
+async def test_a_filter_whose_documents_lie_far_from_the_query_still_answers_the_nearest_of_them_on_the_cluster(
+    far_client: SearchClient, async_client: AsyncSearchClient
+):
+    """PRD-F49, #704 on the cluster, through `fetch_sync` and `fetch`: under a base filter that leaves out the documents
+    beside the query, at least 9 of the 10 rows are the 10 nearest documents that pass it, computed over all of
+    `far_documents` in Python, and `recordsFiltered` is 10 though 3,320 pass. Catches a filtered draw that asks for
+    `top_k` neighbours only: the page is full and none of its rows is among the nearest (0 of 10 MEASURED on OpenSearch
+    3.10.0 and 2.19.7 and Elasticsearch 9.5.7 and 8.19.26), which no other answer tells; and a `k` or `num_candidates`
+    the cluster refuses."""
+    passing = [(f'{number:04}', vector) for number, (far, vector) in enumerate(far_documents()) if far]
+    nearest_first = sorted(passing, key=lambda each: (reckoned('cosine', each[1], FAR_QUERY), each[0]))
+    expected = {key for key, _ in nearest_first[:FAR_TOP_K]}
+    searched = SearchTable(
+        FAR_INDEX,
+        [IndexColumn('id', text='keyword')],
+        unique_key='id',
+        base_filter={'term': {'far': True}},
+        vector_search=VectorSearch('embedding', FAR_DIMENSIONS, top_k=FAR_TOP_K),
+    )
+    params = request('id', order=[])
+    for response in (
+        searched.fetch_sync(params, far_client, **nearest(FAR_QUERY)),
+        await searched.fetch(params, async_client, **nearest(FAR_QUERY)),
+    ):
+        rows = ids(response)
+        assert (len(rows), response.recordsFiltered, response.recordsTotal) == (FAR_TOP_K, FAR_TOP_K, len(passing))
+        assert len(expected & set(rows)) >= 9, f'{len(expected & set(rows))} of the 10 nearest: {rows}'
 
 
 # -- nested vectors: a document's vectors in a nested field (PRD-D26, PRD-D25, #601) ---

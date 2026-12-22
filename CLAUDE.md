@@ -76,7 +76,7 @@ requirements and milestones. Notes about the application this was derived from l
   named `dtb_test_dj_...` and Django's `django_content_type` (on PostgreSQL also in the database
   `dtb_test_django_other`, which it creates when it is missing), and the live OpenSearch tests own the indices
   `dtb-test-docs`, `dtb-test-docs-phrases`, `dtb-test-docs-lines`, `dtb-test-docs-panes`, `dtb-test-docs-oracle`,
-  `dtb-test-docs-ranked`, `dtb-test-docs-sveltedt`, `dtb-test-docs-vector`, `dtb-test-docs-vector-twin`, `dtb-test-docs-vector-edge` and `dtb-test-docs-nested`: each run drops them first. MongoDB: `uv run pytest tests/test_mongodb_live.py
+  `dtb-test-docs-ranked`, `dtb-test-docs-sveltedt`, `dtb-test-docs-vector`, `dtb-test-docs-vector-twin`, `dtb-test-docs-vector-edge`, `dtb-test-docs-vector-far` and `dtb-test-docs-nested`: each run drops them first. MongoDB: `uv run pytest tests/test_mongodb_live.py
   tests/test_reference_mongodb.py` with `DTB_MONGODB_URL` naming a server (e.g. `mongodb://localhost:27017`; the tests use its database `dtb_test`;
   CI runs 9.0.9 and 8.0.40 and also sets `DTB_MONGODB_VERSION`, which a test compares with the server's); the tests own the collections `dtb_test_live`, `dtb_test_live_folded` and
   `dtb_test_oracle`, each dropped first.
