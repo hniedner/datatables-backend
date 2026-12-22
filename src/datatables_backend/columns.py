@@ -105,9 +105,11 @@ class VectorSearch:
         distance: ``'cosine'``, ``'l2'`` or ``'inner_product'``: pgvector's ``<=>``, ``<->`` and ``<#>``.
         top_k: The most rows one request ranks, a whole number from 1 to 1,000: the rows kept are at most these
             nearest ones, and ``recordsFiltered`` is their number.
-        max_exact_rows: The most rows a request may match for its nearest rows to be exact (PRD-C21); above it they
-            are the database's answer under the index. ``None`` means 10,000; any other value is a whole number of at
-            least ``top_k``. No effect where every answer is exact (above).
+        max_exact_rows: The most rows a request may match for its nearest rows to be exact (PRD-C21); above it they are
+            the database's answer under the index, which under a filter whose rows lie far from the query can be a full
+            page of wrong rows, with nothing logged: declare more rows with a vector (child rows under child vectors)
+            than such a filter leaves (#704). ``None`` means 10,000; any other value is a whole number of at least
+            ``top_k``. No effect where every answer is exact (above).
         extension_schema: The schema pgvector is installed in, which then qualifies the distance operator and the
             vector type in every statement; ``None`` lets the search_path find it.
         vector_type: pgvector's type the distance is computed in: ``'vector'``, or ``'halfvec'`` for a ``halfvec``
