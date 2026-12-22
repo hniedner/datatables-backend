@@ -57,11 +57,12 @@ MEASURED, each as an `sqlite3.OperationalError` that SQLAlchemy wraps:
 | NULL, an INTEGER or a FLOAT | `Error reading 1st vector: Input must have type BLOB (compact format) or TEXT (JSON), found NULL` (or `found INTEGER`) |
 | The zero vector under cosine, stored or bound | no error: the distance is NULL (0/0 is NaN, which SQLite turns into NULL) |
 | A NaN element under L2 | no error: NULL |
+| A stored NaN element under cosine (MEASURED for #688, sqlite-vec 0.1.9) | no error: NULL |
 
 - MEASURED: one such row aborts the whole statement, even under `LIMIT 1`, whenever the filters keep it. A row the
   `WHERE` clause leaves out does no harm.
 - MEASURED: a NULL distance sorts first under an ascending `ORDER BY`, so a zero vector would rank as the nearest row.
-- Not measured: a stored NaN element under cosine, and a stored infinite element under either distance.
+- Not measured: a stored infinite element under either distance.
 
 ## Loading the extension
 
@@ -207,4 +208,5 @@ The build changes these requirements, and issue #640's text follows this record:
   under L2) is unfindable, as a zero vector under cosine is on PostgreSQL.
 
 Not measured: Linux, a server-grade disk, the page's statement by keys, the child shape's time and its NULL children,
-a stored NaN under cosine or a stored infinity, and the cold case beyond 5 requests per cell at 1,000,000 rows.
+a stored infinity, and the cold case beyond 5 requests per cell at 1,000,000 rows. A stored NaN under cosine was
+measured later (#688): its distance is NULL, as under L2.

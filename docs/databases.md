@@ -539,7 +539,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
   A connection that has not loaded the extension fails every search by meaning with SQLite's own `no such function:
   vec_distance_cosine` (`vec_distance_l2` under `'l2'`). A NULL is left out before the distance is computed, and the
-  zero vector under cosine or a NaN element under `'l2'` has a NULL distance, which the library leaves out (PRD-F49).
+  zero vector under cosine or a NaN element under either distance has a NULL distance, which the library leaves out
+  (PRD-F49).
 - **What to do:** store each vector as a BLOB of `dimensions` float32 values; `check_vector_search` counts the rows
   that are not over the whole table and gives the condition that finds them. Load the extension on every connection
   ([the recipe](usage.md#on-sqlite-with-sqlite-vec)).

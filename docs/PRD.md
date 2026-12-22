@@ -718,8 +718,9 @@ built: the engines have no exact side in this release (PRD-C21). The rows are fo
 (elasticsearch-py serves Elasticsearch alone), and the nearest-rows query is written in that engine's form.
 
 The declaration check is `SQLTable.check_vector_search(source)` (`check_vector_search_sync` for a sync source). It is
-optional, reads only the catalogue and the settings, and nothing else depends on it. It raises one `SchemaError` that
-lists every finding by which a request would raise: another dialect than PostgreSQL or SQLite, no pgvector extension or one before
+optional, and nothing else depends on it; on PostgreSQL it reads only the catalogue and the settings, and on SQLite and
+DuckDB it reads every row of the table (below). It raises one `SchemaError` that
+lists every finding by which a request would raise: another dialect than PostgreSQL, SQLite or DuckDB, no pgvector extension or one before
 0.8.0, the extension in another schema than `extension_schema` (or, with none declared, in one the search_path does not
 find), a vector column that does not exist, is of other dimensions or of a type neither `vector_type` computes over (a
 `halfvec` one of other dimensions under `'vector'` is named with the fix `vector_type='halfvec'`), and neither
@@ -821,9 +822,10 @@ vector the join leaves is measured, at every size (PRD-C21): `max_exact_rows` ha
 capped draw.
 
 `columns` are `Column`s of the child, each a row field holding that column of the row's nearest child row with a usable
-vector (`distance_column`, PRD-D25, is that child row's distance); every row of every answer carries them, `None` as
-PRD-D25 says for the distance. A tie in distance goes to the lower `unique_key`, a child column that needs to be unique
-only among one row's child rows; `None`, the default, takes the child's primary key when it is one column. They are
+vector (`distance_column`, PRD-D25, is that child row's distance); every row of every answer carries them, `None` for
+a request without a query vector and for a row without a usable vector. A row whose distance is no finite number keeps
+them: that child row is the nearest, and only its number is unusable. A tie in distance goes to the lower
+`unique_key`, a child column that needs to be unique only among one row's child rows; `None`, the default, takes the child's primary key when it is one column. They are
 read for the page's rows once the page is read, the distance of each of their child rows computed once, and each row
 ranked once (decision 033). Above `max_exact_rows` on PostgreSQL a row's nearest child row can be one the draw did not
 take, so the distance shown can be nearer than the one the row was ranked by, and rows nearest first can show their
@@ -1609,8 +1611,9 @@ parameter in place of the text, so the text is
 always bound and the statement is cached as a query vector's is; a callable that raises, or returns no such pair, raises
 `TypeError` there, with a message that never shows what it returned. On `DjangoTable` both are Django expressions over
 the QuerySet's fields and the table's `annotations`, built with the text on each request, which Django binds, and once
-when the table is built, so that a query that returns no pair raises `TypeError` and one that reads across a many-valued
-relation, which would repeat rows, `SchemaError` there; they are selected in a subquery of their own, so no cache key
+when the table is built, so that a query that raises or returns no pair raises `TypeError` (there and on a request, the
+message naming only the exception's type) and one that reads across a many-valued relation, which would repeat rows,
+`SchemaError` there; they are selected in a subquery of their own, so no cache key
 holds the text. The text half is the rows that match the condition under every filter, best score first, a tie broken by
 the unique key, at most `top_k`; without a query vector these are the rows kept, in that order where the request
 applies none, and with one the vector half is the nearest rows of PRD-F49 and PRD-C21. The page reads the kept rows'
@@ -1844,8 +1847,9 @@ SQL pages with OFFSET/LIMIT.
 
 SQL selects only the declared columns.
 
-With the list's order (PRD-O9) or a query vector, the key is also selected, under a private label, and never reaches
-the row. The child columns `ChildVectors` declares (PRD-D26) are declared columns of the child.
+With the list's order (PRD-O9), a query vector or a query text (PRD-F50), alone or beside the vector, the key is also
+selected, under a private label, and never reaches the row. The child columns `ChildVectors` declares (PRD-D26) are
+declared columns of the child.
 
 - **Reason:** Undeclared columns never leave the database; the key is read to rank the rows (PRD-O9) and goes no
   further.
@@ -3189,7 +3193,8 @@ decides. Each difference is stated here; every other answer is the same.
   - **Between:** `DjangoTable` and `SQLTable`
   - **Requirement:** PRD-J1, PRD-C18
 - A search by meaning (PRD-F49) exists only on a table that declares a vector column, and only `SQLTable` on
-  PostgreSQL with pgvector, `DjangoTable` over it, and `SearchTable` on OpenSearch and Elasticsearch take one; it is
+  PostgreSQL with pgvector, on SQLite with sqlite-vec and on DuckDB, `DjangoTable` over PostgreSQL, and `SearchTable`
+  on OpenSearch and Elasticsearch take one; it is
   not in the `SyncTable` and `AsyncTable` Protocols. MongoDB has none: its neighbour query has no portable form.
   - **Between:** MongoDB, and the other backends
   - **Requirement:** PRD-D25, PRD-F49

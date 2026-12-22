@@ -552,6 +552,18 @@ unvectored_chunks = Table(
             'chunk_text',
             id='a child column declared orderable',
         ),
+        pytest.param(
+            lambda: ChildVectors(cast('Any', noted_chunks), 'parent_id', columns=cast('Any', 'body')),
+            TypeError,
+            'sequence of Column',
+            id='child columns as a str',
+        ),
+        pytest.param(
+            lambda: noted_by('body'),
+            TypeError,
+            'must hold Column',
+            id='a child column that is no Column',
+        ),
         # #602: a row field is named once: by a declared column, a child column or the distance column
         pytest.param(
             lambda: noted_by(Column('label', field='body')),
@@ -4479,8 +4491,9 @@ def django_at_position(text: str) -> tuple[Any, Any]:
 
 
 def web_search(text: Any) -> tuple[Any, Any]:
-    """The form PRD-F50's adopter writes on SQLTable: PostgreSQL's full-text match of the label in the `simple`
-    configuration, and its cover density rank."""
+    """PostgreSQL's full-text match of the label in the `simple` configuration (every word of the text, which is not
+    docs/usage.md's recipe: that one asks for any word), and its cover density rank: functions that take the table's
+    bind parameter (PRD-F50)."""
     document = func.to_tsvector('simple', items.c.label)
     query = func.websearch_to_tsquery('simple', text)
     return document.op('@@', return_type=Boolean())(query), func.ts_rank_cd(document, query)
@@ -4786,6 +4799,38 @@ def test_a_djangotable_full_text_declaration_that_breaks_a_rule_raises_when_buil
     assert [name for name in named if name not in str(error)] == [], error
 
 
+def test_a_djangotable_full_text_query_that_raises_raises_type_error_without_the_apps_message(
+    django_configured: None,
+):
+    """PRD-F50, PRD-D25: a full-text query that raises, when `DjangoTable` is built and on a request with a query text
+    (on `memory_one`, before any statement), comes out as `TypeError` naming `full_text_search` and never the app's own
+    message, which can hold the user's text, as `SQLTable` and `SearchTable` wrap it. Catches the app's exception let
+    through bare from either call."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    calls: list[object] = []
+
+    def raising_on_a_request(text: Any) -> Any:
+        calls.append(text)
+        return django_at_position(text) if len(calls) == 1 else raising(text)
+
+    built = raised(
+        lambda: DjangoTable(
+            VecItem, ITEM_COLUMNS, vector_search=VectorSearch('v', 3), full_text_search=FullTextSearch(raising)
+        )
+    )
+    table = DjangoTable(
+        VecItem, ITEM_COLUMNS, vector_search=VectorSearch('v', 3), full_text_search=FullTextSearch(raising_on_a_request)
+    )
+    rows = VecItem.objects.using('memory_one').all()
+    requested = raised(lambda: table.fetch_sync(request(*ITEM_NAMES), rows, **fused_text('kiwi')))
+    for error in (built, requested):
+        assert type(error) is TypeError, repr(error)
+        assert 'full_text_search' in str(error), error
+        assert UNSHOWN not in str(error), error
+
+
 def test_a_djangotable_full_text_query_across_a_many_valued_relation_raises_schema_error_when_built(
     django_configured: None,
 ):
@@ -4953,8 +4998,8 @@ async def test_a_query_text_and_a_query_vector_answer_the_top_k_rows_fused_by_re
 async def test_postgresqls_full_text_match_and_rank_take_the_text_as_the_tables_bind_parameter(
     session: Session, async_session: AsyncSession
 ):
-    """PRD-F50: the form an adopter writes, `to_tsvector`, `websearch_to_tsquery` and `ts_rank_cd` (`web_search`), takes
-    the text as the table's bind parameter on the leg's sync and async drivers. `kiwi` matches rows 1, 2 and 5 once
+    """PRD-F50: PostgreSQL's `to_tsvector`, `websearch_to_tsquery` and `ts_rank_cd` (`web_search`) take the text as the
+    table's bind parameter on the leg's sync and async drivers. `kiwi` matches rows 1, 2 and 5 once
     each, so their ranks tie and the key orders them; with the nearest rows 4, 2, 3: 2 = 1/62 + 1/62, 4 = 1/61 = 1, so
     the rows are 2, 4, 1. Catches a bind parameter of a type PostgreSQL's full-text functions refuse on a driver, and
     a text that never reaches the statement."""
@@ -4973,6 +5018,18 @@ async def test_postgresqls_full_text_match_and_rank_take_the_text_as_the_tables_
 PG_ODD_TEXTS = ['"', "it's", 'a & b', 'a | b', '!a', 'x:*', '(kiwi', 'the and of', '!!!', 'kiwi\r\nfig', 'k' * 1000]
 #: A text whose first word comes after 255 characters of spaces (#645): a recipe that cuts before it trims reads none
 LATE_WORD = ' ' * 255 + 'kiwi'
+#: A sentence that holds `kiwi` among words no label of `KIWI_RANKED` holds
+KIWI_SENTENCE = 'yesterday the green kiwi was ripe and sweet'
+#: Labels that say `kiwi` twice, three times and once, among labels without it: PostgreSQL's `ts_rank` (Django's
+#: `SearchRank`) ranks a label the higher the more often it says a word of the text, so `kiwi` ranks 3, 1, 5, which is
+#: neither the key's order (a constant score's) nor the order of the score negated (5, 1, 3)
+KIWI_RANKED = [
+    fusion_row(1, 'kiwi kiwi', 'blue', None, True),
+    fusion_row(2, 'fig', 'red', [2, 0, 0], True),
+    fusion_row(3, 'kiwi kiwi kiwi', 'red', [3, 0, 0], None),
+    fusion_row(4, 'a fig', 'blue', [1, 0, 0], False),
+    fusion_row(5, 'kiwi', 'red', [9, 0, 0], True),
+]
 
 
 @ON_PGVECTOR
@@ -4981,10 +5038,12 @@ async def test_the_usage_guides_postgresql_recipe_as_printed_finds_a_sentence_by
 ):
     """PRD-F50 (#645): docs/usage.md's PostgreSQL `by_words`, run as printed with `documents_table.c.search_vector` the
     labels' `to_tsvector('english', ...)`, ranks a sentence that holds `kiwi` among words no label holds by any of its
-    words: the rows whose label says `kiwi` (1, 2, 5), as a text alone of `top_k` 3, through the leg's sync and async
-    drivers; and each of `PG_ODD_TEXTS` is answered without an error code. Catches the recipe that asks for every word
-    (`websearch_to_tsquery`, which matches no row for a sentence and leaves the fusion to the vector alone), a recipe
-    that raises in the database on a user's text, and a guide whose recipe no longer runs as printed."""
+    words: the rows whose label says `kiwi`, best score first (`KIWI_RANKED`: 3, 1, 5), as a text alone of `top_k` 3,
+    through the leg's sync and async drivers, and a text whose word comes after 255 spaces alike; each of
+    `PG_ODD_TEXTS` is answered without an error code. Catches the recipe that asks for every word
+    (`websearch_to_tsquery`, which matches no row for a sentence and leaves the fusion to the vector alone), a score
+    that is constant (1, 3, 5), negated (5, 1, 3) or of another column, a recipe that raises in the database on a
+    user's text, and a guide whose recipe no longer runs as printed."""
     blocks = [each for each in re.findall(r'```python\n(.*?)```', USAGE, re.DOTALL) if 'TSQUERY' in each]
     precondition(len(blocks) == 1, f'{len(blocks)} blocks of the PostgreSQL recipe')
     stand_in = SimpleNamespace(c=SimpleNamespace(search_vector=func.to_tsvector('english', items.c.label)))
@@ -4992,20 +5051,19 @@ async def test_the_usage_guides_postgresql_recipe_as_printed_finds_a_sentence_by
     # the callable as printed; the block's own table after it is the guide's example, built here over `items`
     exec(compile(blocks[0].split('documents = SQLTable(')[0], 'docs/usage.md', 'exec'), recipe)  # noqa: S102
     table = SQLTable(items, ITEM_COLUMNS, full_text_search=FullTextSearch(recipe['by_words'], top_k=3))
-    loaded(session, FUSION_ROWS)
-    sentence = 'yesterday the green kiwi was ripe and sweet'
+    loaded(session, KIWI_RANKED)
     for response in [
-        table.fetch_sync(request(*ITEM_NAMES), session, query_text=sentence),
-        await table.fetch(request(*ITEM_NAMES), async_session, query_text=sentence),
+        table.fetch_sync(request(*ITEM_NAMES), session, query_text=KIWI_SENTENCE),
+        await table.fetch(request(*ITEM_NAMES), async_session, query_text=KIWI_SENTENCE),
     ]:
-        assert (sorted(ids(response)), response.recordsFiltered) == ([1, 2, 5], 3)
+        assert (ids(response), response.recordsFiltered) == ([3, 1, 5], 3)
     failed = []
     for words in PG_ODD_TEXTS:
         response = table.fetch_sync(request(*ITEM_NAMES), session, query_text=words)
         failed += [] if response.errorCode is None else [(words[:12], response.errorCode)]
     assert failed == []
     late = table.fetch_sync(request(*ITEM_NAMES), session, query_text=LATE_WORD)
-    assert sorted(ids(late)) == [1, 2, 5]
+    assert ids(late) == [3, 1, 5]
 
 
 #: `chunk_texts` as PostgreSQL holds it: `words` generated from `body`
@@ -5037,7 +5095,8 @@ BEST_CHILD_RANKS = text(
 
 
 def chunk_words(text: Any) -> tuple[Any, Any]:
-    """`web_search` over the child's generated tsvector `words` (#643): the form an adopter writes for child texts."""
+    """`web_search` over the child's generated tsvector `words` (#643), whose rank orders the child texts by how often
+    they say a word."""
     query = func.websearch_to_tsquery('simple', text)
     return chunk_texts.c.words.op('@@', return_type=Boolean())(query), func.ts_rank_cd(chunk_texts.c.words, query)
 
@@ -5047,7 +5106,7 @@ async def test_a_query_text_over_child_tsvectors_ranks_each_row_by_its_best_chil
     session: Session, async_session: AsyncSession
 ):
     """#643, PRD-F50 over a child table on PostgreSQL: `items` ranked by its own vector column, with `child_text` over
-    `chunk_texts` and the adopter's form over its tsvector (`chunk_words`). The text half is the parents with a child
+    `chunk_texts` and a full-text query over its tsvector (`chunk_words`). The text half is the parents with a child
     text that matches, each scored once by its best child: 3, 2, 4 (`BEST_CHILD_RANKS`, asserted first: 3, 2, 4, 6,
     1, 5, with 4 and 6 tied); the nearest rows are 4, 2, 3. Sums: 4 = 1/61 + 1/63 = 3, 4 first by its nearest place;
     2 = 1/62 + 1/62, less; so 4, 3, 2, `recordsTotal` 6 and `recordsFiltered` 3, through `fetch_sync` and `fetch`.
@@ -5184,8 +5243,8 @@ async def test_a_users_mistake_in_a_query_text_is_answered_before_any_statement(
     session: Session, async_session: AsyncSession, words: str, code: str
 ):
     """PRD-F50, PRD-F14, PRD-F15, PRD-A6, PRD-C11: a query text is read as the search text is, so a control character
-    (a tab too, though trimming would leave no text) is answered `invalid_character` and more than 255 code points
-    (spaces too, measured before trimming) `value_too_long`, through `fetch_sync` and `fetch`, with no row and no
+    (a tab too, though trimming would leave no text) is answered `invalid_character` and more than 1,000 code points
+    (#645; spaces too, measured before trimming) `value_too_long`, through `fetch_sync` and `fetch`, with no row and no
     statement sent (neither the nearest rows nor the text half). Catches the text unchecked (its half run, or the
     database's error), a text trimmed before it is read, and a statement run before the refusal."""
     table = fusing()
@@ -5207,9 +5266,9 @@ async def test_a_query_text_at_each_bound_of_the_search_texts_reading_is_answere
     session: Session, async_session: AsyncSession, words: str
 ):
     """PRD-F50, PRD-F14, PRD-F15: the other side of each refusal above is answered through `fetch_sync` and `fetch`:
-    255 code points (of two UTF-16 units each too), CR and LF, and 17 words, since PRD-F50 reads no cap of words. Catches
-    the bound off by one, counted in UTF-16 units, CR or LF taken for a control character, and the search's cap of 16
-    words applied to the text (`too_many_words`)."""
+    1,000 code points (of two UTF-16 units each too), past the search box's 255, CR and LF, and 17 words, since
+    PRD-F50 reads no cap of words. Catches the bound off by one, counted in UTF-16 units, CR or LF taken for a control
+    character, and the search's cap of 16 words applied to the text (`too_many_words`)."""
     table = fusing()
     loaded(session, FUSION_ROWS)
     responses = [
@@ -5288,10 +5347,11 @@ async def test_the_usage_guides_djangotable_recipe_as_printed_finds_a_sentence_b
 ):
     """PRD-F50 (#645): docs/usage.md's DjangoTable `by_words`, run as printed over `VecItem` with `search_vector` the
     table's annotation `SearchVector('label')`, ranks a sentence that holds `kiwi` among words no label holds by any
-    of its words, a text alone of `top_k` 3: the rows whose label says `kiwi` (1, 2, 5), through `fetch_sync` on
-    Django's alias `reference`, and a text of PostgreSQL's query syntax is answered. Catches the recipe that asks for
-    every word (`search_type='websearch'`, which matches no row for a sentence), one that raises on a user's text, and
-    a guide whose recipe no longer runs as printed."""
+    of its words, a text alone of `top_k` 3: the rows whose label says `kiwi`, best score first (`KIWI_RANKED`: 3, 1,
+    5), through `fetch_sync` on Django's alias `reference`, and a text whose word comes after 255 spaces alike; a text
+    of PostgreSQL's query syntax is answered. Catches the recipe that asks for every word (`search_type='websearch'`,
+    which matches no row for a sentence), a score that is constant (1, 3, 5), negated (5, 1, 3) or of another field,
+    one that raises on a user's text, and a guide whose recipe no longer runs as printed."""
     from asgiref.sync import sync_to_async
     from django.contrib.postgres.search import SearchVector
     from django.db import connections
@@ -5304,9 +5364,8 @@ async def test_the_usage_guides_djangotable_recipe_as_printed_finds_a_sentence_b
     precondition(len(blocks) == 1, f'{len(blocks)} blocks of the DjangoTable recipe')
     recipe: dict[str, Any] = {'__name__': 'recipe', 'Document': VecItem, 'columns': ITEM_COLUMNS}
     exec(compile(blocks[0].split('documents = DjangoTable(')[0], 'docs/usage.md', 'exec'), recipe)  # noqa: S102
-    loaded(session, FUSION_ROWS)
+    loaded(session, KIWI_RANKED)
     rows = VecItem.objects.using('reference').all()
-    sentence = 'yesterday the green kiwi was ripe and sweet'
     try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
         table = await sync_to_async(
             lambda: DjangoTable(
@@ -5316,14 +5375,14 @@ async def test_the_usage_guides_djangotable_recipe_as_printed_finds_a_sentence_b
                 full_text_search=FullTextSearch(recipe['by_words'], top_k=3),
             )
         )()
-        found = await sync_to_async(lambda: table.fetch_sync(request(*ITEM_NAMES), rows, query_text=sentence))()
+        found = await sync_to_async(lambda: table.fetch_sync(request(*ITEM_NAMES), rows, query_text=KIWI_SENTENCE))()
         odd = await sync_to_async(lambda: table.fetch_sync(request(*ITEM_NAMES), rows, query_text="a & 'b' !c:*"))()
         late = await sync_to_async(lambda: table.fetch_sync(request(*ITEM_NAMES), rows, query_text=LATE_WORD))()
     finally:
         await sync_to_async(connections.close_all)()
-    assert (sorted(ids(found)), found.recordsFiltered) == ([1, 2, 5], 3)
+    assert (ids(found), found.recordsFiltered) == ([3, 1, 5], 3)
     assert odd.errorCode is None, odd.error
-    assert sorted(ids(late)) == [1, 2, 5]
+    assert ids(late) == [3, 1, 5]
 
 
 @ON_PGVECTOR
