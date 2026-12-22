@@ -794,13 +794,18 @@ async def test_the_vector_columns_declared_type_is_never_read(ora: Ora, declared
 
 #: The rows of the index test: 2,500 parents, each with 2 child vectors of 32 dimensions drawn from a seeded normal;
 #: an index built with a sparse graph (HNSW) or probing few partitions (IVF) at Oracle's default accuracy for it, 95,
-#: misses most of the 100 nearest (MEASURED on Oracle Database Free 23.26.4: 12 of 100 kept by HNSW, 46 by IVF)
+#: misses about half of the 100 nearest. The same rows, inserted in the same order, build one of several graphs from
+#: one run to the next, so the index is chosen by its draw over many builds (MEASURED on Oracle Database Free 23.26.4,
+#: the rows inserted in a shuffled order, each draw through the index: HNSW kept 23 to 66 of the 100 in 300 builds,
+#: IVF 28 to 62 in 100). A graph of 2 neighbours is too sparse: in 6 of 40 such builds Oracle's draw, through a `VECTOR
+#: INDEX HNSW SCAN`, used the index twice, computed the distance to every row and answered the exact 100, which failed
+#: the test's precondition in some runs and not in others.
 INDEXED_DIMENSIONS = 32
 INDEXED_PARENTS = 2500
 INDEXES = [
     pytest.param(
         'ORGANIZATION INMEMORY NEIGHBOR GRAPH DISTANCE COSINE WITH TARGET ACCURACY 95 '
-        'PARAMETERS (TYPE HNSW, NEIGHBORS 2, EFCONSTRUCTION 2)',
+        'PARAMETERS (TYPE HNSW, NEIGHBORS 4, EFCONSTRUCTION 4)',
         id='an HNSW index (needs vector_memory_size)',
     ),
     pytest.param(
