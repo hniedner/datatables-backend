@@ -286,7 +286,7 @@ build ([ci.yml][ci]). A release is published to PyPI from CI by trusted publishi
 commit and the maintainer approves the deployment ([release.yml][release]). The project's
 [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/hniedner/datatables-backend), its
 [OpenSSF Best Practices](https://www.bestpractices.dev/projects/17118) entry and its
-[CodeQL scans](https://github.com/hniedner/datatables-backend/actions/workflows/github-code-scanning/codeql) are
+[CodeQL scans](https://github.com/hniedner/datatables-backend/actions/workflows/codeql.yml) are
 public.
 
 Licence: MIT ([LICENSE](https://github.com/hniedner/datatables-backend/blob/main/LICENSE)).
