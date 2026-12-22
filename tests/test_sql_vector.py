@@ -4605,7 +4605,8 @@ async def test_the_usage_guides_postgresql_recipe_as_printed_finds_a_sentence_by
     precondition(len(blocks) == 1, f'{len(blocks)} blocks of the PostgreSQL recipe')
     stand_in = SimpleNamespace(c=SimpleNamespace(search_vector=func.to_tsvector('english', items.c.label)))
     recipe: dict[str, Any] = {'__name__': 'recipe', 'documents_table': stand_in}
-    exec(compile(blocks[0], 'docs/usage.md', 'exec'), recipe)  # noqa: S102
+    # the callable as printed; the block's own table after it is the guide's example, built here over `items`
+    exec(compile(blocks[0].split('documents = SQLTable(')[0], 'docs/usage.md', 'exec'), recipe)  # noqa: S102
     table = SQLTable(items, ITEM_COLUMNS, full_text_search=FullTextSearch(recipe['by_words'], top_k=3))
     loaded(session, FUSION_ROWS)
     sentence = 'yesterday the green kiwi was ripe and sweet'
