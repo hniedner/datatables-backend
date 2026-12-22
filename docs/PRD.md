@@ -769,7 +769,8 @@ On SQLite the check raises `SchemaError` for what the request refuses there (abo
 connection (`vec_version()` fails), for a vector column the table cannot read, and for the rows whose value is no BLOB
 of `dimensions` float32 values, NULL aside: it counts them over the whole table (under child vectors, the child
 table), under no base filter, as one such row fails every request that keeps it, and names their number and the
-condition that finds them, never a key. It logs no WARNING. `DjangoTable`'s check raises on SQLite, as its requests do.
+condition that finds them, never a key. It logs no WARNING. `DjangoTable`'s check raises on any database but
+PostgreSQL, as its requests do.
 On DuckDB the check raises the same way for what the request refuses there, for a vector column the table lacks or
 whose type is no list or array of FLOAT or DOUBLE (an array of another length included), and for the rows whose value
 is no vector of `dimensions` numbers FLOAT holds (a list of another length, a NULL element, a DOUBLE beyond FLOAT's

@@ -1135,24 +1135,24 @@ CHILD_COLUMN_MISTAKES = [
         ('DurationField',),
         id='a DurationField',
     ),
-    # a filter whose value the related model's field refuses: Django's ValidationError, ValueError and TypeError
-    pytest.param(
-        lambda: leaves_shown(nearest_child_filter=filtered(hidden='nope')),
-        SchemaError,
-        ('nearest_child_filter', 'Leaf'),
-        id='a filter whose value is no boolean',
-    ),
-    pytest.param(
-        lambda: leaves_shown(nearest_child_filter=filtered(id='nope')),
-        SchemaError,
-        ('nearest_child_filter', 'Leaf'),
-        id='a filter whose value is no number',
-    ),
-    pytest.param(
-        lambda: leaves_shown(nearest_child_filter=filtered(id__in=5)),
-        SchemaError,
-        ('nearest_child_filter', 'Leaf'),
-        id='a filter whose value is no list',
+    # a filter whose value its field or lookup refuses, each with another exception of Django's or Python's: the first
+    # four when the QuerySet is filtered, the others only when its SQL is compiled
+    *(
+        pytest.param(
+            lambda condition=condition: leaves_shown(nearest_child_filter=filtered(**condition)),
+            SchemaError,
+            ('nearest_child_filter', 'Leaf'),
+            id=f'a filter whose value is refused: {name}',
+        )
+        for name, condition in {
+            'no boolean': {'hidden': 'nope'},
+            'no number': {'id': 'nope'},
+            'no list': {'id__in': 5},
+            'infinity for an integer': {'id': math.inf},
+            'no duration': {'took': 'nope'},
+            'isnull of a text': {'hidden__isnull': 'x'},
+            'a set for JSON': {'meta': {1, 2}},
+        }.items()
     ),
     # a tie between two nearest children needs a key of one column
     pytest.param(
