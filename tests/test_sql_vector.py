@@ -552,6 +552,18 @@ unvectored_chunks = Table(
             'chunk_text',
             id='a child column declared orderable',
         ),
+        pytest.param(
+            lambda: ChildVectors(cast('Any', noted_chunks), 'parent_id', columns=cast('Any', 'body')),
+            TypeError,
+            'sequence of Column',
+            id='child columns as a str',
+        ),
+        pytest.param(
+            lambda: noted_by('body'),
+            TypeError,
+            'must hold Column',
+            id='a child column that is no Column',
+        ),
         # #602: a row field is named once: by a declared column, a child column or the distance column
         pytest.param(
             lambda: noted_by(Column('label', field='body')),

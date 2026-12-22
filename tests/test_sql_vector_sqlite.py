@@ -693,8 +693,8 @@ async def test_a_row_both_halves_find_under_a_uuid_key_is_one_row_scored_by_both
 
 USAGE = (Path(__file__).parents[1] / 'docs' / 'usage.md').read_text()
 #: Texts FTS5's MATCH raises on as they are (its own syntax: a stray quote, an operator, a column filter, an open
-#: parenthesis, a character that is no token), LF and CRLF between words, and the longest text the 255 code points
-#: allow of one-letter words, single and double spaced
+#: parenthesis, a character that is no token), LF and CRLF between words, and the longest text the recipe's cut at 255
+#: code points keeps of one-letter words, single and double spaced
 FTS5_TEXTS = [
     '"',
     'apple AND',

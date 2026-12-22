@@ -1611,8 +1611,9 @@ parameter in place of the text, so the text is
 always bound and the statement is cached as a query vector's is; a callable that raises, or returns no such pair, raises
 `TypeError` there, with a message that never shows what it returned. On `DjangoTable` both are Django expressions over
 the QuerySet's fields and the table's `annotations`, built with the text on each request, which Django binds, and once
-when the table is built, so that a query that returns no pair raises `TypeError` and one that reads across a many-valued
-relation, which would repeat rows, `SchemaError` there; they are selected in a subquery of their own, so no cache key
+when the table is built, so that a query that raises or returns no pair raises `TypeError` (there and on a request, the
+message naming only the exception's type) and one that reads across a many-valued relation, which would repeat rows,
+`SchemaError` there; they are selected in a subquery of their own, so no cache key
 holds the text. The text half is the rows that match the condition under every filter, best score first, a tie broken by
 the unique key, at most `top_k`; without a query vector these are the rows kept, in that order where the request
 applies none, and with one the vector half is the nearest rows of PRD-F49 and PRD-C21. The page reads the kept rows'
