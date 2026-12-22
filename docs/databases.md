@@ -685,8 +685,8 @@ time and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the ru
 
 ## Oracle
 
-CI's `oracle` job runs `tests/test_sql.py`, `tests/test_sql_search.py`, `tests/test_reference_properties.py` and
-`tests/test_sql_vector_oracle.py` on Oracle Database Free 23.26.4 through python-oracledb in its thin mode, sync and
+CI's `oracle` job runs `tests/test_sql.py`, `tests/test_sql_ranked.py`, `tests/test_sql_search.py`,
+`tests/test_reference_properties.py` and `tests/test_sql_vector_oracle.py` on Oracle Database Free 23.26.4 through python-oracledb in its thin mode, sync and
 async (`oracle+oracledb` and `oracle+oracledb_async`), on the locked SQLAlchemy and on the lowest supported, 2.0.31.
 The measurements below are of that release with python-oracledb 26.2.0 and SQLAlchemy 2.1.9, MEASURED 2026-12-16
 unless an entry says otherwise.

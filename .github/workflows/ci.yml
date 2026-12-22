@@ -843,9 +843,9 @@ jobs:
   # it. Its faststart tag holds a database already created, so the job does not wait for one to be made, and APP_USER
   # creates the user dtb_test, whose schema holds the tables (tests/conftest.py checks the user's name). The digest is
   # the multi-architecture index of 23.26.4-slim-faststart. The `minimum` leg runs the same tests on the lowest supported
-# SQLAlchemy and Pydantic (on Python 3.14), installed over the locked environment as the elasticsearch 8 leg installs
-# its client: SQLAlchemy 2.0's Oracle dialect writes SQL of its own (#698), which the SQLite-only minimum-versions job
-# does not reach.
+  # SQLAlchemy and Pydantic (on Python 3.14), installed over the locked environment as the elasticsearch 8 leg installs
+  # its client: SQLAlchemy 2.0's Oracle dialect writes SQL of its own (#698), which the SQLite-only minimum-versions job
+  # does not reach.
   oracle:
     name: oracle (${{ matrix.versions }})
     runs-on: ubuntu-latest
@@ -911,11 +911,11 @@ jobs:
             sleep 5
           done
           exit 1
-      # --no-sync keeps the minimum leg's versions installed above.
-      - run: >-
-          uv run --no-sync pytest --cov=datatables_backend --cov-branch --cov-report=
-          tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
-          tests/test_sql_vector_oracle.py
+      # --no-sync keeps the minimum leg's versions installed above; the leg asserts them first, so a step that syncs
+      # the lock again cannot leave it running the locked SQLAlchemy unnoticed.
+      - run: |
+          uv run --no-sync python -c 'import os, sqlalchemy; pins = os.environ["PINS"].split(); assert not pins or f"sqlalchemy=={sqlalchemy.__version__}" in pins, sqlalchemy.__version__'
+          uv run --no-sync pytest --cov=datatables_backend --cov-branch --cov-report= tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector_oracle.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-oracle-${{ matrix.versions }}
