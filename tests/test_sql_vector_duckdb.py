@@ -533,6 +533,34 @@ def test_the_check_finds_the_vector_column_where_a_request_does(duck: Duck, crea
             assert table.check_vector_search_sync(session) is True
 
 
+def test_the_checks_condition_names_the_stored_column_quoted_where_its_key_differs(duck: Duck):
+    """PRD-D25 on DuckDB (#648, re-read of #687): the condition the check's message gives runs as printed where the
+    vector column is declared under another key (`key='embedding'`) over a stored name that needs quoting
+    (`"my embedding"`), and finds the malformed row alone. Catches a condition written with the declared key, which
+    DuckDB cannot find, or with the name unquoted, which it cannot parse."""
+    duck.run(
+        'CREATE TABLE dtb_test_vec_items (id INTEGER PRIMARY KEY, label VARCHAR, team VARCHAR, "my embedding" FLOAT[])'
+    )
+    duck.run(
+        'INSERT INTO dtb_test_vec_items (id, label, team, "my embedding") VALUES (?, ?, ?, ?)',
+        [(1, 'a', 'blue', [1, 0, 0]), (2, 'b', 'blue', [1, 0])],
+    )
+    keyed = Table(
+        'dtb_test_vec_items',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('label', String(20)),
+        SQLColumn('team', String(10)),
+        SQLColumn('my embedding', ARRAY(Float), key='embedding'),
+    )
+    outcome = checked(SQLTable(keyed, COLUMNS, vector_search=VectorSearch('embedding', 3)), duck)
+    assert isinstance(outcome, SchemaError), repr(outcome)
+    condition = str(outcome).rsplit('WHERE ', 1)[1].rstrip().removesuffix('.')
+    with duck.engine.connect() as connection:
+        query = f'SELECT id FROM dtb_test_vec_items WHERE {condition} ORDER BY id'  # noqa: S608  # the library's own condition
+        assert list(connection.exec_driver_sql(query).scalars()) == [2], condition
+
+
 def test_the_check_counts_a_double_vector_float_cannot_hold_and_its_condition_finds_it(duck: Duck):
     """PRD-D25 on DuckDB (#648): in a `DOUBLE[3]` column, a vector with a number beyond FLOAT's range (1e308), which
     every request that keeps its row fails on (the distance is computed in FLOAT), is counted by

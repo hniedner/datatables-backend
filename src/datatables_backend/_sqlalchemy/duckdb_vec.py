@@ -20,6 +20,7 @@ from sqlalchemy.sql.functions import Function
 from sqlalchemy.types import UserDefinedType
 
 from ..protocol import SchemaError
+from .running import dialect_of
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -108,10 +109,11 @@ async def check_duckdb(waits: Waits, declaration: VectorSearch, source: FromClau
     )
     found = (await waits.execute(select(func.count()).select_from(source).where(malformed))).scalar_one()
     if found:
-        named = declaration.field
+        named = dialect_of(waits.source, waits.table).identifier_preparer.quote(cast('str', column.name))
         raise SchemaError(
-            f'vector_search on the column {named} cannot be answered: {found} rows hold a value that is no vector of '
-            f'{width} dimensions (a list of another length, one with a NULL element, or a number FLOAT cannot hold). '
+            f'vector_search on the column {declaration.field} cannot be answered: {found} rows hold a value that is '
+            f'no vector of {width} dimensions (a list of another length, one with a NULL element, or a number FLOAT '
+            'cannot hold). '
             f'Such a value fails a request whose filters keep its row. Find them with WHERE {named} IS NOT NULL AND '
             f'(len({named}) <> {width} OR list_count(TRY_CAST({named} AS FLOAT[])) <> {width}).'
         )
