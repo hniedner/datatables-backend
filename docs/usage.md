@@ -752,7 +752,8 @@ PostgreSQL ([the limits](differences.md#search-by-meaning)):
 - **Every answer is exact**, and `max_exact_rows` has no effect: about 0.39 s warm at 100,000 rows of 768 dimensions,
   0.008 s under a filter that keeps 1 row in 50 through an index on its column, and several seconds at a million
   ([decision 037](decisions/037-search-by-meaning-on-mariadb.md)). MariaDB's vector index serves no request of the
-  library's; its draw is [#692](https://github.com/hniedner/datatables-backend/issues/692).
+  library's; it can fill a filtered page with wrong rows
+  ([#692](https://github.com/hniedner/datatables-backend/issues/692)).
 - **Cosine and l2** run, and child vectors, a query text and the row fields run as on PostgreSQL;
   `distance='inner_product'` (MariaDB has no function for it), `extension_schema` and `vector_type='halfvec'` raise
   `SchemaError`.

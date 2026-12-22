@@ -58,8 +58,8 @@ past 9999).
   0.39 s warm at 100,000 rows of 768 dimensions on the default 128 MB buffer pool, 0.008 s under a filter that keeps 1
   row in 50 through an index on its column, and several seconds at a million (INFERRED)
   ([decision 037](decisions/037-search-by-meaning-on-mariadb.md)). That is no advice to answer a large table exact:
-  the draw MariaDB's index serves is [#692](https://github.com/hniedner/datatables-backend/issues/692), and until then
-  such a table belongs on PostgreSQL with pgvector. There is no inner product, as MariaDB has no function for it:
+  under a filter MariaDB's index can fill the page with wrong rows, and nothing tells
+  ([#692](https://github.com/hniedner/datatables-backend/issues/692)), so the library does not use it. There is no inner product, as MariaDB has no function for it:
   `distance='inner_product'` raises, as do `extension_schema` and `vector_type='halfvec'`. It needs MariaDB 11.7 or
   later ([the entry][databases-mariadb-version]), and SQLAlchemy cannot reflect a `VECTOR` column
   ([the entry][databases-mariadb-vector]). A zero vector under cosine comes back from MariaDB as 0.0, the nearest

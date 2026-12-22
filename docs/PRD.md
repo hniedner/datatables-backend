@@ -2186,7 +2186,7 @@ can miss nearly all of them, with nothing logged (section 5, #704).
 On SQLite, on DuckDB, on Oracle, on MariaDB and on SQL Server the nearest rows are exact at every size, as none has an
 index the library uses for them (DuckDB's `vss` extension is experimental; on Oracle every statement ordered by a
 distance asks for an exact answer, `FETCH EXACT`, so an HNSW or IVF index on the column changes nothing; MariaDB's
-vector index serves no statement the library writes, and its draw is #692; SQL Server's vector index filters after its
+vector index serves no statement the library writes, as it can fill a filtered page with wrong rows (#692); SQL Server's vector index filters after its
 search, which cannot keep `top_k` rows under a filter, decision 036): no count runs before the nearest-rows query, and
 `max_exact_rows` is validated and has no effect, so one declaration serves PostgreSQL, SQLite, DuckDB, Oracle, MariaDB
 and SQL Server.
