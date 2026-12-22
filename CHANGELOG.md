@@ -5,7 +5,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
-## [2.4.0] - 2026-12-21
+## [2.4.0] - 2026-12-22
 
 This release takes search by meaning beyond PostgreSQL and beyond the vector. `SQLTable` on SQLite with the sqlite-vec
 extension answers a `query_vector` exactly at every size, with child vectors and a query text beside it, as on
@@ -72,8 +72,9 @@ vulnerability reporting only.
 ### Changed
 
 - A `query_text` holds up to 1,000 code points, the search box's text 255 as before (PRD-F14, PRD-F50, #645): a fixed
-  bound, as an option would let an app choose a cost of seconds (decision 032 gives each backend's).
-- On SQLite, a fused `Uuid` key found by both halves is one row (#642): the text half reads the key as the draw does.
+  bound, as an option would let an app choose a cost of seconds (decision 032 gives each backend's). A client can now
+  send a text of 1,000 code points; an app that wants a shorter one checks the text itself before `fetch`, as it does
+  before it embeds it ([the usage guide](docs/usage.md#fused-with-a-full-text-ranking)).
 
 ### Fixed
 
