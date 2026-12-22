@@ -778,7 +778,8 @@ PGVECTOR_LEG = _pgvector_leg()
 #: The reason a test of search by meaning against the database does not run elsewhere, said in its skip
 NO_PGVECTOR = (
     'this test needs PostgreSQL with pgvector (PRD-D25): SQLite, MySQL, MariaDB, SQL Server, Oracle and DuckDB have no '
-    'pgvector, so this leg has none to test (SQLite with sqlite-vec has tests/test_sql_vector_sqlite.py)'
+    'pgvector, so this leg has none to test (SQLite with sqlite-vec has tests/test_sql_vector_sqlite.py, DuckDB '
+    'tests/test_sql_vector_duckdb.py)'
 )
 ON_PGVECTOR = pytest.mark.skipif(not PGVECTOR_LEG, reason=NO_PGVECTOR)
 

@@ -14,7 +14,7 @@ past 9999).
 ## Search by meaning
 
 - Only `SQLTable` on PostgreSQL with pgvector, `DjangoTable` over it, `SQLTable` on SQLite with the sqlite-vec
-  extension, and `SearchTable` on OpenSearch and Elasticsearch run a search by meaning (`query_vector`), which is not in
+  extension and on DuckDB, and `SearchTable` on OpenSearch and Elasticsearch run a search by meaning (`query_vector`), which is not in
   the `SyncTable` and `AsyncTable` Protocols. MongoDB has none: its `$vectorSearch` needs a separate search process and
   an index that names every filter field, and takes no text-contains filter. MySQL Community stores vectors but has no
   distance function. `DjangoTable` on SQLite has none, as Django has no vector field there.
@@ -33,6 +33,15 @@ past 9999).
   error: the column cannot declare its dimension as pgvector's does, and leaving the row out would hide the app's data
   mistake. A JSON array text of the right length is read as a vector. `check_vector_search` counts every value that is
   no BLOB of the right length, texts included, over the whole table.
+- On DuckDB every answer is exact too, as DuckDB's `vss` index is experimental: `max_exact_rows` has no effect, and a
+  request reads every row the filters leave, about 0.09 s warm at 1,000,000 rows of 768 dimensions on a laptop, 0.005 s
+  under a filter that keeps 1 row in 50 ([decision 034](decisions/034-search-by-meaning-on-duckdb.md)). The vector
+  column is any list or array of FLOAT or DOUBLE, computed in FLOAT; `extension_schema` and `vector_type='halfvec'`
+  raise, and all three distances run. A stored value that is no vector of the declared length (a NULL element, a list
+  of another length, a DOUBLE beyond FLOAT's range) fails every request whose filters keep its row with DuckDB's own
+  error, which `check_vector_search` counts. Before DuckDB 2.0, a zero vector under cosine ranks as the farthest row
+  instead of taking no part ([the entry][databases-duckdb-zero]). DuckDB's full-text index (`fts`) is a copy the app
+  builds again after a change ([the entry][databases-duckdb-fts]).
 - On the search engines the nearest documents are the engine's answer at every size: the library has no exact side there, so
   `max_exact_rows` raises when the table is built. An answer of fewer than `top_k` documents is kept as found, with no
   error and no WARNING: without a count of the matching documents, which a nearest-documents search does not give
@@ -181,3 +190,5 @@ past 9999).
 [number-elasticsearch]: databases.md#a-number-outside-the-range-of-a-wrongly-declared-field-finds-nothing
 [float-rounding]: databases.md#a-double-float-or-half_float-field-keeps--00-apart-from-00-float-and-half_float-round-a-tiny-number
 [usage-sqlite-vec]: usage.md#on-sqlite-with-sqlite-vec
+[databases-duckdb-zero]: databases.md#before-duckdb-20-a-zero-vector-ranks-farthest-under-cosine
+[databases-duckdb-fts]: databases.md#duckdbs-full-text-index-ranks-a-query-text-and-follows-no-change-to-the-table

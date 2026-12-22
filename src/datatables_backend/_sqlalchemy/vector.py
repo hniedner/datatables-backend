@@ -8,8 +8,11 @@ import logging
 from typing import TYPE_CHECKING
 from typing import Literal
 
+from sqlalchemy import ARRAY
 from sqlalchemy import DOUBLE_PRECISION
 from sqlalchemy import String
+from sqlalchemy import any_
+from sqlalchemy import bindparam
 from sqlalchemy import cast as sql_cast
 from sqlalchemy import func
 from sqlalchemy import literal_column
@@ -25,6 +28,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql.expression import CTE
     from sqlalchemy.types import TypeEngine
 
+    from .stored import Expr
     from .stored import RowsSelect
 
 log = logging.getLogger('datatables_backend')
@@ -55,10 +59,10 @@ class Nearest:
     the key (PRD-O10). ``window`` is the page's start and length. ``by_rank``: the page comes in the draw's order and
     reads only its own keys; under an applied order it reads every key of the draw and cuts its own window. ``field`` is
     the vector column's name, which the WARNING of a short draw gives (PRD-C21), and ``vector_type`` pgvector's type as
-    the statements name it (``pgvector_names``), which reading the settings after a short draw casts to. On SQLite
-    ``counted`` is None: the ``exact`` draw answers at every size, each row its key and its distance
-    (``sqlite_vec.exact_draw``). For a query text alone (PRD-F50) ``exact`` and ``index`` are None: the draw is the
-    text half's."""
+    the statements name it (``pgvector_names``), which reading the settings after a short draw casts to. On a database
+    that answers every request exact (``exact.EXACT``) ``counted`` is None: the ``exact`` draw answers at every size,
+    each row its key and its distance (``exact.exact_draw``). For a query text alone (PRD-F50) ``exact`` and
+    ``index`` are None: the draw is the text half's."""
 
     counted: Select[int] | None
     exact_up_to: int
@@ -85,6 +89,14 @@ def without_collation(stored: TypeEngine[object]) -> TypeEngine[object]:
     element = stored.copy()
     element.collation = None
     return element
+
+
+def in_array(key: Expr, stored: TypeEngine[object]) -> ColumnElement[bool]:
+    """The rows whose key ``key`` is among a draw's keys, bound as ``NEAREST_KEYS`` when the statement runs: one array
+    in the type the key column stores, ``stored`` (a ``text[]`` against a ``CHAR(n)`` column compares as text and loses
+    a padded key), so a page of any number of keys is one statement (PostgreSQL, DuckDB)."""
+    array = ARRAY(without_collation(stored))
+    return key == any_(sql_cast(bindparam(NEAREST_KEYS, type_=array), array))
 
 
 def log_short(nearest: Nearest, found: int, *, cause: Literal['short', 'capped'], drawn: int | None) -> None:

@@ -1,13 +1,11 @@
-"""Search by meaning, what only SQLite with the sqlite-vec extension reads: its distance functions, the exact draw and
-its grouping of child rows, the keys a page takes as one JSON array, and the declaration check (PRD-D25, PRD-D26,
-PRD-C21, decisions 030 and 031). Which databases run a search by meaning, and what each refuses, is
-``unanswered``'s."""
+"""Search by meaning, what only SQLite with the sqlite-vec extension reads: its distance functions, the grouping of
+child rows, the keys a page takes as one JSON array, and the declaration check (PRD-D25, PRD-D26, PRD-C21, decisions
+030 and 031). The exact draw every such database shares is ``exact``'s."""
 
 from __future__ import annotations
 
 import struct
 from typing import TYPE_CHECKING
-from typing import cast
 
 from sqlalchemy import JSON
 from sqlalchemy import Float
@@ -24,10 +22,8 @@ from .vector import NEAREST_KEYS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from collections.abc import Iterable
 
     from sqlalchemy.sql import FromClause
-    from sqlalchemy.sql import Select
     from sqlalchemy.sql.elements import ColumnElement
 
     from ..columns import Distance
@@ -43,7 +39,7 @@ _FUNCTIONS: dict[Distance, str] = {'cosine': 'vec_distance_cosine', 'l2': 'vec_d
 QUERY_BLOB = 'dtb_query_vector'
 #: What SQLite cannot answer of a search by meaning (PRD-D25, decision 030, points 1 and 5), each with its message:
 #: pgvector's options and a distance sqlite-vec lacks, read from the declaration
-_NOT_ON_SQLITE: tuple[tuple[Callable[[VectorSearch], bool], str], ...] = (
+NOT_ON_SQLITE: tuple[tuple[Callable[[VectorSearch], bool], str], ...] = (
     (
         lambda declared: declared.extension_schema is not None,
         'extension_schema names the schema of pgvector, which SQLite does not have: leave it unset there.',
@@ -61,28 +57,6 @@ _NOT_ON_SQLITE: tuple[tuple[Callable[[VectorSearch], bool], str], ...] = (
 )
 
 
-def unanswered(dialect: str, declaration: VectorSearch, *, subject: str) -> str | None:
-    """The message of what a database cannot answer of a search by meaning, or None (PRD-D25): ``subject`` is what
-    asks (``query_vector``, ``vector_search``). PostgreSQL with pgvector answers all of it, child vectors (PRD-D26)
-    and a query text (PRD-F50) included; SQLite with sqlite-vec all but pgvector's options and the inner product
-    (``_NOT_ON_SQLITE``); no other database any."""
-    if dialect == 'postgresql':
-        return None
-    if dialect == 'sqlite':
-        return _on_sqlite(declaration, subject)
-    return (
-        f'{subject} needs PostgreSQL with pgvector or SQLite with sqlite-vec, and this table reads a {dialect} '
-        'database: a search by meaning runs where the vectors are stored. Elsewhere, find the nearest rows in the '
-        'store that holds the vectors and pass their keys as ranked.'
-    )
-
-
-def _on_sqlite(declaration: VectorSearch, subject: str) -> str | None:
-    """What SQLite with sqlite-vec cannot answer of ``declaration`` (``_NOT_ON_SQLITE``), or None."""
-    found = [message for refused, message in _NOT_ON_SQLITE if refused(declaration)]
-    return f'On SQLite, {subject} cannot be answered: ' + ' '.join(found) if found else None
-
-
 def distance(query: Query, vectors: Expr) -> ColumnElement[float]:
     """The distance of a row's vector, ``vectors``, to the query vector by sqlite-vec's function of the declared
     distance, the vector bound as its float32 values, ``QUERY_BLOB``: PRD-F49 refused every value float32 cannot hold
@@ -93,14 +67,6 @@ def distance(query: Query, vectors: Expr) -> ColumnElement[float]:
     return Function(_FUNCTIONS[declaration.distance], vectors, bound, type_=Float())
 
 
-def exact_draw(drawn: RowsSelect, top_k: int) -> Select[object]:
-    """The draw over ``drawn``'s keys ``k`` and distances ``d``, the rows with a vector the filters leave: the
-    ``top_k`` nearest, a tie by the key, a NULL distance (a zero vector under cosine, a NaN element) last, which the
-    reader drops (``drawn_keys``). Testing the distance in ``WHERE`` would compute it twice a row (decision 030)."""
-    selected = drawn.selected_columns
-    return cast('Select[object]', drawn.order_by(selected.d.nulls_last(), selected.k).limit(top_k))
-
-
 def nearest_children(drawn: RowsSelect) -> RowsSelect:
     """Under child vectors (PRD-D26), ``drawn``'s keys ``k`` and distances ``d``, one for each child row, grouped to
     one per key, its least distance, which leaves a NULL distance out, so a row whose child rows have none comes back
@@ -109,12 +75,6 @@ def nearest_children(drawn: RowsSelect) -> RowsSelect:
     times the time unfiltered at 1,000,000 child rows without an index on the child's key (decision 031)."""
     children = drawn.limit(-1).subquery('dtb_children')
     return select(children.c.k, func.min(children.c.d).label('d')).group_by(children.c.k)
-
-
-def drawn_keys(rows: Iterable[tuple[object, object]]) -> list[object]:
-    """The keys of a draw's rows (``exact_draw``), nearest first, without those whose distance is NULL: such a row
-    has no usable vector and takes no part (PRD-F49)."""
-    return [key for key, gap in rows if gap is not None]
 
 
 def in_draw(key: Expr) -> ColumnElement[bool]:

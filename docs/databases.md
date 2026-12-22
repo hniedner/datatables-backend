@@ -571,7 +571,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 ## DuckDB
 
 CI's `duckdb` job runs `tests/test_sql.py`, `tests/test_sql_search.py` and `tests/test_reference_properties.py` on a
-DuckDB file through duckdb-engine, at the versions `uv.lock` pins (DuckDB 2.0.1, duckdb-engine 0.17.0 on 2026-12-15).
+DuckDB file through duckdb-engine (CI's `tests` job on 3.14 runs `tests/test_sql_vector_duckdb.py` on files of its own), at the versions `uv.lock` pins (DuckDB 2.0.1, duckdb-engine 0.17.0 on 2026-12-15).
 A day of a `DateTime` is its date and a timezone-aware column's day is its UTC day, by DuckDB's own forms
 (`src/datatables_backend/_sqlalchemy/functions.py`, `_day_text_duckdb` and `utc`); the generic ones kept a timestamp's
 time and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the run on issue #440).
@@ -621,6 +621,66 @@ time and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the ru
 - **How it is known:** MEASURED 2026-12-15 on duckdb-engine 0.17.0 with SQLAlchemy 2.1.9; the two reflecting tests are
   a strict xfail in the `duckdb` job.
 - **Requirement:** PRD-A7.
+
+### A search by meaning reads any list or array of FLOAT or DOUBLE, from DuckDB 1.1
+
+- **What you see:** `vector_search` runs on a `FLOAT[n]`, `DOUBLE[n]`, `FLOAT[]` or `DOUBLE[]` column alike. The
+  library casts the column and the bound query vector to `FLOAT[dimensions]` and computes the distance with DuckDB's
+  `array_cosine_distance`, `array_distance` or `array_negative_inner_product` (the inner product negated, as pgvector's
+  `<#>`). The cast of an array to its own type costs nothing measurable. The column's SQLAlchemy type does not matter,
+  as the library never reads it. DuckDB 1.0 has no `array_cosine_distance` and no `array_negative_inner_product` and
+  fails such a request with `Catalog Error: Scalar Function with name array_cosine_distance does not exist!`.
+  A zero vector under cosine and a vector with a NaN element have a NaN distance, which DuckDB sorts after every
+  number and before NULL; the library leaves those rows out, as it does a NULL vector.
+- **Example:** `VectorSearch('embedding', 768)` over `embedding FLOAT[]` and over `embedding DOUBLE[768]` finds the
+  same rows.
+- **How it is known:** MEASURED 2026-12-21 on DuckDB 2.0.1 with duckdb-engine 0.17.0 and SQLAlchemy 2.1.10, and the
+  functions on DuckDB 1.0.0 and 1.1.0 ([decision 034](decisions/034-search-by-meaning-on-duckdb.md)); pinned by
+  `tests/test_sql_vector_duckdb.py`.
+- **Requirement:** PRD-D25, PRD-F49.
+
+### Before DuckDB 2.0 a zero vector ranks farthest under cosine
+
+- **What you see:** on DuckDB 1.1 to 1.5, `array_cosine_distance` gives 2.0, not NaN, for a zero vector and for a
+  vector with a NaN element. Under `distance='cosine'` such a row then ranks as the farthest row, with a distance of 2,
+  where DuckDB 2.0 and the other databases leave it out. Under `'l2'` and `'inner_product'` it is NaN on every release.
+  SQL cannot tell such a 2.0 from that of two opposite vectors without a norm per row, so the library leaves it to the
+  release. Upgrade to DuckDB 2.0, or store no zero vector.
+- **Example:** on DuckDB 1.5.6, `array_cosine_distance([0, 0, 0], [1, 0, 0])` is 2.0; on 2.0.0 it is NaN.
+- **How it is known:** MEASURED 2026-12-21 on DuckDB 1.1.0, 1.1.3, 1.2.2, 1.3.2, 1.4.5, 1.5.6, 2.0.0 and 2.0.1
+  ([decision 034](decisions/034-search-by-meaning-on-duckdb.md)). CI runs 2.0.1 only.
+- **Requirement:** PRD-F49.
+
+### A stored value that is no vector fails a search by meaning with DuckDB's own error
+
+- **What you see:** a request whose filters keep a row whose vector is no vector of `dimensions` numbers FLOAT holds
+  fails with DuckDB's own error, unwrapped, and a request whose filters leave the row out is answered.
+  `check_vector_search` counts such values over the whole table and gives the condition that finds them
+  (`len(embedding) <> dimensions OR list_count(TRY_CAST(embedding AS FLOAT[])) <> dimensions`).
+
+  | Stored value | DuckDB's error |
+  |---|---|
+  | a NULL element | `Invalid Input Error: array_cosine_distance: left argument can not contain NULL values` |
+  | a list of another length | `Conversion Error` of the cast to `FLOAT[dimensions]` |
+  | a DOUBLE beyond FLOAT's range | `Conversion Error: Type DOUBLE with value 1e+308 can't be cast because the value is out of range for the destination type FLOAT` |
+
+- **Example:** a `DOUBLE[]` row holding `[1, 0]` under `VectorSearch('embedding', 3)` fails every request that keeps it.
+- **How it is known:** MEASURED 2026-12-21 on DuckDB 2.0.1; pinned by `tests/test_sql_vector_duckdb.py`.
+- **Requirement:** PRD-F49, PRD-D25.
+
+### DuckDB's full-text index ranks a query text, and follows no change to the table
+
+- **What you see:** the `fts` extension's `match_bm25` runs in every statement a query text builds: the text half of a
+  fusion, a text alone, and a child table's texts grouped to their parent. The app's `FullTextSearch` callable returns
+  `(score.is_not(None), score)` with `score = func.fts_main_documents.match_bm25(documents.c.id, text)` after
+  `PRAGMA create_fts_index('documents', 'id', 'title')`. No text raised (quotes, `&`, an empty or stop-word-only text, a
+  line feed, `*`, an open parenthesis, 1,000 characters). The index is a copy taken when it is built: a row inserted
+  later is not found until `PRAGMA create_fts_index(..., overwrite=1)` builds it again.
+- **Example:** after an `INSERT` of a row holding `apple`, `match_bm25` for `apple` finds the older rows only.
+- **How it is known:** MEASURED 2026-12-21 on DuckDB 2.0.1 with its `fts` extension, through `fetch_sync` for a text
+  alone and over child texts, and in raw SQL for the other forms
+  ([decision 034](decisions/034-search-by-meaning-on-duckdb.md)).
+- **Requirement:** PRD-F50.
 
 ## Oracle
 

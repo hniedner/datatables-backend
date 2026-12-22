@@ -1,4 +1,5 @@
-"""``check_vector_search``'s findings in PostgreSQL's catalogue (PRD-D25); SQLite's are ``sqlite_vec.check_sqlite``."""
+"""``check_vector_search``'s findings in PostgreSQL's catalogue (PRD-D25); those of a database that answers every
+request exact (SQLite, DuckDB) are its ``ExactEngine.check``'s."""
 
 from __future__ import annotations
 
@@ -25,13 +26,13 @@ from sqlalchemy import table
 from sqlalchemy.sql import column as sql_column
 
 from ..protocol import SchemaError
+from .exact import EXACT
+from .exact import unanswered
 from .pgvector import pgvector_names
 from .pgvector import scan_settings
 from .pgvector import scans_fix
 from .running import dialect_of
 from .running import synced_bind
-from .sqlite_vec import check_sqlite
-from .sqlite_vec import unanswered
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -188,8 +189,9 @@ async def check_vector(waits: Waits, declaration: VectorSearch | None, vectors: 
     refusal = unanswered(dialect.name, declaration, subject='vector_search')
     if refusal is not None:
         raise SchemaError(refusal)
-    if dialect.name == 'sqlite':
-        return await check_sqlite(waits, declaration, vectors[0])
+    exact = EXACT.get(dialect.name)
+    if exact is not None:
+        return await exact.check(waits, declaration, vectors[0])
     return await _checked_postgresql(waits, dialect, declaration, vectors)
 
 
