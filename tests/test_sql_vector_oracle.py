@@ -226,7 +226,7 @@ class Ora:
         """``statement`` once, or for each of ``rows`` (`bound`), committed, through python-oracledb's own cursor, so a
         vector is bound in the format the test gives; nothing of it is recorded. Oracle's own error is raised as it
         is."""
-        import oracledb
+        import oracledb  # pyright: ignore[reportMissingImports]  # the containers group
 
         connection = self.engine.raw_connection()
         try:
@@ -550,7 +550,7 @@ async def test_the_check_returns_true_for_a_vector_column_holding_float32_vector
     column cannot hold NaN, infinity or another length, which Oracle refuses when they are stored (asserted first), so
     the check need not count them. Catches Oracle's refusal kept (today's `SchemaError`), a flexible column refused
     for its type alone, and NULL or a zero vector counted as malformed."""
-    import oracledb
+    import oracledb  # pyright: ignore[reportMissingImports]  # the containers group
 
     stored(ora, [], kind)
     if kind == 'VECTOR(3, FLOAT32)':
@@ -647,7 +647,7 @@ async def test_a_stored_vector_of_another_format_or_length_raises_the_databases_
     error, unwrapped (SQLAlchemy's `DBAPIError` over python-oracledb's), from `fetch_sync` and `fetch`, and one whose
     filters leave it out is answered. Catches the row dropped (which hides the mistake), the error wrapped in one of the
     library's (`SchemaError`) or answered with an error code, and a request refused for a row its filters leave out."""
-    import oracledb
+    import oracledb  # pyright: ignore[reportMissingImports]  # the containers group
 
     stored(ora, [row(1, 'blue', [1, 0, 0]), row(2, 'blue', [4, 2, 0]), row(3, 'crimson', value)], 'VECTOR(*, *)')
     table = searching()
