@@ -65,6 +65,7 @@ import logging
 import math
 import numbers
 from pathlib import Path
+import pickle
 import re
 from types import SimpleNamespace
 from typing import Any
@@ -2000,17 +2001,20 @@ async def test_rows_without_a_vector_do_not_count_toward_max_exact_rows(session:
 
 
 @ON_PGVECTOR
+@pytest.mark.parametrize('declared', [{'max_exact_rows': 3}, {}], ids=['a declared bound', 'the default bound'])
 async def test_above_max_exact_rows_a_row_without_a_usable_vector_takes_no_part_where_the_draw_is_sorted(
-    session: Session, async_session: AsyncSession
+    session: Session, async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, declared: dict[str, int]
 ):
     """PRD-F49, PRD-C21: above `max_exact_rows`, on a table with no vector index, where the database answers the draw
     by sorting the matching rows, a row with a zero vector under cosine (whose distance is NaN, sorted above every
     number) or a NULL one (sorted last) still takes no part: two usable `crimson` rows, three zero vectors and two
     NULLs pass the bound of 3 (five rows with a vector), and the answer is the two usable rows, through `fetch_sync`
     and `fetch`. An iterative scan is set on, so that this short answer above the bound is kept on every pgvector
-    (PRD-C21). Catches the draw above the bound filling
-    `top_k` with what sorts after every distance, as an index never does."""
-    table = searching(top_k=3, max_exact_rows=3)
+    (PRD-C21). Under the default bound (lowered to 3) the filtered request is answered exactly instead (#704), with
+    the same rows. Catches either draw above the bound filling `top_k` with what sorts after every distance, as an
+    index never does."""
+    lowered(monkeypatch, bound=3)
+    table = searching(top_k=3, **declared)
     usable = FAR_ROWS[:2]
     zeros = [item(key, 'crimson', [0, 0, 0]) for key in range(61, 64)]
     nulls = [item(key, 'crimson', None) for key in (64, 65)]
@@ -3814,7 +3818,7 @@ SLOWER_FINDINGS = [
         id='an index under another distance',
     ),
     pytest.param(
-        SlowerFinding(('WHERE clause',), index=f'{COSINE_HNSW} WHERE id > 0'),
+        SlowerFinding(('over vector(3) with a WHERE clause',), index=f'{COSINE_HNSW} WHERE id > 0'),
         id='only a partial index of the declared distance',
     ),
     pytest.param(
@@ -3852,7 +3856,9 @@ SLOWER_FINDINGS = [
     ),
     pytest.param(
         SlowerFinding(
-            ('halfvec_cosine_ops', 'WHERE clause'), index=f'{HALFVEC_EXPRESSION} WHERE id > 0', unnamed=('vector_type',)
+            ('halfvec_cosine_ops over halfvec(3) with a WHERE clause',),
+            index=f'{HALFVEC_EXPRESSION} WHERE id > 0',
+            unnamed=('vector_type',),
         ),
         id="under vector, a partial halfvec index, which vector_type='halfvec' would not serve either",
     ),
@@ -3949,7 +3955,8 @@ async def test_each_finding_that_costs_speed_or_leaves_something_unchecked_logs_
     its own off while IVFFlat's is on, each naming the setting to turn on; an HNSW index under `strict_order`,
     pgvector 1.0.0's default, naming `relaxed_order` (#607); a column declared `vector` without
     dimensions; and a vector column over a select or a view, whose index is not checked; an index of the declared
-    distance with a WHERE clause, which serves only a request whose filters imply it (#576's review). The same for
+    distance with a WHERE clause, which is said of that index and serves only a request whose filters imply it (#576's
+    review). The same for
     `vector_type` (#576): under `'vector'` a `halfvec(3)` expression index on the `vector(3)` column is an index under
     another class, naming `halfvec_cosine_ops` found and `vector_cosine_ops` needed, and a `halfvec(3)` column, which
     requests answer (pgvector casts the query vector to halfvec), names `vector_type='halfvec'`, which neither a halfvec
@@ -3983,16 +3990,18 @@ async def test_each_finding_that_costs_speed_or_leaves_something_unchecked_logs_
 
 @ON_PGVECTOR
 async def test_a_session_that_binds_each_table_checks_and_reads_the_scans_on_the_tables_engine(
-    session: Session, database: tuple[str, str]
+    session: Session, database: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ):
     """PRD-D25, PRD-C21: a session with no default bind, which finds its engine by the table (`Session(binds=...)`,
     as an app with several databases has it), runs the statements that name no table of the app's (the catalogue,
     the settings) on the table's engine. With both iterative scans off and the forced index finding fewer than
     `top_k` rows (asserted), `check_vector_search_sync` and the settings read after `fetch_sync`'s short draw each
-    raise the scans' `SchemaError`, and so do `check_vector_search` and `fetch` on an `AsyncSession` bound alike.
-    Catches such a statement run without the table, which SQLAlchemy refuses with `UnboundExecutionError` before it
+    raise the scans' `SchemaError`, and so do `check_vector_search` and `fetch` on an `AsyncSession` bound alike. A
+    filtered request above the default bound (lowered), which looks up the index in the catalogue before its probe
+    (#704), answers on both sessions. Catches such a statement run without the table, which SQLAlchemy refuses with `UnboundExecutionError` before it
     reaches the database."""
-    table = searching(top_k=2, max_exact_rows=2)
+    lowered(monkeypatch, bound=5)
+    table, probing = searching(top_k=2, max_exact_rows=2), searching(top_k=2)
     loaded(session, [*MANY_FAR, *NEAR_ROWS], index=True)
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
     settings = {**SCAN_OFF, 'ivfflat.iterative_scan': 'off'}
@@ -4013,18 +4022,21 @@ async def test_a_session_that_binds_each_table_checks_and_reads_the_scans_on_the
                 raised(lambda: table.check_vector_search_sync(bound)),
                 raised(lambda: table.fetch_sync(params, bound, **nearest(QUERY))),
             ]
+            answers = [probing.fetch_sync(params, bound, **nearest(QUERY))]
         async with AsyncSession(binds={items: engine_async}) as bound_async:
             await set_locally_async(await bound_async.connection(bind_arguments={'clause': items}), settings)
             errors += [
                 await raised_async(lambda: table.check_vector_search(bound_async)),
                 await raised_async(lambda: table.fetch(params, bound_async, **nearest(QUERY))),
             ]
+            answers.append(await probing.fetch(params, bound_async, **nearest(QUERY)))
     finally:
         engine.dispose()
         await engine_async.dispose()
     for error in errors:
         assert isinstance(error, SchemaError), repr(error)
         assert 'hnsw.iterative_scan: off' in str(error), error
+    assert [ids(response) for response in answers] == [exact(MANY_FAR, QUERY, 2)] * 2
 
 
 @ON_PGVECTOR
@@ -4168,28 +4180,33 @@ async def test_a_child_draw_shorter_than_max_exact_rows_is_a_short_answer_that_r
         assert 'hnsw.iterative_scan: off' in str(error), error
 
 
-#: Parents 1 and 2 with twenty children each near the query `[1, 0, 0]`, parents 3 to 10 with one farther child each:
-#: the ten nearest child rows belong to parents 1 and 2 alone
+#: Parents 1 and 2 with many child rows each near the query `[1, 0, 0]`, parents 3 to 10 with one farther child each:
+#: the nearest child rows, as many as parent 1 or 2 has, belong to those two alone
 CAPPED_PARENTS = [parent(key, 'crimson') for key in range(1, 11)]
-CAPPED_CHUNKS = [
-    *(chunk(100 + step, 1, [20, step, 0]) for step in range(20)),
-    *(chunk(200 + step, 2, [20, -step - 1, 0]) for step in range(20)),
-    *(chunk(300 + key, key, [1, 2, 0]) for key in range(3, 11)),
-]
+
+
+def capped_chunks(near: int) -> list[dict[str, Any]]:
+    """The child rows of `CAPPED_PARENTS`: ``near`` each of parents 1 and 2, one each of the others."""
+    return [
+        *(chunk(1_000 + step, 1, [near, step, 0]) for step in range(near)),
+        *(chunk(2_000 + step, 2, [near, -step - 1, 0]) for step in range(near)),
+        *(chunk(3_000 + key, key, [1, 2, 0]) for key in range(3, 11)),
+    ]
 
 
 @ON_PGVECTOR
+@pytest.mark.parametrize(('near', 'bound'), [(20, 10), (200, 300)], ids=['10 child rows', '300 child rows'])
 async def test_a_child_draw_of_max_exact_rows_that_holds_fewer_than_top_k_parents_keeps_them_and_says_capped(
-    session: Session, async_session: AsyncSession, caplog: pytest.LogCaptureFixture
+    session: Session, async_session: AsyncSession, caplog: pytest.LogCaptureFixture, near: int, bound: int
 ):
-    """PRD-D26, PRD-C21: above `max_exact_rows` (48 child rows over a bound of 10, `top_k` 5), the one draw of 10 child
-    rows holds parents 1 and 2 alone; with both iterative scans off, through `fetch_sync` and `fetch`, the two are kept
+    """PRD-D26, PRD-C21: above `max_exact_rows` (48 child rows over a bound of 10, or 408 over one of 300, `top_k` 5),
+    the one draw of `max_exact_rows` child rows holds parents 1 and 2 alone; with both iterative scans off, through `fetch_sync` and `fetch`, the two are kept
     nearest first, `recordsFiltered` 2, and one WARNING `datatables_nearest_rows_short` each gives `cause` `capped`,
-    `drawn` 10, `top_k` 5, `rows` 2, the vector field and the bound. Catches a second draw to fill `top_k` (parents 3 to
+    `drawn` the bound, `top_k` 5, `rows` 2, the vector field and the bound. Catches a second draw to fill `top_k` (parents 3 to
     10 come in), a draw of `top_k` child rows, a capped draw read as a short answer (with the scans off it raises), and
     a warning missing, repeated or without its cause or counts."""
-    children_loaded(session, CAPPED_PARENTS, CAPPED_CHUNKS)
-    table = by_children(top_k=5, max_exact_rows=10)
+    children_loaded(session, CAPPED_PARENTS, capped_chunks(near))
+    table = by_children(top_k=5, max_exact_rows=bound)
     params = request(*ITEM_NAMES)
     set_locally(session, BOTH_OFF)
     await set_locally_async(async_session, BOTH_OFF)
@@ -4201,9 +4218,34 @@ async def test_a_child_draw_of_max_exact_rows_that_holds_fewer_than_top_k_parent
     for response in responses:
         assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([1, 2], 10, 2)
     told = short_answers(caplog)
-    capped = {'cause': 'capped', 'drawn': 10, 'top_k': 5, 'rows': 2, 'vector_field': 'embedding', 'max_exact_rows': 10}
+    capped = {'cause': 'capped', 'drawn': bound, 'top_k': 5, 'rows': 2, 'vector_field': 'embedding'}
+    capped['max_exact_rows'] = bound
     assert len(told) == 2, told
     assert all(capped.items() <= each.items() for each in told), told
+
+
+@ON_PGVECTOR
+async def test_a_child_draw_that_finds_no_row_says_none_was_drawn(
+    session: Session, async_session: AsyncSession, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D26, PRD-C21: above `max_exact_rows` on child rows that all hold the zero vector, which an index under
+    cosine does not hold, the draw through it finds nothing: the answer is empty and the WARNING
+    `datatables_nearest_rows_short` gives `drawn` 0 and `rows` 0. Catches child rows reported as drawn where none
+    was."""
+    children_loaded(session, CAPPED_PARENTS, [chunk(key, key, [0, 0, 0]) for key in range(1, 11)], index=True)
+    table = by_children(top_k=3, max_exact_rows=3)
+    params = request(*ITEM_NAMES)
+    set_locally(session, SCAN_CUT)
+    await set_locally_async(async_session, SCAN_CUT)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    responses = [
+        table.fetch_sync(params, session, **nearest(FAMILY_QUERY)),
+        await table.fetch(params, async_session, **nearest(FAMILY_QUERY)),
+    ]
+    for response in responses:
+        assert (response.error, ids(response), response.recordsFiltered) == (None, [], 0)
+    told = short_answers(caplog)
+    assert [(each['cause'], each['drawn'], each['rows']) for each in told] == [('short', 0, 0)] * 2, told
 
 
 # -- the distance and the nearest child's columns as row fields (#602) ------------------------------------------------
@@ -4800,7 +4842,7 @@ def test_djangotables_child_draw_of_max_exact_rows_keeps_the_rows_it_holds_and_s
     from tests.djangoapp.models import VecDocument
 
     precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
-    children_loaded(session, CAPPED_PARENTS, CAPPED_CHUNKS)
+    children_loaded(session, CAPPED_PARENTS, capped_chunks(20))
     table = by_chunks(top_k=5, max_exact_rows=10)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     with transaction.atomic(using='reference'), connections['reference'].cursor() as cursor:
@@ -6258,14 +6300,15 @@ CRIMSON = {'team': {'value': 'crimson'}}
 
 
 def lowered(
-    monkeypatch: pytest.MonkeyPatch, *, bound: int, probe_rows: int | None = None, ceiling: int = 1_000
+    monkeypatch: pytest.MonkeyPatch, *, bound: int, probe_rows: int | None = None, ceiling: int | None = 1_000
 ) -> None:
     """The module constants of a search by meaning, lowered so that a small table reaches every branch: the bound
     `max_exact_rows=None` means, the rows a probe reads (1,000 where None) and the most matching rows answered exactly
-    above the bound."""
+    above the bound (the library's own where None)."""
     monkeypatch.setattr(columns_module, 'DEFAULT_MAX_EXACT_ROWS', bound)
     # `raising=False`: before these constants exist, a test fails by what it asserts, not by the patch
-    monkeypatch.setattr(vector_module, 'EXACT_CEILING', ceiling, raising=False)
+    if ceiling is not None:
+        monkeypatch.setattr(vector_module, 'EXACT_CEILING', ceiling, raising=False)
     if probe_rows is not None:
         monkeypatch.setattr(vector_module, 'PROBE_ROWS', probe_rows, raising=False)
 
@@ -6447,8 +6490,10 @@ async def test_a_filter_the_probe_serves_sends_no_second_count_and_no_exact_draw
 ):
     """PRD-C21 (#704): above the bound, a filter whose rows lie near the query, or anywhere: at least `top_k` of the
     probe's 60 rows survive it, and the nearest of them are the answer, in five statements (total, count, the
-    lookup of the index, probe, page). Catches every filtered request answered exactly or counted to the ceiling, whose cost grows with the rows
-    the filters leave, and the filtered index draw kept in place of the probe."""
+    lookup of the index, probe, page). The request sent again sends its probe with another
+    text (#609). Catches every filtered request answered exactly or counted to the ceiling, whose cost grows with the
+    rows the filters leave, the filtered index draw kept in place of the probe, and a probe a driver prepares and
+    PostgreSQL then plans without the index."""
     lowered(monkeypatch, bound=5, probe_rows=60)
     lined(session, on_a_line(200, crimson))
     table = searching(distance='l2', top_k=3)
@@ -6459,6 +6504,10 @@ async def test_a_filter_the_probe_serves_sends_no_second_count_and_no_exact_draw
     for sent in (by_sync, by_async):
         assert len(sent) == 5, sent
         assert steps(session, sent, probe_rows=60) == ['count 6', 'indexes', 'probe']
+    again = recorded(session.get_bind())
+    assert ids(table.fetch_sync(params, session, **nearest(ORIGIN_QUERY))) == expected
+    first, second = (s for s, _ in [*by_sync, *again] if 'dtb_probe' in s and not s.startswith('EXPLAIN'))
+    assert first != second
 
 
 @ON_PGVECTOR
@@ -6497,6 +6546,7 @@ async def test_the_probe_answers_only_when_top_k_of_its_thousand_rows_survive(
         pytest.param(100, 500, ['count 121', 'indexes', 'probe'], 0, id='top_k 100 probes'),
         pytest.param(101, 500, ['count 121', 'count 501', 'exact'], 0, id='top_k 101 does not'),
         pytest.param(101, 149, ['count 121', 'count 150', 'index'], 2, id='top_k 101 above the ceiling'),
+        pytest.param(101, None, ['count 121', 'count 500001', 'exact'], 0, id='the ceiling is 500,000 rows'),
     ],
 )
 async def test_above_a_top_k_of_one_hundred_there_is_no_probe(  # noqa: PLR0913, PLR0917  # fixtures and the cases of the table
@@ -6505,13 +6555,14 @@ async def test_above_a_top_k_of_one_hundred_there_is_no_probe(  # noqa: PLR0913,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
     top_k: int,
-    ceiling: int,
+    ceiling: int | None,
     taken: list[str],
     warned: int,
 ):
     """PRD-C21 (#704): a `top_k` of at most 100 probes; at 101 the matching rows are counted up to the ceiling at once
-    and answered exactly, or above it by the index with the WARNING. Catches the limit off by one, and the ceiling or
-    the WARNING reached only through a probe's miss."""
+    and answered exactly, or above it by the index with the WARNING. Unless lowered, the ceiling is 500,000 rows, so
+    the count is cut at 500,001. Catches the limit off by one, another ceiling than the stated one, and the ceiling
+    or the WARNING reached only through a probe's miss."""
     lowered(monkeypatch, bound=120, ceiling=ceiling)
     lined(session, on_a_line(180, lambda key: key <= 150))
     table = searching(distance='l2', top_k=top_k)
@@ -6544,7 +6595,7 @@ async def test_above_the_ceiling_the_index_answers_and_one_warning_per_request_s
 ):
     """PRD-C21 (#704): 30 matching rows the probe misses: at a ceiling of 30 they are answered exactly, at 29 by the
     index, whose full answer logs the WARNING `datatables_nearest_rows_approximate` once a request, with the vector
-    field, the bound in effect, `top_k` and the rows, and no value of the request. Catches the ceiling off by one, no
+    field, the bound in effect, `top_k`, the rows, `cause` `filtered` and a `fix`, and no value of the request. Catches the ceiling off by one, no
     ceiling at all, an approximate answer with nothing logged, a WARNING on an exact one, and the filter's value in
     the log."""
     lowered(monkeypatch, bound=5, probe_rows=20, ceiling=ceiling)
@@ -6559,8 +6610,8 @@ async def test_above_the_ceiling_the_index_answers_and_one_warning_per_request_s
         assert steps(session, sent, probe_rows=20) == taken
     told = approximate_answers(caplog)
     assert len(told) == 2 * warned, told
-    fields = {'vector_field': 'v', 'max_exact_rows': 5, 'top_k': 3, 'rows': 3}
-    assert all(fields.items() <= each.items() for each in told), told
+    fields = {'vector_field': 'v', 'max_exact_rows': 5, 'top_k': 3, 'rows': 3, 'cause': 'filtered'}
+    assert all(fields.items() <= each.items() and each.get('fix') for each in told), told
     assert short_answers(caplog) == []
     assert 'crimson' not in logged_text(caplog)
 
@@ -6613,6 +6664,7 @@ async def test_a_short_answer_above_the_ceiling_logs_or_raises_as_a_short_answer
     [
         pytest.param({}, None, [1, 2, 3], id='no filter'),
         pytest.param({'max_exact_rows': 5}, CRIMSON, [101, 102, 103], id='an explicit max_exact_rows'),
+        pytest.param({'top_k': 300}, None, list(range(1, 11)), id='a full answer of 300 rows'),
     ],
 )
 async def test_without_a_filter_or_with_max_exact_rows_set_the_statements_are_todays(  # noqa: PLR0913, PLR0917  # fixtures and the cases of the table
@@ -6626,11 +6678,12 @@ async def test_without_a_filter_or_with_max_exact_rows_set_the_statements_are_to
 ):
     """PRD-C21 (#704): above the bound, a request without a filter, and a filtered one on a table that sets
     `max_exact_rows`, send the total, the count, the index draw and the page, and no new WARNING, though the matching
-    rows are above the ceiling. Catches the vector's `IS NOT NULL` taken for a filter, and the probe, the ceiling or
-    the WARNING applied to an app that chose its bound."""
+    rows are above the ceiling; a `top_k` of 300 that the index fills logs no short answer. Catches the vector's
+    `IS NOT NULL` taken for a filter, the probe, the ceiling or the WARNING applied to an app that chose its bound,
+    and a full answer taken for a short one."""
     lowered(monkeypatch, bound=5, probe_rows=20, ceiling=10)
-    lined(session, on_a_line(200, lambda key: 101 <= key <= 130))
-    table = searching(distance='l2', top_k=3, **options)
+    lined(session, on_a_line(400, lambda key: 101 <= key <= 130))
+    table = searching(distance='l2', **{'top_k': 3, **options})
     params = request(*ITEM_NAMES, column_search=searched)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     responses, by_sync, by_async = await both(table, params, session, async_session, SORTED, ORIGIN_QUERY)
@@ -6639,7 +6692,7 @@ async def test_without_a_filter_or_with_max_exact_rows_set_the_statements_are_to
     for sent in (by_sync, by_async):
         assert len(sent) == 4, sent
         assert steps(session, sent, probe_rows=20) == ['count 6', 'index']
-    assert approximate_answers(caplog) == []
+    assert (short_answers(caplog), approximate_answers(caplog)) == ([], [])
 
 
 #: Parents 1 and 2 with fifteen child rows each, at distances 1 to 15 and 16 to 30 from the origin, parents 3 to 10
@@ -7085,20 +7138,24 @@ def keyed_in_metadata(**column: Any) -> Table:
         ),
         pytest.param('CREATE UNIQUE INDEX ON dtb_test_vec_items ((id + 0))', False, id='a unique expression'),
         pytest.param('CREATE INDEX ON dtb_test_vec_items (id)', False, id='an index that is not unique'),
+        pytest.param('ALTER TABLE dtb_test_vec_items ADD UNIQUE (code)', False, id='another column unique'),
     ],
 )
 def test_a_probe_needs_a_key_the_database_holds_unique(  # fixtures and the cases of the table
     session: Session, monkeypatch: pytest.MonkeyPatch, held: str, unique: bool, column: dict[str, Any]
 ):
     """PRD-C21 (#704): whether a filtered request is probed is the database's word, whatever the `Table` declares: with
-    a unique index of the key alone over every row, checked at once, it is, and else it is answered exactly. Catches
-    the metadata believed (no probe for a light `Table`, one for a key declared to map a table without any), and a
-    deferrable, partial, wider or computed index taken for one."""
+    a unique index of the key alone over every row, checked at once, it is, and else it is answered exactly, beside
+    other tables, made before and after, with unique keys of their own and a column `id`. Catches the metadata
+    believed (no probe for a light `Table`, one for a key declared to map a table without any), a deferrable,
+    partial, wider or computed index taken for one, and the unique index of another column or another table taken
+    for the key's."""
     lowered(monkeypatch, bound=5, probe_rows=20)
     pgvector_installed(session)
-    session.execute(
-        text('CREATE TABLE dtb_test_vec_items (id integer, label text, team text, active bool, v vector(3))')
-    )
+    session.execute(text('CREATE TABLE dtb_test_vec_keys (x integer, id integer)'))
+    columns = 'id integer, code integer, label text, team text, active bool, v vector(3)'
+    session.execute(text(f'CREATE TABLE dtb_test_vec_items ({columns})'))
+    session.execute(text('CREATE TABLE dtb_test_vec_tags (x integer PRIMARY KEY, id integer)'))
     session.execute(items.insert(), on_a_line(200, lambda key: 101 <= key <= 130))
     session.execute(text(held))
     session.execute(L2_INDEX)
@@ -7112,6 +7169,38 @@ def test_a_probe_needs_a_key_the_database_holds_unique(  # fixtures and the case
 
 
 NOT_PROBED = ['count 6', 'indexes', 'count 1001', 'exact']
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(
+    ('column', 'index', 'taken'),
+    [
+        pytest.param('C', 'C', PROBED, id="the column's own collation"),
+        pytest.param('C', 'default', NOT_PROBED, id='a column under C, an index under the default'),
+        pytest.param('default', 'C', NOT_PROBED, id='a column under the default, an index under C'),
+    ],
+)
+def test_a_probe_needs_a_text_key_unique_under_the_columns_own_collation(
+    session: Session, monkeypatch: pytest.MonkeyPatch, column: str, index: str, taken: list[str]
+):
+    """PRD-C21 (#704): a text key is probed where its unique index is under the collation the column has, by which
+    the probe compares it, and answered exactly where it is under another, which can be unique where the column's
+    comparison finds two rows equal. Catches a unique index of the key taken whatever its collation."""
+    lowered(monkeypatch, bound=5, probe_rows=20)
+    pgvector_installed(session)
+    session.execute(text(f'CREATE TABLE dtb_test_vec_items (id text COLLATE "{column}", team text, v vector(3))'))
+    columns = (SQLColumn('id', String), SQLColumn('team', String), SQLColumn('v', Vector(3)))
+    source = Table('dtb_test_vec_items', MetaData(), *columns)
+    rows = on_a_line(200, lambda key: 101 <= key <= 130)
+    session.execute(source.insert(), [{'id': str(row['id']), 'team': row['team'], 'v': row['v']} for row in rows])
+    session.execute(text(f'CREATE UNIQUE INDEX ON dtb_test_vec_items (id COLLATE "{index}")'))
+    session.execute(L2_INDEX)
+    session.commit()
+    set_locally(session, SORTED)
+    sent = recorded(session.get_bind())
+    table = over(source, base_filter=source.c.team == 'crimson')
+    assert ids(table.fetch_sync(request('id'), session, **nearest(ORIGIN_QUERY))) == ['101', '102', '103']
+    assert steps(session, sent, probe_rows=20) == taken
 
 
 @ON_PGVECTOR
@@ -7167,6 +7256,7 @@ def test_a_probe_runs_only_where_a_whole_index_serves_it(
         pytest.param('inherited', False, id='a table another inherits from'),
         pytest.param('translated', True, id='a schema of the schema_translate_map'),
         pytest.param('view', False, id='a view'),
+        pytest.param('key on the parent alone', False, id='a partitioned table, the key on the table alone'),
     ],
 )
 def test_the_index_of_a_probe_is_looked_up_on_the_table_requests_read(
@@ -7175,10 +7265,12 @@ def test_the_index_of_a_probe_is_looked_up_on_the_table_requests_read(
     """PRD-C21 (#704): a partitioned table is probed under an index on the table itself, which PostgreSQL marks valid
     once every partition has its own, and not where a partition lacks one or only partitions have one; a table others
     inherit from never, as neither its index nor its key covers their rows; a table in the schema the connection's
-    `schema_translate_map` gives it is found there; a view has no index. Each answer is the true one. Catches a
-    partition's scan taken for the table's, an inherited row's key taken for unique, and the lookup of another name."""
+    `schema_translate_map` gives it is found there; a view has no index; a unique index made `ON ONLY` the
+    partitioned table is invalid and holds no key unique. Each answer is the true one. Catches a partition's scan
+    taken for the table's, an inherited row's key or an invalid index's taken for unique, and the lookup of another
+    name."""
     lowered(monkeypatch, bound=5, probe_rows=20)
-    parted = kind in {'partitioned', 'invalid parent', 'partitions alone'}
+    parted = kind in {'partitioned', 'invalid parent', 'partitions alone', 'key on the parent alone'}
     created(session, partitioned=parted)
     rows = [
         {'id': row['id'], 'label': row['label'], 'team': row['team'], 'embedding': row['v']}
@@ -7192,6 +7284,9 @@ def test_the_index_of_a_probe_is_looked_up_on_the_table_requests_read(
         'view': 'CREATE TEMPORARY VIEW dtb_test_vec_view AS SELECT * FROM dtb_test_vec_items',
     }
     session.execute(text(beside.get(kind, 'SELECT 1')))
+    if kind == 'key on the parent alone':
+        session.execute(text('ALTER TABLE dtb_test_vec_items DROP CONSTRAINT dtb_test_vec_items_pkey'))
+        session.execute(text('CREATE UNIQUE INDEX ON ONLY dtb_test_vec_items (id)'))
     source = {
         'translated': declared.to_metadata(MetaData(), schema='elsewhere'),
         'view': declared.to_metadata(MetaData(), name='dtb_test_vec_view'),
@@ -7311,6 +7406,13 @@ def django_sent(table: Any, rows: Any, params: DTParams) -> tuple[Any, list[tupl
     return response, [(query['sql'], {}) for query in captured.captured_queries]
 
 
+def grouped(every: Any) -> Any:
+    """The `crimson` rows of ``every``, each grouped with an aggregate of its own."""
+    from django.db.models import Count
+
+    return every.filter(team='crimson').annotate(n=Count('id'))
+
+
 @ON_PGVECTOR
 @pytest.mark.parametrize(
     ('declared', 'rows', 'taken'),
@@ -7318,6 +7420,7 @@ def django_sent(table: Any, rows: Any, params: DTParams) -> tuple[Any, list[tupl
         pytest.param({}, lambda every: every, ['count 6', 'index'], id='no filter'),
         pytest.param({}, lambda every: every.filter(team='crimson'), PROBED, id="the QuerySet's filter"),
         pytest.param({}, lambda every: every.filter(team='crimson').distinct(), EXACT, id='a distinct QuerySet'),
+        pytest.param({}, grouped, EXACT, id='a grouped QuerySet'),
         pytest.param({'field': 'twin'}, lambda every: every.filter(team='crimson'), EXACT, id='an annotation'),
     ],
 )
@@ -7332,7 +7435,8 @@ def test_djangotable_probes_the_table_of_the_models_own_vector_field(  # noqa: P
     """PRD-C21, PRD-D25 (#704): DjangoTable's source is Django's SQL, whose filter SQLTable cannot read: a QuerySet
     without one draws from the index as today; under one, the model's table is probed past it, then the answer is
     exact, without a probe where no table holds the vector (an annotation) or the source is computed in full
-    (`distinct()`). Catches every QuerySet taken for a filtered one, or none, and a probe over the filtered rows."""
+    (`distinct()`, an aggregate). Catches every QuerySet taken for a filtered one, or none, and a probe over the
+    filtered rows."""
     from django.db.models import F
 
     from datatables_backend.django import DjangoTable
@@ -7361,10 +7465,12 @@ def test_djangotable_probes_the_table_of_the_models_own_vector_field(  # noqa: P
         pytest.param('VecMemberProxy', 'v', PROBED, [101, 102, 103], id='a proxy of a multi-table subclass'),
         pytest.param('VecProxyMember', 'v', PROBED, [101, 102, 103], id='a multi-table subclass of a proxy'),
         pytest.param('VecNumbered', 'v', EXACT, [899, 898, 897], id='a subclass whose key is not its parent'),
+        pytest.param('VecNumberedSub', 'v', EXACT, [899, 898, 897], id='a subclass of that one, keyed as it is'),
         pytest.param('VecMention', 'doc__v', EXACT, [101, 102, 103], id='the vector across a foreign key'),
         pytest.param(
             'VecLink', 'item__meaning', EXACT, [101, 102, 103], id='the vector across a foreign key that may be null'
         ),
+        pytest.param('VecNote', 'item__v', EXACT, [101, 102, 103], id='across one, from a table first by name'),
     ],
 )
 def test_a_querysets_join_that_leaves_rows_of_the_vectors_table_out_is_a_filter(  # noqa: PLR0913, PLR0917  # fixtures and the cases of the table
@@ -7378,7 +7484,7 @@ def test_a_querysets_join_that_leaves_rows_of_the_vectors_table_out_is_a_filter(
 ):
     """PRD-C21 (#704): a QuerySet without a condition whose rows name 30 rows of the vectors' table, all far from the
     query: a multi-table subclass, whose parent's table holds the vector and is probed; one whose own key is not its
-    parent's, and a forward path, answered exactly without a probe; a proxy has its model's rows, so one of the
+    parent's, a subclass of that one, and a forward path, answered exactly without a probe; a proxy has its model's rows, so one of the
     vectors' own model is drawn from the index as today. Catches a join taken for no filter, whose index draw walks rows no row of the model
     names, a proxy taken for a subclass, and a probed parent found by another row's key."""
     from datatables_backend.django import DjangoTable
@@ -7387,9 +7493,12 @@ def test_a_querysets_join_that_leaves_rows_of_the_vectors_table_out_is_a_filter(
     lowered(monkeypatch, bound=5, probe_rows=20)
     columns = {
         'VecNumbered': '1000 - id AS number, id AS vecitem_ptr_id',
+        'VecNumberedSub': '1000 - id AS number, id AS vecitem_ptr_id',
         'VecMention': 'id, id AS doc_id',
         'VecLink': 'id, id AS item_id',
+        'VecNote': 'id, id AS parent_id',
     }.get(model, 'id AS vecitem_ptr_id')
+    keys = 'dtb_test_vec_chunks' if model == 'VecNote' else 'dtb_test_vec_keys'
     pgvector_installed(session)
     items.create(session.connection())
     session.execute(items.insert(), on_a_line(200, lambda key: 101 <= key <= 130))
@@ -7398,10 +7507,13 @@ def test_a_querysets_join_that_leaves_rows_of_the_vectors_table_out_is_a_filter(
         session.execute(text('ALTER TABLE dtb_test_vec_items RENAME COLUMN v TO embedding'))
     session.execute(
         text(
-            f'CREATE TABLE dtb_test_vec_keys AS SELECT {columns} '  # noqa: S608  # this test's own constants
+            f'CREATE TABLE {keys} AS SELECT {columns} '  # noqa: S608  # this test's own constants
             "FROM dtb_test_vec_items WHERE team = 'crimson'"
         )
     )
+    if model == 'VecNumberedSub':
+        sub = 'CREATE TABLE dtb_test_vec_tags AS SELECT number AS vecnumbered_ptr_id FROM dtb_test_vec_keys'
+        session.execute(text(sub))
     session.commit()
     table = DjangoTable(
         getattr(models, model), [Column('id', field='pk')], vector_search=VectorSearch(field, 3, distance='l2', top_k=3)
@@ -7409,6 +7521,37 @@ def test_a_querysets_join_that_leaves_rows_of_the_vectors_table_out_is_a_filter(
     response, sent = django_sent(table, getattr(models, model).objects.all(), request('id'))
     assert ids(response) == expected
     assert steps(session, sent, probe_rows=20) == taken
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize('kept', [pytest.param(False, id='as built'), pytest.param(True, id='restored from a pickle')])
+def test_an_inner_join_of_a_column_across_a_foreign_key_is_a_filter_of_the_vectors_table(
+    session: Session, django_configured: None, monkeypatch: pytest.MonkeyPatch, kept: bool
+):
+    """PRD-C21 (#704): the chunks' own vectors, with a column of their document, which Django reads by an inner join
+    that leaves out a chunk whose document is gone: a filtered source, probed, for a QuerySet as built and for one
+    restored from a pickle, as an app's cache keeps it, whose join holds an equal string and not Django's own
+    constant. Catches an index draw over the chunks' table, which walks rows no row of the QuerySet names."""
+    from django.db.models import F
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecChunk
+
+    lowered(monkeypatch, bound=5, probe_rows=20)
+    children_loaded(session, TWO_CROWD, TWO_CROWD_CHUNKS)
+    session.execute(CHUNKS_L2_INDEX)
+    session.commit()
+    queryset = VecChunk.objects.order_by()
+    if kept:
+        joined = queryset.annotate(team_of=F('document__team'))
+        queryset = VecChunk.objects.all()
+        queryset.query = pickle.loads(pickle.dumps(joined.query))  # noqa: S301  # this test's own bytes
+    columns = [Column('id', field='pk'), Column('team', field='document__team')]
+    table = DjangoTable(VecChunk, columns, vector_search=VectorSearch('meaning', 3, distance='l2', top_k=3))
+    response, sent = django_sent(table, queryset, request('id', 'team'))
+    assert ids(response) == [101, 102, 103]
+    taken = steps(session, sent, probe_rows=20, index='dtb_test_vec_chunks_embedding')
+    assert taken == ['count 6', 'indexes', 'probe']
 
 
 @ON_PGVECTOR
@@ -7421,6 +7564,7 @@ def test_a_querysets_join_that_leaves_rows_of_the_vectors_table_out_is_a_filter(
             {'nearest_child_columns': [Column('chunk', field='chunks__id')]}, False, ['count 6', 'index'], id='columns'
         ),
         pytest.param({'nearest_child_filter': {'id__gt': 0}}, False, EXACT, id='a filter of the chunks'),
+        pytest.param({'nearest_child_filter': {'id__gt': 0}}, True, EXACT, id='both filters, each with its value'),
     ],
 )
 def test_djangotable_probes_the_related_models_table_of_child_vectors(  # noqa: PLR0913, PLR0917  # fixtures and the cases of the table
@@ -7433,7 +7577,8 @@ def test_djangotable_probes_the_related_models_table_of_child_vectors(  # noqa: 
 ):
     """PRD-C21, PRD-D26 (#704): under DjangoTable's child vectors the related model's table is probed, also where the
     nearest chunk's columns make the child rows a select, which is no filter; `nearest_child_filter` is one, answered
-    exactly. Catches the select taken for a filter, the filter for none, and a probe of the select's own names."""
+    exactly; beside the QuerySet's filter, each filter keeps its own value. Catches the select taken for a filter,
+    the filter for none, a probe of the select's own names, and the two filters' parameters bound under one name."""
     from django.db.models import Q
 
     from datatables_backend.django import DjangoTable
