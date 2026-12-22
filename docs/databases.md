@@ -157,10 +157,13 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 ### A filter far from the query can fill the page with wrong rows
 
 - **What you see:** above `max_exact_rows`, when an HNSW index answers and the rows the request's filters keep lie far
-  from the query vector, the page is full and holds few or none of the true nearest rows. Nothing is logged:
-  `recordsFiltered` is `top_k`, and only a short answer gives the WARNING `datatables_nearest_rows_short`. The index
-  walks the rows nearest the query and keeps those the filter lets through; far from the query it meets them in
-  hardly any order, and it stops once the page is full, with the first it met and not the nearest. A filter that has nothing to do with the vectors loses no more than a request without one.
+  from the query vector, the answer holds few or none of the true nearest rows. With a small `top_k` (10) the page is full
+  and nothing is logged; at the default `top_k` of 100 the answer mostly comes back short, with the WARNING
+  `datatables_nearest_rows_short`, which tells that rows are missing and not that the rows shown are wrong. The index
+  walks the rows nearest the query and keeps those the filter lets through; far from the query it meets few
+  before it stops at its bounds (`hnsw.max_scan_tuples`, `hnsw.scan_mem_multiplier`), and those in hardly any order. A filter that kept 30% of the
+  rows and had nothing to do with the vectors lost no more than a request without one; in decision 029 one that kept
+  10% did (0.75 to 0.78 against 0.91 to 0.99).
 - **Example:** 100,000 rows of 768 dimensions, a filter keeping the 30% farthest from the query, two data sets: a page
   of 10 held 1% and 6% of the true nearest rows, full in 28 and 30 of 30 queries; at `top_k` 100, 1% and 3%, nearly
   all short; at 1,000 PostgreSQL chose the exact plan, and every row was right. `strict_order` and `relaxed_order` do
@@ -176,8 +179,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 - **How it is known:** MEASURED 2026-12-22 on pgvector 1.0.0, PostgreSQL 18, through `fetch_sync`, the plans read by
   `auto_explain`, on synthetic clusters: how often real data does this is not known. pgvector 0.8.7 with
   `relaxed_order`, `halfvec` and child vectors under the index do the same (2 to 8% at `top_k` 10); 0.8.7 with its scan
-  off raises, as the entry above says. Not measured: IVFFlat and the filtered `knn` of OpenSearch and Elasticsearch, so
-  neither is known to be free of it. The defect is [#704](https://github.com/hniedner/datatables-backend/issues/704).
+  off raises, as the entry above says. IVFFlat is not measured, so it is not known to be free of it. OpenSearch and
+  Elasticsearch have [an entry of their own](#under-a-filter-far-from-the-query-opensearch-and-elasticsearch-can-fill-the-page-with-wrong-documents). The defect is [#704](https://github.com/hniedner/datatables-backend/issues/704).
 - **Requirement:** PRD-C21.
 
 ### A server backend reads pgvector's settings only once it has used a vector
@@ -1343,8 +1346,9 @@ values, and it sees nothing else.
   them, and logs that `distance` is not checked. An older index may set the space as
   `index.knn.space_type`, which the field mapping does not show either. A field a trained model maps (`model_id`)
   shows no dimension, and the check logs that `dimensions` is not checked.
-- **What to do:** index the vector field with `lucene` (recall 0.98 to 1.0 under every filter measured) or `faiss`
-  (0.84 at `k` 1,000 unfiltered and at `k` 100 under a 10% filter, the lowest cells), map its space, and declare
+- **What to do:** index the vector field with `lucene` or `faiss` (decision 029 measured 0.98 to 1.0 of the true
+  nearest with `lucene` and 0.84 at the lowest with `faiss`; under a filter far from the query both can return far fewer, [the entry
+  below](#under-a-filter-far-from-the-query-opensearch-and-elasticsearch-can-fill-the-page-with-wrong-documents)), map its space, and declare
   `distance` as that space; run `check_vector_search` at start-up.
 - **How it is known:** MEASURED in decision 029's spike on 100,000 documents
   ([the section](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)): the recall by engine, the
@@ -2035,6 +2039,44 @@ with Elasticsearch's answers.
   rule, the defaults, `bfloat16` and the privilege are READ 2026-12-20 from Elasticsearch's `dense_vector` page and
   the get field mapping API reference; that `bfloat16` takes a query vector of floats is INFERRED, not run.
 - **Requirement:** PRD-D25, PRD-F49, PRD-C21.
+
+### Under a filter far from the query, OpenSearch and Elasticsearch can fill the page with wrong documents
+
+- **What you see:** when the documents a request's filters keep lie far from the query vector, the engine's filtered
+  `knn` search can return a full page that holds few of the true nearest documents. Nothing is logged:
+  `recordsFiltered` is `top_k`. It is the defect the PostgreSQL entry
+  [describes](#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows), and `max_exact_rows`, its remedy there,
+  is refused here, as the library has no exact side on the engines yet.
+- **Example:** 100,000 documents of 768 dimensions, one shard, the harder of two data sets, a filter keeping the share of
+  the documents farthest from the query: the share of the true nearest 10 on the page, beside a request without a
+  filter. Each page was full.
+
+| engine, mapping | no filter | the farthest 30% | the farthest 70% | the farthest 95% |
+|---|---|---|---|---|
+| OpenSearch 3.10.0, `lucene`, one segment | 93% | 100% | 28% | 47% |
+| the same, 14 segments | 99% | 100% | 65% | 80% |
+| OpenSearch 2.19.7, `lucene`, one segment | 49% | 100% | 8% | 16% |
+| the same, as indexed | 74% | 100% | 32% | 47% |
+| Elasticsearch 8.19.26, `int8_hnsw`, one segment | 80% | 96% | 32% | 48% |
+| the same, as indexed | 88 to 90% | 93 to 95% | 65 to 68% | 78% |
+| Elasticsearch 9.5.7, `bbq_hnsw` (its default), one segment | 48% | 49% | 47% | 47% |
+| Elasticsearch 9.5.7, `hnsw`, one segment | 88% | 100% | 100% | 93% |
+
+  The defect is what a filter takes beside the first column; 9.5.7's default loses as much without one, to its
+  quantization. Lucene searches a filter that keeps 30% exactly (INFERRED from the times), and one that keeps more by
+  its graph. `faiss` on 3.10.0 found all under the 30% at its defaults, and 55% with `ef_search` 1,000 in the mapping (18
+  segments). In a `nested` field, before a merge, the 30% cost Lucene (88%) and 9.5.7's `hnsw` (85%, one query with
+  none).
+- **What to do:** on Elasticsearch 9 the mapping `index_options: {"type": "hnsw"}` lost least, though not nothing. On
+  OpenSearch 3.10.0 with `faiss`, the index setting `index.knn.advanced.filtered_exact_search_threshold` at 100,000, above
+  the documents the filter kept, returned all the true nearest under the 70% and the 95% (the easier data set, 28
+  segments). On Elasticsearch 8.19.26 `hnsw` lost as much as `int8_hnsw` (37% under the 70%). A larger candidate list
+  mended it in the query, which the library does not send yet: `ef_search` 10,000 on OpenSearch 3.10.0 with `lucene`
+  gave 100% in 14 to 16 ms, `num_candidates` 10,000 on 8.19.26 95%; on `faiss` it made it worse. The fix is
+  [#704](https://github.com/hniedner/datatables-backend/issues/704).
+- **How it is known:** MEASURED 2026-12-22 through `fetch_sync` on synthetic clusters, 30 queries: how often real
+  embeddings do this is not known, and the figures are being checked on real ones.
+- **Requirement:** PRD-D25, PRD-C21.
 
 ### A nested vector field is searched by its path, and 8.19's `int8` default keeps less of the nearest
 

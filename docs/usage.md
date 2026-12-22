@@ -567,8 +567,8 @@ How many rows, and how exact:
   (with an index serving the filters, under about 40 ms up to 10,000 matching rows,
   [decision 029](decisions/029-search-by-meaning.md)).
 
-  **Under a filter whose rows lie far from the query, the index can return a full page of wrong rows, and nothing is
-  logged** ([#704](https://github.com/hniedner/datatables-backend/issues/704)): a user filters by a category about
+  **Under a filter whose rows lie far from the query, the index can return wrong rows: a full page with nothing logged at
+  a small `top_k`, a short one with a WARNING at the default 100** ([#704](https://github.com/hniedner/datatables-backend/issues/704)): a user filters by a category about
   another subject than the words they search for, and the index, which walks the rows nearest the query, finds hardly
   any that the filter keeps. Measured at 100,000 rows of 768 dimensions, a filter keeping the 30% farthest from the
   query: 1 to 6% of the true nearest 10 rows came back, on a full page. If your users filter a search by meaning,
@@ -774,7 +774,7 @@ value ([the entry](databases.md#the-query-vector-is-bound-as-json-text-cast-thro
 aioodbc (`fetch`) with ODBC Driver 18. What differs from PostgreSQL ([the limits](differences.md#search-by-meaning)):
 
 - **Every answer is exact**, and `max_exact_rows` has no effect: about 71 ms warm at 100,000 rows of 768
-  dimensions, 0.73 s cold, and 10 ms under a filter that keeps 1 row in 50 through an index on its column
+  dimensions, and 10 ms under a filter that keeps 1 row in 50 through an index on its column
   ([decision 038](decisions/038-search-by-meaning-on-sql-server.md)). SQL Server's vector index filters after its
   search, so the library writes no statement for it ([decision 036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)).
 - **Every distance** runs, and child vectors, a query text and the row fields run as on PostgreSQL. More than 1,998
@@ -937,12 +937,16 @@ whose `_id`s repeat, a document inside the scope can take a nearest one's place,
 the indices `index` names. Any `unique_key` serves, one of several columns too.
 
 The answer is the engine's at every size, so `max_exact_rows` raises when the table is built, as do
-`extension_schema`, `vector_type='halfvec'` and a `top_k` above `max_result_window`. Lucene's recall was 0.98 to 1.0
-under every filter measured, Faiss's 0.84 for the nearest 1,000 ([decision 029](decisions/029-search-by-meaning.md)). An answer of
+`extension_schema`, `vector_type='halfvec'` and a `top_k` above `max_result_window`. **Under a filter
+whose documents lie far from the query, the page can be full of wrong documents, and nothing is logged**
+([#704](https://github.com/hniedner/datatables-backend/issues/704)): as little as 8 to 32% of the true nearest 10 came back on
+OpenSearch with Lucene and on Elasticsearch 8.19, where a request without a filter found 49 to 93%, on synthetic data,
+and the table has no setting against it yet
+([the entry](databases.md#under-a-filter-far-from-the-query-opensearch-and-elasticsearch-can-fill-the-page-with-wrong-documents)
+names what the engines offer). An answer of
 fewer than `top_k` documents is kept as found, with no error and no WARNING: it cannot be told from fewer matching
 documents. The `nmslib` engine refuses a filter inside the `knn` clause; index the field with `lucene` or `faiss`.
-On Elasticsearch the search considers `min(max(2 × top_k, 100), 10,000)` candidates per shard (`num_candidates`), as
-measured (recall 0.96 to 1.0). A `dot_product` field takes unit-length vectors only, and Elasticsearch refuses a query
+On Elasticsearch the search considers `min(max(2 × top_k, 100), 10,000)` candidates per shard (`num_candidates`). A `dot_product` field takes unit-length vectors only, and Elasticsearch refuses a query
 vector of another length with its own error: normalise the vector, or map the field `max_inner_product`.
 
 Check the declaration once, at start-up, with the client:

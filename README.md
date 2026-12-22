@@ -29,9 +29,10 @@ expects.
 - **Rows found by meaning:** on PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB, Oracle, MariaDB, SQL Server
   2025, OpenSearch and Elasticsearch, the table finds the rows nearest to the vector of the user's words in its own vector column, under every filter and scope ([the recipe][usage-vector]);
   from a search that runs elsewhere (passages in another table, a vector database, a k-NN query), the keys it found go
-  to `fetch` as `ranked`, and the table shows those rows in that order ([the recipe][usage-ranked]). On PostgreSQL, set
-  `max_exact_rows` above the rows a filter can leave: beyond it the index can miss most of them
-  ([#704](https://github.com/hniedner/datatables-backend/issues/704)).
+  to `fetch` as `ranked`, and the table shows those rows in that order ([the recipe][usage-ranked]). Under a
+  filter whose rows lie far from the query, an index can miss most of them
+  ([#704](https://github.com/hniedner/datatables-backend/issues/704)): on PostgreSQL set `max_exact_rows` above the
+  rows a filter can leave; OpenSearch and Elasticsearch have no such setting yet.
 - **Any framework:** a FastAPI dependency is included; a Django view, a Flask route or a route in any other framework
   calls `parse_request` and `fetch` ([Django][django], [Flask][flask]).
 - **Typed:** Pydantic models for the request and the answer, and type hints throughout (`py.typed`).
