@@ -687,7 +687,7 @@ time and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the ru
 
 CI's `oracle` job runs `tests/test_sql.py`, `tests/test_sql_search.py`, `tests/test_reference_properties.py` and
 `tests/test_sql_vector_oracle.py` on Oracle Database Free 23.26.4 through python-oracledb in its thin mode, sync and
-async (`oracle+oracledb` and `oracle+oracledb_async`).
+async (`oracle+oracledb` and `oracle+oracledb_async`), on the locked SQLAlchemy and on the lowest supported, 2.0.31.
 The measurements below are of that release with python-oracledb 26.2.0 and SQLAlchemy 2.1.9, MEASURED 2026-12-16
 unless an entry says otherwise.
 
@@ -720,6 +720,16 @@ unless an entry says otherwise.
   pinned by `test_a_number_as_the_table_shows_it_finds_its_row` and the date searches of `tests/test_sql.py` in the
   `oracle` job.
 - **Requirement:** PRD-F23.
+
+### Under SQLAlchemy 2.0 a `Boolean` column is a number
+
+- **What you see:** SQLAlchemy 2.0's Oracle dialect creates a `Boolean` column as a `SMALLINT`, which its reflection
+  gives as an `INTEGER`: a reflected table's column is searched as a number (`1`, `0`) until it is declared
+  `type='boolean'`, as a MySQL `TINYINT(1)` is. SQLAlchemy 2.1 creates Oracle 23's own `BOOLEAN`, reflected as a
+  boolean. A column the app declares `Boolean` in its own table is boolean on both.
+- **How it is known:** MEASURED 2026-12-22 on Oracle Database Free 23.26.4 with SQLAlchemy 2.0.31 and 2.1.10; pinned by
+  `test_a_reflected_boolean_column_is_typed_by_what_the_database_reports` on both legs of the `oracle` job.
+- **Requirement:** PRD-D8.
 
 ### A number an Oracle `NUMBER` cannot hold is refused
 

@@ -1585,14 +1585,16 @@ def stored_as_other_types(session: Session) -> tuple[SQLTable, dict[str, str]]:
             {'id': 3, 'size': None, **dict.fromkeys(columns)},
         ],
     )
+    oracle_session = session.get_bind().dialect.name == 'oracle'
+    as_text = String(4000) if oracle_session else String()  # Oracle's CAST needs a length; SQLAlchemy 2.0 writes none
     texts = dict(
         zip(
             columns,
-            session.execute(select(*(cast(tags.c[name], String) for name in columns)).where(tags.c.id == 1)).one(),
+            session.execute(select(*(cast(tags.c[name], as_text) for name in columns)).where(tags.c.id == 1)).one(),
             strict=True,
         )
     )
-    if session.get_bind().dialect.name == 'oracle':  # its CAST writes a date as the session's NLS_DATE_FORMAT says
+    if oracle_session:  # its CAST writes a date as the session's NLS_DATE_FORMAT says
         texts |= {'day': '2024-03-05', 'stamp': '2024-03-05 10:00:00'}
     table = SQLTable(
         tags,
@@ -2840,21 +2842,23 @@ def test_a_reflected_boolean_column_is_typed_by_what_the_database_reports(sessio
 
     SQLite, PostgreSQL, SQL Server (whose `BIT` is a SQLAlchemy `Boolean`) and Oracle run the first branch: the column is
     boolean. MySQL runs the second: its `TINYINT(1)` is a number until it is declared boolean, and both halves are
-    asserted there. Any other dialect fails."""
+    asserted there; so does Oracle under SQLAlchemy 2.0, which creates a `Boolean` there as a `SMALLINT`, reflected as
+    an `INTEGER`. Any other dialect fails."""
     reflected = Table(people.name, MetaData(), autoload_with=session.connection())
     undeclared = SQLTable(reflected, [Column('id'), Column('active')])
-    dialect = session.get_bind().dialect.name
-    if dialect in ('sqlite', 'postgresql', 'mssql', 'oracle'):
+    dialect = session.get_bind().dialect
+    native_on_oracle = dialect.name == 'oracle' and dialect.supports_native_boolean
+    if dialect.name in ('sqlite', 'postgresql', 'mssql') or native_on_oracle:
         assert ids(undeclared.fetch_sync(request('id', 'active', **criterion('active', '=', 'true')), session)) == [
             1,
             4,
         ]
-    elif dialect in ('mysql', 'mariadb'):
+    elif dialect.name in ('mysql', 'mariadb', 'oracle'):
         assert ids(undeclared.fetch_sync(request('id', 'active', **criterion('active', '<', '1')), session)) == [2, 5]
         declared = SQLTable(reflected, [Column('id'), Column('active', type='boolean')])
         assert ids(declared.fetch_sync(request('id', 'active', **criterion('active', '=', 'true')), session)) == [1, 4]
     else:
-        pytest.fail(f'no expectation for the dialect {dialect}')
+        pytest.fail(f'no expectation for the dialect {dialect.name}')
 
 
 def test_an_integer_column_declared_boolean_is_compared_with_one_and_zero(session: Session):
@@ -9294,7 +9298,8 @@ def storable(dialect: str, driver: str) -> list[tuple[TypeEngine[Any], object]]:
     SQL_VARIANT (pyodbc reads none), and TEXT, NTEXT and IMAGE (deprecated, and the driver reads them as text or bytes
     as the types above do); Oracle's LONG, ROWID and BFILE, and VECTOR (Oracle 23ai; SQLAlchemy 2.0.31 has
     none); MariaDB's INET4 and INET6 (the MySQL legs share its list); SQLite's JSONB (SQLite 3.45; SQLAlchemy 2.0.31 has none); DuckDB's STRUCT, MAP and UNION (a type with
-    parameters of its own); the generic Time on Oracle, which has no TIME type. SQLAlchemy has no multirange adapter for
+    parameters of its own); the generic Time on Oracle, which has no TIME type, and the generic JSON on Oracle under
+    SQLAlchemy 2.0, which creates none there. SQLAlchemy has no multirange adapter for
     psycopg2, so a multirange is stored there from its text (and psycopg2 reads it as text)."""
 
     def multirange(*ranges: Range[Any]) -> object:
@@ -9433,8 +9438,12 @@ def storable(dialect: str, driver: str) -> list[tuple[TypeEngine[Any], object]]:
             (duck.UBigInteger(), 3),
             (duck.HugeInteger(), 3),
         ]
+    # Oracle has no TIME type, and SQLAlchemy 2.0's Oracle dialect creates no JSON column (its module has no JSON)
+    unstorable = (Time,) if hasattr(oracle, 'JSON') else (Time, JSON)
     kept = [
-        (sql_type, value) for sql_type, value in generic if not (dialect == 'oracle' and isinstance(sql_type, Time))
+        (sql_type, value)
+        for sql_type, value in generic
+        if not (dialect == 'oracle' and isinstance(sql_type, unstorable))
     ]
     return [*kept, *own.get(dialect, [])]
 
