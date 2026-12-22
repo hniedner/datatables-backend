@@ -28,6 +28,7 @@ from django.db.models import ExpressionWrapper
 from django.db.models import F
 from django.db.models import Field
 from django.db.models import Model
+from django.db.models import Q
 from django.db.models import QuerySet
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import MetaData
@@ -48,6 +49,8 @@ from ._django.declaration import queryset_rows
 from ._django.declaration import reads_across
 from ._django.declaration import selected_text
 from ._django.declaration import vector_location
+from ._django.nearest import NearestChild
+from ._django.nearest import nearest_child
 from ._django.source import KEY
 from ._django.source import TEXT_MATCH
 from ._django.source import TEXT_SCORE
@@ -111,6 +114,17 @@ class DjangoTable:
             with a text of its own, to check what it returns. Raises ``TypeError`` unless a ``FullTextSearch`` or None,
             or when it returns no pair, ``ValueError`` when its ``top_k`` is other than ``vector_search``'s, and
             ``SchemaError`` when it reads across a many-valued relation, which would repeat rows.
+        nearest_child_columns: Beside child vectors, ``Column``s of the related model, each a field across
+            ``vector_search``'s relation (``Column('chunk_text', field='chunks__text')``) shown as a row field holding
+            that field of the row's nearest child row, as ``ChildVectors(columns=...)`` (PRD-D26, #682); a tie goes to
+            the lower primary key of the related model. ``TypeError`` unless a sequence of ``Column`` beside child
+            vectors, ``ValueError`` for a flag a child column may not set, and ``SchemaError`` for a path that is not
+            the relation and a field of the related model, a field Django converts in Python or of a type the table
+            does not read, or a related model whose primary key is several columns.
+        nearest_child_filter: Beside child vectors, a ``Q`` over the related model that keeps the child rows the draw
+            ranks and the nearest child row shown alike (#682), such as ``Q(hidden=False)``. ``TypeError`` unless a
+            ``Q`` beside child vectors, and ``SchemaError`` when it is no filter of the related model or crosses a
+            many-valued relation of it.
         row_hooks, max_options, options_cache, searchbuilder_options, max_filtered_count: As for ``SQLTable``.
     """
 
@@ -129,6 +143,8 @@ class DjangoTable:
         max_filtered_count: int | None = None,
         vector_search: VectorSearch | None = None,
         full_text_search: FullTextSearch[tuple[object, object]] | None = None,
+        nearest_child_columns: Sequence[Column] = (),
+        nearest_child_filter: Q | None = None,
     ) -> None:
         self._model: type[Model] = model
         self._annotations: dict[str, Expression] = dict(annotations or {})
@@ -147,10 +163,18 @@ class DjangoTable:
         self._vector: str | None = vector
         #: Where the vectors are when ``vector_search``'s path crosses a reverse foreign key (PRD-D26), else None
         self._child: ChildVectors | None = child
+        #: The nearest child's columns and filter (#682), None for neither: each request reads its child rows by them
+        self._nearest: NearestChild | None = nearest_child(
+            model, (vector_search, child), nearest_child_columns, nearest_child_filter
+        )
         self._full_text: FullTextSearch[tuple[object, object]] | None = check_full_text(full_text_search, vector_search)
         #: The row hooks by whether a request has a query vector: without one its SQLTable has no ``vector_search``,
-        #: so the distance field is None first, and every row carries it as under a query vector (#602)
-        self._hooks: dict[bool, RowHooks | None] = {True: row_hooks, False: _without_distance(row_hooks, vector_search)}
+        #: so the distance field and the nearest child's columns are None first, and every row carries them as under a
+        #: query vector (#602, #682)
+        self._hooks: dict[bool, RowHooks | None] = {
+            True: row_hooks,
+            False: _without_fields(row_hooks, _field_names(vector_search, self._nearest)),
+        }
         self._sql_table: partial[SQLTable] = partial(
             SQLTable,
             unique_key=unique_key,
@@ -264,8 +288,8 @@ class DjangoTable:
         field's column, where ``declaration`` names a field of the model itself; else the one that answers a query
         vector, whose source is a select, so the check says the column is not checked."""
         field = own_field(self._model, declaration.field, self._annotations)
-        if field is None:
-            return self._table(queryset, vector=True)
+        if field is None:  # child vectors are checked in the related model's table, whatever filter a request reads
+            return self._table(queryset, vector=True, nearest=False)
         check_queryset(self._model, queryset)
         owner = field.model._meta
         key = cast('Field[object, object]', owner.pk).column
@@ -277,11 +301,15 @@ class DjangoTable:
         )
         return SQLTable(source, [Column(key)], vector_search=replace(declaration, field=field.column))
 
-    def _table(self, queryset: QuerySet[Model], *, vector: bool, text: str | None = None) -> SQLTable:
+    def _table(
+        self, queryset: QuerySet[Model], *, vector: bool, text: str | None = None, nearest: bool = True
+    ) -> SQLTable:
         """The SQLTable that answers a request from ``queryset``; with ``vector``, a request with a query vector (and
         the declaration's check), it selects the vector column and takes ``vector_search``. Without, neither: a
         ``distinct()`` QuerySet or an aggregating annotation would carry the vector through every statement. With a
-        query ``text``, it selects the text's match condition and score, and takes them as its ``full_text_search``."""
+        query ``text``, it selects the text's match condition and score, and takes them as its ``full_text_search``.
+        Child vectors are read with the nearest child's columns and filter (#682), unless not ``nearest``: in the
+        related model's table, for ``check_vector_search``."""
         columns = [replace(column, field=self._aliases[column.name]) for column in self._columns]
         vector_path = self._vector if vector else None
         source = selectable(self._values(queryset, vector_path), vector_path)
@@ -291,8 +319,16 @@ class DjangoTable:
             row_hooks=self._hooks[vector],
             vector_search=self._vector_search if vector else None,
             full_text_search=self._full_text_of(queryset, source, text),
-            child_vectors=self._child if vector else None,
+            child_vectors=self._children(queryset, nearest=nearest) if vector else None,
         )
+
+    def _children(self, queryset: QuerySet[Model], *, nearest: bool) -> ChildVectors | None:
+        """The child vectors a request with a query vector reads: with the nearest child's columns or filter, the
+        related model's rows as Django's SQL selects them on ``queryset``'s database, else (or not ``nearest``) the
+        related model's table."""
+        if self._nearest is None or not nearest:
+            return self._child
+        return self._nearest.children(queryset.db)
 
     def _full_text_of(
         self, queryset: QuerySet[Model], source: FromClause, text: str | None
@@ -352,18 +388,26 @@ def _check_vector_database(alias: str) -> None:
         )
 
 
-def _without_distance(row_hooks: RowHooks | None, vector_search: VectorSearch | None) -> RowHooks | None:
-    """``row_hooks`` for a request without a query vector (#602): with ``vector_search``'s ``distance_column``, each row
-    takes that field as None before the app's ``shape`` sees it; otherwise as they are. A ``row_hooks`` that is no
-    ``RowHooks`` is left to SQLTable's ``TypeError``."""
+def _field_names(vector_search: VectorSearch | None, nearest: NearestChild | None) -> tuple[str, ...]:
+    """The row fields of a search by meaning, in the order a row carries them: ``vector_search``'s ``distance_column``,
+    then the nearest child's columns (#602, #682)."""
     name = vector_search.distance_column if isinstance(vector_search, VectorSearch) else None
-    if name is None or not isinstance(row_hooks, RowHooks | None):  # pyright: ignore[reportUnnecessaryIsInstance]  # an app's mistake
+    shown = () if nearest is None else tuple(column.name for column, _ in nearest.columns)
+    return (*(() if name is None else (name,)), *shown)
+
+
+def _without_fields(row_hooks: RowHooks | None, names: tuple[str, ...]) -> RowHooks | None:
+    """``row_hooks`` for a request without a query vector (#602, #682): each row takes the fields ``names`` as None, in
+    their order, before the app's ``shape`` sees it; without fields as they are. A ``row_hooks`` that is no
+    ``RowHooks`` is left to SQLTable's ``TypeError``."""
+    if not names or not isinstance(row_hooks, RowHooks | None):  # pyright: ignore[reportUnnecessaryIsInstance]  # an app's mistake
         return row_hooks
     hooks = check_row_hooks(row_hooks)
     shape = hooks.shape
+    empty = dict.fromkeys(names)
 
     def filled(row: dict[str, object]) -> dict[str, object]:
-        with_field = {**row, name: None}
-        return shape(with_field) if shape else with_field
+        with_fields = {**row, **empty}
+        return shape(with_fields) if shape else with_fields
 
     return replace(hooks, shape=filled)

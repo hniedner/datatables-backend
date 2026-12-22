@@ -94,8 +94,17 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   part and the shape that works.
 - **The distance in the rows.** `VectorSearch(..., distance_column='distance')` gives every row that field, its
   distance under a query vector and `None` without one, over the model's own vector field or its chunks, as on
-  `SQLTable` ([the usage guide](usage.md#the-distance-and-the-nearest-chunk-in-the-rows)). The nearest chunk's own
-  fields are not shown yet (#682).
+  `SQLTable` ([the usage guide](usage.md#the-distance-and-the-nearest-chunk-in-the-rows)).
+- **The nearest chunk in the rows.** Beside chunks, `nearest_child_columns=[Column('chunk_text', field='chunks__text'),
+  Column('chunk_id', field='chunks__id')]` shows fields of each row's nearest chunk, named by the same path, `None`
+  without a query vector or a usable chunk; `row_hooks` see them after the distance. They are shown, never searched or
+  ordered by. Of two chunks at one distance the one of the lower primary key is shown: `ChildVectors`'s `unique_key`
+  has no counterpart on Django. A field Django converts in Python (a `JSONField`, a custom field with
+  `from_db_value`) or of a type the table does not read (`GenericIPAddressField`, `FileField`, `DurationField`)
+  raises `SchemaError` when the table is built: show the chunk's key and load the rest in the view, as does a chunk
+  model whose primary key is several columns. `nearest_child_filter=Q(hidden=False)`, a fixed filter of the chunk
+  model, keeps the chunks a row is ranked by and the chunk it shows alike, so a hidden chunk never ranks a row nor is
+  shown; a row whose usable chunks it all removes takes no part in the nearest rows.
 - **The QuerySet.** Pass a QuerySet of the table's model, as the view would list it: filtered, through a manager,
   with `select_related` or `defer` if you like. The table selects the declared columns itself and pages, orders and
   counts the rows, so pass the QuerySet whole: not sliced, not combined (`union`) and not `values()`. A QuerySet that

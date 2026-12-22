@@ -92,7 +92,9 @@ past 9999).
   engine's score differs by distance and by engine (#681,
   [decision 029](decisions/029-search-by-meaning.md#settled-in-review-with-reasons-listed-in-the-release-text-when-built)).
   The distance and a nearest child's columns (`ChildVectors(columns=...)`) are shown, never searched or ordered by,
-  as they are no field of the source's rows. `DjangoTable` shows no child columns yet (#682).
+  as they are no field of the source's rows; `DjangoTable` names them by a path across the reverse foreign key
+  (`nearest_child_columns`), and breaks a tie by the related model's primary key, with no `unique_key` to choose
+  another (#682).
 - Above `max_exact_rows` on PostgreSQL, under child vectors, a row's nearest child row shown can be one the draw did
   not take: its distance is then nearer than the one the row was ranked by, so rows nearest first can show their
   distances out of order. The library does not sort them again, as the order is the draw's
