@@ -354,12 +354,12 @@ class SQLTable:
             compared with, on PostgreSQL with pgvector 0.8.0 or later or on SQLite with sqlite-vec (PRD-D25). Raises
             ``TypeError`` unless a ``VectorSearch`` or None, and ``SchemaError`` when the source has no column of its
             ``field``.
-        full_text_search: The table's full-text ranking, a ``FullTextSearch``, whose ranking of a ``query_text`` passed
-            to ``fetch`` is fused with the nearest rows (PRD-F50). Its ``query`` is called here, once, with a bind
-            parameter in place of the text, and returns a pair of SQL expressions over the source's columns: the
-            match condition and the score, a higher score ranking better. Raises ``TypeError`` unless a
-            ``FullTextSearch`` or None, beside no ``vector_search``, or when its ``query`` raises or returns no such
-            pair.
+        full_text_search: The table's full-text ranking, a ``FullTextSearch``, which ranks a ``query_text`` passed to
+            ``fetch`` alone, or fused with the nearest rows beside a query vector (PRD-F50). Its ``query`` is called
+            here, once, with a bind parameter in place of the text, and returns a pair of SQL expressions over the
+            source's columns: the match condition and the score, a higher score ranking better. Raises ``TypeError``
+            unless a ``FullTextSearch`` or None, or when its ``query`` raises or returns no such pair, and
+            ``ValueError`` when its ``top_k`` is other than ``vector_search``'s.
         child_vectors: Where the vectors are when they are in a child table, any number per row, a ``ChildVectors``
             (PRD-D26): ``vector_search``'s ``field`` then names the child's vector column, and a row's distance is
             that of its nearest one. Raises ``TypeError`` unless a ``ChildVectors`` or None, or beside no
@@ -486,7 +486,7 @@ class SQLTable:
                 without ``vector_search``, or beside ``ranked``, or is no sized, ordered iterable of real numbers
                 (text, bytes, a mapping, a set, an iterator, or an element that is a bool or no ``numbers.Real``), or
                 the table's key column is of a kind ``ranked`` refuses; or ``query_text`` is given for a table
-                without ``full_text_search``, without ``query_vector``, beside ``ranked``, or is no ``str``.
+                without ``full_text_search``, beside ``ranked``, or is no ``str``.
             ValueError: ``cache_namespace`` is empty, ``ranked`` holds a whole number outside the range the key
                 column declares, a ``Decimal`` that is no whole number, text that is no UUID for a UUID key column,
                 text that does not encode as UTF-8 or holds a NUL character, or more than 256 different keys; or
@@ -498,7 +498,7 @@ class SQLTable:
                 ``inner_product``); after every mistake above.
         """
         waits = AsyncSQL(source, self._source, check_cache_namespace(cache_namespace))
-        text = self._query_text(query_text, ranked)
+        text = self._query_text(query_text, ranked, source)
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
         return await self._fetch(params, waits, scope, (keys, vector, text))
@@ -527,7 +527,7 @@ class SQLTable:
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
         waits = SyncSQL(source, self._source, check_cache_namespace(cache_namespace))
-        text = self._query_text(query_text, ranked)
+        text = self._query_text(query_text, ranked, source)
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
         return drive(self._fetch(params, waits, scope, (keys, vector, text)))
@@ -577,12 +577,17 @@ class SQLTable:
             raise SchemaError(refusal)
         return checked
 
-    def _query_text(self, text: object, ranked: object) -> str | None:
+    def _query_text(self, text: object, ranked: object, source: AsyncSource | SyncSource) -> str | None:
         """The app's query text, alone or fused with its query vector (PRD-F50): the app's mistakes raise here, before
-        the vector's dialect is checked, so that an app's tests on SQLite find them; the user's are answered
-        (``_statements``)."""
+        the vector's dialect is checked, so that an app's tests on SQLite find them, the key column's included, which
+        the rows it keeps are read back by (``RankedKey``); the user's are answered (``_statements``)."""
         declared = self._full_text is not None
-        return read_query_text(text, declared=declared, ranked=ranked is not None)
+        read = read_query_text(text, declared=declared, ranked=ranked is not None)
+        if read is not None:
+            _ = ranked_key(
+                ranked_key_column(self._tie_breakers, 'query_text'), dialect_of(source, self._source), 'query_text'
+            )
+        return read
 
     def _ranked(self, ranked: object, source: AsyncSource | SyncSource) -> tuple[object, ...] | None:
         """The app's ranked list, each key once in the form the rows are ranked by on the source's database

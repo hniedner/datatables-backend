@@ -65,7 +65,9 @@ from .conftest import request
 from .conftest import words_search
 from .reference_evaluator import Distance
 from .reference_evaluator import pgvector_distance
+from .test_sql import CASCADE
 from .test_sql import ids
+from .test_sql import listed
 from .test_sql_vector import FUSED
 from .test_sql_vector import FUSION_ROWS
 from .test_sql_vector import ORIGIN
@@ -1320,6 +1322,33 @@ async def test_a_query_text_alone_is_ranked_among_the_rows_the_base_filter_the_s
     params = request(*NAMES, column_search=E_TEAMS)
     for response in await answered(table, sqlite_vec, params, scope=vectors.c.id != 8, query_text='kiwi'):
         assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([1, 5, 2], 7, 3)
+
+
+async def test_searchpanes_counts_are_read_within_a_query_text_alones_rows_and_the_last_pane_within_its_own(
+    sqlite_vec: VecEngines,
+):
+    """PRD-R8, PRD-F50 (#603) on SQLite: in the cascade mode, with team `red` selected last and the text `kiwi` alone
+    (`top_k` 3), the rows are the red ones it keeps (5, 2); `active`'s counts are read within them (true 2, false 0,
+    its empty entry 0), and team's, the pane `searchPanesLast` names, within the text's own rows without its selection
+    (1, 5, 2: blue 1, red 2), while each `total` stays every row's, through `fetch_sync` and `fetch`. Catches counts
+    taken over the rows the filters leave, as without a text (false 1, the empty entry 1, red 4, blue 2)."""
+    stored(sqlite_vec, FUSION_STORED)
+    table = SQLTable(
+        vectors,
+        [Column('id'), Column('team', options=True), Column('active', options=True)],
+        full_text_search=words_search(instr, 3),
+    )
+    params = request('id', 'team', 'active', searchPanes={'team': ['red']}, searchPanesLast='team', **CASCADE)
+    for response in await answered(table, sqlite_vec, params, query_text='kiwi'):
+        assert ids(response) == [5, 2]
+        lists = {
+            name: {entry['value']: (entry['total'], entry['count']) for entry in entries}
+            for name, entries in listed(response).items()
+        }
+        assert lists == {
+            'team': {'blue': (2, 1), 'red': (4, 2)},
+            'active': {'true': (3, 2), 'false': (2, 0), None: (1, 0)},
+        }
 
 
 async def test_a_query_text_alones_rows_are_ordered_by_an_applied_order_and_paged_by_start_and_length(

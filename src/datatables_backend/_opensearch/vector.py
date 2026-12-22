@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from typing import cast
 
 from .._meaning import full_text_declaration
+from .._meaning import text_top_k
 from .._meaning import vector_declaration
 from .columns import DOCUMENT_ID
 from .query import Query
@@ -157,13 +158,13 @@ def _under_nested(nested_vectors: str, vector_search: VectorSearch) -> str:
 
 
 def engine_full_text(
-    full_text_search: object, vector_search: VectorSearch | None
+    full_text_search: object, vector_search: VectorSearch | None, window: int
 ) -> FullTextSearch[Mapping[str, object]] | None:
     """A search engine's ``full_text_search``, checked once with a text of its own, or None (PRD-F50).
 
     Raises:
         TypeError: it is no ``FullTextSearch``, or its ``query`` raises or returns no mapping.
-        ValueError: its ``top_k`` is other than ``vector_search``'s.
+        ValueError: its ``top_k`` is other than ``vector_search``'s, or above ``window``, ``max_result_window``.
     """
     found = full_text_declaration(
         full_text_search, vector_search, "a query from the text, such as {'match': {'title': text}}."
@@ -171,6 +172,11 @@ def engine_full_text(
     if found is None:
         return None
     declared = cast('FullTextSearch[Mapping[str, object]]', found)
+    if (top_k := text_top_k(found, vector_search)) > window:
+        raise ValueError(
+            f"full_text_search's top_k is {top_k}, above max_result_window, {window}, the most hits a search reads: "
+            'set top_k to at most max_result_window.'
+        )
     _ = text_query(declared, 'text')
     return declared
 

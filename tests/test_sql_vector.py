@@ -915,6 +915,53 @@ dated = Table(
 #: What a refusal of a key column of no key kind names: the kinds PRD-F48 takes
 KEY_KINDS = ('whole number', 'text', 'UUID')
 
+#: Tables of a key a query text alone cannot read its rows back by (#603), each with a text column; never created
+TEXT_KEYS = {
+    'several columns': Table(
+        'dtb_test_vec_keys',
+        MetaData(),
+        SQLColumn('a', Integer, primary_key=True),
+        SQLColumn('b', Integer, primary_key=True),
+        SQLColumn('label', String(10)),
+    ),
+    'a date': Table(
+        'dtb_test_vec_keys', MetaData(), SQLColumn('k', Date, primary_key=True), SQLColumn('label', String(10))
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ('keyed', 'error', 'named'),
+    [
+        pytest.param('several columns', ValueError, ('query_text', 'unique_key'), id='a key of several columns'),
+        pytest.param('a date', TypeError, ('query_text', *KEY_KINDS), id='a key of no key kind'),
+    ],
+)
+async def test_a_query_text_alone_on_a_key_it_cannot_read_back_raises_before_any_statement_and_a_users_mistake(
+    memory: Sessions, keyed: str, error: type[Exception], named: tuple[str, ...]
+):
+    """PRD-F50, PRD-F49 (#603): a query text alone keeps rows by the table's unique key, as a query vector does, so on a
+    table whose key has several columns, or is of no kind PRD-F48 takes (a date), `fetch_sync` and `fetch` raise the
+    app's mistake naming `query_text` (and the fix) before any statement, also beside a user's mistake in the same
+    request (a control character in the search), which would otherwise be answered first. Catches a text alone that
+    reads the first key column only (the rows of other keys sharing it come back on the page), a refusal that names
+    `query_vector`, and one raised only once the user's mistakes are out of the way."""
+    source = TEXT_KEYS[keyed]
+    table = SQLTable(
+        source,
+        [Column('label')],
+        full_text_search=words_search(lambda text: (source.c.label.contains(text), func.length(source.c.label))),
+    )
+    params = request('label', search={'value': 'kiwi\x01', 'regex': False})
+    with pytest.raises(error) as synced:
+        table.fetch_sync(params, memory.session, query_text='kiwi')
+    with pytest.raises(error) as fetched:
+        await table.fetch(params, memory.async_session, query_text='kiwi')
+    assert memory.sent == []
+    for raised in (synced, fetched):
+        assert [each for each in named if each not in str(raised.value)] == [], str(raised.value)
+        assert 'query_vector' not in str(raised.value), str(raised.value)
+
 
 @dataclass(frozen=True)
 class VectorMistake:

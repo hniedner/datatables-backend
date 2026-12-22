@@ -405,12 +405,12 @@ class SearchTable:
             mapping's (``check_vector_search`` compares them; the mapping's space ranks). ``TypeError`` unless a
             ``VectorSearch`` or None; ``ValueError`` when it sets ``max_exact_rows`` or ``extension_schema``, sets
             ``vector_type='halfvec'``, names ``_id``, or has a ``top_k`` above ``max_result_window``.
-        full_text_search: The index's full-text ranking, a ``FullTextSearch`` beside ``vector_search``, whose ranking
-            of a ``query_text`` passed to ``fetch`` is fused with the nearest documents (PRD-F50). Its ``query`` takes
+        full_text_search: The index's full-text ranking, a ``FullTextSearch``, which ranks a ``query_text`` passed to
+            ``fetch`` alone, or fused with the nearest documents beside a query vector (PRD-F50). Its ``query`` takes
             the text and returns a query, which the text half puts in ``bool.must`` beside the request's filters in
             ``bool.filter``; it is called here once, with a text of its own, to check that. Raises ``TypeError`` unless
-            a ``FullTextSearch`` or None, beside no ``vector_search``, or when its ``query`` raises or returns no
-            mapping.
+            a ``FullTextSearch`` or None, or when its ``query`` raises or returns no mapping, and ``ValueError`` when
+            its ``top_k`` is other than ``vector_search``'s or above ``max_result_window``.
         nested_vectors: The ``nested`` field that holds the documents' vectors, any number per document, whose path
             ``vector_search``'s ``field`` is under (``'chunks'`` for ``'chunks.embedding'``, PRD-D26): a document's
             distance is that of its nearest vector. On OpenSearch the draw is a ``nested`` query around the ``knn``
@@ -457,7 +457,7 @@ class SearchTable:
         self._vector_search: VectorSearch | None = engine_vector(vector_search, self._max_result_window)
         self._nested: str | None = check_nested(nested_vectors, self._vector_search)
         self._full_text: FullTextSearch[Mapping[str, object]] | None = engine_full_text(
-            full_text_search, self._vector_search
+            full_text_search, self._vector_search, self._max_result_window
         )
         #: The most rows a query text ranks (PRD-F50)
         self._text_top_k: int = text_top_k(cast('FullTextSearch[object] | None', self._full_text), self._vector_search)
@@ -523,7 +523,7 @@ class SearchTable:
                 kind's range, or text that does not encode as UTF-8, or more than 256 different keys or more than
                 ``max_result_window``; or the table's unique key has several columns; or ``query_vector`` is
                 refused as ``SQLTable.fetch`` refuses it; or ``query_text`` is given for a table without
-                ``full_text_search``, without ``query_vector``, beside ``ranked``, or is no ``str``.
+                ``full_text_search``, beside ``ranked``, or is no ``str``.
         """
         text = self._query_text(query_text, ranked)
         vector = self._query_vector(query_vector, ranked, client)

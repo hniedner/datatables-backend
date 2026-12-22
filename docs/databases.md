@@ -403,7 +403,10 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   other condition, and the page's offset and limit), which leaves 559 for a `base_filter`, a `scope` and for expression
   columns. Those bind in all three statements (the total, the filtered count and the page) and are stated here, not
   budgeted: a `base_filter` and a `scope` that together bind more than 559 parameters can make a request at the budget
-  fail on SQL Server.
+  fail on SQL Server. A query text alone (PRD-F50) reads its kept rows back by one bound key each, up to `top_k`
+  (1,000 at most), beside the budget: at `top_k` 1,000 a request at the budget leaves about 140 parameters for the
+  `base_filter`, the `scope` and expression columns (INFERRED from the compiled page; a request at the budget with a
+  text alone was not run on SQL Server).
 - **Example:** the global search `ann` over 2,098 columns binds 2,098 parameters in the filtered count and is refused;
   over 2,097 columns the count is answered and its page, which binds two more, is refused.
 - **How it is known:** MEASURED 2026-11-22 on SQL Server 2022 with ODBC Driver 18 (CI runs 45083578654 and

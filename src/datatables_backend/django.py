@@ -103,13 +103,13 @@ class DjangoTable:
             converts in Python (pgvector's ``VectorField``) is accepted. Under an annotation that aggregates, or for a
             ``distinct()`` QuerySet, the draw cannot use the index and sorts every row the filters leave (exact, and
             slower).
-        full_text_search: As for ``SQLTable``, a ``FullTextSearch`` beside ``vector_search``, whose ``query`` takes the
+        full_text_search: As for ``SQLTable``, a ``FullTextSearch``, whose ``query`` takes the
             text and returns a pair of Django expressions over the QuerySet's fields and ``annotations``: the match
             condition (a ``Q`` or a boolean expression) and the score, a higher score ranking better, such as
             ``SearchRank`` (PRD-F50). It is called on each request with a query text, which Django binds, and once here
             with a text of its own, to check what it returns. Raises ``TypeError`` unless a ``FullTextSearch`` or None,
-            beside no ``vector_search``, or when it returns no pair, and ``SchemaError`` when it reads across a
-            many-valued relation, which would repeat rows.
+            or when it returns no pair, ``ValueError`` when its ``top_k`` is other than ``vector_search``'s, and
+            ``SchemaError`` when it reads across a many-valued relation, which would repeat rows.
         row_hooks, max_options, options_cache, searchbuilder_options, max_filtered_count: As for ``SQLTable``.
     """
 

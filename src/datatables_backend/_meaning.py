@@ -208,8 +208,8 @@ def _not_beside_ranked(*, ranked: bool) -> None:
     """``TypeError`` for a query text that is not empty beside a ranked list (PRD-F50)."""
     if ranked:
         raise TypeError(
-            'query_text and ranked were both passed, and query_text is fused with a query_vector: pass query_vector '
-            'with it, not ranked.'
+            'query_text and ranked were both passed, and a query text ranks the rows itself, alone or fused with a '
+            'query_vector: pass query_text without ranked.'
         )
 
 

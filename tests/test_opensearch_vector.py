@@ -2031,6 +2031,18 @@ def test_a_full_text_top_k_other_than_the_vector_searchs_raises_value_error_when
     assert outcome is None or 'top_k' in str(outcome), str(outcome)
 
 
+def test_a_full_text_top_k_above_max_result_window_raises_value_error_when_the_table_is_built():
+    """PRD-F50 (#603): a query text alone asks the engine for `top_k` hits in one search, so `SearchTable` refuses a
+    full-text `top_k` above `max_result_window` with `ValueError` naming both when it is built, as it refuses
+    `VectorSearch`'s, and builds one at the window. Catches a text half the engine refuses at the first request."""
+    with pytest.raises(ValueError, match='max_result_window') as raised:
+        SearchTable(
+            'docs', COLUMNS, unique_key='id', max_result_window=500, full_text_search=words_search(by_label, 501)
+        )
+    assert 'top_k' in str(raised.value), str(raised.value)
+    SearchTable('docs', COLUMNS, unique_key='id', max_result_window=500, full_text_search=words_search(by_label, 500))
+
+
 @THROUGH
 async def test_on_elasticsearch_the_vector_half_is_a_top_level_knn_search_and_the_text_half_as_on_opensearch(
     through: str,
