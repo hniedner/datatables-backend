@@ -144,11 +144,21 @@ class _Related(Protocol):
     target_field: Field[object, object]
 
 
+def unread_kind(field: Field[object, object]) -> str | None:
+    """The internal type of ``field`` (of the field it targets, for a relation) when the table reads no value of it,
+    else None."""
+    kind = _held(field).get_internal_type()
+    return None if kind in _TYPES else kind
+
+
+def _held(field: Field[object, object]) -> Field[object, object]:
+    """The field whose values ``field`` holds: the one it targets, for a relation."""
+    return cast('_Related', cast('object', field)).target_field if field.is_relation else field
+
+
 def _sql_type(expression: object) -> TypeEngine[object]:
     """The SQLAlchemy type of a selected expression, from its Django output field."""
-    field = cast('Selected', expression).output_field
-    if field.is_relation:
-        field = cast('_Related', cast('object', field)).target_field
+    field = _held(cast('Selected', expression).output_field)
     kind = field.get_internal_type()
     maker = _TYPES.get(kind)
     if maker is None:

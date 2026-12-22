@@ -834,7 +834,7 @@ ordered by: `searchable` is not read, and `options`, `search_value`, `many` or `
 it is declared, as `columns` that hold no `Column` or a `unique_key` that is no `str` raise `TypeError`. A child column
 whose name a declared column, another child column or `distance_column` has, a field or a `unique_key` the child
 lacks, and child columns beside no `unique_key` and a primary key that is not one column raise `SchemaError` when the
-table is built. `DjangoTable` declares no child columns yet (#682).
+table is built.
 
 On `DjangoTable` the child is named by `vector_search`'s field path, with no declaration of its own:
 `VectorSearch('chunks__embedding', 768)`. The path is exactly two parts: a reverse foreign key of the model (the
@@ -848,6 +848,14 @@ the model to itself, a vector field the related model inherits from another tabl
 foreign key or after it; so does a `unique_key` other than the primary key beside it, as the rows are joined to their
 child rows on the table's key. A reverse one-to-one relation is no child:
 its path reads a single value, as any single-valued path does (PRD-D25).
+`nearest_child_columns=[Column('chunk_text', field='chunks__text')]` beside such a path declares the child columns
+(#682): each `field` is the path's relation and a field of the related model, a tie in distance goes to the related
+model's lower primary key, and no `unique_key` is declared. `nearest_child_filter`, a fixed `Q` over the related model,
+keeps the child rows the draw ranks and the child row shown alike, so both read one set of child rows. Either beside no
+child vectors, columns that are no sequence of `Column`, or a filter that is no `Q` raise `TypeError`; a child column of
+another path, a field Django converts in Python, a type the table does not read (`GenericIPAddressField`, `FileField`,
+`DurationField`), a related model whose primary key is several columns, and a filter that is no filter of the related
+model or crosses a many-valued relation of it raise `SchemaError`, when the table is built.
 
 On `SearchTable` the child vectors are a `nested` field of the mapping: `nested_vectors='chunks'` names it, and
 `vector_search`'s `field` is the vector field's full path in it (`'chunks.embedding'`), a `knn_vector` or a

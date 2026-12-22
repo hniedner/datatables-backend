@@ -727,8 +727,7 @@ Requests and their filters are the documents', as without chunks, and `recordsFi
 documents (a few long documents near the query), the documents found are kept and the WARNING
 `datatables_nearest_rows_short` gives `cause` `capped`. A larger `max_exact_rows` then finds more, at the cost of a
 larger draw (PRD-D26). `check_vector_search` checks the chunk table's column and index. `DjangoTable` names the chunks
-by a path across the reverse foreign key, `VectorSearch('chunks__embedding', 1536)` ([on Django](django.md)), and
-shows no column of a row's nearest chunk yet (#682).
+by a path across the reverse foreign key, `VectorSearch('chunks__embedding', 1536)` ([on Django](django.md)).
 
 On SQLite with sqlite-vec the same declaration measures every chunk with a vector that the request's documents have,
 at every size, so `max_exact_rows` has no effect and no draw is capped. It needs no index: unfiltered at 1,000,000
@@ -786,8 +785,10 @@ see the fields.
 
 The fields are no columns of the request: list them in the client as columns that only render, with
 `orderable: false`, and leave them out of SearchBuilder, SearchPanes and ColumnControl; a request that sorts or
-searches by one is refused, as for any name the table does not declare. `DjangoTable` takes `distance_column` and no
-chunk columns yet (#682), and `SearchTable` refuses `distance_column` (#681).
+searches by one is refused, as for any name the table does not declare. `DjangoTable` takes `distance_column`, and the
+chunk columns as `nearest_child_columns` by their path (`chunks__text`), with a `Q` over the chunks that bounds the
+chunks ranked and shown alike, `nearest_child_filter` ([on Django](django.md)); `SearchTable` refuses
+`distance_column` (#681).
 
 They are read in one more statement once the page is read, for its rows alone, each row ranked once; a row deleted
 or left without a vector between the two statements shows `None`, and one embedded again its new distance. Without an index on the chunk table's document key that statement reads the

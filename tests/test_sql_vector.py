@@ -11,7 +11,7 @@ tests below tell an accepted vector from a refused one. The declaration check's 
 (PRD-D25: a table without `vector_search`, a database without vectors) run there too, SQLTable's and DjangoTable's
 (whose SQLite keeps refusing, #640), and so do
 the vector paths DjangoTable takes as child vectors and refuses when it is built (PRD-D26, over the models `Folder` and
-`Leaf`, whose tables are never created).
+`Leaf`, whose tables are never created), and so are the nearest child's columns and filter it takes and refuses (#682).
 
 The second runs on PostgreSQL with pgvector only (`ON_PGVECTOR`; on any other leg each test skips, saying why): the
 exact side below `max_exact_rows` where a forced index would miss rows, NULL and zero vectors in the count that decides
@@ -19,7 +19,8 @@ the side, the key column's own order for a tie on either side, every key column 
 accepted form of a vector, the user's mistakes beside a vector answered before any statement (PRD-A6, PRD-C11), the
 count of rows kept deciding a request for all rows, the total cache, the side `None` chooses, the short answer above
 the bound (PRD-C21), a declared extension schema, both draws under `vector_type='halfvec'` (#576), DjangoTable's query
-vector and its child vectors (PRD-D26: `VecDocument` and `VecChunk` over `parents` and `chunks`), SearchPanes within the nearest rows (PRD-R8),
+vector and its child vectors (PRD-D26: `VecDocument` and `VecChunk` over `parents` and `chunks`) with the nearest
+visible chunk's columns (#682, over `shown_chunks`), SearchPanes within the nearest rows (PRD-R8),
 two engine facts the evaluator and the short answer lean on, and the declaration check, `check_vector_search` and
 `check_vector_search_sync` (PRD-D25), SQLTable's and DjangoTable's, against what the catalogue and the settings
 hold, and docs/usage.md's route of a search by meaning as written, and a query text fused with the nearest rows (PRD-F50,
@@ -906,6 +907,277 @@ def test_a_djangotable_vector_search_that_is_no_declaration_raises_type_error_na
     error = raised(lambda: DjangoTable(VecItem, ITEM_COLUMNS, vector_search=cast('Any', 'v')))
     assert isinstance(error, TypeError), repr(error)
     assert 'VectorSearch(' in str(error), error
+
+
+# -- DjangoTable's nearest child's columns and filter, when the table is built (#682) --------------------------------
+#
+# Over `Folder` and its `leaves` (and `parts`), whose tables are never created, so a refusal that came after a
+# statement fails as the missing table. The answers are tested on PostgreSQL below, and a plain request's fields on
+# every leg in tests/test_django.py.
+
+
+def leaves_shown(*, path: str | None = 'leaves__embedding', distance_column: str | None = None, **keywords: Any) -> Any:
+    """DjangoTable over `Folder`, its columns `id` and `slug`, with `vector_search` on ``path`` (none for None) of 3
+    dimensions and ``distance_column`` where given, and ``keywords`` (#682's `nearest_child_columns` and
+    `nearest_child_filter`): they go in through a mapping, as the tests also pass the app's mistakes, which their
+    declared types would refuse."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import Folder
+
+    distance: dict[str, Any] = {} if distance_column is None else {'distance_column': distance_column}
+    vector: dict[str, Any] = {} if path is None else {'vector_search': VectorSearch(path, 3, **distance)}
+    return DjangoTable(Folder, [Column('id'), Column('slug')], **vector, **keywords)
+
+
+def visible() -> Any:
+    """The tests' `nearest_child_filter`, `Q(hidden=False)`: Django's `Q` is imported when a test runs."""
+    from django.db.models import Q
+
+    return Q(hidden=False)
+
+
+LEAF_LABEL = Column('leaf_label', field='leaves__label')
+
+
+@pytest.mark.parametrize(
+    'keywords',
+    [
+        pytest.param(lambda: {'nearest_child_columns': [LEAF_LABEL]}, id='a column of the related model'),
+        pytest.param(
+            lambda: {'nearest_child_columns': (LEAF_LABEL,), 'nearest_child_filter': visible()},
+            id='columns in a tuple beside a filter',
+        ),
+        pytest.param(lambda: {'nearest_child_filter': visible()}, id='a filter alone'),
+        pytest.param(
+            lambda: {
+                'nearest_child_columns': [
+                    LEAF_LABEL,
+                    Column('leaf_id', field='leaves__id'),
+                    Column('leaf_folder', field='leaves__folder'),
+                ]
+            },
+            id="the related model's primary key and the foreign key of the relation",
+        ),
+    ],
+)
+def test_a_djangotable_with_the_nearest_childs_columns_or_filter_of_its_child_path_is_built(
+    keywords: Callable[[], dict[str, Any]], django_configured: None
+):
+    """PRD-D26, #682: `DjangoTable(Folder, ..., vector_search=VectorSearch('leaves__embedding', 3,
+    distance_column='distance'), nearest_child_columns=[Column('leaf_label', field='leaves__label')],
+    nearest_child_filter=Q(hidden=False))` is built: each column a field of the related model across `vector_search`'s
+    relation, in a list or a tuple, the filter a `Q` over the related model, either alone; the related model's primary
+    key (`leaves__id`, the tie's column) and the relation's own foreign key (`leaves__folder`, the column that joins a
+    leaf to its folder) are shown as any field is. Catches the keywords missing (Python's own "unexpected keyword
+    argument", today), a tuple refused, a filter required beside columns or columns beside a filter, and a key column
+    selected twice in the child's statement (SQLAlchemy's `DuplicateColumnError` for `id` or `folder_id`)."""
+    error = raised(lambda: leaves_shown(distance_column='distance', **keywords()))
+    assert error is None, repr(error)
+
+
+#: The refusals of child columns that SQLTable's `ChildVectors` raises too, and DjangoTable's own: each builder, the
+#: exception and what its message names (#682)
+CHILD_COLUMN_MISTAKES = [
+    # what is passed: the message names DjangoTable's keyword and what to pass, never `ChildVectors`
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=LEAF_LABEL),
+        TypeError,
+        ('nearest_child_columns', 'Column('),
+        id='a Column, not a sequence of them',
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns='leaves__label'),
+        TypeError,
+        ('nearest_child_columns', 'Column('),
+        id='a path as text',
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=['leaves__label']),
+        TypeError,
+        ('nearest_child_columns', 'Column('),
+        id='a sequence holding a path as text',
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_filter={'hidden': False}),
+        TypeError,
+        ('nearest_child_filter', 'Q('),
+        id="a filter as a QuerySet's keywords, not a Q",
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_filter='hidden=False'),
+        TypeError,
+        ('nearest_child_filter', 'Q('),
+        id='a filter as text',
+    ),
+    # without child vectors there is no child to show or filter
+    pytest.param(
+        lambda: leaves_shown(path=None, nearest_child_columns=[LEAF_LABEL]),
+        TypeError,
+        ('nearest_child_columns', 'vector_search'),
+        id='columns without vector_search',
+    ),
+    pytest.param(
+        lambda: leaves_shown(path='embedding', nearest_child_columns=[LEAF_LABEL]),
+        TypeError,
+        ('nearest_child_columns', 'vector_search'),
+        id="columns beside the model's own vector field",
+    ),
+    pytest.param(
+        lambda: leaves_shown(path=None, nearest_child_filter=visible()),
+        TypeError,
+        ('nearest_child_filter', 'vector_search'),
+        id='a filter without vector_search',
+    ),
+    pytest.param(
+        lambda: leaves_shown(path='embedding', nearest_child_filter=visible()),
+        TypeError,
+        ('nearest_child_filter', 'vector_search'),
+        id="a filter beside the model's own vector field",
+    ),
+    # a child column is shown, never searched or ordered by (PRD-D26)
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=[Column('leaf_label', field='leaves__label', options=True)]),
+        ValueError,
+        ('leaf_label',),
+        id='a column with options',
+    ),
+    pytest.param(
+        lambda: leaves_shown(
+            nearest_child_columns=[Column('leaf_label', field='leaves__label', search_value=str.upper)]
+        ),
+        ValueError,
+        ('leaf_label',),
+        id='a column with search_value',
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=[Column('leaf_label', field='leaves__label', many=True)]),
+        ValueError,
+        ('leaf_label',),
+        id='a column of many values',
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=[Column('leaf_label', field='leaves__label', orderable=True)]),
+        ValueError,
+        ('leaf_label',),
+        id='a column declared orderable',
+    ),
+    # the path: `vector_search`'s relation, then a field of the related model's own
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=[Column('shown', field='slug')]),
+        SchemaError,
+        ('shown',),
+        id="a field of the model itself, not of the related model's",
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=[Column('shown', field='leaves')]),
+        SchemaError,
+        ('shown',),
+        id='the relation alone',
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=[Column('shown', field='sourced__label')]),
+        SchemaError,
+        ('shown',),
+        id="another reverse foreign key than vector_search's",
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=[Column('shown', field='leaves__source__slug')]),
+        SchemaError,
+        ('shown',),
+        id="a hop past the related model's own fields",
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=[Column('shown', field='leaves__nope')]),
+        SchemaError,
+        ('shown',),
+        id='a field the related model lacks',
+    ),
+    # the field: one whose value the SQL the library runs reads as the ORM does
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=[Column('shown', field='leaves__meta')]),
+        SchemaError,
+        ('shown',),
+        id='a JSONField, which converts in Python',
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=[Column('shown', field='leaves__embedding')]),
+        SchemaError,
+        ('shown',),
+        id='the vector field, which converts in Python',
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=[Column('shown', field='leaves__address')]),
+        SchemaError,
+        ('GenericIPAddressField',),
+        id='a GenericIPAddressField',
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=[Column('shown', field='leaves__attachment')]),
+        SchemaError,
+        ('FileField',),
+        id='a FileField',
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=[Column('shown', field='leaves__took')]),
+        SchemaError,
+        ('DurationField',),
+        id='a DurationField',
+    ),
+    # a tie between two nearest children needs a key of one column
+    pytest.param(
+        lambda: leaves_shown(path='parts__embedding', nearest_child_columns=[Column('part', field='parts__label')]),
+        SchemaError,
+        ('primary key',),
+        id='a related model whose primary key is two columns',
+    ),
+    # a row field is named once
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=[Column('slug', field='leaves__label')]),
+        SchemaError,
+        ('slug',),
+        id='a column named as a declared column',
+    ),
+    pytest.param(
+        lambda: leaves_shown(
+            distance_column='distance', nearest_child_columns=[Column('distance', field='leaves__label')]
+        ),
+        SchemaError,
+        ('distance',),
+        id='a column named as the distance column',
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_columns=[LEAF_LABEL, Column('leaf_label', field='leaves__id')]),
+        SchemaError,
+        ('leaf_label',),
+        id='two columns of one name',
+    ),
+]
+
+
+@pytest.mark.parametrize(('table', 'error', 'named'), CHILD_COLUMN_MISTAKES)
+def test_a_djangotable_nearest_child_declaration_that_breaks_a_rule_raises_when_built(
+    table: Callable[[], object], error: type[Exception], named: tuple[str, ...], django_configured: None
+):
+    """PRD-D26, #682: DjangoTable refuses each broken rule of `nearest_child_columns` and `nearest_child_filter` when
+    it is built, naming what breaks it: `TypeError` for columns that are no sequence of `Column` (naming
+    `nearest_child_columns` and what to pass, never SQLTable's `ChildVectors`, which the app never wrote), a filter
+    that is no `Q`, and either beside no child vectors (no `vector_search`, or the model's own vector field); as
+    SQLTable's child columns, `ValueError` for a column that sets `options`, `search_value`, `many` or
+    `orderable=True`; `SchemaError` for a path that is not `vector_search`'s relation and a field of the related
+    model's own (the model's own field, the relation alone, another reverse foreign key, a hop past it, an unknown
+    field), a field the library's SQL cannot read as the ORM does (one that converts in Python, the vector field
+    among them, or a type DjangoTable does not read), a related model whose primary key is two columns (no tie
+    between two nearest children), and a name a declared column, the distance column or another child column has.
+    Catches a keyword refused by Python's own "unexpected keyword argument", which names neither what to pass nor the
+    column, a mistake left to the first request with a query vector (Django's `FieldError`, or the database's on a
+    production page), a flag taken and ignored, a field shown as its column holds it where the ORM converts it, a row
+    field silently overwriting another, and a tie left to the database's whim. No value of a client reaches a message:
+    none exists when the table is built."""
+    error_raised = raised(table)
+    assert isinstance(error_raised, error), repr(error_raised)
+    message = str(error_raised)
+    assert all(part in message for part in named), message
+    assert 'ChildVectors' not in message, message
 
 
 async def test_a_table_with_a_vector_column_answers_without_a_query_vector_on_any_dialect(tmp_path: Any):
@@ -4453,6 +4725,245 @@ async def test_djangotables_check_of_a_child_vector_path_reads_the_column_and_in
     for outcome in await django_checked(by_chunks_checked, caplog, HNSW_ON):
         named = vector_type in str(outcome.error)
         assert (outcome.returned, type(outcome.error), outcome.warnings, named) == expected, outcome
+
+
+# -- DjangoTable's nearest child's columns and filter (#682) ----------------------------------------------------------
+#
+# `VecChunk`'s `body` and `hidden` over `shown_chunks`: a row shows its nearest visible chunk's text, primary key and
+# foreign key, and hidden chunks take no part in the draw.
+
+#: `chunks` with a text and a flag of each child row, as `VecChunk` reads them
+shown_chunks = Table(
+    'dtb_test_vec_chunks',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('parent_id', Integer),
+    SQLColumn('body', String(40)),
+    SQLColumn('hidden', Boolean),
+    SQLColumn('embedding', Vector(3)),
+)
+#: The nearest chunk's fields a row shows: its text, its primary key and its foreign key, by `VecChunk`'s fields
+CHUNK_FIELDS = [
+    Column('chunk_text', field='chunks__body'),
+    Column('chunk_id', field='chunks__id'),
+    Column('chunk_parent', field='chunks__document'),
+]
+
+
+def shown_loaded(session: Session, parent_rows: list[dict[str, Any]], chunk_rows: list[dict[str, Any]]) -> None:
+    """`parents` and `shown_chunks` created and loaded, and committed (#682)."""
+    pgvector_installed(session)
+    parents.create(session.connection())
+    shown_chunks.create(session.connection())
+    session.execute(parents.insert(), parent_rows)
+    session.execute(shown_chunks.insert(), chunk_rows)
+    session.commit()
+
+
+def shown_chunk(key: int, parent_key: int, body: str, vector: Sequence[float] | None, *, hidden: bool = False) -> Any:
+    return {'id': key, 'parent_id': parent_key, 'body': body, 'hidden': hidden, 'embedding': vector}
+
+
+def by_shown_chunks(*, top_k: int, distance: Distance = 'cosine', **keywords: Any) -> Any:
+    """DjangoTable over `VecDocument` with `chunks__meaning` of 3 dimensions, ``top_k``, ``distance`` and the distance
+    column `DISTANCE`, and ``keywords`` (#682's `nearest_child_columns` and `nearest_child_filter`, `full_text_search`),
+    which go in through a mapping."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecDocument
+
+    declaration = VectorSearch('chunks__meaning', 3, top_k=top_k, distance=distance, distance_column=DISTANCE)
+    return DjangoTable(VecDocument, ITEM_COLUMNS, vector_search=declaration, **keywords)
+
+
+async def django_answers(table: Any, params: DTParams, **options: Any) -> list[Any]:
+    """``table``'s answers through `fetch_sync` and `fetch` to ``params`` and ``options`` over `VecDocument`'s rows on
+    Django's alias `reference`, each in the thread `sync_to_async` runs Django's ORM in, whose connections are closed
+    at the end."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    from tests.djangoapp.models import VecDocument
+
+    rows = VecDocument.objects.using('reference').all()
+    try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
+        synced = await sync_to_async(lambda: table.fetch_sync(params, rows, **options))()
+        fetched = await table.fetch(params, rows, **options)
+    finally:
+        await sync_to_async(connections.close_all)()
+    return [synced, fetched]
+
+
+async def sync_to_async_built(build: Callable[[], Any]) -> Any:
+    """The table ``build`` makes, built in the thread `sync_to_async` runs Django's ORM in, as the tests above build
+    theirs."""
+    from asgiref.sync import sync_to_async
+
+    return await sync_to_async(build)()
+
+
+#: Documents around `FAMILY_QUERY`, each chunk's cosine distance in its comment; a hidden chunk is marked
+SHOWN_CHUNKS = [
+    shown_chunk(30, 1, 'one near', [1, 0, 0]),  # 0
+    shown_chunk(32, 3, 'three far', [-1, 0, 0]),  # 2
+    shown_chunk(33, 3, 'three near', [1, 0, 0]),  # 0: 3's nearest
+    shown_chunk(29, 3, 'three zero', [0, 0, 0]),  # NaN, under a lower key than 3's nearest
+    # document 2 has no chunk
+    shown_chunk(41, 4, 'four hidden', [1, 0, 0], hidden=True),  # 0, hidden: 4's only chunk with a vector
+    shown_chunk(42, 4, 'four none', None),
+    shown_chunk(35, 5, 'five none', None),  # 5 has no usable vector: NULL, and the zero vector
+    shown_chunk(36, 5, 'five zero', [0, 0, 0]),
+    shown_chunk(11, 6, 'six near', [3, 0, 0]),  # 0: tied with 1 and 3
+    shown_chunk(37, 7, 'a tie, the higher key', [1, 1, 0]),  # 0.29
+    shown_chunk(12, 7, 'z tie, the lower key', [1, 1, 0]),  # 0.29: 7's nearest, by its primary key
+    shown_chunk(38, 7, 'seven far', [0, 0, 1]),  # 1
+    shown_chunk(39, 8, 'eight visible', [1, 3, 0]),  # 0.68: 8's nearest visible chunk
+    shown_chunk(10, 8, 'eight hidden', [1, 0, 0], hidden=True),  # 0, hidden, under a lower key
+]
+#: Each document the visible chunks rank, nearest first, with its nearest visible chunk's key, text and vector
+SHOWN_NEAREST = [
+    (1, 30, 'one near', [1, 0, 0]),
+    (3, 33, 'three near', [1, 0, 0]),
+    (6, 11, 'six near', [3, 0, 0]),
+    (7, 12, 'z tie, the lower key', [1, 1, 0]),
+    (8, 39, 'eight visible', [1, 3, 0]),
+]
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize('shown', [True, False], ids=['the chunk columns beside the filter', 'the filter alone'])
+async def test_djangotable_ranks_and_shows_each_rows_nearest_chunk_among_those_its_filter_keeps(
+    session: Session, django_configured: None, shown: bool
+):
+    """PRD-D26, #682: DjangoTable over `VecDocument` with `chunks__meaning`, `distance_column` and
+    `nearest_child_filter=Q(hidden=False)`, on Django's alias `reference`, through `fetch_sync` and `fetch`: each
+    document is ranked by its nearest visible chunk, so document 8, whose hidden chunk is nearer than every other
+    chunk, comes last at its visible chunk's distance, and document 4, whose only chunk with a vector is hidden, takes
+    no part (`recordsFiltered` 5 of 8); with `nearest_child_columns` each row also shows that chunk's `body`, its
+    primary key and its foreign key, a tie by the chunk's primary key (document 7's chunk 12, though chunk 37 holds the
+    same vector and its text sorts first), never a zero vector's (document 3's chunk 29, NaN under cosine). Catches the
+    filter applied to the chunk shown but not to the draw (document 4 ranked, document 8 ranked at 0), to the draw but
+    not to the chunk shown (document 8 showing its hidden chunk at 0), or dropped; a tie by another column of the
+    chunk; the columns read from another chunk than the nearest; and the key columns selected under each other's
+    names."""
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    shown_loaded(session, FAMILY_PARENTS, SHOWN_CHUNKS)
+    columns: dict[str, Any] = {'nearest_child_columns': CHUNK_FIELDS} if shown else {}
+    table = await sync_to_async_built(lambda: by_shown_chunks(top_k=10, nearest_child_filter=visible(), **columns))
+    expected = [
+        (key, pytest.approx(pgvector_distance('cosine', vector, FAMILY_QUERY), rel=1e-6, abs=1e-6))
+        + ((body, chunk_key, key) if shown else ())
+        for key, chunk_key, body, vector in SHOWN_NEAREST
+    ]
+    fields = (DISTANCE, *(column.name for column in CHUNK_FIELDS)) if shown else (DISTANCE,)
+    for response in await django_answers(table, request(*ITEM_NAMES), **nearest(FAMILY_QUERY)):
+        assert (response.recordsTotal, response.recordsFiltered) == (8, 5)
+        assert [(row['id'], *(row[name] for name in fields)) for row in response.data] == expected
+
+
+@ON_PGVECTOR
+async def test_djangotables_child_rows_carry_no_order_of_the_related_models_meta(
+    session: Session, django_configured: None
+):
+    """#682, PRD-D26: `VecChunk` declares `Meta.ordering` across its foreign key; DjangoTable with
+    `nearest_child_columns` and `nearest_child_filter` answers a query vector through `fetch_sync` and `fetch` with
+    statements that read the child rows' select (`dtb_children`) and hold none of Django's ORDER BY. Catches the
+    related model's default order carried into that select: PostgreSQL does not flatten a subquery that sorts, so the
+    draw cannot use the chunks' index and every request sorts the chunk table, joined to its parents, once a statement
+    (the rows stay right, so only the statements tell)."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    shown_loaded(session, FAMILY_PARENTS, SHOWN_CHUNKS)
+    table = await sync_to_async_built(
+        lambda: by_shown_chunks(top_k=10, nearest_child_columns=CHUNK_FIELDS, nearest_child_filter=visible())
+    )
+    sent: list[str] = []
+
+    def record(execute: Callable[..., Any], sql: str, *args: Any) -> Any:
+        sent.append(sql)
+        return execute(sql, *args)
+
+    # Django's thread-sensitive calls share one thread, so `fetch` runs on the connection the wrapper is on
+    wrappers = await sync_to_async(lambda: connections['reference'].execute_wrappers)()
+    wrappers.append(record)
+    try:
+        answers = await django_answers(table, request(*ITEM_NAMES), **nearest(FAMILY_QUERY))
+    finally:
+        wrappers.remove(record)
+    assert [response.recordsFiltered for response in answers] == [5, 5]
+    children = [statement for statement in sent if 'dtb_children' in statement]
+    assert len(children) >= 4, sent  # each answer's draw and its fields
+    assert [statement for statement in children if 'ORDER BY "' in statement] == []
+
+
+#: pgvector's l2 between two vectors near float32's largest overflows to infinity
+INFINITE_L2 = text("SELECT CAST('[3e38,0,0]' AS vector) <-> CAST('[-3e38,0,0]' AS vector)")
+
+
+@ON_PGVECTOR
+async def test_a_djangotable_row_whose_nearest_chunks_distance_is_infinite_shows_its_columns_and_none(
+    session: Session, django_configured: None
+):
+    """PRD-D26, PRD-R1, #682: under l2, a document whose nearest chunk lies at pgvector's infinity from the query (two
+    vectors near float32's largest, asserted first) is answered after the document at the query, through `fetch_sync`
+    and `fetch`, with its distance None and its chunk's `body` shown: a distance that is no finite number is None, and
+    the chunk is still the row's nearest. Catches infinity passed on as the row's value, and the chunk's columns
+    dropped with the distance (a row looking as if it had no usable chunk)."""
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    shown_loaded(
+        session,
+        [parent(1, 'red'), parent(2, 'red')],
+        [shown_chunk(11, 1, 'far', [3e38, 0, 0]), shown_chunk(21, 2, 'at the query', [-3e38, 0, 0])],
+    )
+    precondition(session.execute(INFINITE_L2).scalar() == math.inf, "pgvector's l2 did not overflow to infinity")
+    table = await sync_to_async_built(
+        lambda: by_shown_chunks(top_k=3, distance='l2', nearest_child_columns=[CHUNK_FIELDS[0]])
+    )
+    for response in await django_answers(table, request(*ITEM_NAMES), **nearest([-3e38, 0, 0])):
+        assert [(row['id'], row[DISTANCE], row['chunk_text']) for row in response.data] == [
+            (2, 0.0, 'at the query'),
+            (1, None, 'far'),
+        ]
+
+
+@ON_PGVECTOR
+async def test_a_djangotable_row_the_text_half_alone_finds_carries_none_for_its_hidden_nearest_chunk(
+    session: Session, django_configured: None
+):
+    """PRD-D26, PRD-F50, #682: with a query text beside the query vector, DjangoTable with `nearest_child_filter=
+    Q(hidden=False)` finds `kiwi` (document 1), whose visible chunks are the zero vector and NULL and whose only usable
+    vector is a hidden chunk at the query, by its text alone, and `fig` (document 2) by the vector: through `fetch_sync`
+    and `fetch` the rows are `fig`, then `kiwi`, and `kiwi` carries None for the distance and for the chunk's columns.
+    Catches the hidden chunk counted in the vector half (`kiwi` first, found by both halves) or shown as `kiwi`'s
+    nearest chunk, and a row without a usable visible chunk given a chunk's columns."""
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    shown_loaded(
+        session,
+        [{'id': 1, 'label': 'kiwi', 'team': 'red'}, {'id': 2, 'label': 'fig', 'team': 'red'}],
+        [
+            shown_chunk(11, 1, 'zero', [0, 0, 0]),
+            shown_chunk(12, 1, 'none', None),
+            shown_chunk(13, 1, 'hidden at the query', [1, 0, 0], hidden=True),
+            shown_chunk(21, 2, 'near', [2, 1, 0]),
+        ],
+    )
+    table = await sync_to_async_built(
+        lambda: by_shown_chunks(
+            top_k=3,
+            nearest_child_columns=CHUNK_FIELDS,
+            nearest_child_filter=visible(),
+            full_text_search=FullTextSearch(django_at_position),
+        )
+    )
+    gap = pytest.approx(pgvector_distance('cosine', [2, 1, 0], FAMILY_QUERY), rel=1e-6, abs=1e-6)
+    fields = ('id', DISTANCE, *(column.name for column in CHUNK_FIELDS))
+    answers = await django_answers(table, request(*ITEM_NAMES), **nearest(FAMILY_QUERY), **fused_text('kiwi'))
+    for response in answers:
+        assert [tuple(row[name] for name in fields) for row in response.data] == [
+            (2, gap, 'near', 21, 2),
+            (1, None, None, None, None),
+        ]
 
 
 # -- a full-text half fused with the nearest rows (PRD-F50, PRD-O11, #580) -------------------------------------------

@@ -147,7 +147,7 @@ def _check_annotations_repeat(query: DjangoQuery, annotations: Mapping[str, Expr
     if (
         any(reads_across(query, annotation) for annotation in query.annotations.values())
         if query.group_by is not None  # an aggregate among them groups by the others
-        else _repeats_rows(query)
+        else repeats_rows(query)
     ):
         named = ', '.join(f'{name}={expression}' for name, expression in annotations.items())
         raise SchemaError(
@@ -438,7 +438,7 @@ def check_queryset(model: type[Model], queryset: object) -> None:
     reshaped = _reshaped(queryset, query)
     if reshaped is not None:
         raise SchemaError(reshaped)
-    if _repeats_rows(query):
+    if repeats_rows(query):
         raise SchemaError(_REPEATS)
 
 
@@ -480,7 +480,7 @@ def _reshaped(queryset: object, query: DjangoQuery) -> str | None:
     return None
 
 
-def _repeats_rows(query: DjangoQuery) -> bool:
+def repeats_rows(query: DjangoQuery) -> bool:
     """Whether ``query`` can give a row of its model more than once in the table's rows: it joins over a many-valued
     relation, or tables of its own (``extra()``), and is neither distinct nor grouped. A grouped one (by an aggregate
     annotation) is grouped by the model's fields and the columns the table selects, which ``annotated_fields`` checks,

@@ -1112,7 +1112,7 @@ async def test_a_query_text_alone_answers_the_top_k_matches_best_score_first(
         )
 
 
-# -- the distance column (#602) ----------------------------------------------------------------------------------------
+# -- the distance column (#602) and the nearest chunk's columns (#682) ------------------------------------------------
 # A query vector reaches DjangoTable on PostgreSQL only (tests/test_sql_vector.py holds its distances there); a plain
 # request runs on every leg.
 
@@ -1120,13 +1120,14 @@ async def test_a_query_text_alone_answers_the_top_k_matches_best_score_first(
 #: which a request without a query vector never reads, so every leg's database creates them
 VEC_TABLES = (
     'CREATE TABLE dtb_test_vec_items (id INTEGER PRIMARY KEY, label VARCHAR(20), team VARCHAR(10), active BOOLEAN)',
-    'CREATE TABLE dtb_test_vec_chunks (id INTEGER PRIMARY KEY, parent_id INTEGER)',
+    'CREATE TABLE dtb_test_vec_chunks (id INTEGER PRIMARY KEY, parent_id INTEGER, body VARCHAR(40), hidden BOOLEAN)',
 )
 
 
 @pytest.fixture
 def vec_rows(django_configured: None) -> Iterator[None]:
-    """`VEC_TABLES` on the database of `default`, with two rows of `dtb_test_vec_items`, dropped at the end."""
+    """`VEC_TABLES` on the database of `default`, with two rows of `dtb_test_vec_items` and a visible chunk of each,
+    dropped at the end."""
     from django.db import connections
 
     def dropped() -> None:
@@ -1141,6 +1142,10 @@ def vec_rows(django_configured: None) -> Iterator[None]:
         cursor.executemany(
             'INSERT INTO dtb_test_vec_items (id, label, team, active) VALUES (%s, %s, %s, %s)',
             [(1, 'item 1', 'red', True), (2, 'item 2', 'blue', False)],
+        )
+        cursor.executemany(
+            'INSERT INTO dtb_test_vec_chunks (id, parent_id, body, hidden) VALUES (%s, %s, %s, %s)',
+            [(11, 1, 'chunk 11', False), (21, 2, 'chunk 21', False)],
         )
     try:
         yield
@@ -1170,6 +1175,60 @@ def test_a_plain_request_carries_the_distance_column_as_none_on_every_row(vec_ro
         {'id': 1, 'label': 'item 1', 'team': 'red', 'distance': None},
         {'id': 2, 'label': 'item 2', 'team': 'blue', 'distance': None},
     ]
+
+
+def listed(row: dict[str, Any]) -> dict[str, Any]:
+    """A `RowHooks` shape that answers the fields it is given, in their order."""
+    return {'fields': list(row)}
+
+
+@pytest.mark.parametrize(
+    ('hooks', 'expected'),
+    [
+        pytest.param(
+            None,
+            [
+                [('id', 1), ('label', 'item 1'), ('team', 'red'), ('distance', None), ('chunk_text', None),
+                 ('chunk_id', None)],
+                [('id', 2), ('label', 'item 2'), ('team', 'blue'), ('distance', None), ('chunk_text', None),
+                 ('chunk_id', None)],
+            ],
+            id='each field None, the distance first',
+        ),
+        pytest.param(
+            RowHooks(shape=listed),
+            [[('fields', ['id', 'label', 'team', 'distance', 'chunk_text', 'chunk_id'])]] * 2,
+            id='a shape hook sees them',
+        ),
+    ],
+)  # fmt: skip
+def test_a_plain_request_carries_the_nearest_chunks_columns_as_none_on_every_row(
+    vec_rows: None, hooks: RowHooks | None, expected: list[list[tuple[str, Any]]]
+):
+    """#682, PRD-D26: `DjangoTable` over `VecDocument` with `chunks__meaning`, `distance_column`,
+    `nearest_child_columns` (the chunk's `body` and primary key) and `nearest_child_filter=Q(hidden=False)` answers a
+    request without a query vector, on every leg's database, with each row carrying the distance and then each chunk
+    column, None, though every document has a visible chunk; a `RowHooks` shape is given the row with them. Catches
+    the columns left out where no query vector is given (the rows' shape changing with the request, unlike SQLTable's),
+    a chunk's text read without a query vector, and the fields added after the app's shape ran, which it never sees."""
+    from django.db.models import Q
+
+    from datatables_backend import VectorSearch
+
+    document = app().VecDocument
+    keywords: dict[str, Any] = {
+        'nearest_child_columns': [Column('chunk_text', field='chunks__body'), Column('chunk_id', field='chunks__id')],
+        'nearest_child_filter': Q(hidden=False),
+    }
+    table = django_table(
+        document,
+        [Column('id'), Column('label'), Column('team')],
+        vector_search=VectorSearch('chunks__meaning', 3, distance_column='distance'),
+        row_hooks=hooks,
+        **keywords,
+    )
+    answer = table.fetch_sync(request('id', 'label', 'team'), document.objects.all())
+    assert [list(row.items()) for row in answer.data] == expected
 
 
 class AsyncStore:
