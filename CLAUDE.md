@@ -23,8 +23,8 @@ requirements and milestones. Notes about the application this was derived from l
 - `uv run --frozen python scripts/duplicate_check.py` fails on a block of 8 or more lines of code repeated across
   modules of `src` (its docstring states the rule), and `uv run --frozen lint-imports` on an import that breaks the
   layering of the Rules below (its contracts are in `pyproject.toml`); both run in pre-commit and CI's `lint` job.
-- `uv run --frozen pre-commit run complexity --all-files` fails on a block of the package above radon grade A
-  (complexity 1 to 5; xenon), and CI's `lint` job runs the same hook.
+- `uv run --frozen pre-commit run complexity --all-files` fails on a block of the package or of `scripts/` (its
+  `test_*.py` aside) above radon grade A (complexity 1 to 5; xenon), and CI's `lint` job runs the same hook.
 - `uv run --frozen pre-commit run dead-code --all-files` fails on unused code in the package (vulture at confidence
   60); a name it must take as used goes into `scripts/vulture_whitelist.py` with its reason, and CI's `lint` job runs
   the same hook. ruff's `ERA` refuses commented-out code.

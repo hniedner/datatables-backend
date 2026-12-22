@@ -81,13 +81,14 @@ repos:
         language: system
         files: ^(src/|pyproject\.toml$)
         pass_filenames: false
-      # The complexity gate (#589): every block of the package at radon grade A (complexity 1 to 5)
+      # The complexity gate (#589, #672): every block of the package and of the tooling in scripts/ at radon grade A
+      # (complexity 1 to 5); the scripts' own tests are not held to it, as tests/ is not
       - id: complexity
-        name: every block of the package at grade A (xenon)
+        name: every block of the package and the scripts at grade A (xenon)
         entry: uv run --frozen xenon --max-absolute A --max-modules A --max-average A
-        args: [src/datatables_backend]
+        args: [src/datatables_backend, scripts, --exclude, 'scripts/test_*.py']
         language: system
-        files: ^src/
+        files: ^(src|scripts)/
         pass_filenames: false
       # The dead-code gate (#589): no unused code in the package at vulture's confidence 60. The names vulture takes as
       # used are, by their reason: a function a decorator hands to its library (SQLAlchemy's @compiles, Pydantic's
