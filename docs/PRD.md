@@ -666,8 +666,9 @@ A table may declare one vector column, with its dimensions and its distance, tha
 The declaration is `VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None,
 extension_schema=None, vector_type='vector', distance_column=None)`, passed as `vector_search=`. `SQLTable` takes it on PostgreSQL with
 pgvector 0.8.0 or later (`docs/databases.md` gives the versions tested and pgvector's bounds), and `DjangoTable` over
-it, and on SQLite with the sqlite-vec extension, which the app loads on each connection, over a BLOB column of
-`dimensions` float32 values; `SearchTable` takes it on OpenSearch and Elasticsearch, and `MongoTable` has none. `field` is the
+it, on SQLite with the sqlite-vec extension, which the app loads on each connection, over a BLOB column of
+`dimensions` float32 values, and on DuckDB 1.1 or later over a list or an array of FLOAT or DOUBLE (`FLOAT[]`,
+`FLOAT[n]`, `DOUBLE[]`, `DOUBLE[n]`), computed in FLOAT by its core functions; `SearchTable` takes it on OpenSearch and Elasticsearch, and `MongoTable` has none. `field` is the
 source's name for the vector column, as `Column.field` names a column's (it is never shown), and a source without it
 raises `SchemaError` when the table is built; `dimensions` is the vector's length, a whole number from 1 to 16,000,
 declared, so nothing is read from the database per request. `distance` is `'cosine'`, `'l2'` or `'inner_product'`, the
@@ -689,12 +690,14 @@ declared column has raises `SchemaError` when the table is built; `DjangoTable` 
 `SearchTable` refuses it with `ValueError` (#681).
 A declaration that breaks one of these rules, or names an empty `field` or `extension_schema`, raises `TypeError` or
 `ValueError` when it is built. A `fetch` with a query vector on another dialect raises `SchemaError` before any query,
-naming PostgreSQL with pgvector and SQLite with sqlite-vec, after the app's mistakes of PRD-F49, so that an app's own
+naming PostgreSQL with pgvector, SQLite with sqlite-vec and DuckDB, after the app's mistakes of PRD-F49, so that an app's own
 tests find those on any database. On SQLite, where the dialect is known only at the request, `extension_schema`,
 `vector_type='halfvec'` and `distance='inner_product'` (sqlite-vec has no inner product) raise `SchemaError` there,
 before any query, naming what to change; child vectors (PRD-D26) and a query text (PRD-F50) run there as on
 PostgreSQL, and `DjangoTable` on SQLite raises, as Django has no vector field there, after the mistakes of the vector
-itself (a unique key of several columns is refused only where a search by meaning runs). A stored value that is no
+itself (a unique key of several columns is refused only where a search by meaning runs). On DuckDB `extension_schema`
+and `vector_type='halfvec'` raise `SchemaError` in the same way; every distance runs there, and so do child vectors,
+a query text and the row fields. A stored value that is no
 vector of `dimensions` float32 values (another length, a number, a text that is no
 JSON array of `dimensions` numbers) fails in the database for a request whose filters keep its row, with the
 extension's own error, unwrapped; a JSON array text of `dimensions` numbers is read as a vector. A
@@ -746,6 +749,11 @@ connection (`vec_version()` fails), for a vector column the table cannot read, a
 of `dimensions` float32 values, NULL aside: it counts them over the whole table (under child vectors, the child
 table), under no base filter, as one such row fails every request that keeps it, and names their number and the
 condition that finds them, never a key. It logs no WARNING. `DjangoTable`'s check raises on SQLite, as its requests do.
+On DuckDB the check raises the same way for what the request refuses there, for a vector column the table lacks or
+whose type is no list or array of FLOAT or DOUBLE (an array of another length included), and for the rows whose value
+is no vector of `dimensions` numbers FLOAT holds (a list of another length, a NULL element, a DOUBLE beyond FLOAT's
+range), counted over the whole table with the condition that finds them; such a value fails a request that keeps its
+row with DuckDB's own error, unwrapped.
 
 `SearchTable.check_vector_search(client)` (`check_vector_search_sync` with a sync client) reads the vector field's
 mapping (on Elasticsearch with its defaults) in every index the table's `index` names, through `indices.get_field_mapping` (the clients
@@ -2092,12 +2100,13 @@ rule holds for every nearest-rows query of a request, the `searchPanesLast` pane
 bound, any full answer can miss some of the true nearest rows, most under a filter that selects a region of the
 vectors (section 5).
 
-On SQLite the nearest rows are exact at every size, as sqlite-vec has no index for them: no count runs before the
-nearest-rows query, and `max_exact_rows` is validated and has no effect, so one declaration serves PostgreSQL and SQLite.
+On SQLite and on DuckDB the nearest rows are exact at every size, as neither has an index the library uses for them
+(DuckDB's `vss` extension is experimental): no count runs before the nearest-rows query, and `max_exact_rows` is
+validated and has no effect, so one declaration serves PostgreSQL, SQLite and DuckDB.
 The query computes each distance once (under child vectors, each child row's, grouped to the row's nearest), sorts a
 row without one (a zero vector under cosine, an element that is NaN) last, and such rows are left out of the rows kept.
 Its time grows with the rows the filters leave, and from a cold disk
-it can grow beyond the cost of reading the whole table (decision 030).
+it can grow beyond the cost of reading the whole table (decisions 030 and 034).
 
 On the search engines the nearest rows are the engine's answer at every size: one nearest-rows query of `top_k`, the
 request's filters inside it, sorted by the score and then the unique key, whose hits are the rows kept. On Elasticsearch

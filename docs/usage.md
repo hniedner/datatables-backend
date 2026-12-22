@@ -684,6 +684,22 @@ What differs from PostgreSQL ([the limits](differences.md#search-by-meaning)):
 `DjangoTable` on SQLite raises for a query vector, as Django has no vector field there: answer such a table with
 `SQLTable`.
 
+### On DuckDB
+
+The same declaration runs on DuckDB with no extension: DuckDB 1.1 or later computes the three distances in its core.
+The vector column is a list or an array of FLOAT or DOUBLE (`embedding FLOAT[768]`, or `FLOAT[]`, `DOUBLE[768]`,
+`DOUBLE[]`), whose SQLAlchemy type does not matter (`ARRAY(Float)` serves). The library casts it and the bound query
+vector to `FLOAT[dimensions]`. What differs from PostgreSQL ([the limits](differences.md#search-by-meaning)):
+
+- **Every answer is exact**, and `max_exact_rows` has no effect: about 0.09 s warm at 1,000,000 rows of 768 dimensions
+  ([decision 034](decisions/034-search-by-meaning-on-duckdb.md)).
+- **All three distances** run, and child vectors, a query text and the row fields run as on PostgreSQL;
+  `extension_schema` and `vector_type='halfvec'` raise `SchemaError`.
+- **A stored value that is no vector of the declared length** (a NULL element, a list of another length, a DOUBLE
+  beyond FLOAT's range) fails every request whose filters keep its row with DuckDB's own error: run
+  `check_vector_search_sync` after loading data, which counts them and gives the condition that finds them.
+- **Only `fetch_sync`** runs, as DuckDB has no async driver ([the entry](databases.md#only-fetch_sync-runs)).
+
 ### Over a child table of chunks
 
 A document split into chunks keeps one vector per chunk in a table of its own. Declare that table and the column
@@ -1025,8 +1041,8 @@ each half, are one row of the fusion (section 5 of the PRD).
 
 The limits, plainly ([differences.md](differences.md#search-by-meaning) gives each reason):
 
-- Only `SQLTable` on PostgreSQL with pgvector 0.8.0 or later and on SQLite with sqlite-vec, `DjangoTable` over
-  PostgreSQL, and `SearchTable` on OpenSearch and Elasticsearch. On another database a request with a query vector
+- Only `SQLTable` on PostgreSQL with pgvector 0.8.0 or later, on SQLite with sqlite-vec and on DuckDB 1.1 or later,
+  `DjangoTable` over PostgreSQL, and `SearchTable` on OpenSearch and Elasticsearch. On another database a request with a query vector
   raises `SchemaError` before any query, after the app's own mistakes above, so the app's tests on any database find
   those. `query_vector` is not in the `SyncTable` and
   `AsyncTable` Protocols.

@@ -376,7 +376,8 @@ class SQLTable:
             ``None``, the default, counts every match and leaves the key out. Raises ``TypeError`` or ``ValueError``
             unless None or a whole number of at least 1.
         vector_search: The table's vector column, a ``VectorSearch``, which a ``query_vector`` passed to ``fetch`` is
-            compared with, on PostgreSQL with pgvector 0.8.0 or later or on SQLite with sqlite-vec (PRD-D25). Raises
+            compared with, on PostgreSQL with pgvector 0.8.0 or later, on SQLite with sqlite-vec or on DuckDB
+            (PRD-D25). Raises
             ``TypeError`` unless a ``VectorSearch`` or None, and ``SchemaError`` when the source has no column of its
             ``field``.
         full_text_search: The table's full-text ranking, a ``FullTextSearch``, which ranks a ``query_text`` passed to
@@ -482,14 +483,14 @@ class SQLTable:
         the column stores; at most 256 different keys, each taking one condition of the request's budget.
 
         ``query_vector`` is a vector, such as a model makes of the user's words, on a table built with
-        ``vector_search`` on PostgreSQL with pgvector or SQLite with sqlite-vec: the rows are at most ``top_k`` of those
-        every other filter leaves, the nearest to it by the declared distance, and with no applied order they come
-        nearest first, a tie broken by the key (PRD-F49, PRD-O10). It is a filter, so ``recordsTotal`` and the caches'
-        keys do not change, and ``recordsFiltered`` is the number of rows kept. When at most ``max_exact_rows`` rows
-        with a vector match, the rows are exact; above it they are the database's answer under the index (PRD-C21); on
-        SQLite they are exact at every size. A row whose vector is NULL, or a zero vector under cosine, is never
-        kept. The vector is a sized, ordered iterable of ``dimensions`` real numbers (a NumPy array passes), and the
-        table's unique key is one column of the kinds ``ranked`` takes.
+        ``vector_search`` on PostgreSQL with pgvector, SQLite with sqlite-vec or DuckDB: the rows are at most
+        ``top_k`` of those every other filter leaves, the nearest to it by the declared distance, and with no applied
+        order they come nearest first, a tie broken by the key (PRD-F49, PRD-O10). It is a filter, so ``recordsTotal``
+        and the caches' keys do not change, and ``recordsFiltered`` is the number of rows kept. When at most
+        ``max_exact_rows`` rows with a vector match, the rows are exact; above it they are the database's answer under
+        the index (PRD-C21); on SQLite and DuckDB they are exact at every size. A row whose vector is NULL, or a zero
+        vector under cosine, is never kept. The vector is a sized, ordered iterable of ``dimensions`` real numbers (a
+        NumPy array passes), and the table's unique key is one column of the kinds ``ranked`` takes.
 
         ``query_text`` is the user's text, beside its ``query_vector``, on a table built with ``full_text_search``: the
         rows are at most ``top_k``, the best when the text's full-text ranking and the nearest rows are fused by
@@ -521,9 +522,9 @@ class SQLTable:
                 ``query_vector`` holds another number of elements than ``dimensions``, an element that is NaN,
                 infinite or larger in magnitude than 3.4028235e38, or is the zero vector under cosine; or either is
                 given and the table's unique key has several columns.
-            SchemaError: ``query_vector`` is given on a database other than PostgreSQL with pgvector or SQLite with
-                sqlite-vec, or on SQLite beside what only pgvector has (``extension_schema``, ``vector_type='halfvec'``,
-                ``inner_product``); after every mistake above.
+            SchemaError: ``query_vector`` is given on a database other than PostgreSQL with pgvector, SQLite with
+                sqlite-vec or DuckDB, or on SQLite or DuckDB beside what only pgvector has (``extension_schema``,
+                ``vector_type='halfvec'``, and on SQLite ``inner_product``); after every mistake above.
         """
         waits = AsyncSQL(source, self._source, check_cache_namespace(cache_namespace))
         text = self._query_text(query_text, ranked, source)
