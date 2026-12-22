@@ -21,7 +21,6 @@ from typing import SupportsFloat
 from typing import cast
 from typing import final
 
-from sqlalchemy import ARRAY
 from sqlalchemy import Boolean
 from sqlalchemy import Date
 from sqlalchemy import DateTime
@@ -32,10 +31,8 @@ from sqlalchemy import SQLColumnExpression
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import and_
-from sqlalchemy import any_
 from sqlalchemy import asc
 from sqlalchemy import bindparam
-from sqlalchemy import cast as sql_cast
 from sqlalchemy import desc
 from sqlalchemy import func
 from sqlalchemy import literal
@@ -94,6 +91,10 @@ from ._sqlalchemy.declaration import check_source
 from ._sqlalchemy.declaration import checked_vector_search
 from ._sqlalchemy.declaration import full_text_query
 from ._sqlalchemy.declaration import tie_breakers_of
+from ._sqlalchemy.exact import EXACT
+from ._sqlalchemy.exact import drawn_keys
+from ._sqlalchemy.exact import exact_draw
+from ._sqlalchemy.exact import unanswered
 from ._sqlalchemy.lists import Counts
 from ._sqlalchemy.lists import Held
 from ._sqlalchemy.lists import Listed
@@ -117,12 +118,6 @@ from ._sqlalchemy.running import Waits
 from ._sqlalchemy.running import dialect_of
 from ._sqlalchemy.running import note_untested
 from ._sqlalchemy.running import statements_key
-from ._sqlalchemy.sqlite_vec import distance as sqlite_distance
-from ._sqlalchemy.sqlite_vec import drawn_keys
-from ._sqlalchemy.sqlite_vec import exact_draw
-from ._sqlalchemy.sqlite_vec import in_draw as sqlite_in_draw
-from ._sqlalchemy.sqlite_vec import nearest_children
-from ._sqlalchemy.sqlite_vec import unanswered
 from ._sqlalchemy.stored import Expr
 from ._sqlalchemy.stored import RowsSelect
 from ._sqlalchemy.stored import as_stored
@@ -139,6 +134,7 @@ from ._sqlalchemy.vector import TextQuery
 from ._sqlalchemy.vector import a_number
 from ._sqlalchemy.vector import best_children
 from ._sqlalchemy.vector import child_draws
+from ._sqlalchemy.vector import in_array
 from ._sqlalchemy.vector import log_short
 from ._sqlalchemy.vector import own_draws
 from ._sqlalchemy.vector import without_collation
@@ -836,8 +832,9 @@ class SQLTable:
             return None
         declaration = vector[0]
         vectors = self._vectors.columns[declaration.field]
-        if dialect.name == 'sqlite':
-            computed, fresh, usable = sqlite_distance(vector, vectors), [], _not_null
+        exact = EXACT.get(dialect.name)
+        if exact is not None:
+            computed, fresh, usable = exact.distance(vector, vectors), [], exact.usable
         else:
             computed, fresh, usable = distance(vector, vectors, dialect)[0], [fresh_condition()], a_number
         rows = (self._source, self._tie_breakers[0], self._drawn_key(dialect))
@@ -915,9 +912,10 @@ class SQLTable:
         them, since an index returns rows slightly out of distance order (``own_draws``). Under child vectors both draw
         the rows' child rows, joined on the key (the child's ``parent_key``), and group them to rows, the other taking
         ``max_exact_rows`` child rows (``child_draws``, PRD-D26). Rows without a vector are left out of both, so the
-        exact draw computes no distance for them. On SQLite the draw is ``_sqlite_nearest``'s."""
-        if dialect.name == 'sqlite':
-            return self._sqlite_nearest(vector, rows, request, dialect, window)
+        exact draw computes no distance for them. On a database that answers every request exact (SQLite, DuckDB) the
+        draw is ``_exact_nearest``'s."""
+        if dialect.name in EXACT:
+            return self._exact_nearest(vector, rows, request, dialect, window)
         declaration = vector[0]
         key = ranked_key(self._tie_breakers[0], dialect, 'query_vector')
         vectors = self._vectors.columns[declaration.field]
@@ -942,24 +940,25 @@ class SQLTable:
             capped_at=None if child is None else declaration.exact_up_to,
         )
 
-    def _sqlite_nearest(
+    def _exact_nearest(
         self, vector: Query, rows: RowsSelect, request: Plan, dialect: Dialect, window: tuple[int, int]
     ) -> Nearest:
-        """A query vector's draw on SQLite with sqlite-vec (PRD-F49, PRD-C21, decision 030): exact at every size, so
-        no count decides it and ``max_exact_rows`` changes nothing; the rows with a vector the filters leave, their
-        keys as the driver reads them (``_drawn_key``) and their distance (``sqlite_vec.distance``), the ``top_k``
-        nearest, a NULL distance last and dropped when read (``exact_draw``). Under child vectors (PRD-D26) the
-        distance of each child row with a vector is computed first and then grouped to its row, the least, which
-        leaves a NULL distance out (``nearest_children``); no draw is capped."""
-        declaration = vector[0]
+        """A query vector's draw on a database that answers every request exact (``EXACT``: SQLite with sqlite-vec,
+        DuckDB; PRD-F49, PRD-C21, decisions 030 and 034): no count decides it and ``max_exact_rows`` changes nothing;
+        the rows with a vector the filters leave, their keys as the draw reads them (``_drawn_key``) and their distance
+        (``ExactEngine.distance``), the ``top_k`` nearest, a distance that is no number last and dropped when read
+        (``exact_draw``). Under child vectors (PRD-D26) the distance of each child row with a vector is computed first
+        and then grouped to its row, the least, which leaves a NULL distance out (``ExactEngine.nearest_children``); no
+        draw is capped."""
+        declaration, engine = vector[0], EXACT[dialect.name]
         vectors = self._vectors.columns[declaration.field]
-        computed = sqlite_distance(vector, vectors)
+        computed = engine.distance(vector, vectors)
         drawn = (
             self._with_children(rows)
             .with_only_columns(self._drawn_key(dialect).label('k'), computed.label('d'))
             .where(vectors.is_not(None))
         )
-        draw = exact_draw(drawn if self._child is None else nearest_children(drawn), declaration.top_k)
+        draw = exact_draw(drawn if self._child is None else engine.nearest_children(drawn), declaration.top_k)
         exact_up_to, named = declaration.exact_up_to, declaration.field
         return Nearest(None, exact_up_to, draw, draw, window, not request.order, declaration.top_k, named, '')
 
@@ -975,7 +974,8 @@ class SQLTable:
         """The key column as a draw reads it and the page reads it back: as the driver reads it on SQLite, where the
         keys go back as one JSON array (``sqlite_vec.in_draw``), else in the type it stores (PRD-F49)."""
         key = ranked_key(self._tie_breakers[0], dialect, 'query_vector')
-        return key.raw if dialect.name == 'sqlite' else key.column
+        exact = EXACT.get(dialect.name)
+        return key.raw if exact is not None and exact.raw_keys else key.column
 
     def _with_text(self, nearest: Nearest, rows: RowsSelect, dialect: Dialect, text: str | None) -> Nearest:
         """``nearest`` with the text half of a query text over ``rows`` (PRD-F50): the keys of the rows its full-text
@@ -993,22 +993,20 @@ class SQLTable:
         else:
             scored = self._with_children(rows, self._child_text).with_only_columns(key.label('k'), score.label('s'))
             best_first = partial(self._by, descending=True, dialect=dialect)
-            matched = best_children(
-                scored.where(match), nearest.top_k, best_first, unflattened=dialect.name == 'sqlite'
-            )
+            matched = best_children(scored.where(match), nearest.top_k, best_first, unflattened=_unflattened(dialect))
         return replace(nearest, text=matched.params({QUERY_TEXT: text}))
 
     def _in_draw(self, dialect: Dialect) -> ColumnElement[bool]:
         """The rows whose key is among a draw's keys, bound as ``NEAREST_KEYS`` when the statement runs: one array in
         the type the key column stores (a ``text[]`` against a ``CHAR(n)`` column compares as text and loses a padded
-        key). On SQLite one JSON array (``sqlite_vec.in_draw``)."""
+        key), as an ``ExactEngine`` takes them (on SQLite one JSON array, ``sqlite_vec.in_draw``)."""
         key = ranked_key(self._tie_breakers[0], dialect, 'query_vector')
-        if dialect.name == 'sqlite':
-            return sqlite_in_draw(key.column)
+        exact = EXACT.get(dialect.name)
+        if exact is not None:
+            return exact.in_draw(key.column, key.stored)
         if dialect.name != 'postgresql':  # a query text alone (PRD-F50): one bound key each, at most 1,000
             return key.column.in_(bindparam(NEAREST_KEYS, expanding=True, type_=without_collation(key.stored)))
-        array = ARRAY(without_collation(key.stored))
-        return key.column == any_(sql_cast(bindparam(NEAREST_KEYS, type_=array), array))
+        return in_array(key.column, key.stored)
 
     def _paged(
         self, filters: _Filters, dialect: Dialect, window: tuple[int, int]
@@ -1358,9 +1356,11 @@ async def _short(waits: Waits, nearest: Nearest, found: int, *, drawn: int | Non
 # -- SQL helpers ---
 
 
-def _not_null(computed: ColumnElement[float]) -> ColumnElement[bool]:
-    """Whether a distance on SQLite is usable: sqlite-vec gives NULL for a zero vector under cosine."""
-    return computed.is_not(None)
+def _unflattened(dialect: Dialect) -> bool:
+    """Whether a grouped statement on ``dialect`` needs a barrier against folding its subquery in (SQLite's
+    ``LIMIT -1``, ``ExactEngine.unflattened``)."""
+    exact = EXACT.get(dialect.name)
+    return exact is not None and exact.unflattened
 
 
 def _shown_of(
