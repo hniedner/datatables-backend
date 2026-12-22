@@ -157,10 +157,11 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 ### A filter far from the query can fill the page with wrong rows
 
 - **What you see:** above `max_exact_rows`, when an HNSW index answers and the rows the request's filters keep lie far
-  from the query vector, the page is full and holds few or none of the true nearest rows. Nothing is logged:
-  `recordsFiltered` is `top_k`, and only a short answer gives the WARNING `datatables_nearest_rows_short`. The index
-  walks the rows nearest the query and keeps those the filter lets through; far from the query it meets them in
-  hardly any order, and it stops once the page is full, with the first it met and not the nearest. A filter that kept 30% of the
+  from the query vector, the answer holds few or none of the true nearest rows. With a small `top_k` (10) the page is full
+  and nothing is logged; at the default `top_k` of 100 the answer mostly comes back short, with the WARNING
+  `datatables_nearest_rows_short`, which tells that rows are missing and not that the rows shown are wrong. The index
+  walks the rows nearest the query and keeps those the filter lets through; far from the query it meets few
+  before it stops at its bounds (`hnsw.max_scan_tuples`, `hnsw.scan_mem_multiplier`), and those in hardly any order. A filter that kept 30% of the
   rows and had nothing to do with the vectors lost no more than a request without one; in decision 029 one that kept
   10% did (0.75 to 0.78 against 0.91 to 0.99).
 - **Example:** 100,000 rows of 768 dimensions, a filter keeping the 30% farthest from the query, two data sets: a page
@@ -2046,18 +2047,32 @@ with Elasticsearch's answers.
   `recordsFiltered` is `top_k`. It is the defect the PostgreSQL entry
   [describes](#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows), and `max_exact_rows`, its remedy there,
   is refused here, as the library has no exact side on the engines yet.
-- **Example:** 100,000 documents of 768 dimensions, one shard merged to one segment, a filter keeping the 70% farthest
-  from the query, a page of 10, the harder of two data sets: 28% of the true nearest on OpenSearch 3.10.0 and 8% on
-  2.19.7 with `lucene`, and 32% on Elasticsearch 8.19.26 with `int8_hnsw`. Under one keeping the 30% farthest, Lucene
-  answered all of them, as it searches such a filter exactly (INFERRED from the times), and 8.19.26 96%.
-  Elasticsearch 9.5.7 with `hnsw` answered all under both; with `bbq_hnsw`, its default, it kept 48% without any filter
-  too, so that loss is the quantization's. With `faiss` on 3.10.0 the 30% were right at the defaults, and a **higher**
-  `ef_search` in the mapping made it worse (55% at 1,000, on 18 segments).
-- **What to do:** on Elasticsearch 9 map the field `index_options: {"type": "hnsw"}`. On OpenSearch 3.10.0 with
-  `faiss`, the index setting `index.knn.advanced.filtered_exact_search_threshold` at 100,000, above the documents the
-  filter kept, returned all the true nearest under filters keeping the 70% and the 95% farthest (the easier data set,
-  28 segments). On Elasticsearch 8.19 `hnsw` lost as much (37%). For `lucene` no mapping or index setting was tried; a
-  `k` of 10,000 in the query mended it on 3.10.0, which the library does not send. The fix is
+- **Example:** 100,000 documents of 768 dimensions, one shard, the harder of two data sets, a filter keeping the share of
+  the documents farthest from the query: the share of the true nearest 10 on the page, beside a request without a
+  filter. Each page was full.
+
+| engine, mapping | no filter | the farthest 30% | the farthest 70% | the farthest 95% |
+|---|---|---|---|---|
+| OpenSearch 3.10.0, `lucene`, one segment | 93% | 100% | 28% | 47% |
+| the same, 14 segments | 99% | 100% | 65% | 80% |
+| OpenSearch 2.19.7, `lucene`, one segment | 49% | 100% | 8% | 16% |
+| the same, as indexed | 74% | 100% | 32% | 47% |
+| Elasticsearch 8.19.26, `int8_hnsw`, one segment | 80% | 96% | 32% | 48% |
+| the same, as indexed | 88 to 90% | 93 to 95% | 65 to 68% | 78% |
+| Elasticsearch 9.5.7, `bbq_hnsw` (its default), one segment | 48% | 49% | 47% | 47% |
+| Elasticsearch 9.5.7, `hnsw`, one segment | 88% | 100% | 100% | 93% |
+
+  The defect is what a filter takes beside the first column; 9.5.7's default loses as much without one, to its
+  quantization. Lucene searches a filter that keeps 30% exactly (INFERRED from the times), and one that keeps more by
+  its graph. `faiss` on 3.10.0 found all under the 30% at its defaults, and 55% with `ef_search` 1,000 in the mapping (18
+  segments). In a `nested` field, before a merge, the 30% cost Lucene (88%) and 9.5.7's `hnsw` (85%, one query with
+  none).
+- **What to do:** on Elasticsearch 9 the mapping `index_options: {"type": "hnsw"}` lost least, though not nothing. On
+  OpenSearch 3.10.0 with `faiss`, the index setting `index.knn.advanced.filtered_exact_search_threshold` at 100,000, above
+  the documents the filter kept, returned all the true nearest under the 70% and the 95% (the easier data set, 28
+  segments). On Elasticsearch 8.19.26 `hnsw` lost as much as `int8_hnsw` (37% under the 70%). A larger candidate list
+  mended it in the query, which the library does not send yet: `ef_search` 10,000 on OpenSearch 3.10.0 with `lucene`
+  gave 100% in 14 to 16 ms, `num_candidates` 10,000 on 8.19.26 95%; on `faiss` it made it worse. The fix is
   [#704](https://github.com/hniedner/datatables-backend/issues/704).
 - **How it is known:** MEASURED 2026-12-22 through `fetch_sync` on synthetic clusters, 30 queries: how often real
   embeddings do this is not known, and the figures are being checked on real ones.

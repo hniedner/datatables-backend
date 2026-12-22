@@ -567,8 +567,8 @@ How many rows, and how exact:
   (with an index serving the filters, under about 40 ms up to 10,000 matching rows,
   [decision 029](decisions/029-search-by-meaning.md)).
 
-  **Under a filter whose rows lie far from the query, the index can return a full page of wrong rows, and nothing is
-  logged** ([#704](https://github.com/hniedner/datatables-backend/issues/704)): a user filters by a category about
+  **Under a filter whose rows lie far from the query, the index can return wrong rows: a full page with nothing logged at
+  a small `top_k`, a short one with a WARNING at the default 100** ([#704](https://github.com/hniedner/datatables-backend/issues/704)): a user filters by a category about
   another subject than the words they search for, and the index, which walks the rows nearest the query, finds hardly
   any that the filter keeps. Measured at 100,000 rows of 768 dimensions, a filter keeping the 30% farthest from the
   query: 1 to 6% of the true nearest 10 rows came back, on a full page. If your users filter a search by meaning,
@@ -939,8 +939,9 @@ the indices `index` names. Any `unique_key` serves, one of several columns too.
 The answer is the engine's at every size, so `max_exact_rows` raises when the table is built, as do
 `extension_schema`, `vector_type='halfvec'` and a `top_k` above `max_result_window`. **Under a filter
 whose documents lie far from the query, the page can be full of wrong documents, and nothing is logged**
-([#704](https://github.com/hniedner/datatables-backend/issues/704)): 8 to 32% of the true nearest 10 came back on
-OpenSearch with Lucene and on Elasticsearch 8.19, on synthetic data, and the table has no setting against it yet
+([#704](https://github.com/hniedner/datatables-backend/issues/704)): as little as 8 to 32% of the true nearest 10 came back on
+OpenSearch with Lucene and on Elasticsearch 8.19, where a request without a filter found 49 to 93%, on synthetic data,
+and the table has no setting against it yet
 ([the entry](databases.md#under-a-filter-far-from-the-query-opensearch-and-elasticsearch-can-fill-the-page-with-wrong-documents)
 names what the engines offer). An answer of
 fewer than `top_k` documents is kept as found, with no error and no WARNING: it cannot be told from fewer matching
