@@ -89,12 +89,16 @@ def numbers(tag: str) -> tuple[int, ...]:
     return tuple(int(part) for part in tag[1:].split('.'))
 
 
+def final_tags() -> list[str]:
+    """The final tags on HEAD's history, oldest first."""
+    return sorted((t for t in git('tag', '--merged', 'HEAD').split() if FINAL_TAG.match(t)), key=numbers)
+
+
 def break_findings(tag: str, release: str) -> list[str]:
     """The finding when the public API breaks since the newest final tag on HEAD's history (``tag`` aside) and the
     release part of the version is below the version the break needs."""
-    last = max((t for t in git('tag', '--merged', 'HEAD').split() if FINAL_TAG.match(t) and t != tag), key=numbers)
-    major, minor, _ = numbers(last)
-    needed = (major + 1, 0, 0) if major else (0, minor + 1, 0)
+    last = max((t for t in final_tags() if t != tag), key=numbers)
+    needed = _needed(last)
     if numbers(f'v{release}') >= needed:
         return []
     found = check_api.breaks(last, 'HEAD')
@@ -106,6 +110,13 @@ def break_findings(tag: str, release: str) -> list[str]:
         f'release needs at least {version}: mark the breaking commit with `!` in its header or a `BREAKING CHANGE:` '
         f'footer and set the version and the CHANGELOG heading to {version}'
     ]
+
+
+def _needed(last: str) -> tuple[int, int, int]:
+    """The lowest version a break of the public API since the final tag ``last`` needs: its next minor while it is
+    0.x, its next major from 1.x."""
+    major, minor, _ = numbers(last)
+    return (major + 1, 0, 0) if major else (0, minor + 1, 0)
 
 
 def cliff_findings(tag: str, release: str) -> list[str]:
@@ -155,14 +166,12 @@ def is_date(text: str) -> bool:
 
 def commits_since_published(published: set[str]) -> str:
     """git-cliff's notes from the newest published final tag; unpublished tags are ignored, so they are one section."""
-    finals = sorted(
-        (t for t in git('tag', '--merged', 'HEAD').split() if FINAL_TAG.match(t)),
-        key=numbers,
-    )
-    unpublished = [t for t in finals if t[1:] not in published]
-    start = next((t for t in reversed(finals) if t[1:] in published), None)
-    args = ['--ignore-tags', '^(' + '|'.join(re.escape(t) for t in unpublished) + ')$'] if unpublished else []
-    return cliff(*args, *([f'{start}..HEAD'] if start else []))
+    finals: dict[bool, list[str]] = {True: [], False: []}  # the final tags, oldest first, by whether PyPI has them
+    for tag in final_tags():
+        finals[tag[1:] in published].append(tag)
+    unpublished = finals[False]
+    args = ['--ignore-tags', '^(' + '|'.join(map(re.escape, unpublished)) + ')$'] if unpublished else []
+    return cliff(*args, *(f'{start}..HEAD' for start in finals[True][-1:]))  # from the newest published one, if any
 
 
 def report(found: list[str]) -> int:

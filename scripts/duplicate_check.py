@@ -27,7 +27,9 @@ ROOT = Path(__file__).parent.parent
 MINIMUM = 8
 #: Pairs of modules (as given on the command line) allowed one repeated block each, with the reason it stays: none
 EXEMPT: dict[frozenset[str], str] = {}
-_SKIPPED = frozenset({tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT})
+_SKIPPED = frozenset(
+    {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER}
+)
 
 
 @dataclass(frozen=True)
@@ -51,14 +53,17 @@ def ignored_lines(tree: ast.Module) -> set[int]:
     ignored: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import | ast.ImportFrom):
-            ignored.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+            ignored.update(_span(node))
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             ignored.update(range(node.lineno, _first_line(node.body[0])))
-        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) and (
-            docstring := _docstring(node)
-        ):
-            ignored.update(range(docstring.lineno, (docstring.end_lineno or docstring.lineno) + 1))
+        if docstring := _docstring(node):
+            ignored.update(_span(docstring))
     return ignored
+
+
+def _span(node: ast.stmt | ast.expr) -> range:
+    """The line numbers a node spans."""
+    return range(node.lineno, (node.end_lineno or node.lineno) + 1)
 
 
 def _first_line(statement: ast.stmt) -> int:
@@ -67,8 +72,11 @@ def _first_line(statement: ast.stmt) -> int:
     return min([statement.lineno, *(decorator.lineno for decorator in decorators)])
 
 
-def _docstring(node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr | None:
-    first = node.body[0] if node.body else None
+def _docstring(node: ast.AST) -> ast.expr | None:
+    """The docstring of a module, class or function; None for any other node."""
+    if not isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+        return None
+    first = next(iter(node.body), None)
     if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
         return first.value
     return None
@@ -81,22 +89,32 @@ def code_lines(text: str) -> list[tuple[int, str]]:
     ignored = ignored_lines(ast.parse(text))
     by_line: dict[int, list[str]] = defaultdict(list)
     for token in tokenize.generate_tokens(io.StringIO(text).readline):
-        if token.type not in _SKIPPED and token.type != tokenize.ENDMARKER and token.start[0] not in ignored:
+        if token.type not in _SKIPPED and token.start[0] not in ignored:
             by_line[token.start[0]].append(token.string)
     return [(number, ' '.join(parts)) for number, parts in sorted(by_line.items())]
 
 
 def repeated(modules: dict[str, list[tuple[int, str]]], minimum: int = MINIMUM) -> list[Block]:
     """Each run of ``minimum`` or more equal lines that two different modules hold, longest first within a pair."""
+    return [_block(modules, run) for run in _runs(_starts(_windows(modules, minimum)), minimum)]
+
+
+def _windows(modules: dict[str, list[tuple[int, str]]], minimum: int) -> dict[tuple[str, ...], list[tuple[str, int]]]:
+    """Each run of ``minimum`` lines' texts, with the places (module, index of its first line) that hold it."""
     windows: dict[tuple[str, ...], list[tuple[str, int]]] = defaultdict(list)
     for name, lines in modules.items():
         for start in range(len(lines) - minimum + 1):
             windows[tuple(text for _, text in lines[start : start + minimum])].append((name, start))
+    return windows
+
+
+def _starts(windows: dict[tuple[str, ...], list[tuple[str, int]]]) -> set[tuple[str, int, str, int]]:
+    """Each pair of places in two different modules where an equal window starts."""
     starts: set[tuple[str, int, str, int]] = set()
     for places in windows.values():
         for i, (first, a) in enumerate(places):
             starts.update((first, a, second, b) for second, b in places[i + 1 :] if second != first)
-    return [_block(modules, run) for run in _runs(starts, minimum)]
+    return starts
 
 
 def _runs(starts: set[tuple[str, int, str, int]], minimum: int) -> list[tuple[str, int, str, int, int]]:
@@ -118,14 +136,29 @@ def _block(modules: dict[str, list[tuple[int, str]]], run: tuple[str, int, str, 
     return Block(first, (one[a][0], one[a + length - 1][0]), second, (other[b][0], other[b + length - 1][0]))
 
 
-def main(argv: list[str] | None = None) -> int:
-    paths = [Path(arg) for arg in (sys.argv[1:] if argv is None else argv)] or [ROOT / 'src' / 'datatables_backend']
-    files = sorted(file for path in paths for file in ([path] if path.is_file() else path.rglob('*.py')))
-    modules = {
+def _modules(args: list[str]) -> dict[str, list[tuple[int, str]]]:
+    """The lines of code of each module the paths name (default: the package), by its path from the repository's
+    root, or as given when it lies outside."""
+    files = _files([Path(arg) for arg in args] or [ROOT / 'src' / 'datatables_backend'])
+    return {
         str(file.relative_to(ROOT) if file.is_relative_to(ROOT) else file): code_lines(file.read_text())
         for file in files
     }
+
+
+def _files(paths: list[Path]) -> list[Path]:
+    """Each path that is a file and each ``*.py`` file under the others, sorted."""
+    return sorted(file for path in paths for file in ([path] if path.is_file() else path.rglob('*.py')))
+
+
+def main(argv: list[str] | None = None) -> int:
+    modules = _modules(sys.argv[1:] if argv is None else argv)
     blocks = [block for block in repeated(modules) if frozenset({block.first, block.second}) not in EXEMPT]
+    return _report(blocks, len(modules))
+
+
+def _report(blocks: list[Block], count: int) -> int:
+    """Print each block, or that there is none across the ``count`` modules; the exit status."""
     for block in blocks:
         print(block, file=sys.stderr)
     if blocks:
@@ -135,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
-    print(f'No block of {MINIMUM} or more lines repeated across {len(modules)} modules.')
+    print(f'No block of {MINIMUM} or more lines repeated across {count} modules.')
     return 0
 
 

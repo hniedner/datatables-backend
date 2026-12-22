@@ -47,13 +47,17 @@ def render() -> str:
     for entry in ENTRIES:
         rows.setdefault((entry.platform, entry.engine, entry.status), []).append(entry)
     lines = ['| Backend | Drivers | Versions CI runs | Status | Note |', '|---|---|---|---|---|']
-    for (platform, engine, status), entries in rows.items():
-        name = DJANGO_NAMES[engine] if platform == 'django' else NAMES[engine]
-        drivers = ', '.join(entry.label for entry in entries)
-        versions = ' and '.join(entries[0].versions) or '-'
-        notes = ' '.join(dict.fromkeys(entry.note for entry in entries if entry.note))
-        lines.append(f'| {name} | {drivers} | {versions} | {status} | {notes} |')
+    lines += [_row(*key, entries) for key, entries in rows.items()]
     return '\n'.join(lines)
+
+
+def _row(platform: str, engine: str, status: str, entries: list[Entry]) -> str:
+    """The row of one engine and status: the entries' drivers, the versions CI runs and their notes, each once."""
+    name = DJANGO_NAMES[engine] if platform == 'django' else NAMES[engine]
+    drivers = ', '.join(entry.label for entry in entries)
+    versions = ' and '.join(entries[0].versions) or '-'
+    notes = ' '.join(filter(None, dict.fromkeys(entry.note for entry in entries)))
+    return f'| {name} | {drivers} | {versions} | {status} | {notes} |'
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -62,11 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--readme', type=Path, default=ROOT / 'README.md')
     args = parser.parse_args(argv)
     text: str = args.readme.read_text()
-    if text.count(START) != 1 or text.count(END) != 1 or text.index(START) > text.index(END):
-        sys.exit(f'{args.readme} must hold each of the two markers once, the start before the end:\n{START}\n{END}')
-    before, rest = text.split(START)
-    after = rest.split(END)[1]
-    written = f'{before}{START}\n{render()}\n{END}{after}'
+    written = _written(args.readme, text)
     if not args.check:
         args.readme.write_text(written)
     elif written != text:
@@ -76,6 +76,16 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
     return 0
+
+
+def _written(readme: Path, text: str) -> str:
+    """The README's ``text`` with the table the registry renders between the markers; markers missing, repeated or
+    out of order end the script."""
+    if text.count(START) != 1 or text.count(END) != 1 or text.index(START) > text.index(END):
+        sys.exit(f'{readme} must hold each of the two markers once, the start before the end:\n{START}\n{END}')
+    before, rest = text.split(START)
+    after = rest.split(END)[1]
+    return f'{before}{START}\n{render()}\n{END}{after}'
 
 
 if __name__ == '__main__':
