@@ -1206,9 +1206,8 @@ The limits, plainly ([differences.md](differences.md#search-by-meaning) gives ea
   distance and their nearest chunk's columns ([below](#the-distance-and-the-nearest-chunk-in-the-rows)), shown, never
   searched or ordered by.
 - `ranked` and `query_vector` are not passed together (`TypeError`).
-- The check takes an expression index over the vector column of the right type and operator class as serving, also one
-  whose expression is more than the plain cast (`l2_normalize(...)`), which no request uses. It reports an index with a
-  WHERE clause as serving no request, since it serves only one whose filters imply that clause.
+- The check reports an index with a WHERE clause as serving no request, since it serves only one whose filters imply
+  that clause.
 - On SQL the unique key is one column of the kinds `ranked` takes (whole numbers, text, UUIDs): the rows are found
   again by it, and another key raises at `fetch` (PRD-F49). On the search engines the documents are found again by
   `_id`.

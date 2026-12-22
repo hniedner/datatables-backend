@@ -144,12 +144,29 @@ VECTOR_COLUMN = (
 )
 _INDEXED = _PG_ATTRIBUTE.alias('indexed')
 _FIRST = _PG_ATTRIBUTE.alias('first')
+#: Whether an index is over the expression a draw orders by (``pgvector.distance``), which alone lets PostgreSQL use it:
+#: the plain column, or under ``vector_type='halfvec'`` its cast to ``halfvec(dimensions)``, as PostgreSQL writes both
+#: the index's expression and its type back in one statement
+_IS_THE_DRAWS = or_(
+    _PG_INDEX.c.indkey[0] != 0,
+    and_(
+        _PG_OPCLASS.c.opcname.startswith('halfvec', autoescape=True),
+        func.pg_get_expr(_PG_INDEX.c.indexprs, _PG_INDEX.c.indrelid, type_=String())
+        == func.concat(
+            '(',
+            func.quote_ident(_INDEXED.c.attname),
+            ')::',
+            func.format_type(_FIRST.c.atttypid, _FIRST.c.atttypmod),
+            type_=String(),
+        ),
+    ),
+)
 #: The access method, the operator class, the first column's type as PostgreSQL spells it and its dimensions (its
-#: typmod), and whether it has no WHERE clause, of each valid index whose first column is the vector column or an
-#: expression over it (column number 0, and `pg_depend` ties the index to the column, also through its WHERE clause
-#: alone; its text is no fixed form: decision 029): pgvector's HNSW and IVFFlat indexes take one column, and the
-#: planner uses no index a failed `CREATE INDEX CONCURRENTLY` left, nor a partial one for a filter that does not
-#: imply its WHERE clause
+#: typmod), whether it has no WHERE clause and whether it is over what a draw orders by, of each valid index whose first
+#: column is the vector column or an expression over it (column number 0, and `pg_depend` ties the index to the column,
+#: also through its WHERE clause alone; its text is no fixed form: decision 029): pgvector's HNSW and IVFFlat indexes
+#: take one column, and the planner uses no index a failed `CREATE INDEX CONCURRENTLY` left, nor a partial one for a
+#: filter that does not imply its WHERE clause
 VECTOR_INDEXES = (
     select(
         _PG_AM.c.amname,
@@ -157,6 +174,7 @@ VECTOR_INDEXES = (
         func.format_type(_FIRST.c.atttypid, _FIRST.c.atttypmod, type_=String()),
         _FIRST.c.atttypmod,
         _PG_INDEX.c.indpred.is_(None),
+        _IS_THE_DRAWS,
     )
     .select_from(_PG_INDEX)
     .join(_PG_CLASS, _PG_CLASS.c.oid == _PG_INDEX.c.indexrelid)
@@ -207,30 +225,12 @@ _KEY_IS_UNIQUE = or_(
     )
     .correlate(None),
 )
-#: Whether an index is over the expression a draw orders by (``pgvector.distance``), which alone lets PostgreSQL use it:
-#: the plain column, or under ``vector_type='halfvec'`` its cast to ``halfvec(dimensions)``, as PostgreSQL writes both
-#: the index's expression and its type back in one statement
-_IS_THE_DRAWS = or_(
-    _PG_INDEX.c.indkey[0] != 0,
-    and_(
-        _PG_OPCLASS.c.opcname.startswith('halfvec', autoescape=True),
-        func.pg_get_expr(_PG_INDEX.c.indexprs, _PG_INDEX.c.indrelid, type_=String())
-        == func.concat(
-            '(',
-            func.quote_ident(_INDEXED.c.attname),
-            ')::',
-            func.format_type(_FIRST.c.atttypid, _FIRST.c.atttypmod),
-            type_=String(),
-        ),
-    ),
-)
 #: ``VECTOR_INDEXES`` of a table a probe can read (``probe_serves``), none for a key the database does not hold unique,
 #: nor for a table others inherit from (``INHERITS``), which has neither their rows in its index nor their keys under
 #: its primary key; a partitioned one has both
 _PROBE_INDEXES = VECTOR_INDEXES.join(_RELATION_CLASS, _RELATION_CLASS.c.oid == _PG_INDEX.c.indrelid).where(
     or_(sql_cast(_RELATION_CLASS.c.relkind, String()) == literal_column("'p'"), not_(_RELATION_CLASS.c.relhassubclass)),
     _KEY_IS_UNIQUE,
-    _IS_THE_DRAWS,
 )
 #: pgvector's access methods, which stop a draw at its candidates
 _METHODS = frozenset({'hnsw', 'ivfflat'})
@@ -254,11 +254,12 @@ async def probe_serves(waits: Waits, declaration: VectorSearch, vectors: Expr, k
     return not _METHODS.isdisjoint(_serving(declaration, indexes))
 
 
-def _serving(declaration: VectorSearch, indexes: Sequence[Row[str, str, str, int, bool]]) -> list[str]:
+def _serving(declaration: VectorSearch, indexes: Sequence[Row[str, str, str, int, bool, bool]]) -> list[str]:
     """The access methods of the ``indexes`` that serve every draw of ``declaration`` (PRD-D25): those under its
-    distance's operator class of ``vector_type`` over its dimensions, without a WHERE clause."""
-    needed = (_operator_class(declaration.vector_type, declaration.distance), declaration.dimensions, True)
-    return [method for method, operator_class, _, held, whole in indexes if (operator_class, held, whole) == needed]
+    distance's operator class of ``vector_type`` over its dimensions, without a WHERE clause and over what a draw orders
+    by (``_IS_THE_DRAWS``)."""
+    needed = (_operator_class(declaration.vector_type, declaration.distance), declaration.dimensions, True, True)
+    return [method for method, operator_class, _, *rest in indexes if (operator_class, *rest) == needed]
 
 
 async def check_vector(waits: Waits, declaration: VectorSearch | None, vectors: tuple[FromClause, bool]) -> bool:
@@ -458,12 +459,12 @@ def _operator_class(vector_type: VectorType, distance: Distance) -> str:
 def index_findings(
     column: str,
     declaration: VectorSearch,
-    indexes: Sequence[Row[str, str, str, int, bool]],
+    indexes: Sequence[Row[str, str, str, int, bool, bool]],
     settings: tuple[str | None, str | None],
 ) -> list[str]:
     """The WARNINGs of the indexes on the vector column (PRD-D25): none at all; none under the declared distance's
-    operator class of ``vector_type`` over its dimensions without a WHERE clause; or each one that is with its own
-    iterative scan off while the other's is on, whose short answers are kept."""
+    operator class of ``vector_type`` over its dimensions, over what a draw orders by and without a WHERE clause; or
+    each one that is with its own iterative scan off while the other's is on, whose short answers are kept."""
     if not indexes:
         return [
             f'the column {column} has no index, so above max_exact_rows the nearest rows sort every row the filters '
@@ -475,7 +476,7 @@ def index_findings(
     return _scan_findings(column, serving, settings)
 
 
-def _unserved(column: str, declaration: VectorSearch, indexes: Sequence[Row[str, str, str, int, bool]]) -> str:
+def _unserved(column: str, declaration: VectorSearch, indexes: Sequence[Row[str, str, str, int, bool, bool]]) -> str:
     """The WARNING of a vector column whose indexes serve no draw (PRD-D25): each one's class and type, the class and
     type needed, and, where an index of the other ``vector_type``'s class and the dimensions serves every request, that
     declaration as the other fix."""
@@ -483,8 +484,8 @@ def _unserved(column: str, declaration: VectorSearch, indexes: Sequence[Row[str,
     needed = f'{_operator_class(vector_type, declaration.distance)} over {vector_type}({dimensions})'
     other: VectorType = 'halfvec' if vector_type == 'vector' else 'vector'
     fix = f'build an index under {needed} without a WHERE clause'
-    if (_operator_class(other, declaration.distance), dimensions, True) in {
-        (opclass, held, whole) for _, opclass, _, held, whole in indexes
+    if (_operator_class(other, declaration.distance), dimensions, True, True) in {
+        (opclass, *rest) for _, opclass, _, *rest in indexes
     }:
         fix += f", or declare vector_type='{other}', which the index there serves"
     return (
@@ -494,13 +495,15 @@ def _unserved(column: str, declaration: VectorSearch, indexes: Sequence[Row[str,
     )
 
 
-def _described(indexes: Sequence[Row[str, str, str, int, bool]]) -> str:
-    """The vector column's indexes by operator class and type, each with a WHERE clause said so."""
+def _described(indexes: Sequence[Row[str, str, str, int, bool, bool]]) -> str:
+    """The vector column's indexes by operator class and type, one over another expression than the draw's or with a
+    WHERE clause said so."""
     return ', '.join(
         sorted(
             {
-                f'{opclass} over {spelled}{"" if whole else " with a WHERE clause"}'
-                for _, opclass, spelled, _, whole in indexes
+                f'{opclass} over {spelled}{"" if drawn else " of another expression"}'
+                f'{"" if whole else " with a WHERE clause"}'
+                for _, opclass, spelled, _, whole, drawn in indexes
             }
         )
     )

@@ -3550,11 +3550,6 @@ FITTING = [
         ('halfvec(3)', 'USING hnsw (embedding halfvec_cosine_ops)', HALVED), False, id='a halfvec column, cosine'
     ),
     pytest.param(('vector(3)', HALFVEC_EXPRESSION, HALVED), False, id='a vector column under a halfvec expression'),
-    pytest.param(
-        ('vector(3)', 'USING hnsw ((CAST(l2_normalize(embedding) AS halfvec(3))) halfvec_cosine_ops)', HALVED),
-        False,
-        id='the stated limit: an expression beyond the plain cast, which no draw uses, is taken as serving',
-    ),
 ]
 
 
@@ -3862,6 +3857,31 @@ SLOWER_FINDINGS = [
         id="under vector, a partial halfvec index, which vector_type='halfvec' would not serve either",
     ),
     pytest.param(
+        SlowerFinding(
+            ('vector_cosine_ops', 'another expression'),
+            index='USING hnsw ((CAST(l2_normalize(embedding) AS vector(3))) vector_cosine_ops)',
+            unnamed=('vector_type',),
+        ),
+        id='under vector, an index on another expression of the column, which no draw orders by',
+    ),
+    pytest.param(
+        SlowerFinding(
+            ('halfvec_cosine_ops', 'another expression'),
+            index='USING hnsw ((CAST(l2_normalize(embedding) AS halfvec(3))) halfvec_cosine_ops)',
+            options=HALVED,
+            unnamed=("vector_type='vector'",),
+        ),
+        id='under halfvec, an index on another expression of the column',
+    ),
+    pytest.param(
+        SlowerFinding(
+            ('halfvec_cosine_ops', 'another expression'),
+            index='USING hnsw ((CAST(l2_normalize(embedding) AS halfvec(3))) halfvec_cosine_ops)',
+            unnamed=('vector_type',),
+        ),
+        id="under vector, a halfvec index on another expression, which vector_type='halfvec' would not serve",
+    ),
+    pytest.param(
         # pgvector casts the query vector to halfvec itself, so requests answer; an element above 65504 fails there
         SlowerFinding(
             ('halfvec(3)', "vector_type='halfvec'", '65504'),
@@ -3940,8 +3960,8 @@ async def test_each_finding_that_costs_speed_or_leaves_something_unchecked_logs_
     (True, and the adopter does not learn of a sequential scan or of short answers kept), the index type mixed up with
     the other's setting, an index reported missing on a view or a select (advice no adopter can follow), an invalid or a
     partial index taken for one that serves, a WARNING repeated, an expression index reported as no index (the adopter
-    builds a second one), an operator class matched by its distance alone, and an expression's own type or dimensions
-    left unread."""
+    builds a second one), an operator class matched by its distance alone, an expression's own type or dimensions
+    left unread, and an index on another expression of the column (`l2_normalize`) taken for one that serves (#704)."""
     created(session, finding.vector_type, finding.index)
     if finding.invalid is not None:
         left_invalid(session, finding.invalid)
