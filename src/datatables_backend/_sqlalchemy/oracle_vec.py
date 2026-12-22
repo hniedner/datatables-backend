@@ -182,15 +182,15 @@ async def in_catalogue(
     dialect = dialect_of(waits.source, waits.table)
     schema = translated_schema(held.schema, await waits.running(waits.table))
     owner: ColumnElement[str] = (
-        _CURRENT_SCHEMA if schema is None else bindparam('owner', _stored(schema, dialect), type_=String())
+        _CURRENT_SCHEMA if schema is None else bindparam('owner', stored_name(schema, dialect), type_=String())
     )
-    table_name = _stored(held.name, dialect)
+    table_name = stored_name(held.name, dialect)
     public = schema is None  # an unqualified name may be a PUBLIC synonym; a qualified one names its schema's own
     for _ in range(_MOST_SYNONYMS + 1):
         statement = select(*wanted).where(
             ALL_TAB_COLUMNS.c.owner == owner,
             ALL_TAB_COLUMNS.c.table_name == table_name,
-            ALL_TAB_COLUMNS.c.column_name == _stored(cast('str', column.name), dialect),
+            ALL_TAB_COLUMNS.c.column_name == stored_name(cast('str', column.name), dialect),
         )
         found = (await waits.execute(statement, beside=True)).one_or_none()
         if found is not None:
@@ -223,7 +223,7 @@ async def _synonym_target(
     return None if found is None else cast('tuple[str, str]', tuple(found))
 
 
-def _stored(name: str, dialect: Dialect) -> str:
+def stored_name(name: str, dialect: Dialect) -> str:
     """``name`` as Oracle's catalogue holds it: as written where SQLAlchemy quotes it, else as the dialect spells it
     unquoted (a lowercase name in capitals)."""
     if getattr(name, 'quote', None):

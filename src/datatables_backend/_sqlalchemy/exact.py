@@ -55,10 +55,10 @@ class IndexDraw:
     """What a database that answers exact runs from its vector index above a ``max_exact_rows`` the table sets
     (PRD-C21, #691): Oracle, whose own exact answer stands behind each."""
 
-    #: The rows of a statement nearest by a distance alone, the distance and their number given
-    nearest: Callable[[RowsSelect, ColumnElement[float], int], RowsSelect]
-    #: Whether the database holds a stored key unique, so that a probe finds each of its rows again by it
-    unique: Callable[..., Awaitable[bool]]
+    #: The rows nearest by the distance alone of a statement of keys and distances, their number given
+    nearest: Callable[[RowsSelect, int], RowsSelect]
+    #: Whether a probe can take an index and finds each of its rows again, the stored key and vector columns given
+    probe_serves: Callable[..., Awaitable[bool]]
     #: ``check_vector_search``'s finding of a column without such an index
     check: Callable[[Waits, VectorSearch, FromClause], Awaitable[bool]]
 
@@ -154,7 +154,7 @@ EXACT: dict[str, ExactEngine] = {
         nearest_first=oracle_vec.nearest_first,
         bound_keys=oracle_vec.padded,
         refused_drivers=oracle_vec.REFUSED_DRIVERS,
-        index=IndexDraw(oracle_index.nearest_by_index, oracle_index.holds_unique, oracle_index.check_index),
+        index=IndexDraw(oracle_index.nearest_by_index, oracle_index.probe_serves, oracle_index.check_index),
     ),
     'mariadb': ExactEngine(
         name='MariaDB',

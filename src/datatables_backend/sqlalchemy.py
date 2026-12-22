@@ -511,7 +511,8 @@ class SQLTable:
         ``max_exact_rows`` rows with a vector match, the rows are exact. Above it, a request without a filter gets the
         database's answer under the index, and one with a filter, unless the table sets ``max_exact_rows``, the rows
         that pass it among the 1,000 nearest without it, or exact ones up to 500,000 matching rows (PRD-C21); on
-        SQLite, DuckDB, Oracle, MariaDB and SQL Server they are exact at every size. A row whose vector is NULL, or a
+        SQLite, DuckDB, Oracle, MariaDB and SQL Server they are exact at every size, but on Oracle above a
+        ``max_exact_rows`` the table sets. A row whose vector is NULL, or a
         zero vector under cosine, is never kept. The vector is a sized, ordered iterable of ``dimensions`` real numbers
         (a NumPy array passes), and the table's unique key is one column of the kinds
         ``ranked`` takes.
@@ -1039,9 +1040,10 @@ class SQLTable:
     ) -> Nearest:
         """A query vector's draw on a database that answers every request exact (``exact_engine``: SQLite with
         sqlite-vec, DuckDB, Oracle, MariaDB, SQL Server; PRD-F49, PRD-C21, decisions 030, 034, 035, 037 and 038): no
-        count decides it and ``max_exact_rows`` changes nothing; the rows with a vector the filters leave, their keys
-        as the draw reads them (``_drawn_key``) and their distance (``ExactEngine.distance``), the ``top_k`` nearest
-        (``ExactEngine.nearest_first``), a distance that is no number last and dropped when read (``exact_draw``).
+        count decides it and ``max_exact_rows`` changes nothing, but on Oracle (``_indexed``); the rows with a vector
+        the filters leave, their keys as the draw reads them (``_drawn_key``) and their distance
+        (``ExactEngine.distance``), the ``top_k`` nearest (``ExactEngine.nearest_first``), a distance that is no number
+        last and dropped when read (``exact_draw``).
         Under child vectors (PRD-D26) the distance of each child row with a vector is computed first and then grouped
         to its row, the least, which leaves a NULL distance out (``ExactEngine.nearest_children``); no draw is
         capped."""
@@ -1073,30 +1075,30 @@ class SQLTable:
         with_vector = rows.with_only_columns(literal(1)).where(
             engine.has_vector(declaration, self._vectors.columns[declaration.field])
         )
-        drawn, finds = found
+        drawn, serves = found
         counted = with_vector_up_to(with_vector, declaration.max_exact_rows)
-        return Indexed(counted, engine.nearest_first(drawn, declaration.top_k), finds)
+        return Indexed(counted, engine.nearest_first(drawn, declaration.top_k), serves)
 
     def _by_index(
         self, vector: Query, rows: RowsSelect, dialect: Dialect, engine: tuple[ExactEngine, IndexDraw]
     ) -> tuple[RowsSelect, Callable[[Waits], Awaitable[bool]] | None] | None:
         """The keys ``k`` and distances ``d`` an index finds for ``rows``: without a filter the ``top_k`` nearest; with
         one, of the request's or inside the source (``seen_inside``), a probe's rows that pass it, beside
-        ``Indexed.finds_each_row``. None where no stored table can be probed or ``top_k`` is too large (``probes``)."""
+        ``Indexed.serves``. None where no stored table can be probed or ``top_k`` is too large (``probes``)."""
         exact, index = engine
         declaration = vector[0]
         inside, probed = self._inside
         if rows.whereclause is None and not inside:
             computed = exact.distance(vector, self._vectors.columns[declaration.field])
             read = rows.with_only_columns(self._drawn_key(dialect).label('k'), computed.label('d'))
-            return index.nearest(read, computed, declaration.top_k), None
+            return index.nearest(read, declaration.top_k), None
         if probed is None or not probes(declaration.top_k):
             return None
         found_by, key, vectors = probed
         computed = exact.distance(vector, vectors)
         read = select(key.label('dtb_k'), computed.label('dtb_d'))
-        nearest = index.nearest(read, computed, PROBE_ROWS).subquery('dtb_probe')
-        return self._passing(rows, nearest, found_by, dialect), partial(index.unique, key=key)
+        nearest = index.nearest(read, PROBE_ROWS).subquery('dtb_probe')
+        return self._passing(rows, nearest, found_by, dialect), partial(index.probe_serves, key=key, vectors=vectors)
 
     def _with_children(self, rows: RowsSelect, child: _Child | None = None) -> RowsSelect:
         """``rows`` and, under child vectors (PRD-D26) or ``child``, joined to their child rows on the child's
@@ -1478,14 +1480,14 @@ async def _measured_keys(waits: Waits, draw: Select[object]) -> Sequence[object]
 
 async def _indexed_keys(waits: Waits, nearest: Nearest) -> Sequence[object]:
     """The keys an exact engine's index draw finds above the table's ``max_exact_rows`` (``Indexed``, #691), of which
-    ``top_k`` answer; none at or below it, without such a draw, or for a probe whose key the database does not hold
-    unique."""
+    ``top_k`` answer; none at or below it, without such a draw, or for a probe without an index or a unique key
+    (``Indexed.serves``)."""
     indexed = nearest.indexed
     if indexed is None:
         return ()
     if (await waits.execute(indexed.counted)).scalar_one() <= nearest.exact_up_to:
         return ()
-    if indexed.finds_each_row is not None and not await indexed.finds_each_row(waits):
+    if indexed.serves is not None and not await indexed.serves(waits):
         return ()
     return await _measured_keys(waits, indexed.draw)
 

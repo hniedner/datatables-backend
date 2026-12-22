@@ -7,8 +7,10 @@ as pgvector's `<#>`), so a table on the `oracle` dialect through python-oracledb
 that holds with an approximate index on the column (an HNSW or an IVF index; the IVF case is the one a plain
 `FETCH FIRST` or `FETCH APPROX` in the draw fails, measured by mutation: the HNSW case's draw takes the index either way).
 A `max_exact_rows` the table sets lets the HNSW index answer above it (#691): which draw answered is read from the
-statements sent (`steps`). Most of those tests build no index: Oracle then runs `FETCH APPROX` exactly, so a draw's rows
-are the same on every run, where an HNSW build is random; the tests on an index assert what holds for any sound build.
+statements sent (`steps`). A filtered request looks for that index in the catalogue, which shows no distance, so most of
+those tests build one of another distance than the declared (`index_that_serves_nothing`): Oracle then runs `FETCH
+APPROX` exactly, and a draw's rows are the same on every run, where an HNSW build is random; the tests whose index serves
+assert what holds for any sound build.
 The vector column is a `VECTOR` of FLOAT32 of the declared dimensions, fixed (`VECTOR(3, FLOAT32)`) or flexible
 (`VECTOR(*, *)`, `VECTOR(3, *)`, `VECTOR(*, FLOAT32)`) holding such vectors; the declared SQLAlchemy type is never read
 (`LargeBinary` here, `NullType` and a reflected table in one test). Each test creates its tables in raw SQL through
@@ -26,7 +28,8 @@ The leg: DTB_SQL_URL and DTB_SQL_ASYNC_URL naming an Oracle database (`oracle+or
 refusal of SQLAlchemy's cx_Oracle dialect, which runs on a stand-in in memory on every leg. The tests own the tables
 `dtb_test_vec_items` (and, quoted in lowercase, `"dtb_test_vec_items"`), `dtb_test_vec_keys`, `dtb_test_vec_chunks` and
 `dtb_test_vec_passages` in the user's schema, each dropped before each test, the indexes on them, and one test's
-private synonym `dtb_test_vec_items` (CREATE SYNONYM, which the image's APP_USER holds). The tests on an HNSW
+private synonym `dtb_test_vec_items` and one's view `dtb_test_vec_view` (CREATE SYNONYM and CREATE VIEW, which the
+image's APP_USER holds). The tests on an HNSW
 index need the instance's vector memory, which Oracle Database Free leaves at 0: as SYSDBA, `ALTER SYSTEM SET
 vector_memory_size=400M SCOPE=SPFILE`, then restart the instance (`SHUTDOWN IMMEDIATE`, `STARTUP`, `ALTER PLUGGABLE
 DATABASE ALL OPEN`), as CI's `oracle` job does before the tests; without it they fail their precondition, saying
@@ -177,6 +180,8 @@ OWNED = (
 )
 #: The private synonym one test creates, `dtb_test_vec_items` naming `dtb_test_vec_chunks`, dropped before each test
 SYNONYM = 'dtb_test_vec_items'
+#: The view one test creates over `dtb_test_vec_items`, dropped before each test
+VIEW = 'dtb_test_vec_view'
 
 #: The column types a vector of 3 dimensions is stored in, each answered alike without a change of schema: fixed, and
 #: flexible in its dimensions, its format or both
@@ -288,6 +293,7 @@ async def ora() -> AsyncIterator[Ora]:
         pytest.skip(NO_ORACLE)
     ora = Ora(create_engine(SQL_URLS[0]), async_engine(SQL_URLS[1]))
     ora.run(f'DROP SYNONYM IF EXISTS {SYNONYM}')
+    ora.run(f'DROP VIEW IF EXISTS {VIEW}')
     for name in OWNED:
         ora.run(f'DROP TABLE IF EXISTS {name} PURGE')
 
@@ -879,9 +885,10 @@ CREATE_INDEXED_CHUNKS = (
 
 
 def vector_index(ora: Ora, on: str, index: str) -> None:
-    """A vector index ``index`` on ``on``, a table and its column, named by the table. On an instance without vector
+    """A vector index ``index`` on ``on``, a table and its column, named by the table, unquoted. On an instance without vector
     memory an HNSW index cannot be built: the precondition says what to set."""
-    built = raised(lambda: ora.run(f'CREATE VECTOR INDEX {on.split(maxsplit=1)[0]}_index ON {on} {index}'))
+    name = on.split(maxsplit=1)[0].strip('"')
+    built = raised(lambda: ora.run(f'CREATE VECTOR INDEX {name}_index ON {on} {index}'))
     precondition(
         built is None,
         f'the index cannot be built ({str(built).splitlines()[:1]}); an HNSW index needs the vector memory: as SYSDBA, ALTER SYSTEM SET '
@@ -959,15 +966,17 @@ async def test_every_distance_ordered_statement_is_exact_with_an_approximate_ind
 
 # -- an explicit max_exact_rows: above it the HNSW index answers (PRD-C21, #691) ---------------------------------------
 
-#: An HNSW index at Oracle's defaults, its distance to be named
+#: An HNSW index and an IVF one at Oracle's defaults, the distance to be named
 HNSW = 'ORGANIZATION INMEMORY NEIGHBOR GRAPH DISTANCE {} WITH TARGET ACCURACY 95'
-IVF = 'ORGANIZATION NEIGHBOR PARTITIONS DISTANCE EUCLIDEAN WITH TARGET ACCURACY 95'
+IVF = 'ORGANIZATION NEIGHBOR PARTITIONS DISTANCE {} WITH TARGET ACCURACY 95'
+#: The vector column of `dtb_test_vec_items`, as an index names it
+EMBEDDING = 'dtb_test_vec_items (embedding)'
 #: A statement's row limit, `FETCH EXACT`, `FETCH APPROX` or plain: the kind, and the number, written or bound
 _LIMIT = re.compile(r'FETCH (?:(EXACT|APPROX) )?FIRST :?(\w+) ROWS ONLY', re.IGNORECASE)
 #: A view of Oracle's catalogue
 _CATALOGUE = re.compile(r'\ball_[a-z_]+', re.IGNORECASE)
 #: What a filtered request does above a bound of 5: a probe that `top_k` rows of the 1,000 survive, one they do not,
-#: and none, where the key is not unique in the database
+#: and none, where the catalogue shows no unique key or no HNSW index to take
 PROBED = ['count 6', 'catalogue', 'approx 1000']
 MISSED = [*PROBED, 'exact']
 UNPROBED = ['count 6', 'catalogue', 'exact']
@@ -995,9 +1004,15 @@ def warned(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
     return [each for each in caplog.records if each.name == 'datatables_backend' and each.levelno >= logging.WARNING]
 
 
+def index_that_serves_nothing(ora: Ora, on: str = EMBEDDING) -> None:
+    """A valid HNSW index on ``on`` under cosine, for a table that declares l2: the catalogue shows it as it shows one
+    that serves, and Oracle runs `FETCH APPROX` as a full scan, exactly."""
+    vector_index(ora, on, HNSW.format('COSINE'))
+
+
 def lined(ora: Ora, count: int, crimson: Callable[[int], bool]) -> None:
-    """tests/test_sql_vector.py's `on_a_line` in a new `dtb_test_vec_items`: under l2 from the origin a row's key is
-    its rank and its distance."""
+    """tests/test_sql_vector.py's `on_a_line` in a new `dtb_test_vec_items` without a vector index: under l2 from the
+    origin a row's key is its rank and its distance."""
     stored(ora, [row(each['id'], each['team'], each['v']) for each in on_a_line(count, crimson)])
 
 
@@ -1069,6 +1084,7 @@ async def test_an_approximate_draw_of_fewer_than_top_k_usable_rows_is_drawn_agai
             *(row(100 + key, 'blue', QUERY) for key in range(blue)),
         ],
     )
+    vector_index(ora, EMBEDDING, HNSW.format('EUCLIDEAN'))  # not the declared cosine: Oracle runs FETCH APPROX exactly
     table = searching(top_k=3, max_exact_rows=3)
     params = request(*NAMES, column_search=CRIMSON if blue else None)
     for response, sent in await statements_of_one_request(table, ora, params, **nearest(QUERY)):
@@ -1091,6 +1107,7 @@ async def test_the_probe_answers_only_when_top_k_of_its_thousand_rows_survive_th
     size, `>` for `>=`, a probe's short answer kept, and PostgreSQL's ceiling brought to Oracle."""
     monkeypatch.setattr(vector_module, 'EXACT_CEILING', 10)
     lined(ora, 1_200, lambda key: first <= key < first + 12)
+    index_that_serves_nothing(ora)
     table = searching(distance='l2', top_k=3, max_exact_rows=5)
     params = request(*NAMES, column_search=CRIMSON)
     for response, sent in await statements_of_one_request(table, ora, params, **nearest(ORIGIN)):
@@ -1113,6 +1130,7 @@ async def test_above_a_top_k_of_one_hundred_a_filtered_request_is_answered_exact
     `FETCH EXACT`, with no count and the catalogue unread, as neither could change the answer. Catches the limit off by
     one, and the index left to answer a large `top_k` under a filter."""
     lined(ora, 180, lambda key: key <= 150)
+    index_that_serves_nothing(ora)
     table = searching(distance='l2', top_k=top_k, max_exact_rows=120)
     params = request(*NAMES, column_search=CRIMSON, length=top_k)
     for response, sent in await statements_of_one_request(table, ora, params, **nearest(ORIGIN)):
@@ -1129,6 +1147,7 @@ async def test_a_probes_answer_is_counted_paged_ordered_and_shown_as_an_exact_on
     row fields lost or read by a changed statement."""
     rows = on_a_line(200, lambda key: key <= 40)
     stored(ora, [row(201, 'crimson', [0, 3, 0]), *(row(each['id'], each['team'], each['v']) for each in rows)])
+    index_that_serves_nothing(ora)
     options: dict[str, Any] = {'distance': 'l2', 'top_k': 3, 'distance_column': DISTANCE}
     descending = [{'column': 0, 'dir': 'desc'}]
     for params, page in (
@@ -1183,6 +1202,14 @@ def crimson_of(source: Table) -> SQLTable:
         pytest.param(['ALTER TABLE {t} ADD PRIMARY KEY (id)'], True, id='a primary key'),
         pytest.param(['ALTER TABLE {t} ADD UNIQUE (id)'], True, id='a unique constraint'),
         pytest.param(['CREATE UNIQUE INDEX {t}_u ON {t} (id)'], True, id='a unique index alone'),
+        pytest.param(
+            [
+                'ALTER TABLE {t} MODIFY PARTITION BY HASH (id) PARTITIONS 2',
+                'ALTER TABLE {t} ADD PRIMARY KEY (id) USING INDEX LOCAL',
+            ],
+            True,
+            id='a primary key over a partitioned index',
+        ),
         pytest.param([], False, id='nothing'),
         pytest.param(['ALTER TABLE {t} ADD UNIQUE (id, team)'], False, id='unique with another column'),
         pytest.param(['ALTER TABLE {t} ADD UNIQUE (label)'], False, id='another column unique'),
@@ -1206,16 +1233,18 @@ async def test_a_probe_needs_a_key_oracle_holds_unique_whatever_the_table_declar
     ora: Ora, held: list[str], unique: bool
 ):
     """PRD-C21 on Oracle (#691): a filtered request above the bound is probed where Oracle's catalogue shows the key
-    column alone unique, by an enabled, validated constraint that is not deferrable or by a valid unique index, and
-    else answered exactly; the `Table` declares the opposite in each case. The answer is the true one either way.
-    Catches the metadata believed, unique constraints or indexes left unread, and a wider, deferrable, disabled,
-    unvalidated, computed or unusable one, or one of another column, taken for the key's."""
+    column alone unique, by an enabled, validated constraint that is not deferrable or by a valid unique index, a
+    partitioned one included, whose status Oracle gives as `N/A`, and else answered exactly, beside an HNSW index in
+    each case; the `Table` declares the opposite. The answer is the true one either way. Catches the metadata believed,
+    unique constraints or indexes left unread, a partitioned index taken for an invalid one, and a wider, deferrable,
+    disabled, unvalidated, computed or unusable one, or one of another column, taken for the key's."""
     ora.run(KEYLESS)
     ora.run(
         INSERT, [row(each['id'], each['team'], each['v']) for each in on_a_line(200, lambda key: 101 <= key <= 130)]
     )
     for statement in held:
         ora.run(statement.format(t='dtb_test_vec_items'))
+    index_that_serves_nothing(ora)
     table = crimson_of(light(declared=not unique))
     for response, sent in await statements_of_one_request(table, ora, request('id'), **nearest(ORIGIN)):
         assert ids(response) == [101, 102, 103]
@@ -1226,7 +1255,7 @@ INSERT_ITEMS = 'INSERT INTO dtb_test_vec_items (id, label, team, embedding) VALU
 
 
 @pytest.mark.parametrize(
-    ('creates', 'insert', 'options'),
+    ('creates', 'insert', 'on', 'options'),
     [
         pytest.param(
             [
@@ -1234,19 +1263,26 @@ INSERT_ITEMS = 'INSERT INTO dtb_test_vec_items (id, label, team, embedding) VALU
                 f'CREATE SYNONYM {SYNONYM} FOR dtb_test_vec_chunks',
             ],
             INSERT_ITEMS,
+            'dtb_test_vec_chunks (embedding)',
             {},
             id='a private synonym',
         ),
-        pytest.param([QUOTED_LOWERCASE[0]], QUOTED_LOWERCASE[1], {'quote': True}, id='quoted in lowercase'),
-        pytest.param([CREATE_ITEMS], INSERT_ITEMS, {'schema': 'its own'}, id="its owner's schema"),
-        pytest.param([CREATE_ITEMS], INSERT_ITEMS, {'schema': 'elsewhere'}, id='a translated schema'),
+        pytest.param(
+            [QUOTED_LOWERCASE[0]],
+            QUOTED_LOWERCASE[1],
+            '"dtb_test_vec_items" ("embedding")',
+            {'quote': True},
+            id='quoted in lowercase',
+        ),
+        pytest.param([CREATE_ITEMS], INSERT_ITEMS, EMBEDDING, {'schema': 'its own'}, id="its owner's schema"),
+        pytest.param([CREATE_ITEMS], INSERT_ITEMS, EMBEDDING, {'schema': 'elsewhere'}, id='a translated schema'),
     ],
 )
-async def test_the_key_of_a_probe_is_looked_up_on_the_table_a_request_reads(
-    ora: Ora, creates: list[str], insert: str, options: dict[str, Any]
+async def test_the_key_and_the_index_of_a_probe_are_looked_up_on_the_table_a_request_reads(
+    ora: Ora, creates: list[str], insert: str, on: str, options: dict[str, Any]
 ):
-    """PRD-C21 on Oracle (#691): the unique key is found where the table's name is a private synonym, where the names
-    are quoted in lowercase, under the owner's schema, and under a schema the `schema_translate_map` gives, so the
+    """PRD-C21 on Oracle (#691): the unique key and the HNSW index are found where the table's name is a private
+    synonym, where the names are quoted in lowercase, under the owner's schema, and under a schema the `schema_translate_map` gives, so the
     request is probed. Catches a lookup by the name as written, in one case or in the user's own schema alone, after
     which every filtered request is answered exactly and the bound the app set does nothing for it."""
     owner = cast('str', make_url(SQL_URLS[0]).username).lower()
@@ -1254,6 +1290,7 @@ async def test_the_key_of_a_probe_is_looked_up_on_the_table_a_request_reads(
         ora.run(create)
     rows = on_a_line(200, lambda key: key > 100)
     ora.run(insert, [(each['id'], each['label'], each['team'], each['v']) for each in rows])
+    index_that_serves_nothing(ora, on)
     translated = {'schema_translate_map': {'elsewhere': owner}}
     mapped = replace(
         ora,
@@ -1281,6 +1318,7 @@ async def test_a_key_that_several_stored_rows_share_is_answered_exactly_and_neve
         'INSERT INTO dtb_test_vec_items (id, doc, active, embedding) VALUES (:1, :2, :3, :4)',
         [(each['id'], each['doc'], each['current'], each['v']) for each in REVISIONS],
     )
+    index_that_serves_nothing(ora)
     revised = Table(
         'dtb_test_vec_items',
         MetaData(),
@@ -1310,7 +1348,7 @@ async def test_a_filter_far_from_the_query_is_answered_as_brute_force_does_on_an
     (short or empty), a scope, a base filter or the source's condition not taken for a filter, and a probe that applies
     the filter before the 1,000 are picked."""
     lined(ora, 1_500, lambda key: 1_401 <= key <= 1_440)
-    vector_index(ora, 'dtb_test_vec_items (embedding)', HNSW.format('EUCLIDEAN'))
+    vector_index(ora, EMBEDDING, HNSW.format('EUCLIDEAN'))
     probed = ora.found(
         'SELECT s.id FROM (SELECT id FROM dtb_test_vec_items ORDER BY VECTOR_DISTANCE(embedding, :q, EUCLIDEAN) '
         "FETCH APPROX FIRST 1000 ROWS ONLY) p JOIN dtb_test_vec_items s ON s.id = p.id WHERE s.team = 'crimson'",
@@ -1384,36 +1422,62 @@ async def test_the_hnsw_index_serves_the_approximate_draws_of_an_explicit_bound(
         assert (len(set(kept)), kept) == (100, sorted(kept, key=lambda key: (gaps[key], key)))
 
 
-@pytest.mark.parametrize('index', ['of another distance', 'unusable'])
 @pytest.mark.parametrize(
-    ('searched', 'expected', 'taken'),
+    ('create', 'alter', 'probed'),
     [
-        pytest.param(None, [1, 2, 3], ['count 6', 'approx 3'], id='no filter'),
-        pytest.param(CRIMSON, [101, 102, 103], PROBED, id='a filter'),
+        pytest.param((EMBEDDING, HNSW), None, True, id='an HNSW index, of another distance'),
+        pytest.param(None, None, False, id='none'),
+        pytest.param((EMBEDDING, HNSW), 'UNUSABLE', False, id='an unusable HNSW index'),
+        pytest.param((EMBEDDING, HNSW), 'INVISIBLE', False, id='an invisible HNSW index'),
+        pytest.param((EMBEDDING, IVF), None, False, id='an IVF index'),
+        pytest.param(('dtb_test_vec_items (other)', HNSW), None, False, id='an HNSW index on another vector column'),
     ],
 )
-async def test_an_index_that_cannot_serve_the_distance_leaves_the_answer_right_and_nothing_logged(  # noqa: PLR0913, PLR0917  # fixtures and the cases of the table
-    ora: Ora,
-    caplog: pytest.LogCaptureFixture,
-    index: str,
-    searched: dict[str, dict[str, Any]] | None,
-    expected: list[int],
-    taken: list[str],
+async def test_a_filtered_request_is_probed_only_where_the_catalogue_shows_an_hnsw_index_to_take(
+    ora: Ora, caplog: pytest.LogCaptureFixture, create: tuple[str, str] | None, alter: str | None, probed: bool
 ):
-    """PRD-C21 on Oracle (#691): under an HNSW index of another distance (cosine, under a declared l2), or an unusable
-    one, Oracle runs `FETCH APPROX` as a full scan, so the answer is the true one, with no error and no WARNING.
-    Catches a draw that forces the index, and a request that raises, warns or changes its draw for an index it cannot
-    use."""
+    """PRD-C21 on Oracle (#691): above the bound a filtered request reads the catalogue once, for the key and the
+    index, in five statements (total, count, catalogue, draw, page), and is probed only where the vector column has a
+    valid, visible HNSW index, else answered exactly. An unfiltered one asks for no index: `FETCH APPROX` in four
+    statements. No index here serves the declared l2, so each answer is the true one, with no error and no WARNING.
+    Catches a probe that measures the whole table with no index to take, an unusable, invisible or IVF index, or one on
+    another column, taken for one, a second catalogue statement, and an unfiltered request made to look."""
     lined(ora, 200, lambda key: key > 100)
-    vector_index(ora, 'dtb_test_vec_items (embedding)', HNSW.format('EUCLIDEAN' if index == 'unusable' else 'COSINE'))
-    if index == 'unusable':
-        ora.run('ALTER INDEX dtb_test_vec_items_index UNUSABLE')
+    ora.run('ALTER TABLE dtb_test_vec_items ADD (other VECTOR(3, FLOAT32))')
+    if create is not None:
+        vector_index(ora, create[0], create[1].format('COSINE'))
+    if alter is not None:
+        ora.run(f'ALTER INDEX dtb_test_vec_items_index {alter}')
     table = searching(distance='l2', top_k=3, max_exact_rows=5)
-    params = request(*NAMES, column_search=searched)
-    for response, sent in await statements_of_one_request(table, ora, params, **nearest(ORIGIN)):
-        assert ids(response) == expected
-        assert steps(sent) == taken, sent
+    for searched, expected, taken, sends in (
+        (None, [1, 2, 3], ['count 6', 'approx 3'], 4),
+        (CRIMSON, [101, 102, 103], PROBED if probed else UNPROBED, 5),
+    ):
+        params = request(*NAMES, column_search=searched)
+        for response, sent in await statements_of_one_request(table, ora, params, **nearest(ORIGIN)):
+            assert ids(response) == expected
+            assert (steps(sent), len(sent)) == (taken, sends), sent
     assert warned(caplog) == []
+
+
+async def test_a_filter_that_leaves_out_vectors_of_another_length_is_answered_with_a_bound_as_without(ora: Ora):
+    """PRD-C21, PRD-F49 on Oracle (#691): a flexible `VECTOR(*, *)` column holds vectors of 3 dimensions in `crimson`
+    rows and of 4 in `blue` ones, and the base filter keeps `crimson`: with `max_exact_rows` 5, which 10 rows pass, the
+    answer is the one without it, the 3 nearest. Catches the probe, which measures every row before the filter applies,
+    so that a row the filter leaves out fails the request (ORA-51808)."""
+    held = [row(key, 'crimson', [key, 0, 0]) for key in range(1, 11)]
+    stored(ora, [*held, *(row(key, 'blue', [key, 0, 0, 0]) for key in range(11, 21))], 'VECTOR(*, *)')
+    crimson = vectors.c.team == 'crimson'
+    for most in (None, 5):
+        table = SQLTable(
+            vectors,
+            COLUMNS,
+            base_filter=crimson,
+            vector_search=VectorSearch('embedding', 3, distance='l2', top_k=3, max_exact_rows=most),
+        )
+        assert await refused(table, ora, request(*NAMES), **nearest(ORIGIN)) == [None, None], most
+        for response in await answered(table, ora, request(*NAMES), **nearest(ORIGIN)):
+            assert (ids(response), response.recordsFiltered) == ([1, 2, 3], 3), most
 
 
 @pytest.mark.parametrize(
@@ -1423,7 +1487,8 @@ async def test_an_index_that_cannot_serve_the_distance_leaves_the_answer_right_a
         pytest.param(None, 'VECTOR(*, *)', 100, True, id='no index on a flexible column'),
         pytest.param('ivf', 'VECTOR(3, FLOAT32)', 100, True, id='an IVF index alone'),
         pytest.param('elsewhere', 'VECTOR(3, FLOAT32)', 100, True, id='an HNSW index on another vector column'),
-        pytest.param('unusable', 'VECTOR(3, FLOAT32)', 100, True, id='an unusable HNSW index'),
+        pytest.param('UNUSABLE', 'VECTOR(3, FLOAT32)', 100, True, id='an unusable HNSW index'),
+        pytest.param('INVISIBLE', 'VECTOR(3, FLOAT32)', 100, True, id='an invisible HNSW index'),
         pytest.param('hnsw', 'VECTOR(3, FLOAT32)', 100, False, id='a valid HNSW index'),
         pytest.param('synonym', 'VECTOR(3, FLOAT32)', 100, False, id='a valid HNSW index, through a synonym'),
         pytest.param(None, 'VECTOR(3, FLOAT32)', None, False, id='no index, max_exact_rows unset'),
@@ -1433,10 +1498,10 @@ async def test_the_check_warns_once_of_an_explicit_bound_without_a_valid_hnsw_in
     ora: Ora, caplog: pytest.LogCaptureFixture, index: str | None, kind: str, most: int | None, warns: bool
 ):
     """PRD-D25 on Oracle (#691): with `max_exact_rows` set, `check_vector_search_sync` and `check_vector_search` each
-    log one WARNING and return False where the catalogue shows no valid HNSW index on the vector column, naming the
+    log one WARNING and return False where the catalogue shows no valid, visible HNSW index on the vector column, naming the
     column and saying what the check cannot see, the index's distance and whether it is loaded into memory; with such
     an index, or with `max_exact_rows` unset, they log nothing and return True. Catches an app that chose the index and
-    is not told that every request reads the whole table, an IVF index, one on another column or an unusable one taken
+    is not told that every request reads the whole table, an IVF index, one on another column, an unusable or an invisible one taken
     for it, the index of the table a synonym names not found, and a WARNING on a table that never asked for one."""
     owned = 'dtb_test_vec_chunks' if index == 'synonym' else 'dtb_test_vec_items'
     ora.run(CREATE.format(kind=kind).replace('dtb_test_vec_items', owned))
@@ -1446,15 +1511,35 @@ async def test_the_check_warns_once_of_an_explicit_bound_without_a_valid_hnsw_in
     ora.run(INSERT, [row(key, 'blue', [key, 1, 0]) for key in range(1, 11)])
     if index is not None:
         column = 'other' if index == 'elsewhere' else 'embedding'
-        vector_index(ora, f'{owned} ({column})', IVF if index == 'ivf' else HNSW.format('EUCLIDEAN'))
-    if index == 'unusable':
-        ora.run(f'ALTER INDEX {owned}_index UNUSABLE')
+        vector_index(ora, f'{owned} ({column})', (IVF if index == 'ivf' else HNSW).format('EUCLIDEAN'))
+    if index in {'UNUSABLE', 'INVISIBLE'}:
+        ora.run(f'ALTER INDEX {owned}_index {index}')
     assert await checked(searching(distance='l2', max_exact_rows=most), ora) == [not warns] * 2
     told = [each.getMessage() for each in warned(caplog)]
     assert len(told) == 2 * warns, told
     for message in told:
         assert message.startswith('datatables_vector_search_check'), message
         assert named_in(message, 'embedding', 'HNSW', 'distance', 'memory') == [], message
+
+
+async def test_the_check_warns_once_that_the_index_of_a_views_table_is_not_checked(
+    ora: Ora, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25 on Oracle (#691): a `Table` that names a database view, over a table whose vector column has a valid
+    HNSW index, with `max_exact_rows` set: `check_vector_search_sync` and `check_vector_search` each log one WARNING
+    that says it is a view, and return False. Catches a view passed as checked, and one reported as a column without an
+    index, which sends the app to create what the table has."""
+    stored(ora, [row(key, 'blue', [key, 1, 0]) for key in range(1, 11)])
+    vector_index(ora, EMBEDDING, HNSW.format('EUCLIDEAN'))
+    ora.run('CREATE VIEW dtb_test_vec_view AS SELECT * FROM dtb_test_vec_items')
+    viewed = vectors.to_metadata(MetaData(), name=VIEW)
+    table = SQLTable(viewed, COLUMNS, vector_search=VectorSearch('embedding', 3, distance='l2', max_exact_rows=100))
+    assert await checked(table, ora) == [False, False]
+    told = [each.getMessage() for each in warned(caplog)]
+    assert len(told) == 2, told
+    for message in told:
+        assert message.startswith('datatables_vector_search_check'), message
+        assert named_in(message, 'embedding', 'view', 'index') == [], message
 
 
 # -- the page's keys (PRD-F49) ------------------------------------------------------------------------------------------

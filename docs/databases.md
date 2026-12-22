@@ -1114,17 +1114,20 @@ unless an entry says otherwise.
   `EUCLIDEAN` or `DOT`) runs a full scan, exact, even under `FETCH APPROX`. The draw reads every row the filters
   leave: 935 ms warm at 1,000,000 rows of 768 dimensions, 26 ms under a filter that keeps 1 row in 50 through an index
   on its column.
-- **With `max_exact_rows` set:** above it the library asks for `FETCH APPROX`, for the `top_k` rows of a request without
-  a filter and for the 1,000 rows a filter is then applied to; an answer of fewer than `top_k` rows is drawn again with
-  `FETCH EXACT`. Oracle raises nothing when no index can serve it: without an index, with one of another distance, and
-  after a restart, when an HNSW index was not loaded again within 5 minutes though `ALL_INDEXES` showed it `VALID`, the
-  statement measures every row. The rows are then right; a request without a filter costs what it did, and a filtered
-  one whose 1,000 rows do not suffice up to twice that. With an index that serves, such a miss costs 36 to 45 ms more.
+- **With `max_exact_rows` set:** above it the library asks for `FETCH APPROX`: for the `top_k` rows of a request without
+  a filter, and, where the catalogue shows a valid, visible HNSW index on the column, for the 1,000 rows a filter is then
+  applied to. An answer of fewer than `top_k` rows is drawn again with `FETCH EXACT`. Oracle raises nothing when it
+  cannot take an index: with one of another distance, and after a restart, when an HNSW index was not loaded again
+  within 5 minutes though `ALL_INDEXES` showed it `VALID`, the statement measures every row of the table. The rows are
+  then right. A request without a filter costs what an exact one does; a filtered one pays for the whole table before its
+  filter applies: about 0.5 s at 140,000 rows, where the exact draw of 10,000 matching rows takes about 40 ms. With an
+  index that serves, the 1,000 rows cost 36 to 45 ms.
 - **What to do:** for the index, set `max_exact_rows` and create it for the declared distance (`CREATE VECTOR INDEX
   documents_hnsw ON documents (embedding) ORGANIZATION INMEMORY NEIGHBOR GRAPH DISTANCE COSINE`; `EUCLIDEAN` for `'l2'`,
   `DOT` for `'inner_product'`), with a `vector_memory_size` that holds it. `check_vector_search` warns where
-  `ALL_INDEXES` shows no valid HNSW index on the column; it cannot see the distance, nor whether the index is loaded: the
-  plan of a draw shows `VECTOR INDEX HNSW SCAN` when it is. An IVF index can miss far more
+  `ALL_INDEXES` shows no valid, visible HNSW index on the column; it does not read the distance, nor whether the index is
+  loaded: the plan of a draw shows `VECTOR INDEX HNSW SCAN` when Oracle takes it. An IVF index is not recommended: it
+  answers the requests without a filter alone, with 0.968 of the true nearest on the mean and 0.92 at worst
   ([decision 036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)).
 - **Example:** with `max_exact_rows` unset and `CREATE VECTOR INDEX ... ORGANIZATION INMEMORY NEIGHBOR GRAPH DISTANCE COSINE` on the column, the
   top 100 of a request are the exact top 100.

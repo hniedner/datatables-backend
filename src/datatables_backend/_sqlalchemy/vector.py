@@ -88,9 +88,9 @@ class Indexed:
 
     counted: Select[int]
     draw: Select[object]
-    #: Whether the database holds unique the stored key the probe finds a row again by, asked before the probe; None
-    #: without a filter
-    finds_each_row: Callable[[Waits], Awaitable[bool]] | None
+    #: Whether the probe can take an index and finds each row again by its stored key, asked before it; None without a
+    #: filter
+    serves: Callable[[Waits], Awaitable[bool]] | None
 
 
 @dataclass(frozen=True)

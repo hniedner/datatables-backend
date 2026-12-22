@@ -15,8 +15,8 @@ requirement, a public name or a first sentence. A fact is MEASURED (2026-12-22, 
 
 ## Measured
 
-- The exact draw, `FETCH EXACT`, `top_k` 100: 37 ms over 10,000 matching rows, 460 to 630 ms over 100,000 and over the
-  whole table; on another table 0.8 s over 600,000 rows and 1.6 s over 1,000,000. Oracle Database Free ran it on one
+- The exact draw, `FETCH EXACT`, `top_k` 100, the medians of three runs: about 40 ms over 10,000 matching rows, 0.4 to
+  0.8 s over 100,000 and 0.5 to 0.9 s over the whole table; on another table 0.8 s over 600,000 rows and 1.6 s over 1,000,000. Oracle Database Free ran it on one
   core.
 - Without a filter, `FETCH APPROX`: `top_k` 100 in 9 ms, 0.998 of the true nearest on the mean and 0.94 at worst;
   `top_k` 10 in 6 ms, all of them.
@@ -36,10 +36,16 @@ requirement, a public name or a first sentence. A fact is MEASURED (2026-12-22, 
 - An index that cannot serve is silent. Without an index, with an invisible one and with one of another distance,
   `FETCH APPROX` runs a full scan, exact, with no error. After a restart the index was not loaded again within 5
   minutes, requests ran exact, and `ALL_INDEXES` still showed it `VALID`.
-- What a user without extra rights can read: `ALL_INDEXES` with the index's subtype and status. Its distance is in views
-  such a user cannot read (`V$VECTOR_INDEX`), and there is no `ALL_VECTOR_INDEXES`.
+- What a user who does not own the table can read: `ALL_INDEXES` with the index's subtype, status and visibility. Its
+  distance is in `V$VECTOR_INDEX`, which takes extra rights, and in an internal view that shows it to the owner alone
+  (`SYS.KU$_VECTOR_INDEX_VIEW`); there is no `ALL_VECTOR_INDEXES`.
 - Inside the `FETCH APPROX` query, `WHERE embedding IS NOT NULL`, or the key in the `ORDER BY`, turns the plan into a
   full scan, so the draw orders by the distance alone and is ranked outside.
+- Where no index serves, at 40,000 rows: `FETCH APPROX` with the distance written twice, as SQLAlchemy's dialect writes
+  a named one, took 204 ms, ordered by the column's place 94 ms, and the exact draw 77 ms (medians of 9). With an HNSW
+  index each took 6 to 7 ms. The library orders by the place.
+- On a flexible column that holds vectors of two lengths, a probe under a filter that keeps one of them raises Oracle's
+  ORA-51808, as it measures every row first; Oracle builds no vector index on such a column.
 
 ## Decision
 
@@ -52,14 +58,16 @@ requirement, a public name or a first sentence. A fact is MEASURED (2026-12-22, 
    That is the option's meaning there since 2.0, for apps that prefer a fast page. On Oracle the option had no effect
    before, so nothing is owed to an older meaning, and the exact draw that stands behind a miss is the one every
    request ran.
-4. **The key of a probe is looked up** in the catalogue before each probe, as on PostgreSQL: a key the database does not
-   hold unique would find several rows for one. MEASURED: asked of the unique indexes alone it takes 3 ms, and with the
+4. **The index and the key of a probe are looked up** in the catalogue, by one statement before each probe, as on
+   PostgreSQL. Without a valid, visible HNSW index the probe would measure the whole table where the exact draw reads
+   only the matching rows, and could fail on a row the filter leaves out. A key the database does not hold unique would find several rows for one. MEASURED: asked of the unique indexes alone it takes 3 ms, and with the
    constraints' views beside them 27 ms, so a primary key over an index that is not unique is not seen, and its
    requests are answered exactly.
 5. **`FETCH APPROX` under the filter is not used:** where the filter lies far it costs more than the exact draw, and
    decision 036 found an IVF index short under one.
 6. **Child vectors stay exact.** A probe of child rows was not measured on Oracle.
 
-The price: a miss pays the probe beside the exact draw, 36 to 45 ms with an index that serves. Where none does, the
-probe is itself a full scan, so a filtered miss costs up to twice the exact time. `check_vector_search` warns of a
-column without a valid HNSW index and names what it cannot see.
+The price: a miss pays the probe beside the exact draw, 36 to 45 ms with an index that serves. Under an index that the
+catalogue shows and Oracle does not take (of another distance, or not loaded after a restart), a probing request
+measures the whole table, 0.5 to 0.9 s here, where 10,000 matching rows cost about 40 ms, and nothing tells of it;
+`check_vector_search` names both as what it does not read.
