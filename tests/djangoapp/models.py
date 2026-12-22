@@ -261,6 +261,29 @@ class VecNumbered(VecItem):
         db_table = 'dtb_test_vec_keys'
 
 
+class VecNumberedSub(VecNumbered):
+    """A multi-table subclass of `VecNumbered`, keyed as it is, over `dtb_test_vec_tags`: its pointer to its parent is
+    its key, and its parent's pointer to `VecItem` is not (#704)."""
+
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  # Django reads each model's own Meta
+        managed = False
+        db_table = 'dtb_test_vec_tags'
+
+
+class VecNote(models.Model):
+    """A row that names a `VecItem` by a foreign key that may be null, over `dtb_test_vec_chunks`, a table whose name
+    sorts before the items' own (#704)."""
+
+    id = models.IntegerField(primary_key=True)
+    item = models.ForeignKey(VecItem, models.DO_NOTHING, db_column='parent_id', null=True, related_name='+')
+
+    objects: ClassVar[models.Manager['VecNote']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_vec_chunks'
+
+
 class VecMention(models.Model):
     """A row that names a `VecItem` by a foreign key that is not null, over the same table as `VecMember` (#704)."""
 
