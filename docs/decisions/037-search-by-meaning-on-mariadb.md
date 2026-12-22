@@ -5,7 +5,7 @@ This is the record of what issue #649's build measured: how the query vector is 
 which column the check reads, what a request refuses, and how a `mysql+` URL on a MariaDB server is told from MySQL.
 Nothing here is a requirement, a public name or a first sentence. A fact is MEASURED (2026-12-22, on synthetic data),
 READ (from a source, with where) or INFERRED. The scripts were run by hand and are not kept in the repository; the
-figures are copied from their output. The vector index is decision 036's, and its draw #692's.
+figures are copied from their output. The vector index is decision 036's, which builds no draw on it (#692).
 
 ## Setup
 

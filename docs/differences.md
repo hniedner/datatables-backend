@@ -66,15 +66,17 @@ past 9999).
   distance; the library leaves its row out, as everywhere ([the entry][databases-mariadb-nan]).
 - On SQL Server every answer is exact too: its vector index filters after its search, which cannot keep `top_k` rows
   under a filter ([decision 036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)), so the library writes no
-  statement for it, and `max_exact_rows` has no effect. A request reads every row the filters leave: 71 ms warm and
-  734 ms cold at 100,000 rows of 768 dimensions, 10 ms under a filter that keeps 1 row in 50 through an index on its
+  statement for it, and `max_exact_rows` has no effect. A request reads every row the filters leave: 71 ms warm
+  at 100,000 rows of 768 dimensions, 10 ms under a filter that keeps 1 row in 50 through an index on its
   column ([decision 038](decisions/038-search-by-meaning-on-sql-server.md)). A `VECTOR` holds at most 1,998 float32
   values, so a larger embedding (3,072 dimensions) raises, as do `extension_schema` and `vector_type='halfvec'`; a
   float16 column, a preview feature, is not supported (`check_vector_search` reports it). It needs SQL Server 2025
   ([the entry][databases-sqlserver-2022]); Azure SQL and SQL database in Fabric have vectors and are not
   refused, but CI does not run them.
 - On the search engines the nearest documents are the engine's answer at every size: the library has no exact side there, so
-  `max_exact_rows` raises when the table is built. An answer of fewer than `top_k` documents is kept as found, with no
+  `max_exact_rows` raises when the table is built. **Under a filter whose documents lie far from the query a full page can
+  hold hardly any of the true nearest, with nothing logged** ([#704](https://github.com/hniedner/datatables-backend/issues/704),
+  [the entry][databases-far-filter-engines]). An answer of fewer than `top_k` documents is kept as found, with no
   error and no WARNING: without a count of the matching documents, which a nearest-documents search does not give
   ([decision 029](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)), a cut answer looks the same as
   fewer matches.
@@ -150,6 +152,7 @@ past 9999).
 
 [databases-nested]: databases.md#a-nested-vector-field-needs-nested_vectors-or-every-search-by-meaning-finds-nothing
 [databases-scripts]: databases.md#the-row-fields-of-a-search-by-meaning-need-inline-scripts
+[databases-far-filter-engines]: databases.md#under-a-filter-far-from-the-query-opensearch-and-elasticsearch-can-fill-the-page-with-wrong-documents
 [databases-far-filter]: databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows
 [databases-iterative-scan]: databases.md#with-pgvector-08x-a-search-by-meaning-above-max_exact_rows-can-raise-until-an-iterative-scan-is-on
 

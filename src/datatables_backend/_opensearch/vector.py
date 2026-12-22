@@ -234,7 +234,8 @@ def _text_body(matched: Query, query: Query, key: list[Query], top_k: int) -> Qu
 
 def _candidates(top_k: int) -> int:
     """Elasticsearch's ``num_candidates`` for a draw of ``top_k``: twice it, at least 100 and at most 10,000, as the
-    spike measured (recall 0.96 to 1.0; decision 029), where Elasticsearch's own default is 1.5 times ``k``."""
+    spike measured (recall 0.96 to 1.0 there, decision 029; far less under a filter far from the query, #704), where
+    Elasticsearch's own default is 1.5 times ``k``."""
     return min(max(2 * top_k, 100), 10_000)
 
 

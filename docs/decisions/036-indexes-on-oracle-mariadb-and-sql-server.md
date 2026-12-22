@@ -2,7 +2,7 @@
 
 This is the record of what issue #641's spike measured of the vector indexes of Oracle and MariaDB under a request's
 filters, and of SQL Server's, which ran in GitHub Actions as its image does not run on the arm64 machine. It decides no build: each database's search by meaning stays exact
-(decision 035 for Oracle), and the work an index would take is #691 (Oracle) and #692 (MariaDB). Nothing here is a
+(decision 035 for Oracle), the work an index would take on Oracle is #691, and #692 measured that MariaDB's cannot serve a filtered search (below). Nothing here is a
 requirement, a public name or a first sentence. A fact is MEASURED (2026-12-21, on synthetic data), READ (from a source,
 with where) or INFERRED. The scripts were run by hand and are not kept in the repository; the figures are copied from
 their output.
@@ -44,6 +44,13 @@ their output.
   `M` 6 and 0.994 (0.92) at `M` 16. Under `grp` at top 100 the optimizer read the `grp` index and sorted, exact; with
   the index forced under both filters at `M` 16 it found 0.684 (0.25), one draw short.
 - MEASURED: a zero vector under cosine never comes back from the index's draw.
+- MEASURED (2026-12-22, #692), filters correlated with the vectors, at `M` 16, the bare form with the plan the optimizer
+  chose, on both sets (the easier, the harder): under a filter that keeps the 6 clusters farthest from the query, about
+  30% of the rows, the index found 0.030 and 0.010 of the nearest 10, 0.016 and 0.001 of the nearest 100, 0.228 and
+  0.038 of the nearest 1,000. Of 30 draws 10 and 4, 22 and 18, and 30 and 30 were full. Under `cat` at 100 it found
+  0.999 and 0.907, as without a filter (0.999 and 0.915). `mhnsw_ef_search` 400 turned short draws into full wrong ones.
+- So a count beside the draw cannot tell a wrong answer from a right one, and a search by meaning on MariaDB stays
+  exact: no index draw is built (#692).
 
 ## SQL Server
 
