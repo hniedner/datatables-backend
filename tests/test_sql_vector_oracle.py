@@ -4,7 +4,8 @@ PRD-O10, #602, #646).
 Oracle Database 23ai computes the three distances with `VECTOR_DISTANCE(v, q, COSINE | EUCLIDEAN | DOT)` (DOT negated,
 as pgvector's `<#>`), so a table on the `oracle` dialect through python-oracledb takes `vector_search`, and with it
 `child_vectors`, `full_text_search` and `child_text`; every answer is exact, so `max_exact_rows` changes nothing, and
-that holds with an approximate index on the column (an HNSW or an IVF index: Oracle's plain `FETCH FIRST` takes one).
+that holds with an approximate index on the column (an HNSW or an IVF index; the IVF case is the one a plain
+`FETCH FIRST` or `FETCH APPROX` in the draw fails, measured by mutation: the HNSW case's draw takes the index either way).
 The vector column is a `VECTOR` of FLOAT32 of the declared dimensions, fixed (`VECTOR(3, FLOAT32)`) or flexible
 (`VECTOR(*, *)`, `VECTOR(3, *)`, `VECTOR(*, FLOAT32)`) holding such vectors; the declared SQLAlchemy type is never read
 (`LargeBinary` here, `NullType` and a reflected table in one test). Each test creates its tables in raw SQL through
