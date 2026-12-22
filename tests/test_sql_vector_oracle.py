@@ -1894,6 +1894,41 @@ async def test_the_oracle_text_recipe_as_printed_answers_whatever_a_user_types(o
     assert failed == []
 
 
+@pytest.mark.parametrize('sort', ['GENERIC_M_CI', 'GENERIC_M_AI', 'UCA1210_DUCET_CI', 'UCA1210_DUCET_AI'])
+async def test_the_oracle_text_recipe_as_printed_answers_alike_under_a_session_that_compares_linguistically(
+    oracle_text: Ora, sort: str
+):
+    """PRD-F50 (#694): in a session whose `NLS_COMP` is `LINGUISTIC` and whose ``sort`` ignores case or accents, and so
+    punctuation, the recipe finds what it finds in any other: each word of `kiwi, fig`, a word that holds a closing
+    brace, and a phrase, through `fetch_sync` and `fetch`. Catches a REPLACE that follows the session's sort, where a
+    space is every punctuation character: the list of words is then no JSON, and every text finds nothing."""
+    ora = oracle_text
+    table = labelled(ora, ['kiwi', 'fig', 'x}y', 'y x'])
+
+    def linguistic(connection: Any, _record: object) -> None:
+        cursor = connection.cursor()
+        cursor.execute('ALTER SESSION SET NLS_COMP = LINGUISTIC')
+        cursor.execute(f'ALTER SESSION SET NLS_SORT = {sort}')
+        cursor.close()
+
+    for each in (ora.engine, ora.async_engine.sync_engine):
+        each.dispose()  # a connection opened before the listener would keep its settings
+        event.listen(each, 'connect', linguistic)
+    precondition(ora.found("SELECT 1 FROM dual WHERE 'kiwi' = 'KIWI'") == [1], 'the session does not ignore case')
+    for words, expected in (('kiwi, fig', [1, 2]), ('x}y', [3]), ('"x}y" (kiwi)', [1, 3])):
+        for found in await found_by(table, ora, words):
+            assert sorted(found) == expected, words
+
+
+async def test_the_oracle_text_recipe_as_printed_splits_words_at_a_no_break_space(oracle_text: Ora):
+    """PRD-F50 (#694): `fig` and `kiwi` with a no-break space (U+00A0) between them, as pasted from a web page, find the
+    rows of either word, through `fetch_sync` and `fetch`. Catches a recipe that splits at `[[:space:]]` alone, which
+    does not hold that character: the two words are then one phrase, which no row says."""
+    table = labelled(oracle_text, ['kiwi', 'fig'])
+    for found in await found_by(table, oracle_text, 'fig\u00a0kiwi'):
+        assert sorted(found) == [1, 2]
+
+
 async def test_the_oracle_text_recipe_as_printed_searches_a_reserved_word_as_a_word(oracle_text: Ora):
     """PRD-F50 (#694): a reserved word of CONTAINS typed alone, in either case, finds the row that holds it as a word,
     and that row alone (`near` and every other one the default index holds), through `fetch_sync` and `fetch`. Catches a
