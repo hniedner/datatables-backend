@@ -23,7 +23,7 @@ defaults:
     shell: bash
 
 # A pull request's newer push cancels its older run. A push to main gets a group of its own commit, so no later push
-# cancels or replaces its run: tag.yml tags a release merge only after that merge's own run succeeded.
+# cancels or replaces its run: tag.yml names a release merge's tag only after that merge's own run succeeded.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
@@ -1191,6 +1191,9 @@ jobs:
        mariadb-mysqlclient, duckdb, oracle, sqlserver, opensearch, elasticsearch, mongodb]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # the OIDC token Codecov takes instead of a stored upload token
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1215,11 +1218,15 @@ jobs:
           fi
           uv run --frozen diff-cover coverage.xml --compare-branch="$BASE" --fail-under=95
       # The combined coverage goes to Codecov for the README's badge. The upload cannot fail the build, and Codecov's
-      # own statuses are informational (codecov.yml): diff-cover above is the one coverage gate.
+      # own statuses are informational (codecov.yml): diff-cover above is the one coverage gate. It authenticates by
+      # OIDC, so no Codecov token is stored; a fork's pull request gets no OIDC token and uploads without one, as
+      # Codecov allows for a public repository. `continue-on-error` covers the action's token step, which
+      # `fail_ci_if_error` does not.
       - name: Upload the coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        continue-on-error: true
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
+          use_oidc: true
           files: coverage.xml
           fail_ci_if_error: false
 

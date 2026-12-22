@@ -30,10 +30,11 @@ jobs:
           fail-on-scopes: runtime, development
           # BSD-2-Clause-Views is BSD-2-Clause plus a sentence that the authors' views are not official policy: the
           # licence the detector reads for sqlparse, Django's own dependency, which the `django` extra brings (decided
-          # 2026-12-18 in the owner's autonomous window, his to overrule before 1.4.0 ships).
+          # 2026-12-18 in the owner's autonomous window, his to overrule before 1.4.0 ships). Zlib, CC0-1.0 and
+          # CNRI-Python align the list with the owner's other repositories (#686).
           allow-licenses: >-
             MIT, MIT-0, Apache-2.0, BSD-2-Clause, BSD-2-Clause-Views, BSD-3-Clause, 0BSD, ISC, PSF-2.0, Python-2.0,
-            Python-2.0.1, MPL-2.0, Unlicense
+            Python-2.0.1, MPL-2.0, Unlicense, Zlib, CC0-1.0, CNRI-Python
           # The dependency graph's licence for aiohappyeyeballs and protobuf is wider than the package's own:
           # aiohappyeyeballs declares PSF-2.0 but is listed with GPL-1.0-or-later from a file scan; protobuf is
           # BSD-3-Clause with a scancode reference. The action matches these by name only, so the exemption covers
@@ -46,13 +47,11 @@ jobs:
           # mysqlclient (GPL-2.0-or-later) is test-only too: the `mysqlclient` dependency group, synced by the
           # `mysql-mysqlclient` and `mariadb-mysqlclient` jobs alone, never a requirement of the wheel (the owner's
           # decision of 2026-11-24).
-          # numpy (BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0) is test-only too: the `recipes` dependency
-          # group, for the test that a NumPy array passes as a query vector (PRD-F49), never a requirement of the wheel.
           # sqlite-vec declares MIT and Apache-2.0 in its classifiers only, so the action detects no licence; it is
           # test-only too: the dev group, for the search by meaning on SQLite (#640), never a requirement of the wheel.
           allow-dependencies-licenses: >-
             pkg:pypi/aiohappyeyeballs, pkg:pypi/protobuf, pkg:pypi/psycopg, pkg:pypi/psycopg-binary,
-            pkg:pypi/psycopg2-binary, pkg:pypi/mysqlclient, pkg:pypi/numpy, pkg:pypi/sqlite-vec
+            pkg:pypi/psycopg2-binary, pkg:pypi/mysqlclient, pkg:pypi/sqlite-vec
       # The action only lists a dependency whose licence it cannot detect; it fails on forbidden and unresolved
       # licences alone. Its invalid-license-changes output (empty when no dependency changed) holds them under
       # `unlicensed`, without the exempted packages above.
