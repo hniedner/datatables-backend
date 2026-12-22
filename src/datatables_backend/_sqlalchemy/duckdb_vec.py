@@ -14,9 +14,8 @@ from sqlalchemy import bindparam
 from sqlalchemy import cast as sql_cast
 from sqlalchemy import func
 from sqlalchemy import select
-from sqlalchemy import table
 from sqlalchemy import try_cast
-from sqlalchemy.sql import column as sql_column
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.sql.functions import Function
 from sqlalchemy.types import UserDefinedType
 
@@ -57,15 +56,8 @@ NOT_ON_DUCKDB: tuple[tuple[Callable[[VectorSearch], bool], str], ...] = (
 )
 #: A column type that holds vectors: a list or an array of FLOAT or DOUBLE, an array with its length
 _VECTOR_TYPE = re.compile(r'(?:FLOAT|DOUBLE)\[(\d*)\]')
-_COLUMNS = table(
-    'columns',
-    sql_column('table_catalog'),
-    sql_column('table_schema'),
-    sql_column('table_name'),
-    sql_column('column_name'),
-    sql_column('data_type'),
-    schema='information_schema',
-)
+#: What DuckDB answers for a vector column or a table it cannot find: only those are the declaration's findings
+_NOT_FOUND = ('does not have a column named', 'Referenced column', 'Catalog Error: Table with name')
 
 
 class _Floats(UserDefinedType[object]):
@@ -103,22 +95,25 @@ def nearest_children(drawn: RowsSelect) -> RowsSelect:
 
 
 async def check_duckdb(waits: Waits, declaration: VectorSearch, source: FromClause) -> bool:
-    """``check_vector_search`` on DuckDB (PRD-D25, decision 034): the vector column exists and is a list or an array
-    of FLOAT or DOUBLE, an array of ``dimensions`` values, read from ``information_schema``; and no value is a list of
-    another length, holds a NULL element or a number FLOAT cannot hold (a DOUBLE beyond its range), counted over the
-    whole table, as such a value fails a request that keeps its row: ``TRY_CAST`` makes such a number NULL, which
-    ``list_count`` leaves out. The message names no key."""
-    _check_type(declaration, source, await _column_type(waits, declaration.field, source))
+    """``check_vector_search`` on DuckDB (PRD-D25, decision 034): the vector column, as a request reads it, is a list
+    or an array of FLOAT or DOUBLE, an array of ``dimensions`` values; and no value is a list of another length, holds
+    a NULL element or a number FLOAT cannot hold (a DOUBLE beyond its range), counted over the whole table, as such a
+    value fails a request that keeps its row: ``len`` finds another length, and ``TRY_CAST`` makes such a number NULL,
+    which ``list_count`` leaves out with the NULL elements. The message names no key."""
     column = source.columns[declaration.field]
+    _check_type(declaration, source, await _column_type(waits, column, source))
     width = declaration.dimensions
-    malformed = column.is_not(None) & (func.list_count(try_cast(column, _Floats())) != width)
+    malformed = column.is_not(None) & (
+        (func.len(column) != width) | (func.list_count(try_cast(column, _Floats())) != width)
+    )
     found = (await waits.execute(select(func.count()).select_from(source).where(malformed))).scalar_one()
     if found:
+        named = declaration.field
         raise SchemaError(
-            f'vector_search on the column {declaration.field} cannot be answered: {found} rows hold a value that is no '
-            f'vector of {width} dimensions (a list of another length, one with a NULL element, or a number FLOAT '
-            'cannot hold). Such a value fails a request whose filters keep its row. Find them with WHERE '
-            f'{declaration.field} IS NOT NULL AND list_count(TRY_CAST({declaration.field} AS FLOAT[])) <> {width}.'
+            f'vector_search on the column {named} cannot be answered: {found} rows hold a value that is no vector of '
+            f'{width} dimensions (a list of another length, one with a NULL element, or a number FLOAT cannot hold). '
+            f'Such a value fails a request whose filters keep its row. Find them with WHERE {named} IS NOT NULL AND '
+            f'(len({named}) <> {width} OR list_count(TRY_CAST({named} AS FLOAT[])) <> {width}).'
         )
     return True
 
@@ -128,7 +123,8 @@ def _check_type(declaration: VectorSearch, source: FromClause, stored: str | Non
     list or array of FLOAT or DOUBLE of ``dimensions`` values, so every request with a query vector would fail."""
     if stored is None:
         raise SchemaError(
-            f'the vector column {declaration.field} of {source} cannot be read: the table has no such column.'
+            f'the vector column {declaration.field} of {source} cannot be read: the table has no such column, or the '
+            'connection finds no such table.'
         )
     vector_type = _VECTOR_TYPE.fullmatch(stored)
     if vector_type is None or vector_type[1] not in ('', str(declaration.dimensions)):
@@ -139,16 +135,16 @@ def _check_type(declaration: VectorSearch, source: FromClause, stored: str | Non
         )
 
 
-async def _column_type(waits: Waits, field: str, source: FromClause) -> str | None:
-    """The type of ``source``'s column ``field`` as DuckDB writes it (``FLOAT[3]``, ``DOUBLE[]``), in its schema or
-    the connection's, in the connection's database; None where it has no such column."""
-    schema = cast('str | None', getattr(source, 'schema', None))
-    named = cast('str', getattr(source, 'name', None))
-    columns = _COLUMNS.c
-    found = select(columns.data_type).where(
-        columns.table_catalog == func.current_database(),
-        columns.table_schema == (func.current_schema() if schema is None else schema),
-        columns.table_name == named,
-        columns.column_name == field,
-    )
-    return cast('str | None', (await waits.execute(found, beside=True)).scalar_one_or_none())
+async def _column_type(waits: Waits, column: Expr, source: FromClause) -> str | None:
+    """The type of ``column`` as DuckDB writes it (``FLOAT[3]``, ``DOUBLE[]``), read from ``source`` as a request
+    reads it, so DuckDB resolves the names as it does there (in any case, a temp table, an attached database, the
+    search path), an empty table included; None where DuckDB finds no such column or table. Any other failure is the
+    database's own error, unchanged."""
+    try:
+        return cast(
+            'str', (await waits.execute(select(func.typeof(func.any_value(column))).select_from(source))).scalar_one()
+        )
+    except DBAPIError as refused:
+        if not any(cause in str(refused.orig) for cause in _NOT_FOUND):
+            raise
+        return None

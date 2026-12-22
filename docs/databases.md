@@ -656,7 +656,7 @@ time and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the ru
 - **What you see:** a request whose filters keep a row whose vector is no vector of `dimensions` numbers FLOAT holds
   fails with DuckDB's own error, unwrapped, and a request whose filters leave the row out is answered.
   `check_vector_search` counts such values over the whole table and gives the condition that finds them
-  (`list_count(TRY_CAST(embedding AS FLOAT[])) <> dimensions`).
+  (`len(embedding) <> dimensions OR list_count(TRY_CAST(embedding AS FLOAT[])) <> dimensions`).
 
   | Stored value | DuckDB's error |
   |---|---|

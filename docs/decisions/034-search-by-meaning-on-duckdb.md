@@ -68,11 +68,14 @@ copied from their output.
   request's filters keep the row. The library leaves the error to DuckDB, unwrapped, as SQLite's (decision 030,
   point 3).
 - MEASURED: `list_count(TRY_CAST(col AS FLOAT[]))` counts the elements that are neither NULL nor beyond FLOAT's range
-  (`TRY_CAST` makes such an element NULL, on 2.0.0 and 2.0.1), so `col IS NOT NULL AND
-  list_count(TRY_CAST(col AS FLOAT[])) <> dimensions` finds each such value once, an array or a list alike; an infinite
-  element casts and is a distance of infinity, no data mistake. The check reads the column's type from
-  `information_schema.columns` first, so a column of another type (`VARCHAR`, `INTEGER[3]`, `FLOAT[4]`) is named
-  before any value is counted.
+  (`TRY_CAST` makes such an element NULL, on 2.0.0 and 2.0.1), and `len(col)` counts every element, so `col IS NOT NULL
+  AND (len(col) <> dimensions OR list_count(TRY_CAST(col AS FLOAT[])) <> dimensions)` finds each such value once, an
+  array or a list alike, a list too long by as many NULL elements as it has extra included (the review of #687 found
+  that `list_count` alone passes `[1, NULL, 0, 2]` for 3 dimensions); an infinite element casts and is a distance of
+  infinity, no data mistake. The check reads the column's type first, as `typeof(any_value(col))` over the table, which
+  answers on an empty table and lets DuckDB resolve the names as a request does (another case, a temp table, an
+  attached database; a lookup in `information_schema` by the exact names found none of these), so a column of another
+  type (`VARCHAR`, `INTEGER[3]`, `FLOAT[4]`) is named before any value is counted.
 
 ## The oldest DuckDB
 

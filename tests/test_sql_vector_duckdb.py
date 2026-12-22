@@ -481,6 +481,58 @@ def test_the_check_counts_every_malformed_vector_over_the_whole_table_and_its_co
         assert list(found.scalars()) == list(MALFORMED_KEYS), condition
 
 
+@pytest.mark.parametrize(
+    ('kind', 'value'),
+    [
+        pytest.param('FLOAT[]', [1, None, 0, 2], id='a list of 4 with a NULL element in FLOAT[]'),
+        pytest.param('DOUBLE[]', [1, 1e39, 0, 2], id='a list of 4 with a number FLOAT cannot hold in DOUBLE[]'),
+    ],
+)
+def test_the_check_counts_a_list_too_long_by_as_many_unusable_elements_as_it_has_extra(
+    duck: Duck, kind: str, value: list[float | None]
+):
+    """PRD-D25 on DuckDB (#648, review of #687): a list one element too long whose extra element count is made up by
+    a NULL element or a number FLOAT cannot hold (so its usable elements number `dimensions`) fails every request that
+    keeps its row, and `check_vector_search_sync` counts it, its condition finding that row alone. Catches a check that
+    counts only the usable elements, which passes such a row."""
+    stored(duck, [row(1, 'blue', [1, 0, 0]), row(2, 'blue', value)], kind)
+    table = searching()
+    precondition(
+        isinstance(refused(table, duck, request(*NAMES), **nearest(QUERY)), DBAPIError), 'the row fails no request'
+    )
+    outcome = checked(table, duck)
+    assert isinstance(outcome, SchemaError), repr(outcome)
+    condition = str(outcome).rsplit('WHERE ', 1)[1].rstrip().removesuffix('.')
+    with duck.engine.connect() as connection:
+        query = f'SELECT id FROM dtb_test_vec_items WHERE {condition} ORDER BY id'  # noqa: S608  # the library's own condition
+        assert list(connection.exec_driver_sql(query).scalars()) == [2], condition
+
+
+@pytest.mark.parametrize(
+    'create',
+    [
+        pytest.param(
+            'CREATE TABLE Dtb_Test_Vec_Items (Id INTEGER PRIMARY KEY, Label VARCHAR, Team VARCHAR, Active BOOLEAN, '
+            'Embedding FLOAT[3])',
+            id='names written in another case',
+        ),
+        pytest.param(CREATE.replace('CREATE TABLE', 'CREATE TEMP TABLE').format(kind='FLOAT[3]'), id='a temp table'),
+    ],
+)
+def test_the_check_finds_the_vector_column_where_a_request_does(duck: Duck, create: str):
+    """PRD-D25 on DuckDB (#648, review of #687): `check_vector_search_sync` reads the vector column of the table a
+    request reads, as DuckDB resolves the names: a table and column written in another case (DuckDB's names are
+    case-insensitive and keep their case) and a temp table, which a request answers, check True. Catches a check that
+    looks the column up by its exact name in the catalogue of the connection's database, which finds neither."""
+    with duck.engine.connect() as connection:
+        _ = connection.exec_driver_sql(create)
+        _ = connection.exec_driver_sql(INSERT, [row(1, 'blue', [1, 0, 0])])
+        with Session(bind=connection) as session:
+            table = searching()
+            precondition(ids(table.fetch_sync(request(*NAMES), session, **nearest(QUERY))) == [1], 'no answer')
+            assert table.check_vector_search_sync(session) is True
+
+
 def test_the_check_counts_a_double_vector_float_cannot_hold_and_its_condition_finds_it(duck: Duck):
     """PRD-D25 on DuckDB (#648): in a `DOUBLE[3]` column, a vector with a number beyond FLOAT's range (1e308), which
     every request that keeps its row fails on (the distance is computed in FLOAT), is counted by
