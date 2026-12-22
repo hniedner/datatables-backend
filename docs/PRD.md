@@ -763,10 +763,10 @@ vector to `halfvec`, but an element above 65,504 fails in the database; the fix 
 is not checked), a column declared without dimensions (under `'vector'` no index can serve it; its dimensions are not
 checked), a table whose source is no `Table` (a join, a select or an alias: its vector column's type and index are not
 checked), and one over a view (its index is not checked). The table is looked up as requests read it, in the schema the
-connection's `schema_translate_map` gives it. An index serves when its first column is the vector column or an
-expression over it whose type is `vector_type` of `dimensions` under the declared distance's operator class of that
+connection's `schema_translate_map` gives it. An index serves when its first column is the vector column or its
+plain cast, whose type is `vector_type` of `dimensions` under the declared distance's operator class of that
 type, without a WHERE clause (a partial index serves only a request whose filters imply it, and is reported as serving
-none); an expression other than the plain cast (an `l2_normalize(...)` inside it) is taken as serving too. The WARNINGs
+none); one on another expression of the column than the plain cast (an `l2_normalize(...)` inside it) serves no draw, and is reported like one under another distance. The WARNINGs
 are logged before the raise. It returns False exactly when it logged a WARNING and True when it found nothing. A table
 without `vector_search` raises `TypeError`. `DjangoTable.check_vector_search(queryset)` (`check_vector_search_sync` from
 sync code) checks the same on the QuerySet's database, with the same findings, WARNINGs and result: where
