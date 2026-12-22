@@ -2052,11 +2052,12 @@ with Elasticsearch's answers.
   answered all of them, as it searches such a filter exactly (INFERRED from the times), and 8.19.26 96%.
   Elasticsearch 9.5.7 with `hnsw` answered all under both; with `bbq_hnsw`, its default, it kept 48% without any filter
   too, so that loss is the quantization's. With `faiss` on 3.10.0 the 30% were right at the defaults, and a **higher**
-  `ef_search` in the mapping made it worse (55% at 1,000).
+  `ef_search` in the mapping made it worse (55% at 1,000, on 18 segments).
 - **What to do:** on Elasticsearch 9 map the field `index_options: {"type": "hnsw"}`. On OpenSearch 3.10.0 with
   `faiss`, the index setting `index.knn.advanced.filtered_exact_search_threshold` at 100,000, above the documents the
-  filter kept, answered every document right (measured on the easier data set). For `lucene`, and for Elasticsearch
-  8.19, where `hnsw` lost as much (37%), no mapping or index setting mended it. The fix is
+  filter kept, returned all the true nearest under filters keeping the 70% and the 95% farthest (the easier data set,
+  28 segments). On Elasticsearch 8.19 `hnsw` lost as much (37%). For `lucene` no mapping or index setting was tried; a
+  `k` of 10,000 in the query mended it on 3.10.0, which the library does not send. The fix is
   [#704](https://github.com/hniedner/datatables-backend/issues/704).
 - **How it is known:** MEASURED 2026-12-22 through `fetch_sync` on synthetic clusters, 30 queries: how often real
   embeddings do this is not known, and the figures are being checked on real ones.
