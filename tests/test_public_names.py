@@ -48,6 +48,7 @@ APPROVED = {
         'SyncSource',  # #456: the handle types
         'AsyncSource',
         'ChildVectors',  # #579 (PRD-D26)
+        'ChildText',  # #643 (PRD-F50)
     },
     'datatables_backend.mongodb': {'MongoTable'},  # #459
     'datatables_backend.opensearch': {

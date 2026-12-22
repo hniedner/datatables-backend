@@ -128,6 +128,7 @@ from ._sqlalchemy.vector import QUERY_TEXT
 from ._sqlalchemy.vector import Nearest
 from ._sqlalchemy.vector import Query
 from ._sqlalchemy.vector import TextQuery
+from ._sqlalchemy.vector import best_children
 from ._sqlalchemy.vector import child_draws
 from ._sqlalchemy.vector import log_short
 from ._sqlalchemy.vector import own_draws
@@ -164,7 +165,7 @@ if TYPE_CHECKING:
 
     from .columns import ColumnType
 
-__all__ = ['AsyncSource', 'ChildVectors', 'SQLTable', 'SyncSource']
+__all__ = ['AsyncSource', 'ChildText', 'ChildVectors', 'SQLTable', 'SyncSource']
 
 log = logging.getLogger('datatables_backend')
 
@@ -195,9 +196,38 @@ _RANKED_KEY = 'dtb_ranked_key'
 type _Beside = tuple[tuple[object, ...] | None, Query | None, str | None]
 
 
+@dataclass(frozen=True)
+class _Child:
+    """A child table that holds any number of rows per row of the table, and its column that holds the row's unique
+    key: ``ChildVectors`` and ``ChildText``, each checked by these rules when it is built.
+
+    Raises:
+        TypeError: ``source`` is no ``FromClause``, or ``parent_key`` no ``str``.
+        ValueError: ``parent_key`` is empty.
+    """
+
+    source: FromClause
+    parent_key: str
+
+    def __post_init__(self) -> None:
+        name = type(self).__name__
+        if not isinstance(self.source, FromClause):  # pyright: ignore[reportUnnecessaryIsInstance]  # an app's mistake
+            raise TypeError(
+                f'{name} source must be a table, a join or a subquery, not {type(self.source).__name__}: pass '
+                'the child table, a mapped class as Model.__table__.'
+            )
+        if not isinstance(self.parent_key, str):  # pyright: ignore[reportUnnecessaryIsInstance]  # an app's mistake
+            raise TypeError(
+                f'{name} parent_key must be a str, not {type(self.parent_key).__name__}: name the child '
+                "table's column that holds the row's key."
+            )
+        if not self.parent_key:
+            raise ValueError(f"{name} parent_key is empty: name the child table's column that holds the row's key.")
+
+
 @final
 @dataclass(frozen=True)
-class ChildVectors:
+class ChildVectors(_Child):
     """A table's vectors in a child table that holds any number of them per row (PRD-D26), passed as
     ``child_vectors=`` beside ``vector_search``, whose ``field`` then names the child's vector column: a row's distance
     is that of its nearest vector.
@@ -211,24 +241,22 @@ class ChildVectors:
         ValueError: ``parent_key`` is empty.
     """
 
-    source: FromClause
-    parent_key: str
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.source, FromClause):  # pyright: ignore[reportUnnecessaryIsInstance]  # an app's mistake
-            raise TypeError(
-                f'ChildVectors source must be a table, a join or a subquery, not {type(self.source).__name__}: pass '
-                'the child table, a mapped class as Model.__table__.'
-            )
-        if not isinstance(self.parent_key, str):  # pyright: ignore[reportUnnecessaryIsInstance]  # an app's mistake
-            raise TypeError(
-                f'ChildVectors parent_key must be a str, not {type(self.parent_key).__name__}: name the child '
-                "table's column that holds the row's key."
-            )
-        if not self.parent_key:
-            raise ValueError(
-                "ChildVectors parent_key is empty: name the child table's column that holds the row's key."
-            )
+@final
+@dataclass(frozen=True)
+class ChildText(_Child):
+    """A table's text in a child table that holds any number of texts per row (PRD-F50, #643), passed as
+    ``child_text=`` beside ``full_text_search``, whose pair is then over the child's columns: a row scores as its
+    best-matching child row.
+
+    Attributes:
+        source: The child table, a ``FromClause``.
+        parent_key: The child's name for its column that holds the row's unique key.
+
+    Raises:
+        TypeError: ``source`` is no ``FromClause``, or ``parent_key`` no ``str``.
+        ValueError: ``parent_key`` is empty.
+    """
 
 
 @dataclass(frozen=True)
@@ -334,6 +362,10 @@ class SQLTable:
             (PRD-D26): ``vector_search``'s ``field`` then names the child's vector column, and a row's distance is
             that of its nearest one. Raises ``TypeError`` unless a ``ChildVectors`` or None, or beside no
             ``vector_search``, and ``SchemaError`` when the child has no column of ``field`` or of its ``parent_key``.
+        child_text: Where the text is when it is in a child table, any number per row, a ``ChildText`` (PRD-F50):
+            ``full_text_search``'s pair is then over the child's columns, and a row scores as its best-matching child
+            row. Raises ``TypeError`` unless a ``ChildText`` or None, or beside no ``full_text_search``, and
+            ``SchemaError`` when the child has no column of its ``parent_key`` or one of another kind than the key.
     """
 
     _source: FromClause
@@ -359,6 +391,7 @@ class SQLTable:
         vector_search: VectorSearch | None = None,
         full_text_search: FullTextSearch[TextQuery] | None = None,
         child_vectors: ChildVectors | None = None,
+        child_text: ChildText | None = None,
     ) -> None:
         self._options_cache: OptionsCache | None = check_options_cache(options_cache)
         self._searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
@@ -383,6 +416,7 @@ class SQLTable:
         self._vectors: FromClause = source if self._child is None else self._child.source
         self._vector_search: VectorSearch | None = checked_vector_search(vector_search, self._vectors)
         self._full_text: TextQuery | None = full_text_query(full_text_search, self._vector_search)
+        self._child_text: ChildText | None = _check_child_text(child_text, full_text_search, self._tie_breakers[0])
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
@@ -838,10 +872,10 @@ class SQLTable:
         field = declaration.field
         return Nearest(None, exact_up_to, draw, draw, window, not request.order, declaration.top_k, field, '')
 
-    def _with_children(self, rows: RowsSelect) -> RowsSelect:
-        """``rows`` and, under child vectors (PRD-D26), joined to their child rows on the child's ``parent_key``, so
-        that each row comes once for each of its child rows, its key read from the row's side."""
-        child = self._child
+    def _with_children(self, rows: RowsSelect, child: _Child | None = None) -> RowsSelect:
+        """``rows`` and, under child vectors (PRD-D26) or ``child``, joined to their child rows on the child's
+        ``parent_key``, so that each row comes once for each of its child rows, its key read from the row's side."""
+        child = self._child if child is None else child
         if child is None:
             return rows
         return rows.join(child.source, child.source.columns[child.parent_key] == self._tie_breakers[0])
@@ -855,13 +889,19 @@ class SQLTable:
     def _with_text(self, nearest: Nearest, rows: RowsSelect, dialect: Dialect, text: str | None) -> Nearest:
         """``nearest`` with the text half of a query text over ``rows`` (PRD-F50): the keys of the rows its full-text
         query matches, best score first, a tie by the key, at most ``top_k``, the text bound as ``QUERY_TEXT``; as it
-        is without one. A NULL score sorts last."""
+        is without one. A NULL score sorts last. Under ``child_text`` a row's score is its best-matching child row's
+        (``best_children``)."""
         if text is None or self._full_text is None:
             return nearest
         match, score = self._full_text
         key = self._drawn_key(dialect)
-        matched = rows.with_only_columns(key.label('k')).where(match).order_by(score.desc().nulls_last(), key)
-        return replace(nearest, text=matched.limit(nearest.top_k).params({QUERY_TEXT: text}))
+        if self._child_text is None:
+            matched = rows.with_only_columns(key.label('k')).where(match).order_by(score.desc().nulls_last(), key)
+            matched = matched.limit(nearest.top_k)
+        else:
+            scored = self._with_children(rows, self._child_text).with_only_columns(key.label('k'), score.label('s'))
+            matched = best_children(scored.where(match), nearest.top_k, unflattened=dialect.name == 'sqlite')
+        return replace(nearest, text=matched.params({QUERY_TEXT: text}))
 
     def _in_draw(self, dialect: Dialect) -> ColumnElement[bool]:
         """The rows whose key is among a draw's keys, bound as ``NEAREST_KEYS`` when the statement runs: one array in
@@ -1238,23 +1278,53 @@ def _check_child_vectors(child_vectors: object, vector_search: object, key: Expr
             'child_vectors names where the vectors of vector_search are, and vector_search is not set: pass '
             "vector_search=VectorSearch(field, dimensions) with field the child's vector column."
         )
-    if child_vectors.parent_key not in child_vectors.source.columns:
-        raise SchemaError(
-            f'{child_vectors.source} has no column {child_vectors.parent_key}, which ChildVectors names as its '
-            'parent_key: name the column as the child table names it.'
-        )
-    _check_parent_key_kind(child_vectors, key)
+    _check_parent_key(child_vectors, key)
     return child_vectors
 
 
-def _check_parent_key_kind(child_vectors: ChildVectors, key: Expr) -> None:
+def _check_child_text(child_text: object, full_text_search: object, key: Expr) -> ChildText | None:
+    """``child_text``, a ``ChildText`` beside a ``full_text_search`` whose child has its ``parent_key``, of the kind of
+    the table's ``key``, or None (PRD-F50, #643).
+
+    Raises:
+        TypeError: it is neither, or it is declared without ``full_text_search``.
+        SchemaError: the child has no column of its ``parent_key``, or one of another kind than the key.
+    """
+    if child_text is None:
+        return None
+    if not isinstance(child_text, ChildText):
+        raise TypeError(
+            f'child_text must be a ChildText, not {type(child_text).__name__}: pass '
+            'child_text=ChildText(child_table, parent_key).'
+        )
+    if full_text_search is None:
+        raise TypeError(
+            'child_text names where the text of full_text_search is, and full_text_search is not set: pass '
+            "full_text_search=FullTextSearch(query) with its pair over the child's columns."
+        )
+    _check_parent_key(child_text, key)
+    return child_text
+
+
+def _check_parent_key(child: _Child, key: Expr) -> None:
+    """Raises ``SchemaError`` when the child has no column of its ``parent_key``, or one of another kind than the
+    table's ``key`` (``_check_parent_key_kind``)."""
+    if child.parent_key not in child.source.columns:
+        raise SchemaError(
+            f'{child.source} has no column {child.parent_key}, which {type(child).__name__} names as its '
+            'parent_key: name the column as the child table names it.'
+        )
+    _check_parent_key_kind(child, key)
+
+
+def _check_parent_key_kind(child: _Child, key: Expr) -> None:
     """Raises ``SchemaError`` when the child's ``parent_key`` holds another kind of key than the table's ``key`` (a text
     against a whole number), which the database would refuse at the first request with an error that carries the
     request's values (PRD-D26); a type of no kind of key is left to the database."""
-    held = child_vectors.source.columns[child_vectors.parent_key].type
+    held = child.source.columns[child.parent_key].type
     kinds = {key_kind(impl_of(stored)) for stored in (held, key.type)}
     if None not in kinds and len(kinds) > 1:
         raise SchemaError(
-            f"{child_vectors.source}.{child_vectors.parent_key} is declared {held}, and the table's key {key} is "
+            f"{child.source}.{child.parent_key} is declared {held}, and the table's key {key} is "
             f"declared {key.type}: the child's parent_key holds the key, so declare both of one kind."
         )

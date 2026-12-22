@@ -72,6 +72,11 @@ OPTIONS_OF_ONE_TABLE = {
         "a child table's vectors (PRD-D26) on SQL: DjangoTable names them by vector_search's path across a reverse "
         "foreign key, and the search engines' are a nested field of the mapping, `nested_vectors`",
     ),
+    'child_text': (
+        {SQLTable},
+        "a child table's texts (PRD-F50, #643) on SQL: DjangoTable has none, and on the search engines the app's query "
+        'is a `nested` one',
+    ),
     'nested_vectors': (
         {SearchTable},
         "a document's vectors in a `nested` field of the mapping (PRD-D26), the search engines' form of SQL's "
