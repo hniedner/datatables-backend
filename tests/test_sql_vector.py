@@ -1947,9 +1947,13 @@ async def test_the_exact_side_finds_the_nearest_rows_a_forced_index_would_miss(
     loaded(session, [*FAR_ROWS, *NEAR_ROWS], index=True)
     expected = exact(FAR_ROWS, QUERY, 3)
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
-    set_locally(session, SCAN_OFF)
-    missed = session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 3}).scalars().all()
-    precondition(len(missed) < 3, 'the forced index found every row: the test would not tell the exact side from it')
+    rebuilt_until(
+        session,
+        'dtb_test_vec_items_v',
+        lambda: session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 3}).scalars().all(),
+        lambda missed: len(missed) < 3,
+        SCAN_OFF,
+    )
     synced = table.fetch_sync(params, session, **nearest(QUERY))
     await set_locally_async(async_session, SCAN_OFF)
     fetched = await table.fetch(params, async_session, **nearest(QUERY))
@@ -1967,9 +1971,13 @@ async def test_rows_without_a_vector_do_not_count_toward_max_exact_rows(session:
     nulls = [item(key, 'crimson', None) for key in range(61, 66)]
     loaded(session, [*FAR_ROWS[:3], *nulls, *NEAR_ROWS], index=True)
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
-    set_locally(session, SCAN_OFF)
-    missed = session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 3}).scalars().all()
-    precondition(len(missed) < 3, 'the forced index found every row: the test would not tell the two sides apart')
+    rebuilt_until(
+        session,
+        'dtb_test_vec_items_v',
+        lambda: session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 3}).scalars().all(),
+        lambda missed: len(missed) < 3,
+        SCAN_OFF,
+    )
     synced = table.fetch_sync(params, session, **nearest(QUERY))
     await set_locally_async(async_session, SCAN_OFF)
     fetched = await table.fetch(params, async_session, **nearest(QUERY))
@@ -2146,9 +2154,13 @@ async def test_rows_with_a_zero_vector_count_toward_max_exact_rows(session: Sess
     zeros = [item(key, 'crimson', [0, 0, 0]) for key in range(61, 66)]
     loaded(session, [*FAR_ROWS[:3], *zeros, *NEAR_ROWS], index=True)
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
-    set_locally(session, SCAN_OFF)
-    missed = session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 3}).scalars().all()
-    precondition(len(missed) < 3, 'the forced index found every row: the test would not tell the two sides apart')
+    rebuilt_until(
+        session,
+        'dtb_test_vec_items_v',
+        lambda: session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 3}).scalars().all(),
+        lambda missed: len(missed) < 3,
+        SCAN_OFF,
+    )
     synced = raised(lambda: table.fetch_sync(params, session, **nearest(QUERY)))
     await set_locally_async(async_session, SCAN_OFF)
     fetched = await raised_async(lambda: table.fetch(params, async_session, **nearest(QUERY)))
@@ -2594,9 +2606,13 @@ def test_max_exact_rows_of_none_means_ten_thousand(
     session.execute(GENERATED_ROWS, {'crimson': matching})
     session.execute(COSINE_INDEX)
     session.commit()
-    set_locally(session, SCAN_CUT)
-    cut = session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': '[1,2,3]', 'k': 100}).scalars().all()
-    precondition(len(cut) < 100, 'the cut index scan found 100 rows: the test would not tell the two sides apart')
+    rebuilt_until(
+        session,
+        'dtb_test_vec_items_v',
+        lambda: session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': '[1,2,3]', 'k': 100}).scalars().all(),
+        lambda missed: len(missed) < 100,
+        SCAN_CUT,
+    )
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}}, length=100)
     sent: list[str] = []
@@ -2669,11 +2685,16 @@ async def test_a_short_answer_with_the_iterative_scan_off_raises_naming_both_set
     table = searching(top_k=2, max_exact_rows=2)
     loaded(session, [*MANY_FAR, *NEAR_ROWS], index=True)
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
-    set_locally(session, {**SCAN_OFF, 'role': 'pg_read_all_data'})
+    rebuilt_until(
+        session,
+        'dtb_test_vec_items_v',
+        lambda: session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 2}).scalars().all(),
+        lambda missed: len(missed) < 2,
+        SCAN_OFF,
+    )
+    set_locally(session, {'role': 'pg_read_all_data'})  # after the setup, whose REINDEX this role may not run
     login, current, database = session.execute(text('SELECT session_user, current_user, current_database()')).one()
     precondition(login != current, 'SET ROLE did not change the current role: the test would not tell them apart')
-    missed = session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 2}).scalars().all()
-    precondition(len(missed) < 2, 'the forced index found every row: the test would not see a short answer')
     await set_locally_async(async_session, SCAN_OFF)
     synced = raised(lambda: table.fetch_sync(params, session, **nearest(QUERY)))
     fetched = await raised_async(lambda: table.fetch(params, async_session, **nearest(QUERY)))
@@ -2708,9 +2729,13 @@ async def test_a_short_answer_with_only_the_ivfflat_scan_on_is_kept(
     loaded(session, [*MANY_FAR, *NEAR_ROWS], index=True)
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
     settings = {**SCAN_OFF, 'ivfflat.iterative_scan': 'relaxed_order'}
-    set_locally(session, settings)
-    missed = session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 2}).scalars().all()
-    precondition(len(missed) < 2, 'the forced index found every row: the test would not see a short answer')
+    rebuilt_until(
+        session,
+        'dtb_test_vec_items_v',
+        lambda: session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 2}).scalars().all(),
+        lambda missed: len(missed) < 2,
+        settings,
+    )
     await set_locally_async(async_session, settings)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     responses = [
@@ -2773,7 +2798,13 @@ def test_the_reading_of_the_settings_holds_on_a_connection_that_never_ran_the_dr
     constant vector cast, which there finds neither setting known and raises where pgvector 1.0.0 keeps the rows."""
     table = searching(top_k=2, max_exact_rows=2)
     loaded(session, [*MANY_FAR, *NEAR_ROWS], index=True)
-    set_locally(session, SCAN_OFF)
+    rebuilt_until(
+        session,
+        'dtb_test_vec_items_v',
+        lambda: session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 2}).scalars().all(),
+        lambda missed: len(missed) < 2,
+        SCAN_OFF,
+    )
     sent: list[str] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
@@ -2974,9 +3005,15 @@ async def test_a_short_answer_under_a_declared_extension_schema_raises_naming_th
     table = searching(top_k=2, max_exact_rows=2, extension_schema=EXTENSION_SCHEMA)
     loaded_off_the_search_path(session, [*MANY_FAR, *NEAR_ROWS], index=True)
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
-    set_locally(session, SCAN_OFF)
-    missed = session.execute(QUALIFIED_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 2}).scalars().all()
-    precondition(len(missed) < 2, 'the forced index found every row: the test would not see a short answer')
+    rebuilt_until(
+        session,
+        'dtb_test_vec_items_v',
+        lambda: (
+            session.execute(QUALIFIED_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 2}).scalars().all()
+        ),
+        lambda missed: len(missed) < 2,
+        SCAN_OFF,
+    )
     await set_locally_async(async_session, SCAN_OFF)
     synced = raised(lambda: table.fetch_sync(params, session, **nearest(QUERY)))
     fetched = await raised_async(lambda: table.fetch(params, async_session, **nearest(QUERY)))
@@ -3036,17 +3073,17 @@ def test_djangotables_short_answer_names_the_declared_vector_field(session: Sess
     precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
     table = DjangoTable(VecItem, ITEM_COLUMNS, vector_search=VectorSearch('v', 3, top_k=2, max_exact_rows=2))
     loaded(session, [*MANY_FAR, *NEAR_ROWS], index=True)
+    rebuilt_until(
+        session,
+        'dtb_test_vec_items_v',
+        lambda: session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 2}).scalars().all(),
+        lambda missed: len(missed) < 2,
+        SCAN_OFF,
+    )
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
     with transaction.atomic(using='reference'), connections['reference'].cursor() as cursor:
         for name, value in SCAN_OFF.items():
             cursor.execute('SELECT set_config(%s, %s, true)', [name, value])
-        cursor.execute(
-            'SELECT id FROM dtb_test_vec_items WHERE team = %s ORDER BY v <=> CAST(%s AS vector) LIMIT %s',
-            ['crimson', vector_literal(QUERY), 2],
-        )
-        precondition(
-            len(cursor.fetchall()) < 2, 'the forced index found every row: the test would not see a short answer'
-        )
         error = raised(lambda: table.fetch_sync(params, VecItem.objects.using('reference').all(), **nearest(QUERY)))
     assert isinstance(error, SchemaError), repr(error)
     assert 'vector column v ' in str(error), error
@@ -3272,9 +3309,13 @@ def short_pane_draw(session: Session, table: SQLTable, settings: dict[str, str])
     transaction over `DISTINCT_FAR` and `DISTINCT_NEAR` with the index: asserted fewer than 3; and the request's own
     draw, `crimson`'s exact one, asserted to answer its 3 nearest rows in the default mode, where no count is read."""
     loaded(session, [*DISTINCT_FAR, *DISTINCT_NEAR], index=True)
-    set_locally(session, settings)
-    found = list(session.execute(UNFILTERED_DRAW, {'q': vector_literal(QUERY), 'k': 3}).scalars())
-    precondition(len(found) < 3, 'the forced index found 3 rows without a filter: the pane draw would not be short')
+    found = rebuilt_until(
+        session,
+        'dtb_test_vec_items_v',
+        lambda: list(session.execute(UNFILTERED_DRAW, {'q': vector_literal(QUERY), 'k': 3}).scalars()),
+        lambda keys: len(keys) < 3,
+        settings,
+    )
     own = table.fetch_sync(crimson_last(PANE_OPTIONS), session, **nearest(QUERY))
     answered = None if own.error else [row['id'] for row in own.data]
     precondition(
@@ -3361,10 +3402,14 @@ async def test_the_last_panes_own_draw_keeps_the_other_filters_and_their_side(
         vector_search=VectorSearch('v', 3, top_k=3, max_exact_rows=6),
     )
     loaded(session, ACTIVE_FEW, index=True)
-    set_locally(session, SCAN_OFF)
-    for draw in (UNFILTERED_DRAW, ACTIVE_DRAW):
-        cut = session.execute(draw, {'q': vector_literal(QUERY), 'k': 3}).scalars().all()
-        precondition(len(cut) < 3, f'the forced index found 3 rows: the test would not see the index side ({cut})')
+    drawn = {'q': vector_literal(QUERY), 'k': 3}
+    rebuilt_until(
+        session,
+        'dtb_test_vec_items_v',
+        lambda: [session.execute(draw, drawn).scalars().all() for draw in (UNFILTERED_DRAW, ACTIVE_DRAW)],
+        lambda cut: all(len(keys) < 3 for keys in cut),
+        SCAN_OFF,
+    )
     await set_locally_async(async_session, SCAN_OFF)
     params = request(
         'id', 'team', 'active', searchPanes={'team': ['crimson'], 'active': ['true']}, searchPanesLast='team', **CASCADE
@@ -3917,15 +3962,19 @@ async def test_a_session_that_binds_each_table_checks_and_reads_the_scans_on_the
     loaded(session, [*MANY_FAR, *NEAR_ROWS], index=True)
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
     settings = {**SCAN_OFF, 'ivfflat.iterative_scan': 'off'}
-    draw = {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 2}
+    rebuilt_until(
+        session,
+        'dtb_test_vec_items_v',
+        lambda: session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 2}).scalars().all(),
+        lambda missed: len(missed) < 2,
+        settings,
+    )
     engine = create_engine(database[0])
     engine_async = async_engine(database[1])
     try:
         with Session(binds={items: engine}) as bound:
             connection = bound.connection(bind_arguments={'clause': items})
             set_locally(connection, settings)
-            missed = connection.execute(PLAIN_DRAW, draw).scalars().all()
-            precondition(len(missed) < 2, 'the forced index found every row: the test would not see a short answer')
             errors = [
                 raised(lambda: table.check_vector_search_sync(bound)),
                 raised(lambda: table.fetch_sync(params, bound, **nearest(QUERY))),
@@ -4042,9 +4091,13 @@ async def test_max_exact_rows_counts_the_child_rows_with_a_vector_that_join_the_
     answer raises."""
     children_loaded(session, ONE_CHILD_PARENTS, [*ONE_CHILD_CHUNKS, *NULL_CHUNKS], index=True)
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
-    set_locally(session, SCAN_OFF)
-    missed = session.execute(CHUNKS_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 3}).scalars().all()
-    precondition(len(missed) < 3, 'the forced index found every row: the test would not tell the exact side from it')
+    rebuilt_until(
+        session,
+        'dtb_test_vec_chunks_embedding',
+        lambda: session.execute(CHUNKS_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 3}).scalars().all(),
+        lambda missed: len(missed) < 3,
+        SCAN_OFF,
+    )
     table = by_children(top_k=3, max_exact_rows=6)
     synced = table.fetch_sync(params, session, **nearest(QUERY))
     await set_locally_async(async_session, SCAN_OFF)
@@ -4065,9 +4118,13 @@ async def test_a_child_draw_shorter_than_max_exact_rows_is_a_short_answer_that_r
     children_loaded(session, ONE_CHILD_PARENTS, ONE_CHILD_CHUNKS, index=True)
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
     settings = {**SCAN_OFF, 'ivfflat.iterative_scan': 'off'}
-    set_locally(session, settings)
-    missed = session.execute(CHUNKS_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 3}).scalars().all()
-    precondition(len(missed) < 3, 'the forced index found every child row: the test would not see a short draw')
+    rebuilt_until(
+        session,
+        'dtb_test_vec_chunks_embedding',
+        lambda: session.execute(CHUNKS_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 3}).scalars().all(),
+        lambda missed: len(missed) < 3,
+        settings,
+    )
     table = by_children(top_k=3, max_exact_rows=3)
     await set_locally_async(async_session, settings)
     synced = raised(lambda: table.fetch_sync(params, session, **nearest(QUERY)))
@@ -4246,9 +4303,13 @@ async def test_the_nearest_child_shown_is_the_true_nearest_though_an_index_on_th
     afterwards, which shows another chunk, or none, for most rows."""
     noted_loaded(session, CROWDED_PARENTS, CROWDED_CHUNKS, index=True)
     truth = [(key, f'{key}: step 0') for key in range(1, 6)]
-    set_locally(session, SCAN_OFF)
-    by_index = session.execute(WINNERS_BY_INDEX, {'q': vector_literal(FAMILY_QUERY)}).all()
-    precondition([tuple(each) for each in by_index] != truth, f'the forced index found every nearest chunk: {by_index}')
+    rebuilt_until(
+        session,
+        'dtb_test_vec_chunks_embedding',
+        lambda: session.execute(WINNERS_BY_INDEX, {'q': vector_literal(FAMILY_QUERY)}).all(),
+        lambda by_index: [tuple(each) for each in by_index] != truth,
+        SCAN_OFF,
+    )
     table = noted_by(CHUNK_TEXT, top_k=5, distance_column=DISTANCE)
     params = request(*ITEM_NAMES)
     synced = table.fetch_sync(params, session, **nearest(FAMILY_QUERY))
