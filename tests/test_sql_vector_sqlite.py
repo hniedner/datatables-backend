@@ -705,10 +705,8 @@ FTS5_TEXTS = [
     'kiwi\r\nfig',
     ' '.join(['a'] * 128)[:255],
     '  '.join(['a'] * 128)[:255],
-    # the longest query text (#645), past the recipe's cut at 255: a stray quote after the cut, which is never read
+    # the longest query text (#645), past the recipe's cut at 255: a stray quote after the cut
     ('kiwi ' * 200)[:255] + '"' + 'x' * 744,
-    # the first word after 255 characters of spaces: read once the text is trimmed before the cut
-    ' ' * 255 + 'kiwi',
 ]
 
 

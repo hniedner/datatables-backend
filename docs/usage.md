@@ -966,6 +966,9 @@ documents = DjangoTable(
 )
 ```
 
+The configuration is the one the `search_vector` field or annotation is built with (`SearchVector('title',
+config='english')`); without one, `plainto_tsquery` reads the session's and is computed again for every row.
+
 On `SearchTable` the callable returns a query, which the text half puts in `bool.must` beside the request's filters
 in `bool.filter`, so only it scores; it is called with the text on each request and once when the table is built, to
 check that it returns a mapping. Use a query that never refuses its text: `match`, `multi_match` or

@@ -4918,7 +4918,7 @@ async def test_the_usage_guides_djangotable_recipe_as_printed_finds_a_sentence_b
     from tests.djangoapp.models import VecItem
 
     precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
-    blocks = [each for each in re.findall(r'```python\n(.*?)```', USAGE, re.DOTALL) if 'SearchQuery(word)' in each]
+    blocks = [each for each in re.findall(r'```python\n(.*?)```', USAGE, re.DOTALL) if 'dict.fromkeys' in each]
     precondition(len(blocks) == 1, f'{len(blocks)} blocks of the DjangoTable recipe')
     recipe: dict[str, Any] = {'__name__': 'recipe', 'Document': VecItem, 'columns': ITEM_COLUMNS}
     exec(compile(blocks[0].split('documents = DjangoTable(')[0], 'docs/usage.md', 'exec'), recipe)  # noqa: S102
