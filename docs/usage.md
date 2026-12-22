@@ -1440,8 +1440,8 @@ The bounds are those of every request:
   Outside these bounds `parse_request` raises `MalformedRequestError`, naming `length` or `start`: an API that takes
   them from its client checks them first, so that its error names its own parameters.
 - **A search or filter text** holds at most 255 code points (`value_too_long`) and 16 words (`too_many_words`), and no
-  control character (`invalid_character`); `query_text` is held to the same but for the words. Bound a text before
-  the app embeds it into `query_vector`, which `fetch` cannot do.
+  control character (`invalid_character`); `query_text` holds at most 1,000 code points and no control character.
+  Bound a text before the app embeds it into `query_vector`, which `fetch` cannot do.
 - **With `query_vector`** at most `top_k` rows match (100 by default, at most 1,000): `recordsFiltered` is never more,
   and the pages end there. `ranked` holds at most 256 different keys; more raise `ValueError`.
 
