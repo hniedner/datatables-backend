@@ -15,7 +15,9 @@ from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import and_
 from sqlalchemy import bindparam
+from sqlalchemy import case
 from sqlalchemy import func
+from sqlalchemy import literal
 from sqlalchemy import literal_column
 from sqlalchemy import or_
 from sqlalchemy import select
@@ -82,6 +84,16 @@ _ALL_TAB_COLUMNS = table(
     sql_column('data_type', String()),
     sql_column('vector_info', String()),
 )
+_ALL_SYNONYMS = table(
+    'all_synonyms',
+    sql_column('owner', String()),
+    sql_column('synonym_name', String()),
+    sql_column('table_owner', String()),
+    sql_column('table_name', String()),
+    sql_column('db_link', String()),
+)
+#: The most synonyms the check follows from a table's name to its table: a chain is rare, and a loop ends there
+_MOST_SYNONYMS = 8
 #: The schema a name without one resolves in
 _CURRENT_SCHEMA = func.sys_context('USERENV', 'CURRENT_SCHEMA', type_=String())
 
@@ -179,14 +191,46 @@ async def _vector_info(
     request reads it (None for the session's current schema), its table's and its own name, each as Oracle stores it
     (unquoted in capitals, quoted as written); None where there is no such column."""
     schema, table_name, name = names
-    owner = _CURRENT_SCHEMA if schema is None else bindparam('owner', _stored(schema, dialect), type_=String())
-    statement = select(_ALL_TAB_COLUMNS.c.data_type, _ALL_TAB_COLUMNS.c.vector_info).where(
-        _ALL_TAB_COLUMNS.c.owner == owner,
-        _ALL_TAB_COLUMNS.c.table_name == _stored(table_name, dialect),
-        _ALL_TAB_COLUMNS.c.column_name == _stored(name, dialect),
+    owner: ColumnElement[str] = (
+        _CURRENT_SCHEMA if schema is None else bindparam('owner', _stored(schema, dialect), type_=String())
+    )
+    table_name = _stored(table_name, dialect)
+    public = schema is None  # an unqualified name may be a PUBLIC synonym; a qualified one names its schema's own
+    for _ in range(_MOST_SYNONYMS + 1):
+        statement = select(_ALL_TAB_COLUMNS.c.data_type, _ALL_TAB_COLUMNS.c.vector_info).where(
+            _ALL_TAB_COLUMNS.c.owner == owner,
+            _ALL_TAB_COLUMNS.c.table_name == table_name,
+            _ALL_TAB_COLUMNS.c.column_name == _stored(name, dialect),
+        )
+        found = (await waits.execute(statement, beside=True)).one_or_none()
+        if found is not None:
+            return cast('tuple[str, str | None]', tuple(found))
+        named = await _synonym_target(waits, owner, table_name, public=public)
+        if named is None:
+            return None
+        owner, table_name, public = literal(named[0], String()), named[1], False
+    return None
+
+
+async def _synonym_target(
+    waits: Waits, owner: ColumnElement[str], name: str, *, public: bool
+) -> tuple[str, str] | None:
+    """The owner and the name of the object the synonym ``name`` names, as Oracle resolves a table's name: the
+    private synonym of ``owner`` first, then, where ``public``, a PUBLIC one; None where there is neither, or where it
+    names an object over a database link, whose catalogue is not this one's."""
+    owners = [owner, literal('PUBLIC', String())] if public else [owner]
+    statement = (
+        select(_ALL_SYNONYMS.c.table_owner, _ALL_SYNONYMS.c.table_name)
+        .where(
+            _ALL_SYNONYMS.c.owner.in_(owners),
+            _ALL_SYNONYMS.c.synonym_name == name,
+            _ALL_SYNONYMS.c.db_link.is_(None),
+        )
+        .order_by(case((_ALL_SYNONYMS.c.owner == 'PUBLIC', 1), else_=0))
+        .limit(1)
     )
     found = (await waits.execute(statement, beside=True)).one_or_none()
-    return None if found is None else cast('tuple[str, str | None]', tuple(found))
+    return None if found is None else cast('tuple[str, str]', tuple(found))
 
 
 def _stored(name: str, dialect: Dialect) -> str:

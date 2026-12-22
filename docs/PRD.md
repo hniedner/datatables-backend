@@ -769,7 +769,9 @@ is no vector of `dimensions` numbers FLOAT holds (a list of another length, a NU
 range), counted over the whole table with the condition that finds them; such a value fails a request that keeps its
 row with DuckDB's own error, unwrapped. On Oracle the check raises the same way for what the request refuses there, for
 a vector column the table lacks in the schema a request reads it in (the declared one, else the session's current
-schema, each name as Oracle stores it), and for one that is no dense `VECTOR` of FLOAT32 values of `dimensions` (another
+schema, each name as Oracle stores it, a name that is a synonym followed to the table it names, as a request reads
+it: the schema's private synonym first, then for a name without a schema a PUBLIC one), and for one that is no dense
+`VECTOR` of FLOAT32 values of `dimensions` (another
 type, other dimensions, another format, sparse), read from `ALL_TAB_COLUMNS`; where the column is flexible in its
 dimensions or its format it counts the values of another length or format over the whole table, with the condition
 that finds them, as such a value fails a request that keeps its row with Oracle's own error, unwrapped. A source that

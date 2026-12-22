@@ -22,7 +22,8 @@ The leg: DTB_SQL_URL and DTB_SQL_ASYNC_URL naming an Oracle database (`oracle+or
 `oracle+oracledb_async://...`, CI's `oracle` job); on any other leg each test skips, saying so (`NO_ORACLE`), but the
 refusal of SQLAlchemy's cx_Oracle dialect, which runs on a stand-in in memory on every leg. The tests own the tables
 `dtb_test_vec_items` (and, quoted in lowercase, `"dtb_test_vec_items"`), `dtb_test_vec_keys`, `dtb_test_vec_chunks` and
-`dtb_test_vec_passages` in the user's schema, each dropped before each test, and the indexes on them. The HNSW case of
+`dtb_test_vec_passages` in the user's schema, each dropped before each test, the indexes on them, and one test's
+private synonym `dtb_test_vec_items` (CREATE SYNONYM, which the image's APP_USER holds). The HNSW case of
 the index test needs the instance's vector memory, which Oracle Database Free leaves at 0: as SYSDBA, `ALTER SYSTEM SET
 vector_memory_size=400M SCOPE=SPFILE`, then restart the instance (`SHUTDOWN IMMEDIATE`, `STARTUP`, `ALTER PLUGGABLE
 DATABASE ALL OPEN`), as CI's `oracle` job does before the tests; without it that case fails its precondition, saying
@@ -152,6 +153,8 @@ OWNED = (
     'dtb_test_vec_chunks',
     'dtb_test_vec_passages',
 )
+#: The private synonym one test creates, `dtb_test_vec_items` naming `dtb_test_vec_chunks`, dropped before each test
+SYNONYM = 'dtb_test_vec_items'
 
 #: The column types a vector of 3 dimensions is stored in, each answered alike without a change of schema: fixed, and
 #: flexible in its dimensions, its format or both
@@ -262,6 +265,7 @@ async def ora() -> AsyncIterator[Ora]:
     if not ORACLE_LEG:
         pytest.skip(NO_ORACLE)
     ora = Ora(create_engine(SQL_URLS[0]), async_engine(SQL_URLS[1]))
+    ora.run(f'DROP SYNONYM IF EXISTS {SYNONYM}')
     for name in OWNED:
         ora.run(f'DROP TABLE IF EXISTS {name} PURGE')
 
@@ -694,6 +698,36 @@ async def test_the_check_finds_the_vector_column_where_a_request_does(ora: Ora, 
     for response in await answered(table, ora, request(*NAMES), **nearest(QUERY)):
         precondition(ids(response) == [1], f'answered {ids(response)}')
     assert await checked(table, ora) == [True, True]
+
+
+@pytest.mark.parametrize(
+    ('kind', 'named'),
+    [
+        pytest.param('VECTOR(*, *)', None, id='a flexible column holding fitting vectors'),
+        pytest.param('VECTOR(4, FLOAT32)', '4', id='a VECTOR(4, FLOAT32) column'),
+    ],
+)
+async def test_the_check_follows_a_private_synonym_to_the_table_a_request_reads(ora: Ora, kind: str, named: str | None):
+    """PRD-D25 on Oracle (#646): where the table's name is a private synonym in the user's schema
+    (`dtb_test_vec_items` for `dtb_test_vec_chunks`), which a request reads through, `check_vector_search_sync` and
+    `check_vector_search` read the vector column of the table it names: a flexible column holding a fitting vector
+    returns True, its values counted through the synonym, and a `VECTOR(4, FLOAT32)` column raises `SchemaError` naming
+    its dimensions. Catches a check that looks the name up among the tables alone, which finds no column and raises
+    that the table has none, so an app that checks at start-up fails to start though its requests are answered."""
+    ora.run(CREATE.format(kind=kind).replace('dtb_test_vec_items', 'dtb_test_vec_chunks'))
+    ora.run(f'CREATE SYNONYM {SYNONYM} FOR dtb_test_vec_chunks')
+    if named is None:
+        ora.run(INSERT, [row(1, 'blue', [1, 0, 0])])
+        for response in await answered(searching(), ora, request(*NAMES), **nearest(QUERY)):
+            precondition(ids(response) == [1], f'answered {ids(response)} through the synonym')
+    outcomes = await checked(searching(), ora)
+    if named is None:
+        assert outcomes == [True, True], repr(outcomes)
+        return
+    for outcome in outcomes:
+        assert isinstance(outcome, SchemaError), repr(outcome)
+        assert 'cannot be read' not in str(outcome), str(outcome)
+        assert named_in(str(outcome), 'embedding', named) == [], str(outcome)
 
 
 async def test_the_checks_condition_names_the_stored_column_quoted_where_its_key_differs(ora: Ora):
