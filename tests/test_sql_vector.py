@@ -19,7 +19,7 @@ the side, the key column's own order for a tie on either side, every key column 
 accepted form of a vector, the user's mistakes beside a vector answered before any statement (PRD-A6, PRD-C11), the
 count of rows kept deciding a request for all rows, the total cache, the side `None` chooses, the short answer above
 the bound (PRD-C21), a filter whose rows lie far from the query (the probe, the exact answer up to a ceiling and the
-index's above it, #704), a declared extension schema, both draws under `vector_type='halfvec'` (#576), DjangoTable's query
+index's above it, also for a filter inside the table's source, #704), a declared extension schema, both draws under `vector_type='halfvec'` (#576), DjangoTable's query
 vector and its child vectors (PRD-D26: `VecDocument` and `VecChunk` over `parents` and `chunks`) with the nearest
 visible chunk's columns (#682, over `shown_chunks`), SearchPanes within the nearest rows (PRD-R8),
 two engine facts the evaluator and the short answer lean on, and the declaration check, `check_vector_search` and
@@ -82,6 +82,7 @@ from sqlalchemy import MetaData
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import TextClause
+from sqlalchemy import and_
 from sqlalchemy import bindparam
 from sqlalchemy import create_engine
 from sqlalchemy import event
@@ -6680,3 +6681,263 @@ def test_djangotable_answers_a_far_filter_exactly_as_sqltable_does(
             rows, searched = rows.filter(team='crimson'), None
         response = table.fetch_sync(request(*ITEM_NAMES, column_search=searched), rows, **nearest(QUERY))
     assert (response.error, ids(response), response.recordsFiltered) == (None, exact(AWAY, QUERY, 3), 3)
+
+
+# -- a filter inside the table's source, which the request's conditions do not show (PRD-C21, #704) -------------------
+
+FAR_SCOPE = items.c.team == 'crimson'
+#: A second table of the same rows, joined to `items` for a condition or a value: every row has one
+twins = items.alias('twins')
+WITH_TWINS = items.join(twins, twins.c.id == items.c.id)
+
+
+def picked(source: Any) -> Any:
+    """`items`' columns from ``source`` as a subquery."""
+    return select(items).select_from(source).subquery('dtb_picked')
+
+
+def over(source: Any, **options: Any) -> SQLTable:
+    """A table over ``source``, its key and vector under the names ``options`` gives (`key`, `field`)."""
+    key, field = options.pop('key', 'id'), options.pop('field', 'v')
+    search = VectorSearch(field, 3, distance='l2', top_k=3)
+    return SQLTable(source, [Column('id', field=key)], unique_key='id', vector_search=search, **options)
+
+
+def lettered() -> Any:
+    """`items` with its team under the names a probe could give its own columns."""
+    return select(items.c.id, items.c.v, items.c.team.label('k'), items.c.team.label('d')).subquery('dtb_lettered')
+
+
+PROBED = ['count 6', 'probe', 'count 1001', 'exact']
+EXACT = ['count 6', 'count 1001', 'exact']
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(
+    ('table', 'taken'),
+    [
+        pytest.param(lambda: over(select(items).where(FAR_SCOPE).subquery()), PROBED, id='a select with a WHERE'),
+        pytest.param(lambda: over(select(items).where(FAR_SCOPE).cte()), PROBED, id='a CTE with a WHERE'),
+        pytest.param(
+            lambda: over(select(picked(items)).subquery(), base_filter=text("team = 'crimson'")),
+            PROBED,
+            id='a select of a select, the filter in the table',
+        ),
+        pytest.param(
+            lambda: over(lettered(), base_filter=text("k = 'crimson' AND d = 'crimson'")),
+            PROBED,
+            id="a text filter over columns named as a probe's could be",
+        ),
+        pytest.param(
+            lambda: over(
+                items.join(twins, and_(twins.c.id == items.c.id, FAR_SCOPE)),
+                key='dtb_test_vec_items_id',
+                field='dtb_test_vec_items_v',
+            ),
+            PROBED,
+            id='an inner join',
+        ),
+        pytest.param(
+            lambda: over(select(items.c.id, twins.c.v).select_from(WITH_TWINS).where(FAR_SCOPE).subquery()),
+            EXACT,
+            id='key and vector of two tables',
+        ),
+        pytest.param(
+            lambda: over(select(items.c.id, func.subvector(items.c.v, 1, 3).label('v')).where(FAR_SCOPE).subquery()),
+            EXACT,
+            id='a computed vector',
+        ),
+        pytest.param(
+            lambda: over(
+                text("SELECT id, v FROM dtb_test_vec_items WHERE team = 'crimson'")
+                .columns(items.c.id, items.c.v)
+                .subquery()
+            ),
+            EXACT,
+            id="an app's own SQL",
+        ),
+    ],
+)
+async def test_a_filter_inside_an_sqltables_source_is_a_filter(
+    session: Session,
+    async_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    table: Callable[[], SQLTable],
+    taken: list[str],
+):
+    """PRD-C21 (#704): a source that keeps only the 30 rows far from the query, by a condition or a join of its own,
+    and a request with no filter: the probe reads the stored table past that filter, misses and the answer is exact,
+    never the index's draw; where the key and the vector are no columns of one table there is no probe. Catches a filter
+    the request's conditions do not show taken for none, a probe over the filtered source, one that pairs the key of
+    one row with the vector of another, and one whose columns an app's text filter can mean."""
+    lowered(monkeypatch, bound=5, probe_rows=20)
+    lined(session, on_a_line(200, lambda key: 101 <= key <= 130))
+    responses, by_sync, by_async = await both(table(), request('id'), session, async_session, SORTED, ORIGIN_QUERY)
+    for response in responses:
+        assert (response.error, ids(response), response.recordsFiltered) == (None, [101, 102, 103], 3)
+    for sent in (by_sync, by_async):
+        assert steps(session, sent, probe_rows=20) == taken
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(
+    'table',
+    [
+        pytest.param(lambda: over(items.alias()), id='an alias'),
+        pytest.param(lambda: over(select(items).subquery()), id='a select of columns'),
+        pytest.param(lambda: over(picked(items.outerjoin(twins, twins.c.id == items.c.id))), id='an outer join within'),
+        pytest.param(
+            lambda: over(
+                items.outerjoin(twins, twins.c.id == items.c.id),
+                key='dtb_test_vec_items_id',
+                field='dtb_test_vec_items_v',
+            ),
+            id="an outer join from the vectors' side",
+        ),
+    ],
+)
+def test_a_source_that_leaves_no_row_out_is_no_filter(
+    session: Session, monkeypatch: pytest.MonkeyPatch, table: Callable[[], SQLTable]
+):
+    """PRD-C21 (#704): a source that is no `Table` but keeps every row of the vectors' table, and no filter: the count
+    and the index draw, as over the table itself. Catches every source but a `Table` taken for a filtered one, whose
+    unfiltered requests would be counted and answered exactly up to the ceiling."""
+    lowered(monkeypatch, bound=5, probe_rows=20)
+    lined(session, on_a_line(200, lambda _: True))
+    set_locally(session, SORTED)
+    sent = recorded(session.get_bind())
+    response = table().fetch_sync(request('id'), session, **nearest(ORIGIN_QUERY))
+    assert ids(response) == [1, 2, 3]
+    assert steps(session, sent, probe_rows=20) == ['count 6', 'index']
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(
+    ('child', 'taken'),
+    [
+        pytest.param(select(chunks).where(chunks.c.id > 210).subquery(), EXACT, id='a filter of the child rows'),
+        pytest.param(select(chunks).subquery(), ['count 6', 'index'], id='every child row'),
+    ],
+)
+def test_a_filter_inside_the_childs_source_is_answered_exactly_without_a_probe(
+    session: Session, monkeypatch: pytest.MonkeyPatch, child: Any, taken: list[str]
+):
+    """PRD-C21, PRD-D26 (#704): a child source with a filter of its own, and no filter of the request: exact, with no
+    probe, as the parent's key does not tell which of its child rows the filter keeps; one without a filter is drawn
+    as today. Catches the child's filter taken for none, and a probe that ranks a parent by a child row the filter
+    leaves out (parent 1, whose nearest is out)."""
+    lowered(monkeypatch, bound=5, probe_rows=20)
+    children_loaded(session, TWO_CROWD, TWO_CROWD_CHUNKS)
+    session.execute(CHUNKS_L2_INDEX)
+    session.commit()
+    table = SQLTable(
+        parents,
+        ITEM_COLUMNS,
+        vector_search=VectorSearch('embedding', 3, distance='l2', top_k=1),
+        child_vectors=child_vectors(child),
+    )
+    set_locally(session, SORTED)
+    sent = recorded(session.get_bind())
+    response = table.fetch_sync(request(*ITEM_NAMES), session, **nearest(ORIGIN_QUERY))
+    assert ids(response) == ([2] if taken == EXACT else [1])
+    assert steps(session, sent, probe_rows=20, index='dtb_test_vec_chunks_embedding') == taken
+
+
+def django_sent(table: Any, rows: Any, params: DTParams) -> tuple[Any, list[tuple[str, Any]]]:
+    """A DjangoTable's answer to `ORIGIN_QUERY` over ``rows`` under `SORTED`, and the statements it sent, each with its
+    values written in."""
+    from django.db import connections
+    from django.db import transaction
+    from django.test.utils import CaptureQueriesContext
+
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    with transaction.atomic(using='reference'), connections['reference'].cursor() as cursor:
+        for name, value in SORTED.items():
+            cursor.execute('SELECT set_config(%s, %s, true)', [name, value])
+        with CaptureQueriesContext(connections['reference']) as captured:
+            response = table.fetch_sync(params, rows.using('reference'), **nearest(ORIGIN_QUERY))
+    return response, [(query['sql'], {}) for query in captured.captured_queries]
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(
+    ('declared', 'rows', 'taken'),
+    [
+        pytest.param({}, lambda every: every, ['count 6', 'index'], id='no filter'),
+        pytest.param({}, lambda every: every.filter(team='crimson'), PROBED, id="the QuerySet's filter"),
+        pytest.param({}, lambda every: every.filter(team='crimson').distinct(), EXACT, id='a distinct QuerySet'),
+        pytest.param({'field': 'twin'}, lambda every: every.filter(team='crimson'), EXACT, id='an annotation'),
+    ],
+)
+def test_djangotable_probes_the_table_of_the_models_own_vector_field(  # noqa: PLR0913, PLR0917  # fixtures and the cases of the table
+    session: Session,
+    django_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    declared: dict[str, str],
+    rows: Callable[[Any], Any],
+    taken: list[str],
+):
+    """PRD-C21, PRD-D25 (#704): DjangoTable's source is Django's SQL, whose filter SQLTable cannot read: a QuerySet
+    without one draws from the index as today; under one, the model's table is probed past it, then the answer is
+    exact, without a probe where no table holds the vector (an annotation) or the source is computed in full
+    (`distinct()`). Catches every QuerySet taken for a filtered one, or none, and a probe over the filtered rows."""
+    from django.db.models import F
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    lowered(monkeypatch, bound=5, probe_rows=20)
+    lined(session, on_a_line(200, lambda key: 101 <= key <= 130))
+    field = declared.get('field', 'v')
+    table = DjangoTable(
+        VecItem,
+        ITEM_COLUMNS,
+        annotations={'twin': cast('Any', F('v'))} if declared else None,
+        vector_search=VectorSearch(field, 3, distance='l2', top_k=3),
+    )
+    response, sent = django_sent(table, rows(VecItem.objects.all()), request(*ITEM_NAMES))
+    assert ids(response) == ([1, 2, 3] if taken[-1] == 'index' else [101, 102, 103])
+    assert steps(session, sent, probe_rows=20) == taken
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(
+    ('declared', 'filtered', 'taken'),
+    [
+        pytest.param({}, True, PROBED, id="the QuerySet's filter"),
+        pytest.param({'nearest_child_columns': [Column('chunk', field='chunks__id')]}, True, PROBED, id='and columns'),
+        pytest.param(
+            {'nearest_child_columns': [Column('chunk', field='chunks__id')]}, False, ['count 6', 'index'], id='columns'
+        ),
+        pytest.param({'nearest_child_filter': {'id__gt': 0}}, False, EXACT, id='a filter of the chunks'),
+    ],
+)
+def test_djangotable_probes_the_related_models_table_of_child_vectors(  # noqa: PLR0913, PLR0917  # fixtures and the cases of the table
+    session: Session,
+    django_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    declared: dict[str, Any],
+    filtered: bool,
+    taken: list[str],
+):
+    """PRD-C21, PRD-D26 (#704): under DjangoTable's child vectors the related model's table is probed, also where the
+    nearest chunk's columns make the child rows a select, which is no filter; `nearest_child_filter` is one, answered
+    exactly. Catches the select taken for a filter, the filter for none, and a probe of the select's own names."""
+    from django.db.models import Q
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecDocument
+
+    lowered(monkeypatch, bound=5, probe_rows=20)
+    children_loaded(session, TWO_CROWD, TWO_CROWD_CHUNKS)
+    session.execute(CHUNKS_L2_INDEX)
+    session.commit()
+    if 'nearest_child_filter' in declared:
+        declared = {'nearest_child_filter': Q(**declared['nearest_child_filter'])}
+    search = VectorSearch('chunks__meaning', 3, distance='l2', top_k=3 if filtered or len(taken) > 2 else 1)
+    table = DjangoTable(VecDocument, ITEM_COLUMNS, vector_search=search, **declared)
+    queryset = VecDocument.objects.filter(team='crimson') if filtered else VecDocument.objects.all()
+    response, sent = django_sent(table, queryset, request(*ITEM_NAMES))
+    assert ids(response) == list(range(1, search.top_k + 1))
+    drawing = [each for each in sent if 'dtb_child_distances' not in each[0]]
+    assert steps(session, drawing, probe_rows=20, index='dtb_test_vec_chunks_embedding') == taken

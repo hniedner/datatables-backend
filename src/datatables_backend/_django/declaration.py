@@ -39,6 +39,7 @@ from .source import TEXT_MATCH
 from .source import TEXT_SCORE
 from .source import DjangoQuery
 from .source import Selected
+from .source import StoredVector
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -418,14 +419,29 @@ def _unknown(reader: str, path: str, model: type[Model]) -> SchemaError:
     )
 
 
-def own_field(model: type[Model], name: str, annotations: Mapping[str, Expression]) -> Field[object, object] | None:
-    """The field ``name`` of ``model`` itself, or None for a forward path or an annotation, which no table holds, and
-    for a field whose model's ``db_table`` is quoted already (``'reports"."document'``, Django's way to name a schema),
-    which no plain table name holds."""
-    if name in annotations or '__' in name:
+def own_vector(model: type[Model], name: str | None, annotations: Mapping[str, Expression]) -> StoredVector | None:
+    """The table of ``model`` that holds its vector field ``name``, as its columns of the key and the vector, under
+    ``KEY``: a parent's table under multi-table inheritance, whose key holds the same values. None for no field, a
+    forward path or an annotation, which no table of the model holds, and for a field whose model's ``db_table`` is
+    quoted already (``'reports"."document'``, Django's way to name a schema), which no plain table name holds."""
+    if name is None or name in annotations or '__' in name:
         return None
     field = cast('Field[object, object]', model._meta.get_field(name))
-    return None if '"' in field.model._meta.db_table else field
+    owner = field.model._meta
+    if '"' in owner.db_table:
+        return None
+    key = cast('Field[object, object]', owner.pk).column
+    held = Table(
+        owner.db_table, MetaData(), SQLColumn(key, NullType(), primary_key=True), SQLColumn(field.column, NullType())
+    )
+    return KEY, held.c[key], held.c[field.column]
+
+
+def stored_under(queryset: QuerySet[Model], stored: StoredVector | None) -> StoredVector | None:
+    """``stored`` where PostgreSQL can read a row of ``queryset`` by its key without computing the others; None for a
+    distinct or a grouped one, which every draw computes in full."""
+    query = cast('DjangoQuery', cast('object', queryset.query))
+    return None if query.distinct or query.group_by is not None else stored
 
 
 def check_queryset(model: type[Model], queryset: object) -> None:

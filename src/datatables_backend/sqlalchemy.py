@@ -99,6 +99,8 @@ from ._sqlalchemy.exact import in_keys
 from ._sqlalchemy.exact import incapable
 from ._sqlalchemy.exact import server_unknown
 from ._sqlalchemy.exact import unanswered
+from ._sqlalchemy.inside import Probed
+from ._sqlalchemy.inside import seen_inside
 from ._sqlalchemy.lists import Counts
 from ._sqlalchemy.lists import Held
 from ._sqlalchemy.lists import Listed
@@ -131,16 +133,22 @@ from ._sqlalchemy.stored import stored_type
 from ._sqlalchemy.vector import LOST_ROWS
 from ._sqlalchemy.vector import NEAREST_KEYS
 from ._sqlalchemy.vector import QUERY_TEXT
+from ._sqlalchemy.vector import Filtered
 from ._sqlalchemy.vector import Nearest
 from ._sqlalchemy.vector import Query
 from ._sqlalchemy.vector import TextQuery
 from ._sqlalchemy.vector import a_number
 from ._sqlalchemy.vector import best_children
 from ._sqlalchemy.vector import child_draws
+from ._sqlalchemy.vector import filtered_draws
 from ._sqlalchemy.vector import in_array
 from ._sqlalchemy.vector import in_list
+from ._sqlalchemy.vector import log_approximate
 from ._sqlalchemy.vector import log_short
+from ._sqlalchemy.vector import nearest_unfiltered
 from ._sqlalchemy.vector import own_draws
+from ._sqlalchemy.vector import probes
+from ._sqlalchemy.vector import with_vector_up_to
 from ._sqlalchemy.vector_check import check_vector
 from .cache import AsyncTotalStore
 from .cache import KeptList
@@ -491,10 +499,12 @@ class SQLTable:
         of those every other filter leaves, the nearest to it by the declared distance, and with no applied order they
         come nearest first, a tie broken by the key (PRD-F49, PRD-O10). It is a filter, so ``recordsTotal`` and the
         caches' keys do not change, and ``recordsFiltered`` is the number of rows kept. When at most
-        ``max_exact_rows`` rows with a vector match, the rows are exact; above it they are the database's answer under
-        the index (PRD-C21); on SQLite, DuckDB, Oracle, MariaDB and SQL Server they are exact at every size. A row
-        whose vector is NULL, or a zero vector under cosine, is never kept. The vector is a sized, ordered iterable of
-        ``dimensions`` real numbers (a NumPy array passes), and the table's unique key is one column of the kinds
+        ``max_exact_rows`` rows with a vector match, the rows are exact. Above it, a request without a filter gets the
+        database's answer under the index, and one with a filter, unless the table sets ``max_exact_rows``, the rows
+        that pass it among the 1,000 nearest without it, or exact ones up to 500,000 matching rows (PRD-C21); on
+        SQLite, DuckDB, Oracle, MariaDB and SQL Server they are exact at every size. A row whose vector is NULL, or a
+        zero vector under cosine, is never kept. The vector is a sized, ordered iterable of ``dimensions`` real numbers
+        (a NumPy array passes), and the table's unique key is one column of the kinds
         ``ranked`` takes.
 
         ``query_text`` is the user's text, beside its ``query_vector``, on a table built with ``full_text_search``: the
@@ -946,8 +956,9 @@ class SQLTable:
         them, since an index returns rows slightly out of distance order (``own_draws``). Under child vectors both draw
         the rows' child rows, joined on the key (the child's ``parent_key``), and group them to rows, the other taking
         ``max_exact_rows`` child rows (``child_draws``, PRD-D26). Rows without a vector are left out of both, so the
-        exact draw computes no distance for them. On a database that answers every request exact (SQLite, DuckDB,
-        Oracle, MariaDB, SQL Server) the draw is ``_exact_nearest``'s."""
+        exact draw computes no distance for them. What a draw with a filter runs above the bound before the index's is
+        ``_filtered``'s. On a database that answers every request exact (SQLite, DuckDB, Oracle, MariaDB, SQL Server)
+        the draw is ``_exact_nearest``'s."""
         if exact_engine(dialect) is not None:
             return self._exact_nearest(vector, rows, request, dialect, window)
         declaration = vector[0]
@@ -962,7 +973,7 @@ class SQLTable:
         with_vector = pairs.with_only_columns(literal(1)).where(vectors.is_not(None))
         exact, index = (own_draws if child is None else child_draws)(drawn, computed, declaration)
         return Nearest(
-            select(func.count()).select_from(with_vector.limit(declaration.exact_up_to + 1).subquery()),
+            with_vector_up_to(with_vector, declaration.exact_up_to),
             declaration.exact_up_to,
             exact,
             index,
@@ -972,7 +983,39 @@ class SQLTable:
             declaration.field,
             vector_type,
             capped_at=None if child is None else declaration.exact_up_to,
+            filtered=self._filtered(vector, rows, drawn, with_vector, dialect),
         )
+
+    def _filtered(
+        self, vector: Query, rows: RowsSelect, drawn: RowsSelect, with_vector: Select[int], dialect: Dialect
+    ) -> Filtered | None:
+        """What a draw over ``rows`` runs above the bound when a filter narrows them, one of the request's or one inside
+        the source (``seen_inside``): an index's own answer under a filter can hold hardly any of the nearest rows
+        (PRD-C21, #704). None without a filter, and under a declared ``max_exact_rows``, whose meaning is the app's."""
+        inside, probed = self._inside
+        if vector[0].max_exact_rows is not None or (rows.whereclause is None and not inside):
+            return None
+        survivors = self._survivors(vector, rows, dialect, probed)
+        return filtered_draws(survivors, drawn, with_vector, vector[0].top_k, by_child=self._child is not None)
+
+    def _survivors(self, vector: Query, rows: RowsSelect, dialect: Dialect, probed: Probed | None) -> RowsSelect | None:
+        """The probe's rows (``nearest_unfiltered``) that every filter leaves, their keys ``k`` and distances ``d``:
+        found by their key among ``rows``, so that a filter means what it means in every other statement. None where
+        no stored table can be probed (``seen_inside``), or for a ``top_k`` too large (``probes``)."""
+        if probed is None or not probes(vector[0].top_k):
+            return None
+        found_by, key, vectors = probed
+        nearest = nearest_unfiltered((key, distance(vector, vectors, dialect)[0]), vectors, fresh_condition())
+        read = ranked_key(self._tie_breakers[0], dialect, 'query_vector').column
+        joined = rows.join(nearest, found_by == nearest.c.dtb_k)
+        return joined.with_only_columns(read.label('k'), nearest.c.dtb_d.label('d'))
+
+    @cached_property
+    def _inside(self) -> tuple[bool, Probed | None]:
+        """Whether the source leaves out rows itself, and what a probe reads without that filter (``seen_inside``)."""
+        field = cast('VectorSearch', self._vector_search).field
+        child = None if self._child is None else (self._child.source, self._child.parent_key)
+        return seen_inside(self._source, self._tie_breakers[0], field, child)
 
     def _exact_nearest(
         self, vector: Query, rows: RowsSelect, request: Plan, dialect: Dialect, window: tuple[int, int]
@@ -1351,43 +1394,57 @@ async def _nearest_keys(
     waits: Waits, nearest: Nearest, draws: tuple[Select[object], Select[object]]
 ) -> Sequence[object]:
     """The keys of a query vector's nearest rows, nearest first (PRD-F49): the exact draw when at most
-    ``exact_up_to`` rows with a vector match, else the one an index serves (PRD-C21); without a count (SQLite), the
-    exact draw at every size, its rows without a distance dropped (``drawn_keys``)."""
+    ``exact_up_to`` rows with a vector match, else what a filtered draw finds (``_filtered_keys``), else the one an
+    index serves (PRD-C21); without a count (SQLite), the exact draw at every size, its rows without a distance
+    dropped (``drawn_keys``)."""
     exact, index = draws
     if nearest.counted is None:
         return drawn_keys(cast('Sequence[tuple[object, object]]', (await waits.execute(exact)).all()))
     matching = (await waits.execute(nearest.counted)).scalar_one()
     if matching <= nearest.exact_up_to:
         return (await waits.execute(exact)).scalars().all()
-    if nearest.capped_at is not None:
-        return await _child_keys(waits, nearest, index)
-    drawn = (await waits.execute(index)).scalars().all()
-    if len(drawn) < nearest.top_k:
-        await _short(waits, nearest, len(drawn))
-    return drawn
+    found = None if nearest.filtered is None else await _filtered_keys(waits, nearest.filtered, nearest.top_k)
+    return await _index_keys(waits, nearest, index) if found is None else found
 
 
-async def _child_keys(waits: Waits, nearest: Nearest, index: Select[object]) -> Sequence[object]:
-    """The keys an index's draw of child rows finds, each beside the number of child rows drawn (PRD-D26): fewer
-    than ``top_k`` rows in a draw of ``capped_at`` child rows are kept, with the WARNING
-    ``datatables_nearest_rows_short`` of ``cause`` ``capped``; in a shorter draw they are PRD-C21's short
-    answer."""
+async def _filtered_keys(waits: Waits, filtered: Filtered, top_k: int) -> Sequence[object] | None:
+    """The keys a filtered draw finds above the bound (PRD-C21, #704): the probe's where ``top_k`` of its rows pass the
+    filters, else the exact draw's for at most ``ceiling`` rows; None for more, which the index answers."""
+    if filtered.probe is not None:
+        found = (await waits.execute(filtered.probe)).scalars().all()
+        if len(found) >= top_k:
+            return found
+    matching = (await waits.execute(filtered.counted)).scalar_one()
+    return (await waits.execute(filtered.exact)).scalars().all() if matching <= filtered.ceiling else None
+
+
+async def _index_keys(waits: Waits, nearest: Nearest, index: Select[object]) -> Sequence[object]:
+    """The keys the draw an index serves finds, under child vectors each beside the number of child rows drawn
+    (PRD-D26). A full answer under a filter logs the WARNING ``datatables_nearest_rows_approximate``; fewer than
+    ``top_k`` rows are the short answer's (``_short``)."""
     found = (await waits.execute(index)).all()
     keys = [row[0] for row in found]
-    if len(keys) >= nearest.top_k:
-        return keys
-    drawn = cast('int', tuple(found[0])[1]) if found else 0
-    if drawn < cast('int', nearest.capped_at):
-        await _short(waits, nearest, len(keys), drawn=drawn)
-    else:
-        log_short(nearest, len(keys), cause='capped', drawn=drawn)
+    drawn = None if nearest.capped_at is None else _children_drawn(found)
+    if len(keys) < nearest.top_k:
+        await _short(waits, nearest, len(keys), drawn)
+    elif nearest.filtered is not None:
+        log_approximate(nearest, len(keys), drawn=drawn)
     return keys
 
 
-async def _short(waits: Waits, nearest: Nearest, found: int, *, drawn: int | None = None) -> None:
-    """An index's draw of fewer than ``top_k`` rows (PRD-C21): ``SchemaError`` where pgvector's settings leave its
-    scan stopped at its candidate list (``check_scans``), else the rows are kept and the WARNING
-    ``datatables_nearest_rows_short`` gives the vector column, the bound in effect, ``top_k`` and the rows found."""
+def _children_drawn(found: Sequence[Sequence[object]]) -> int:
+    """The number of child rows a draw took, which each of its rows gives last."""
+    return cast('int', found[0][1]) if found else 0
+
+
+async def _short(waits: Waits, nearest: Nearest, found: int, drawn: int | None) -> None:
+    """An index's draw of fewer than ``top_k`` rows, kept (PRD-C21): a draw of ``capped_at`` child rows with the
+    WARNING ``datatables_nearest_rows_short`` of ``cause`` ``capped`` (PRD-D26); else ``SchemaError`` where pgvector's
+    settings leave its scan stopped at its candidate list (``check_scans``), and that WARNING of ``cause`` ``short``
+    with the vector column, the bound in effect, ``top_k`` and the rows found."""
+    if drawn is not None and drawn >= cast('int', nearest.capped_at):
+        log_short(nearest, found, cause='capped', drawn=drawn)
+        return
     await check_scans(waits, nearest, found)
     log_short(nearest, found, cause='short', drawn=drawn)
 

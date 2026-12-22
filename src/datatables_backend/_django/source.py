@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
+from collections.abc import Sized
 import re
 from typing import TYPE_CHECKING
 from typing import Protocol
@@ -30,6 +31,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql import column as sql_column
 from sqlalchemy.types import NullType
 
+from .._sqlalchemy.inside import Origin
 from ..protocol import SchemaError
 
 if TYPE_CHECKING:
@@ -40,6 +42,7 @@ if TYPE_CHECKING:
     from sqlalchemy import ColumnClause
     from sqlalchemy import FromClause
     from sqlalchemy.sql.compiler import SQLCompiler
+    from sqlalchemy.sql.elements import KeyedColumnElement
     from sqlalchemy.types import TypeEngine
 
 #: The column of the subquery that holds the row's primary key: the tie-breaker of every order (PRD-O3) unless the
@@ -54,10 +57,15 @@ TEXT_SCORE = 'dtb_text_score'
 #: Django's SQL placeholders: ``%s`` for a parameter and ``%%`` for a percent sign
 _DJANGO_PLACEHOLDER = re.compile(r'%(%|s)')
 
+#: ``Origin.stored``: the select's name for the value a probed row is found again by, and a table's columns of that
+#: value and of the vector
+type StoredVector = tuple[str, KeyedColumnElement[object], KeyedColumnElement[object]]
+
 
 class DjangoQuery(Protocol):
     """What the table reads of a QuerySet's ``query`` (Django's ``Query``, which its stubs leave thin)."""
 
+    where: Sized
     is_sliced: bool
     combinator: str | None
     distinct: bool
@@ -75,7 +83,12 @@ class _Compiler(Protocol):
 
 
 def selectable(
-    values: QuerySet[Model], vector: str | None = None, *, name: str = 'dtb_rows', binds: str = 'dtb_p'
+    values: QuerySet[Model],
+    vector: str | None = None,
+    *,
+    name: str = 'dtb_rows',
+    binds: str = 'dtb_p',
+    stored: StoredVector | None = None,
 ) -> FromClause:
     """``values``'s SQL as a subquery of typed columns (``_DjangoSQL``): Django's ``%s`` placeholders become named binds
     sent as they are (``NullType``), so each parameter reaches the driver as Django would send it, ``%%`` becomes ``%``,
@@ -84,12 +97,14 @@ def selectable(
     primary key, the tie-breaker of ``SQLTable``. The vector column, which only the draw reads, is untyped, as the
     distance operator types what it computes, and keyed by its declared path, ``vector``, so that ``vector_search``
     names it and so do the draw's messages. The subquery is ``name``d and its binds named from ``binds``, so that two
-    of them, the rows and a query text's (``DjangoTable._text_source``), can meet in one statement."""
+    of them, the rows and a query text's (``DjangoTable._text_source``), can meet in one statement.
+    ``stored`` is what a probe of the nearest rows reads (``Origin.stored``), and the QuerySet's conditions say whether
+    the SQL leaves rows out (PRD-C21): a join Django writes to read a column finds a row for every row."""
     query = cast('DjangoQuery', cast('object', values.query))
     sql, params = query.get_compiler(using=values.db, elide_empty=False).as_sql()
     bound = [bindparam(f'{binds}{index}', value, type_=NullType()) for index, value in enumerate(params)]
     typed = [_typed(alias, query.annotations[alias], vector) for alias in query.annotations if alias.startswith('dtb_')]
-    return _DjangoSQL(sql, bound).columns(*typed).subquery(name)
+    return _DjangoSQL(sql, bound, Origin(bool(query.where), stored)).columns(*typed).subquery(name)
 
 
 def _typed(alias: str, expression: object, vector: str | None) -> ColumnClause[object]:
@@ -111,8 +126,10 @@ class _DjangoSQL(TextClause):
     __visit_name__ = 'dtb_django_sql'
     inherit_cache = True  # TextClause's cache key: the SQL and the binds
 
-    def __init__(self, sql: str, binds: Sequence[BindParameter[None]]) -> None:  # pyright: ignore[reportMissingSuperCall]  # TextClause's parses the binds
+    def __init__(self, sql: str, binds: Sequence[BindParameter[None]], origin: Origin) -> None:  # pyright: ignore[reportMissingSuperCall]  # TextClause's parses the binds
         self.text = sql
+        #: What ``SQLTable`` cannot read from the text (PRD-C21)
+        self.origin: Origin = origin
         self.binds: tuple[BindParameter[None], ...] = tuple(binds)
         self._bindparams = {bind.key: bind for bind in binds}
 

@@ -26,14 +26,9 @@ from django.db.models import BooleanField
 from django.db.models import Expression
 from django.db.models import ExpressionWrapper
 from django.db.models import F
-from django.db.models import Field
 from django.db.models import Model
 from django.db.models import Q
 from django.db.models import QuerySet
-from sqlalchemy import Column as SQLColumn
-from sqlalchemy import MetaData
-from sqlalchemy import Table
-from sqlalchemy.types import NullType
 
 from ._django.child_text import ChildTexts
 from ._django.child_text import child_texts
@@ -46,10 +41,11 @@ from ._django.declaration import check_path
 from ._django.declaration import check_queryset
 from ._django.declaration import check_store
 from ._django.declaration import django_pair
-from ._django.declaration import own_field
+from ._django.declaration import own_vector
 from ._django.declaration import queryset_rows
 from ._django.declaration import reads_across
 from ._django.declaration import selected_text
+from ._django.declaration import stored_under
 from ._django.declaration import vector_location
 from ._django.nearest import NearestChild
 from ._django.nearest import nearest_child
@@ -58,6 +54,7 @@ from ._django.source import TEXT_MATCH
 from ._django.source import TEXT_SCORE
 from ._django.source import VECTOR
 from ._django.source import DjangoQuery
+from ._django.source import StoredVector
 from ._django.source import selectable
 from ._lists import MAX_OPTIONS
 from ._meaning import query_vector as checked_query_vector
@@ -175,6 +172,8 @@ class DjangoTable:
         #: column's path, read under `VECTOR` for a request with a query vector only
         self._vector_search: VectorSearch | None = vector_search
         self._vector: str | None = vector
+        #: The model's table that holds the vector field itself (``own_vector``), None where none does
+        self._stored: StoredVector | None = own_vector(model, vector, self._annotations)
         #: Where the vectors are when ``vector_search``'s path crosses a reverse foreign key (PRD-D26), else None
         self._child: ChildVectors | None = child
         #: The nearest child's columns and filter (#682), None for neither: each request reads its child rows by them
@@ -305,20 +304,14 @@ class DjangoTable:
     def _checked(self, queryset: QuerySet[Model], declaration: VectorSearch) -> SQLTable:
         """The SQLTable the declaration check runs on: over the table of the model that holds the field, under the
         field's column, where ``declaration`` names a field of the model itself; else the one that answers a query
-        vector, whose source is a select, so the check says the column is not checked."""
-        field = own_field(self._model, declaration.field, self._annotations)
-        if field is None:  # child vectors are checked in the related model's table, whatever filter a request reads
+        vector, whose source is a select, so the check says the column is not checked. Child vectors are checked in the
+        related model's table, whatever filter a request reads."""
+        if self._stored is None:
             return self._table(queryset, vector=True, nearest=False)
         check_queryset(self._model, queryset)
-        owner = field.model._meta
-        key = cast('Field[object, object]', owner.pk).column
-        source = Table(
-            owner.db_table,
-            MetaData(),
-            SQLColumn(key, NullType(), primary_key=True),
-            SQLColumn(field.column, NullType()),
-        )
-        return SQLTable(source, [Column(key)], vector_search=replace(declaration, field=field.column))
+        _, key, vectors = self._stored
+        table = cast('FromClause', key.table)
+        return SQLTable(table, [Column(key.key)], vector_search=replace(declaration, field=vectors.key))
 
     def _table(
         self, queryset: QuerySet[Model], *, vector: bool, text: str | None = None, nearest: bool = True
@@ -328,10 +321,12 @@ class DjangoTable:
         ``distinct()`` QuerySet or an aggregating annotation would carry the vector through every statement. With a
         query ``text``, it selects the text's match condition and score, and takes them as its ``full_text_search``.
         Child vectors are read with the nearest child's columns and filter (#682), unless not ``nearest``: in the
-        related model's table, for ``check_vector_search``."""
+        related model's table, for ``check_vector_search``. A probe of the nearest rows reads the vector field's own
+        table (PRD-C21), but not for a source that is distinct or grouped, which every draw computes in full."""
         columns = [replace(column, field=self._aliases[column.name]) for column in self._columns]
         vector_path = self._vector if vector else None
-        source = selectable(self._values(queryset, vector_path), vector_path)
+        values = self._values(queryset, vector_path)
+        source = selectable(values, vector_path, stored=stored_under(values, self._stored))
         text_search, texts = self._full_text_of(queryset, source, text)
         return self._sql_table(
             source,
