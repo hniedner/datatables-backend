@@ -679,8 +679,8 @@ source's name for the vector column, as `Column.field` names a column's (it is n
 raises `SchemaError` when the table is built; `dimensions` is the vector's length, a whole number from 1 to 16,000,
 declared, so nothing is read from the database per request. `distance` is `'cosine'`, `'l2'` or `'inner_product'`, the
 library's names for pgvector's `<=>`, `<->` and `<#>`. `top_k` is the most rows one request ranks, a whole number from 1
-to 1,000. `max_exact_rows` is the most rows a request may match for its nearest rows to be exact (PRD-C21); `None`, the
-default, means 10,000; any other value is a whole number of at least `top_k`. `extension_schema` is the schema pgvector
+to 1,000. `max_exact_rows` is the most rows a request may match for its nearest rows to be exact at once (PRD-C21); `None`, the
+default, means 10,000 and lets a filtered request above it be answered as PRD-C21 says; any other value is a whole number of at least `top_k` and the only bound. `extension_schema` is the schema pgvector
 is installed in; `None`, the default, lets the search_path find it, and a schema set qualifies the distance operator and
 the vector type in every statement. `vector_type` is pgvector's type the distance is computed in: `'vector'`, the
 default, or `'halfvec'` for a `halfvec` column or for a `vector` column under a `halfvec(dimensions)` expression index;
@@ -862,8 +862,9 @@ built, and `child_vectors` without `vector_search`, a `source` that is no `FromC
 filters leave, on `parent_key` equal to the unique key, which is read from the parent's side; no filter applies to the
 child's own columns. A row with no child row whose vector is usable takes no part, and `recordsFiltered` counts rows,
 never child rows. `max_exact_rows` counts the child rows with a vector the join leaves (PRD-C21): at or below it, the distance of
-every one is computed and each row ranked by its nearest; above it, one nearest-rows query draws `max_exact_rows`
-child rows the index serves, and the rows among them are ranked by their nearest drawn vector (PRD-O10). When the
+every one is computed and each row ranked by its nearest; above it, a filtered request is answered from the 1,000
+nearest child rows or exactly, as PRD-C21 says, and where the index answers, one nearest-rows query draws `max_exact_rows`
+child rows it serves, and the rows among them are ranked by their nearest drawn vector (PRD-O10). When the
 drawn child rows hold fewer than `top_k` rows, no second draw runs: a draw of `max_exact_rows` child rows keeps the
 rows found and logs `datatables_nearest_rows_short` with `cause` `capped`, and a shorter one is PRD-C21's short answer;
 under child vectors that WARNING also gives `drawn`, the number of child rows drawn. On SQLite, DuckDB, Oracle, MariaDB and SQL Server every
@@ -933,7 +934,7 @@ column, another child column or `distance_column` has raises `SchemaError` when 
   Under a filter, the exact grouping of the child rows (each row's nearest) costs less than repeated larger draws up
   to 100,000 child rows, as the planner serves a joined draw above a few hundred rows by a full scan anyway; one draw
   bounded by `max_exact_rows` keeps the cost a client can drive to one nearest-rows query (decision 029, #579, agreed
-  with the advisor 2026-12-20).
+  with the advisor 2026-12-20). Under a filter PRD-C21's ceiling bounds it.
 - **Priority:** should
 
 ### 4.3 Filtering and search (F)
@@ -1977,8 +1978,8 @@ in the reverse of the order they come in.
 #### PRD-C11
 
 To decide PRD-C10, the filtered count, plus the total count when PRD-C8 does not reuse it, may run before the page
-query; with a query vector, so may the nearest-rows query, the count of matching rows that decides PRD-C21 and, for
-a short answer, the reading of the database's setting, and with a query text the text matches' query (PRD-F50);
+query; with a query vector, so may the queries by which PRD-C21 finds the nearest rows (its counts, the rows nearest
+without the filter, the nearest rows) and, for a short answer, the reading of the database's setting, and with a query text the text matches' query (PRD-F50);
 these are the only queries that may run before a refusal. With a query vector the filtered count is the number of
 rows kept (PRD-F49, PRD-F50), so `page_out_of_range` is decided by it. On every backend they also run first for a request
 for all rows (`length` `-1`, PRD-P13), which the filtered count decides and, on OpenSearch, sizes. The filtered count
@@ -2165,13 +2166,36 @@ counts (PRD-R8) stay exact, so a pane can show a count above N.
 
 #### PRD-C21
 
-On SQL, when at most `max_exact_rows` rows with a vector match a request's filters, the nearest rows are exact; above
-it they are the database's answer under the adopter's index and settings.
+On SQL, up to a stated number of matching rows, a request's filters never make its nearest rows worse than what the
+index finds without them; an unfiltered request above `max_exact_rows`, and a filtered one above that number, get the
+database's answer under the adopter's index and settings.
 
-A count of the rows the filters leave whose vector is not NULL, cut at `max_exact_rows` + 1, decides. At or below the
-bound the nearest rows are computed for every matching row and sorted, so no index orders them; they are the `top_k`
-smallest distances, ties broken by the key (PRD-O10). Above it the nearest-rows query is the one an index serves, and
-the database's answer is ranked as PRD-O10 says. An answer of fewer than `top_k` rows above the bound reads the
+A count of the rows the filters leave whose vector is not NULL (under child vectors, the child rows), cut at
+`max_exact_rows` + 1, decides first. At or below the bound the nearest rows are computed for every matching row and
+sorted, so no index orders them; they are the `top_k` smallest distances, ties broken by the key (PRD-O10). Above it:
+
+1. Without a filter, the nearest-rows query is the one an index serves, and the database's answer is ranked as PRD-O10
+   says.
+2. With a filter, where the table leaves `max_exact_rows` `None` and `top_k` is at most 100, the 1,000 rows nearest to
+   the query vector are read as the index gives them without the filter, and the filters are applied to them after the
+   limit. When at least `top_k` rows are left (under child vectors 1,000 child rows are read, and distinct rows
+   counted), the nearest `top_k` of them are the answer: such an answer has the index's recall, and is not exact.
+3. Otherwise a second count, cut at 500,001, runs, and at most 500,000 matching rows are answered exactly, by a query
+   that no vector index can serve and that PostgreSQL can run on several cores.
+4. Above 500,000 the index answers as it does without a filter, and a full answer logs the WARNING
+   `datatables_nearest_rows_approximate` with the fields of `datatables_nearest_rows_short`, `cause` `filtered` and
+   `fix`, what the app can do: it can miss some of the true nearest rows, or nearly all of them (section 5).
+
+A `max_exact_rows` the table sets is the only bound: above it the index answers every request, filtered or not, and a
+full answer logs nothing. The numbers 1,000, 100 and 500,000 are no settings. A filter is a condition of the request, the
+scope, the base filter or one inside the table's source: a condition, a join or a limit of a select, or the QuerySet's
+own on `DjangoTable`. An outer join from the side of the vectors, a select of columns alone and an alias are none. Past a
+filter inside the source, step 2 reads the stored table that holds both the key and the vector (the model's own table
+on `DjangoTable`); where there is none (a computed vector, a key and a vector of two tables, SQL text of the app's, a
+forward path or an annotation, a distinct or grouped QuerySet, a filter inside the child of child vectors), step 2 is
+left out. What a database view or a row-level security policy leaves out is not seen (section 5).
+
+An answer of the index with fewer than `top_k` rows (steps 1 and 4) reads the
 index's iterative-scan settings (`hnsw.iterative_scan`, `ivfflat.iterative_scan`) in a second statement on the same
 connection: when neither is on, or neither is known (pgvector before 0.8.0), the request raises `SchemaError`, whose
 message names both settings with the values the server gave (`off`, or not set), how to set them for the role or the
@@ -2179,9 +2203,8 @@ database, and the floor 0.8.0; otherwise the rows
 found are kept, `recordsFiltered` is their number, and the WARNING `datatables_nearest_rows_short` names the table's
 vector field and the `max_exact_rows` in effect, with `cause` `short` (PRD-D26 gives the other cause). With one setting on and the other off, a short answer is kept, as
 the library cannot tell which index answered. A short answer is never run again exactly, and gets no error code. The
-rule holds for every nearest-rows query of a request, the `searchPanesLast` pane's of PRD-R8 included. Above the
-bound, any full answer can miss some of the true nearest rows, and under a filter whose rows lie far from the query it
-can miss nearly all of them, with nothing logged (section 5, #704).
+rule holds for every nearest-rows query of a request, each deciding for itself, the `searchPanesLast` pane's of PRD-R8
+included: one whose only filter is that pane's own selection is drawn without a filter.
 
 On SQLite, on DuckDB, on Oracle, on MariaDB and on SQL Server the nearest rows are exact at every size, as none has an
 index the library uses for them (DuckDB's `vss` extension is experimental; on Oracle every statement ordered by a
@@ -2210,9 +2233,13 @@ than Lucene's (decision 029).
   matching rows; an approximate index under a filter can silently lose rows or come back short. pgvector 0.8.x, which
   managed services ship, leaves its iterative scan off (`docs/databases.md`), so an answer holds at most
   `hnsw.ef_search` rows, fewer under a filter: an error naming the setting is the fix, where a short page would hide it.
-  An exact rerun above the bound has no bounded cost, and a client could trigger it; the user cannot fix a short answer,
-  so it is no user error (PRD-E2). The library sets no pgvector setting: a setting changes the app's own vector queries
-  too. The measurements are [decision 029](decisions/029-search-by-meaning.md); SQLite's are
+  An index applies a filter after its search, so under one whose rows lie far from the query it returns a full page of
+  wrong rows with nothing to tell; the rows it finds without the filter hold enough of the filter's when these lie near
+  the query, and where they do not, an exact answer costs under a second or so up to the ceiling. Above it an exact
+  answer has no bounded cost, and a client could trigger it; the user cannot fix a short answer,
+  so it is no user error (PRD-E2). An app that sets `max_exact_rows` has chosen its bound, and keeps it. The library sets no pgvector setting: a setting changes the app's own vector queries
+  too. The measurements are [decision 029](decisions/029-search-by-meaning.md) and, under a filter,
+  [decision 039](decisions/039-a-filter-far-from-the-query.md); SQLite's are
   [decision 030](decisions/030-search-by-meaning-on-sqlite.md) and, for child vectors and FTS5,
   [decision 031](decisions/031-child-vectors-and-full-text-on-sqlite.md).
 - **Priority:** should
@@ -3298,17 +3325,21 @@ decides. Each difference is stated here; every other answer is the same.
   larger than the app can scan per request belongs on PostgreSQL with pgvector.
   - **Between:** A search by meaning and SQLite
   - **Requirement:** PRD-C21
-- Above `max_exact_rows`, the nearest rows are the index's answer, as an exact answer's cost grows with the matching
-  rows: any full answer can miss some of the true nearest
-  rows, most under a filter that selects a region of the vectors: under one that keeps the 30% of 100,000 rows farthest
-  from the query a full page of 10 held 1 to 6% of them, with nothing logged (#704; a mean of 65 to 86% in decision
-  029's region cells, on other data). A `max_exact_rows` above the rows with a vector (under child vectors, the child rows)
-  such a filter leaves answers it exactly. The rows can change when a filter takes the count across the bound
+- Above `max_exact_rows`, a request without a filter gets the index's answer, as an exact answer's cost grows with the
+  matching rows, and a filtered one the rows that pass among the 1,000 nearest without the filter, or an exact answer: so
+  a filter can change which rows are found, not only narrow them. The index alone answers a filtered request where more than
+  500,000 rows with a vector (under child vectors, child rows) match, where the table sets `max_exact_rows`, and where the
+  filter is inside a database view or a row-level security policy, which no statement shows. Under a filter whose rows
+  lie far from the query such a full page can hold hardly any of the true nearest rows: on the abstracts of decision 039
+  asked under other categories than their own, 73% of the true nearest 100 on the mean and less than half of them for 23% of the requests;
+  in the worst case built, a filter keeping the 30% of the rows farthest from the query, 0.4%. Above the ceiling the WARNING
+  `datatables_nearest_rows_approximate` tells of it; under a `max_exact_rows` of the table's or a view nothing does.
+  The rows can change when a filter takes the count across a bound
   or when `top_k` changes, and an answer the index cut short keeps fewer rows. On pgvector 0.8.x with its iterative
-  scan off, which managed services ship, an answer above the bound comes back short at the defaults (40 candidates
-  for a `top_k` of 100, fewer under a filter), so such a request raises while one below the bound works: the library
-  sets no pgvector setting, which would change the app's own vector queries too, and an error names the setting where a
-  short page would hide it.
+  scan off, which managed services ship, an index's answer comes back short at the defaults (40 candidates
+  for a `top_k` of 100, fewer under a filter), so such a request raises, while a filtered one up to the ceiling is
+  answered exactly: the library sets no pgvector setting, which would change the app's own vector queries too, and an
+  error names the setting where a short page would hide it.
   - **Between:** A request at or below `max_exact_rows`, and one above it
   - **Requirement:** PRD-C21
 - On OpenSearch before 3.5.0 a search by meaning over `nested_vectors` finds no row under any filter other than exact

@@ -30,9 +30,9 @@ into one checked query and returns the answer DataTables expects.
   2025, OpenSearch and Elasticsearch, the table finds the rows nearest to the vector of the user's words in its own vector column, under every filter and scope ([the recipe][usage-vector]);
   from a search that runs elsewhere (passages in another table, a vector database, a k-NN query), the keys it found go
   to `fetch` as `ranked`, and the table shows those rows in that order ([the recipe][usage-ranked]). Under a
-  filter whose rows lie far from the query, an index can miss most of them
-  ([#704](https://github.com/hniedner/datatables-backend/issues/704)): on PostgreSQL set `max_exact_rows` above the
-  rows a filter can leave; OpenSearch and Elasticsearch have no such setting yet.
+  filter whose rows lie far from the query, an index alone can miss most of them: on PostgreSQL the table then measures
+  the filter's rows itself, up to 500,000 ([the entry][databases-far-filter]); on OpenSearch and Elasticsearch it does not yet
+  ([#704](https://github.com/hniedner/datatables-backend/issues/704)).
 - **Any framework:** a FastAPI dependency is included; a Django view, a Flask route or a route in any other framework
   calls `parse_request` and `fetch` ([Django][django], [Flask][flask]).
 - **Typed:** Pydantic models for the request and the answer, and type hints throughout (`py.typed`).
@@ -318,6 +318,7 @@ Licence: MIT ([LICENSE](https://github.com/hniedner/datatables-backend/blob/main
 [rules-columns]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#columns-and-ordering
 [rules-errors]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#errors
 [rules-opensearch]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#opensearch
+[databases-far-filter]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows
 [databases-elasticsearch]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md#elasticsearch
 [examples]: https://github.com/hniedner/datatables-backend/tree/main/examples
 [ci]: https://github.com/hniedner/datatables-backend/blob/main/.github/workflows/ci.yml

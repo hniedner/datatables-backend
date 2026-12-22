@@ -92,16 +92,19 @@ past 9999).
 - The search keeps the nearest rows, not the matching ones: a row without a vector (not yet embedded) or with a zero
   vector under cosine, and on SQLite one with an element that is NaN, is left out even when it matches every filter, as it has no distance to rank it by, and
   `recordsFiltered` is never more than `top_k`, the most rows one request ranks.
-- Above `max_exact_rows` matching rows the nearest rows are the index's answer, because an exact answer measures every
-  matching row and its cost grows with their number ([decision 029](decisions/029-search-by-meaning.md)). Any full
-  answer can miss some of the true nearest rows, and **under a filter whose rows lie far from the query a full page can
-  hold hardly any of them, with nothing logged** (1 to 6% of the true nearest 10 measured,
-  [#704](https://github.com/hniedner/datatables-backend/issues/704)): declare a `max_exact_rows` above the rows
-  with a vector (under child vectors, the child rows) such a filter can leave ([the entry][databases-far-filter]). An answer
-  the index cut short keeps fewer rows. The rows can change when a filter takes the count across the bound, or when
-  `top_k` changes. On pgvector 0.8.x with its iterative scan off, which managed services ship, an answer above the
-  bound comes back short at the defaults (40 candidates for a `top_k` of 100, fewer under a filter), so such a request
-  raises while one below the bound works: the library sets no pgvector setting, which would change the app's own
+- Above `max_exact_rows` matching rows (10,000 by default) the nearest rows of a request without a filter are the index's
+  answer, because an exact answer measures every matching row and its cost grows with their number ([decision
+  029](decisions/029-search-by-meaning.md)). It can miss some of the true nearest rows. **With a filter, an index alone can miss nearly all of them**, so
+  on a table that leaves `max_exact_rows` unset PostgreSQL answers from the 1,000 rows nearest without the filter, and
+  exactly where these do not hold `top_k` of the filter's, up to 500,000 matching rows ([decision
+  039](decisions/039-a-filter-far-from-the-query.md)). So two filtered requests can differ much in time (about 15 ms or up to a second or so at 768 dimensions), and a
+  filter can bring up a row that the unfiltered answer missed. The index alone still answers a filtered request above 500,000 matching rows (logged as
+  `datatables_nearest_rows_approximate`), above a `max_exact_rows` the table sets, and where the filter is inside a
+  database view, which the library cannot see ([the entry][databases-far-filter]). An answer
+  the index cut short keeps fewer rows. The rows can change when a filter takes the count across a bound, or when
+  `top_k` changes. On pgvector 0.8.x with its iterative scan off, which managed services ship, an index's answer
+  comes back short at the defaults (40 candidates for a `top_k` of 100, fewer under a filter), so such a request
+  raises: the library sets no pgvector setting, which would change the app's own
   vector queries too, and the error names the setting where a short page would hide it
   ([the entry][databases-iterative-scan]).
 - With SearchPanes' `cascade` or `viewTotal`, a count under a query vector is counted within the nearest rows, as
@@ -119,7 +122,7 @@ past 9999).
   children can differ by what its manager hides (#678).
 - Vectors in a child table, any number per row (PRD-D26), are read by `SQLTable`, by `DjangoTable` through a reverse
   foreign key, and by `SearchTable` from a `nested` field (`nested_vectors`). On PostgreSQL, above `max_exact_rows`
-  child rows with a vector, one draw takes that many child rows from the index; when a few rows hold them all, fewer
+  child rows with a vector, a request the index answers takes that many child rows from it; when a few rows hold them all, fewer
   than `top_k` rows come back though more match, logged as `datatables_nearest_rows_short` with `cause` `capped`. A
   second, larger draw would make the cost a client can drive unbounded; a larger `max_exact_rows` finds more ([decision
   029](decisions/029-search-by-meaning.md#the-child-shape)). On SQLite every child row is measured, so no draw is
