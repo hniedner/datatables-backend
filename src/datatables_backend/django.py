@@ -117,7 +117,7 @@ class DjangoTable:
             with a text of its own, to check what it returns. Raises ``TypeError`` unless a ``FullTextSearch`` or None,
             or when the query raises or returns no pair (here and on a request; the message names only the exception's
             type), ``ValueError`` when its ``top_k`` is other than ``vector_search``'s, and
-            ``SchemaError`` when it reads across a many-valued relation, which would repeat rows.
+            ``SchemaError`` when it reads across a many-valued relation without ``child_text``, which would repeat rows.
         nearest_child_columns: Beside child vectors, ``Column``s of the related model, each a field across
             ``vector_search``'s relation (``Column('chunk_text', field='chunks__text')``) shown as a row field holding
             that field of the row's nearest child row, as ``ChildVectors(columns=...)`` (PRD-D26, #682); a tie goes to
