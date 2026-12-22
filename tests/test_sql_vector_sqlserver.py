@@ -61,6 +61,7 @@ from sqlalchemy import func
 from sqlalchemy import literal_column
 from sqlalchemy import select
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -73,6 +74,7 @@ from datatables_backend import DTResponse
 from datatables_backend import FullTextSearch
 from datatables_backend import SchemaError
 from datatables_backend import VectorSearch
+from datatables_backend._sqlalchemy import mssql_vec
 from datatables_backend.sqlalchemy import ChildVectors
 from datatables_backend.sqlalchemy import SQLTable
 
@@ -554,6 +556,26 @@ async def test_a_server_without_the_vector_type_refuses_a_query_vector_and_the_c
         assert ids(response) == [1, 2, 3]
 
 
+@pytest.mark.parametrize('edition', [5, 8, 12, 99])
+async def test_a_service_that_is_no_sql_server_of_an_older_release_is_asked_and_answers_for_itself(
+    without_vectors: Mss, monkeypatch: pytest.MonkeyPatch, edition: int
+):
+    """PRD-D25 (#647): only a SQL Server (`EngineEdition` 1 to 4) below release 17 is refused before the draw. Azure
+    SQL Database (5), Azure SQL Managed Instance (8), SQL database in Fabric (12) and an edition not known yet (99),
+    which report release 12, are sent the draw. No such service runs in CI, so SQL Server 2022 answers in its place,
+    told to report the edition: its own error, that it has no `VECTOR_DISTANCE`, shows that the draw was sent. The
+    check, which reads the catalogue, raises `SchemaError` there, as the server has no vectors. Catches a service with
+    vectors refused by its release, and the check raising the database's error 207."""
+    monkeypatch.setattr(mssql_vec, '_SERVER', select(literal_column(str(edition)), literal_column('12')))
+    without_vectors.run(CREATE_UNVECTORED)
+    outcomes = await refused(searching(), without_vectors, request(*NAMES), **nearest(QUERY))
+    for outcome in outcomes:
+        assert isinstance(outcome, DBAPIError), repr(outcome)
+    for outcome in await checked(searching(), without_vectors):
+        assert isinstance(outcome, SchemaError), repr(outcome)
+        assert 'SQL Server 2025' in str(outcome), str(outcome)
+
+
 # -- the declaration check (PRD-D25) ----------------------------------------------------------------------------------
 
 
@@ -632,35 +654,49 @@ def in_other_database(mss: Mss) -> None:
     )
 
 
-def named_as(name: str, schema: str | None) -> SQLTable:
-    """`searching`'s table under another ``name`` and ``schema``."""
+def named_as(name: str, schema: str | None, dimensions: int = 3) -> SQLTable:
+    """`searching`'s table under another ``name`` and ``schema``, declaring ``dimensions``."""
     source = Table(
         name, MetaData(), *(SQLColumn(each.name, each.type, primary_key=each.primary_key) for each in vectors.c)
     )
     source.schema = schema
-    return SQLTable(source, COLUMNS, vector_search=VectorSearch('embedding', 3))
+    return SQLTable(source, COLUMNS, vector_search=VectorSearch('embedding', dimensions))
 
 
 @pytest.mark.parametrize('through', ['its schema', 'a synonym'])
-async def test_the_check_leaves_a_table_of_another_database_unchecked_with_one_warning(
-    mss: Mss, through: str, caplog: pytest.LogCaptureFixture
-):
-    """PRD-D25 on SQL Server 2025 (#647): for a table in another database of the server, named by its schema
+async def test_the_check_reads_a_table_of_another_database_in_that_databases_catalogue(mss: Mss, through: str):
+    """PRD-D25 on SQL Server 2025 (#647): a table in another database of the server, named by its schema
     (`schema='dtb_test_vec_other.dbo'`) or through a synonym, whose requests `fetch_sync` and `fetch` answer (asserted
-    first), `check_vector_search_sync` and `check_vector_search` return False, each with one WARNING saying that the
-    column's type is not checked: this database's `sys.columns` does not hold it. Catches the check raising "no such
-    column" for a table every request reads."""
+    first), is checked by `check_vector_search_sync` and `check_vector_search` as one of this database: True for a
+    fitting column, though this database holds a table of the same name with other dimensions, and `SchemaError` for a
+    declaration of other dimensions. Catches this database's `sys.columns` read for it: "no such column", or another
+    table's column."""
     in_other_database(mss)
+    mss.run(CREATE.format(kind='VECTOR(4)'))
     if through == 'a synonym':
         mss.run(f'CREATE SYNONYM {ALIAS} FOR {OTHER}.dbo.dtb_test_vec_items')
-    table = named_as(ALIAS, None) if through == 'a synonym' else named_as('dtb_test_vec_items', f'{OTHER}.dbo')
-    for response in await answered(table, mss, request(*NAMES), **nearest(QUERY)):
+    name, schema = (ALIAS, None) if through == 'a synonym' else ('dtb_test_vec_items', f'{OTHER}.dbo')
+    for response in await answered(named_as(name, schema), mss, request(*NAMES), **nearest(QUERY)):
         precondition(sorted(cast('list[int]', ids(response))) == [1, 2], f'answered {ids(response)}')
+    assert await checked(named_as(name, schema), mss) == [True, True]
+    for outcome in await checked(named_as(name, schema, 4), mss):
+        assert isinstance(outcome, SchemaError), repr(outcome)
+        assert named_in(str(outcome), 'embedding', '3', '4') == [], str(outcome)
+
+
+async def test_the_check_leaves_a_table_of_a_linked_server_unchecked_with_one_warning(
+    mss: Mss, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25 on SQL Server 2025 (#647): for a synonym of a table on a linked server, whose catalogue the check does
+    not read, `check_vector_search_sync` and `check_vector_search` return False, each with one WARNING saying that the
+    column's type is not checked. Catches the check raising "no such column" for it. No linked server is set up: SQL
+    Server creates a synonym without looking for its table."""
+    mss.run(f'CREATE SYNONYM {ALIAS} FOR dtb_test_vec_server.{OTHER}.dbo.dtb_test_vec_items')
     caplog.set_level(logging.WARNING, logger='datatables_backend')
-    assert await checked(table, mss) == [False, False]
+    assert await checked(named_as(ALIAS, None), mss) == [False, False]
     warned = [each.getMessage() for each in caplog.records if 'datatables_vector_search_check' in each.getMessage()]
     assert len(warned) == 2, warned
-    assert all('another database' in each and 'not checked' in each for each in warned), warned
+    assert all('linked server' in each and 'not checked' in each for each in warned), warned
 
 
 @pytest.mark.parametrize('through', ['its database and schema', 'a synonym'])
@@ -694,7 +730,7 @@ async def test_a_new_engine_asks_a_server_with_vectors_nothing_about_itself(mss:
         fresh.sent.append((statement, parameters))
 
     for each in (fresh.engine, fresh.async_engine.sync_engine):
-        precondition(each.dialect.server_version_info is None, 'the engine has connected')
+        precondition(not each.dialect.server_version_info, 'the engine has connected')
         event.listen(each, 'before_cursor_execute', record)
     try:
         if first == 'a request':
@@ -906,23 +942,29 @@ async def test_the_page_reads_up_to_1000_drawn_keys_in_one_statement_whose_text_
 
 
 @pytest.mark.parametrize(
-    ('kind', 'collation', 'prefix'),
+    ('kind', 'collation', 'names'),
     [
-        pytest.param('VARCHAR', 'Cyrillic_General_CI_AS', 'ключ', id='a VARCHAR key in a Cyrillic code page'),
-        pytest.param('VARCHAR', 'Latin1_General_100_CI_AS_SC_UTF8', '鍵', id='a VARCHAR key in UTF-8'),
-        pytest.param('NVARCHAR', 'Cyrillic_General_CI_AS', 'ключ', id='an NVARCHAR key'),
+        pytest.param('VARCHAR', 'Latin1_General_BIN2', ['k3', 'k1', 'k2'], id='a VARCHAR key in a binary collation'),
+        pytest.param('VARCHAR', 'Latin1_General_100_CS_AS', ['A', 'a', 'B'], id='a case-sensitive VARCHAR key'),
+        pytest.param('VARCHAR', 'Cyrillic_General_CI_AS', ['ключ3', 'ключ1', 'k2'], id='a VARCHAR key in Cyrillic'),
+        pytest.param(
+            'VARCHAR', 'Latin1_General_100_CI_AS_SC_UTF8', ['鍵3', 'ключ1', 'k2'], id='a VARCHAR key in UTF-8'
+        ),
+        pytest.param('NVARCHAR', 'Cyrillic_General_CI_AS', ['ключ3', '鍵1', 'k2'], id='an NVARCHAR key'),
+        pytest.param('NVARCHAR', 'Latin1_General_100_CS_AS', ['A', 'a', 'B'], id='a case-sensitive NVARCHAR key'),
     ],
 )
 @pytest.mark.parametrize('declares', [True, False], ids=['the collation declared', 'the collation not declared'])
 async def test_a_key_of_another_collation_than_the_databases_is_read_back(
-    mss: Mss, kind: str, collation: str, prefix: str, declares: bool
+    mss: Mss, kind: str, collation: str, names: list[str], declares: bool
 ):
-    """PRD-F49, #602 on SQL Server 2025 (#647): a text key whose collation, or whose code page, is not the database's
-    (Latin), holding characters the database's code page lacks, is drawn, read back and shown with its distance,
-    whether or not the SQLAlchemy type declares the collation, through `fetch_sync` and `fetch`. Catches the drawn keys
-    converted to the database's code page (`?`: the row is lost, and `recordsFiltered` still counts it), and two
-    collations compared with neither named (error 468)."""
-    names = [f'{prefix}{place}' for place in (3, 1, 2)]
+    """PRD-F49, #602 on SQL Server 2025 (#647): a text key whose collation is not the database's
+    (`SQL_Latin1_General_CP1_CI_AS`), and whose characters the database's code page may lack, is drawn, read back and
+    shown with its distance, whether or not the SQLAlchemy type declares the collation, through `fetch_sync` and
+    `fetch`; each key finds its own row alone: `top_k` 1 answers `A` and not `a` under a case-sensitive collation, with
+    `recordsFiltered` 1. Catches two collations compared with neither named (error 468), the drawn keys converted to
+    the database's code page (`?`: the row is lost, and `recordsFiltered` still counts it), and the keys compared in
+    the database's collation instead of the column's."""
     mss.run(CREATE_KEYS.format(key=f'{kind}(40) COLLATE {collation}'))
     mss.run(INSERT_KEYS, [(name, 'x', [place, 0, 0]) for place, name in enumerate(names, 1)])
     precondition(
@@ -930,12 +972,12 @@ async def test_a_key_of_another_collation_than_the_databases_is_read_back(
     )
     named = collation if declares else None
     declared = Unicode(40, collation=named) if kind == 'NVARCHAR' else String(40, collation=named)
-    table = keyed_table(declared, distance_column=DISTANCE)
-    for response in await answered(table, mss, request('id', 'label'), **nearest([0, 0, 0])):
-        assert [(each['id'], each[DISTANCE]) for each in response.data] == list(
-            zip(names, (1.0, 2.0, 3.0), strict=True)
-        )
-        assert response.recordsFiltered == 3
+    for top_k in (1, 3):
+        table = keyed_table(declared, distance_column=DISTANCE, top_k=top_k)
+        expected = list(zip(names, (1.0, 2.0, 3.0), strict=True))[:top_k]
+        for response in await answered(table, mss, request('id', 'label'), **nearest([0, 0, 0])):
+            assert [(each['id'], each[DISTANCE]) for each in response.data] == expected
+            assert response.recordsFiltered == top_k
 
 
 #: The rows of the index-seek test, 100,000 inserted in one statement: enough that SQL Server seeks 1,000 keys through
@@ -1668,85 +1710,60 @@ async def test_a_stored_zero_vector_under_cosine_is_never_nearest_and_its_row_sh
 
 # TEMPORARY PROBE, removed in the next push
 def test_probe(mss: Mss):  # noqa: C901
+    import statistics
+    import time
+
     out: list[str] = []
 
     def ask(label: str, sql: str, *binds: object) -> None:
         try:
-            out.append(f'{label}: {mss.found(sql, *binds)!r}'[:400])
+            out.append(f'{label}: {mss.found(sql, *binds)!r}'[:300])
         except Exception as error:
-            out.append(f'{label}: ERROR {error!s}'[:400])
+            out.append(f'{label}: ERROR {error!s}'[:300])
 
-    big, small = 3e38, 1e-30
-    pairs = {
-        'big same': ([big] * 3, [big] * 3),
-        'big opposite': ([big] * 3, [-big] * 3),
-        'big unit': ([big] * 3, [1.0, 0, 0]),
-        'one big unit': ([big, 0, 0], [1.0, 0, 0]),
-        'small same': ([small] * 3, [small] * 3),
-        'small unit': ([small] * 3, [1.0, 0, 0]),
-        'small big': ([small] * 3, [big] * 3),
-        '1e19': ([1e19] * 3, [1.0, 0, 0]),
-        '1e18': ([1e18] * 3, [1.0, 0, 0]),
-        '1e-20': ([1e-20] * 3, [1.0, 0, 0]),
-        '1e-22': ([1e-22] * 3, [1.0, 0, 0]),
-        '1e-23': ([1e-23] * 3, [1.0, 0, 0]),
-        '1e-45': ([1e-45] * 3, [1.0, 0, 0]),
-        'big cancel': ([big, big, 0], [big, -big, 0]),
-    }
-    v = 'CAST(CAST(? AS NVARCHAR(MAX)) AS VECTOR(3))'
-    mss.run(CREATE.format(kind='VECTOR(3)'))
-    for key, (label, (a, b)) in enumerate(pairs.items()):
-        mss.run(INSERT.format(kind='VECTOR(3)'), [row(key, 'crimson', a)])
-        ask(f'{label} norm', f"SELECT VECTOR_NORM(embedding, 'norm2') FROM dtb_test_vec_items WHERE id = {key}")  # noqa: S608
-        ask(f'{label} stored', f'SELECT CAST(embedding AS NVARCHAR(MAX)) FROM dtb_test_vec_items WHERE id = {key}')  # noqa: S608
-        for metric in ('cosine', 'euclidean', 'dot'):
-            ask(
-                f'{label} {metric}',
-                f"SELECT VECTOR_DISTANCE('{metric}', embedding, {v}) FROM dtb_test_vec_items WHERE id = {key}",  # noqa: S608
-                b,
-            )
-            ask(
-                f'{label} {metric} kept',
-                f"SELECT id FROM dtb_test_vec_items WHERE id = {key} AND VECTOR_DISTANCE('{metric}', embedding, {v}) IS NULL",  # noqa: S608
-                b,
-            )
     typed = "SELECT id FROM dtb_test_vec_keys WHERE id IN (SELECT value FROM OPENJSON(CAST(? AS NVARCHAR(MAX))) WITH (value {type} '$'))"
-    forms = {
-        'varchar': typed.format(type='VARCHAR(8000)'),
-        'nvarchar': typed.format(type='NVARCHAR(4000)'),
-        'isnull': 'SELECT id FROM dtb_test_vec_keys WHERE id IN (SELECT ISNULL(c.id, j.value) FROM '
-        "OPENJSON(CAST(? AS NVARCHAR(MAX))) WITH (value NVARCHAR(4000) '$') AS j LEFT OUTER JOIN "
-        '(SELECT TOP 0 id FROM dtb_test_vec_keys) AS c ON 1 = 1)',
-        'collate': 'SELECT id FROM dtb_test_vec_keys WHERE id IN (SELECT CAST(value COLLATE Cyrillic_General_CI_AS AS '
-        "VARCHAR(8000)) FROM OPENJSON(CAST(? AS NVARCHAR(MAX))) WITH (value NVARCHAR(4000) '$'))",
-    }
-    kinds: dict[str, tuple[str, Callable[[int], object]]] = {
-        'INT': ('value', lambda n: n),
-        'BIGINT': ('value', lambda n: n),
-        'NUMERIC(20, 0)': ('value', lambda n: n),
-        'UNIQUEIDENTIFIER': (
-            "CONVERT(UNIQUEIDENTIFIER, CONCAT('00000000-0000-0000-0000-', RIGHT(CONCAT('000000000000', value), 12)))",
-            lambda n: f'00000000-0000-0000-0000-{n:012d}',
-        ),
-        'CHAR(32)': ("RIGHT(CONCAT(REPLICATE('0', 32), value), 32)", lambda n: f'{n:032d}'),
-        'VARCHAR(20)': ("CONCAT('k', value)", lambda n: f'k{n}'),
-        'NVARCHAR(20)': ("CONCAT(N'\u03a9', value)", lambda n: f'\u03a9{n}'),
-        'VARCHAR(20) COLLATE Cyrillic_General_CI_AS': ("CONCAT(N'ключ', value)", lambda n: f'ключ{n}'),
-        'VARCHAR(40) COLLATE Latin1_General_100_CI_AS_SC_UTF8': ("CONCAT(N'鍵', value)", lambda n: f'鍵{n}'),
-        'VARCHAR(20) COLLATE Latin1_General_BIN2': ("CONCAT('k', value)", lambda n: f'k{n}'),
-        'NVARCHAR(20) COLLATE Cyrillic_General_CI_AS': ("CONCAT(N'ключ', value)", lambda n: f'ключ{n}'),
-    }
-    for kind, (expression, key_of) in kinds.items():
+    for kind in ('VARCHAR(20) COLLATE Latin1_General_BIN2', 'NVARCHAR(20) COLLATE Latin1_General_BIN2', 'INT'):
         mss.run('DROP TABLE IF EXISTS dtb_test_vec_keys')
         mss.run(CREATE_KEYS.format(key=kind))
-        mss.run(f'INSERT INTO dtb_test_vec_keys (id, label) SELECT {expression}, value FROM GENERATE_SERIES(1, 100000)')  # noqa: S608
-        for count in (3, 1000):
-            keys = json.dumps([key_of(n) for n in range(1, count + 1)])
-            for name, form in forms.items():
-                try:
-                    out.append(
-                        f'{kind} {count} {name}: {len(mss.found(form, keys))} by {operators_on_keys(mss, form, [keys])}'
-                    )
-                except Exception as error:
-                    out.append(f'{kind} {count} {name}: ERROR {error!s}'[:300])
+        mss.run('INSERT INTO dtb_test_vec_keys (id, label) SELECT value, value FROM GENERATE_SERIES(1, 100000)')
+        ask(f'{kind} rows', 'SELECT COUNT(*) FROM dtb_test_vec_keys')
+        for name in ('VARCHAR(8000)', 'NVARCHAR(4000)'):
+            ask(f'{kind} as {name}', typed.format(type=name), json.dumps(['1', '2']))
+    mss.run(CREATE.format(kind='VECTOR(768)').replace('team VARCHAR(10)', 'grp INT'))
+    made = (
+        "INSERT INTO dtb_test_vec_items (id, grp, embedding) SELECT r.value, r.value % 50, CAST(CONCAT('[', "
+        "STRING_AGG(CAST(CAST(CHECKSUM(NEWID()) / 2147483648.0 AS DECIMAL(9, 7)) AS VARCHAR(MAX)), ','), ']') AS VECTOR(768)) "
+        'FROM GENERATE_SERIES({low}, {high}) r CROSS JOIN GENERATE_SERIES(1, 768) d GROUP BY r.value'
+    )
+    for low in range(1, 100_001, 5000):
+        mss.run(made.format(low=low, high=low + 4999))
+    mss.run('CREATE INDEX dtb_test_vec_grp ON dtb_test_vec_items (grp)')
+    ask('loaded', 'SELECT COUNT(*) FROM dtb_test_vec_items')
+    query = json.dumps([math.sin(n * 12.9898) for n in range(768)])
+    d = "VECTOR_DISTANCE('cosine', embedding, CAST(CAST(? AS NVARCHAR(MAX)) AS VECTOR(768)))"
+    norm = "VECTOR_NORM(embedding, 'norm2')"
+    guards = {
+        'none': '',
+        '> 0': f' AND {norm} > 0',
+        '> 1.1e-19': f' AND {norm} > 1.1E-19',
+        'between': f' AND {norm} BETWEEN 1.1E-19 AND 1.8E19',
+        'log': f' AND ABS(LOG10({norm} + 1E-30)) < 18.9',
+    }
+    derived = 'SELECT TOP 100 k, d FROM (SELECT id AS k, {d} AS d FROM dtb_test_vec_items WHERE embedding IS NOT NULL{w}) AS t WHERE d IS NOT NULL ORDER BY d, k'
+    plain = 'SELECT TOP 100 id AS k, {d} AS d FROM dtb_test_vec_items WHERE embedding IS NOT NULL{w} ORDER BY d, k'
+    for scope in ('', ' AND grp = 7'):
+        forms = {
+            f'{shape} {guard}': sql.format(d=d, w=scope + w)
+            for shape, sql in (('derived', derived), ('plain', plain))
+            for guard, w in guards.items()
+        }
+        times: dict[str, list[float]] = {name: [] for name in forms}
+        answers = {name: mss.found(sql, query) for name, sql in forms.items()}
+        for _ in range(9):
+            for name, sql in forms.items():
+                started = time.perf_counter()
+                mss.found(sql, query)
+                times[name].append(time.perf_counter() - started)
+        out.append(f'scope {scope!r} same {len({str(each) for each in answers.values()}) == 1}')
+        out += [f'{name}: {statistics.median(each) * 1000:.1f} ms' for name, each in times.items()]
     raise AssertionError('PROBE\n' + '\n'.join(out))
