@@ -98,14 +98,22 @@ The rows nearest without the filter, the filter applied after the limit: the ind
 - Above the ceiling a full answer of the index is logged, as nothing else tells of it.
 - The first count and the exact answer up to 10,000 rows are as they were. The count runs a second time above, cut at the
   ceiling, only for a request the probe does not serve.
-- A filter can be inside the source, where no condition of the request shows it. A source is taken for unfiltered only
-  when it is known to be: a table, an alias, a select of columns alone, an outer join from the vectors' side, a QuerySet
-  without conditions; anything else counts as a filter, so an unknown source costs time, not rows. An inner join counts, as
-  no statement tells whether every row has its partner: a table whose vectors are joined in one to one from another table is
-  measured up to the ceiling without a filter too, unless its unique key is declared as the vector table's column.
+- A filter can be inside the source, where no condition of the request shows it. A source is unfiltered only as a `Table` or
+  an alias of one, or as a QuerySet without a condition, `distinct()`, tables of its own, an inner join, a parent's table or a vector across a
+  relation; anything else counts as a filter. A finer rule, which read a select for its conditions, was built and dropped: MEASURED, a
+  select of a single-table-inheritance subclass's columns shows none until SQLAlchemy compiles it, and the index's draw then
+  ran under it. The price: an unfiltered request over a plain select or a join is probed, which its rows all pass, and with a
+  `top_k` above 100, or without a probe, measured up to the ceiling. The way out is an explicit `max_exact_rows`.
 - The probe reads the stored table when the source's key and vector are both its columns, and never the filtered source,
-  whose rows the index would again find under the filter. A child source with a filter of its own has no probe, since the
+  whose rows the index would again find under the filter. It finds a row again by its key, so the key must be one stored
+  row's alone: MEASURED, over a table of two revisions a document, a source of the current ones gave each document the distance of its old
+  revision, a full page of wrong rows. So the key is the table's whole primary key or has a unique constraint or a unique index of its own;
+  the parent's key of child rows, which are grouped, needs none. A child source that counts as filtered has no probe, since the
   parent's key does not tell which of its child rows the filter keeps.
+- The probe runs only under a valid HNSW or IVFFlat index without a WHERE clause: without one it would sort the whole table,
+  which the ceiling does not bound, where the exact answer reads the matching rows alone. The catalogue is asked each time a
+  probe is about to run, with the declaration check's statement; an answer kept would be wrong after a `DROP INDEX` or a `REINDEX`.
+  PostgreSQL marks a partitioned table's own index valid once every partition has one, so that index is the one asked for.
 - A database view and a row-level security policy show nothing in a statement, and stay a stated limit.
 
 ## The build, measured

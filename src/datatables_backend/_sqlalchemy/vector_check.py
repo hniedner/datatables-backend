@@ -1,5 +1,6 @@
-"""``check_vector_search``'s findings in PostgreSQL's catalogue (PRD-D25); those of a database that answers every
-request exact (SQLite, DuckDB, Oracle, MariaDB, SQL Server) are its ``ExactEngine.check``'s."""
+"""``check_vector_search``'s findings in PostgreSQL's catalogue (PRD-D25), and the index a probe needs (PRD-C21); the
+findings of a database that answers every request exact (SQLite, DuckDB, Oracle, MariaDB, SQL Server) are its
+``ExactEngine.check``'s."""
 
 from __future__ import annotations
 
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
     from ..columns import VectorSearch
     from ..columns import VectorType
     from .running import Waits
+    from .stored import Expr
 
 log = logging.getLogger('datatables_backend')
 
@@ -82,6 +84,7 @@ _PG_CLASS = table(
     sql_column('oid', Integer()),
     sql_column('relkind', String()),
     sql_column('relam', Integer()),
+    sql_column('relhassubclass', Boolean()),
     schema='pg_catalog',
 )
 _PG_INDEX = table(
@@ -173,6 +176,34 @@ VECTOR_INDEXES = (
         ),
     )
 )
+
+#: ``VECTOR_INDEXES`` of a table that holds every row it answers with (``index_serves``): a table others inherit from
+#: (``INHERITS``) has neither their rows in its index nor their keys under its primary key; a partitioned one has both
+_WHOLE_INDEXES = VECTOR_INDEXES.join(_RELATION_CLASS, _RELATION_CLASS.c.oid == _PG_INDEX.c.indrelid).where(
+    or_(sql_cast(_RELATION_CLASS.c.relkind, String()) == literal_column("'p'"), not_(_RELATION_CLASS.c.relhassubclass))
+)
+#: pgvector's access methods, which stop a draw at its candidates
+_METHODS = frozenset({'hnsw', 'ivfflat'})
+
+
+async def index_serves(waits: Waits, declaration: VectorSearch, vectors: Expr) -> bool:
+    """Whether an index gives the nearest rows of the stored column ``vectors`` without reading the table (PRD-C21): a
+    valid HNSW or IVFFlat one without a WHERE clause, for the declared distance over ``vector_type`` of ``dimensions``,
+    read in the catalogue as requests find the table (its schema, the ``schema_translate_map``, the search_path). A
+    partitioned table's is the one on the table itself, valid once every partition has its own."""
+    column = cast('ColumnClause[object]', vectors)
+    held = cast('Table', column.table)
+    running = await waits.running(waits.table)
+    name = relation_name((held.schema, held.name), running, dialect_of(waits.source, waits.table))
+    indexes = (await waits.execute(_WHOLE_INDEXES.params(relation=name, column=column.name), beside=True)).all()
+    return not _METHODS.isdisjoint(_serving(declaration, indexes))
+
+
+def _serving(declaration: VectorSearch, indexes: Sequence[Row[str, str, str, int, bool]]) -> list[str]:
+    """The access methods of the ``indexes`` that serve every draw of ``declaration`` (PRD-D25): those under its
+    distance's operator class of ``vector_type`` over its dimensions, without a WHERE clause."""
+    needed = (_operator_class(declaration.vector_type, declaration.distance), declaration.dimensions, True)
+    return [method for method, operator_class, _, held, whole in indexes if (operator_class, held, whole) == needed]
 
 
 async def check_vector(waits: Waits, declaration: VectorSearch | None, vectors: tuple[FromClause, bool]) -> bool:
@@ -383,8 +414,7 @@ def index_findings(
             f'the column {column} has no index, so above max_exact_rows the nearest rows sort every row the filters '
             'leave; that is right for a table that stays at or below max_exact_rows.'
         ]
-    needed = (_operator_class(declaration.vector_type, declaration.distance), declaration.dimensions, True)
-    serving = [method for method, operator_class, _, held, whole in indexes if (operator_class, held, whole) == needed]
+    serving = _serving(declaration, indexes)
     if not serving:
         return [_unserved(column, declaration, indexes)]
     return _scan_findings(column, serving, settings)

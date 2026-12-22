@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from collections.abc import Sized
@@ -13,6 +14,8 @@ from typing import cast
 from typing import final
 
 from django.conf import settings
+from django.db.models.expressions import Col
+from django.db.models.sql.constants import INNER
 from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
@@ -65,6 +68,8 @@ type StoredVector = tuple[str, KeyedColumnElement[object], KeyedColumnElement[ob
 class DjangoQuery(Protocol):
     """What the table reads of a QuerySet's ``query`` (Django's ``Query``, which its stubs leave thin)."""
 
+    model: type[Model]
+    base_table: str | None
     where: Sized
     is_sliced: bool
     combinator: str | None
@@ -72,6 +77,7 @@ class DjangoQuery(Protocol):
     distinct_fields: tuple[str, ...]
     extra_tables: tuple[str, ...]
     alias_map: Mapping[str, object]
+    alias_refcount: Mapping[str, int]
     annotations: Mapping[str, object]
     group_by: Sequence[object] | bool | None
 
@@ -98,13 +104,37 @@ def selectable(
     distance operator types what it computes, and keyed by its declared path, ``vector``, so that ``vector_search``
     names it and so do the draw's messages. The subquery is ``name``d and its binds named from ``binds``, so that two
     of them, the rows and a query text's (``DjangoTable._text_source``), can meet in one statement.
-    ``stored`` is what a probe of the nearest rows reads (``Origin.stored``), and the QuerySet's conditions say whether
-    the SQL leaves rows out (PRD-C21): a join Django writes to read a column finds a row for every row."""
+    ``stored`` is what a probe of the nearest rows reads (``Origin.stored``), and ``_leaves_out`` says whether the SQL
+    leaves rows out (PRD-C21)."""
     query = cast('DjangoQuery', cast('object', values.query))
     sql, params = query.get_compiler(using=values.db, elide_empty=False).as_sql()
     bound = [bindparam(f'{binds}{index}', value, type_=NullType()) for index, value in enumerate(params)]
     typed = [_typed(alias, query.annotations[alias], vector) for alias in query.annotations if alias.startswith('dtb_')]
-    return _DjangoSQL(sql, bound, Origin(bool(query.where), stored)).columns(*typed).subquery(name)
+    return _DjangoSQL(sql, bound, Origin(_leaves_out(query), stored)).columns(*typed).subquery(name)
+
+
+def _leaves_out(query: DjangoQuery) -> bool:
+    """Whether the compiled ``query`` can leave out rows of the table its vectors are in: by a condition, a
+    ``DISTINCT``, a table of its own (``extra()``) or an inner join, by which Django reads a parent's table under
+    multi-table inheritance and a relation that is not null; for a model that inherits a table at all, whose rows are
+    some of its parent's; and for a vector read across a relation, whose table holds rows no row of the model names."""
+    inherits = query.model._meta.parents
+    return any(map(bool, (query.where, query.distinct, query.extra_tables, inherits))) or _joins_out(query)
+
+
+def _joins_out(query: DjangoQuery) -> bool:
+    """Whether the compiled ``query`` joins a table by an inner join (one no column reads, which a path to a foreign
+    key's own column leaves behind, is not written), or reads the vector from a joined one."""
+    written = [join for alias, join in query.alias_map.items() if query.alias_refcount[alias]]
+    return any(getattr(join, 'join_type', None) == INNER for join in written) or not _on_the_model(query)
+
+
+def _on_the_model(query: DjangoQuery) -> bool:
+    """Whether the vector, where one is selected, is read from the model's own table alone."""
+    if VECTOR not in query.annotations:
+        return True
+    read = cast('Selected', query.annotations[VECTOR]).flatten()
+    return all(getattr(each, 'alias', None) == query.base_table for each in read if isinstance(each, Col))
 
 
 def _typed(alias: str, expression: object, vector: str | None) -> ColumnClause[object]:
@@ -153,6 +183,7 @@ class Selected(Protocol):
     output_field: Field[object, object]
 
     def get_source_expressions(self) -> Sequence[object | None]: ...
+    def flatten(self) -> Iterator[object]: ...
 
 
 class _Related(Protocol):

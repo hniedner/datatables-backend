@@ -571,12 +571,14 @@ How many rows, and how exact:
   is measured, up to 500,000. The first takes about 15 ms at 768 dimensions; the second 0.2 s at 100,000 matching
   rows and about 1 s at 500,000, with PostgreSQL's two default parallel workers, a time that grows with the dimensions too. Above 500,000 the index
   answers alone, and a WARNING says so (below). A number you set yourself is the only bound: above it the index answers every request, filtered
-  or not, with nothing logged. Set one when you would rather have a fast page than the right one, or one above 500,000 when you accept the time.
-  A filter inside a database view is not seen: declare it as `base_filter` instead
+  or not, with nothing logged; `max_exact_rows=10_000` is how 2.5.0 answered. Set one when you would rather have a fast page than the right one, or one above 500,000 when you accept the time.
+  A source that is no `Table` (a select, a join) counts as filtered, whatever it holds. A filter inside a database view is not seen: declare it as `base_filter` instead
   ([the entry](databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows)).
 - **The index.** Above `max_exact_rows`, create the index for the declared distance, or each request reads and sorts
   every matching row: `CREATE INDEX ON documents USING hnsw (embedding vector_cosine_ops);` (`vector_l2_ops` for `'l2'`,
-  `vector_ip_ops` for `'inner_product'`). An index holds at most 2,000 dimensions
+  `vector_ip_ops` for `'inner_product'`). A filtered request reads its 1,000 rows only through an index without a WHERE
+  clause; a partial one (`WHERE tenant_id = 7`) serves only above 500,000 matching rows, or above a `max_exact_rows` you
+  set, and until then every matching row is measured. An index holds at most 2,000 dimensions
   ([the entry](databases.md#pgvector-the-versions-the-library-takes-and-the-bounds-it-checks)).
 - **More dimensions: half precision.** An index in `halfvec` holds up to 4,000 dimensions. Declare
   `vector_type='halfvec'`, and either store the column as `halfvec(3072)` with an index under `halfvec_cosine_ops`, or

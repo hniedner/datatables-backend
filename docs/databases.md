@@ -162,22 +162,36 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   (`hnsw.max_scan_tuples`, `hnsw.scan_mem_multiplier`) with few of them, in hardly any order: a full page of wrong rows, with
   nothing to tell. So above 10,000 matching rows, on a table that leaves `max_exact_rows` unset, the library reads the
   1,000 rows nearest without the filter and applies it to them (`top_k` up to 100); when fewer than `top_k` are left it
-  answers exactly, up to 500,000 rows with a vector (PRD-C21).
+  answers exactly, up to 500,000 rows with a vector (PRD-C21). `max_exact_rows=10_000`, written out, gives the behaviour of
+  2.5.0 back: the index answers every request above it.
+- **When the 1,000 rows are read:** where an HNSW or IVFFlat index of the declared distance without a WHERE clause bounds the
+  reading, and the key is known to be unique in the vectors' table. The library looks the index up in the catalogue
+  (`pg_index`) before each such reading: a role that may not read `pg_catalog`, which PostgreSQL lets every role read, gets the
+  database's error. Else the request goes on to the exact answer, which reads the matching rows alone:
+  - a partial index, one on the base filter's own condition included, does not count: it serves only the index's draw above
+    500,000 rows or above a `max_exact_rows` the table sets;
+  - a partitioned table counts with an index on the table itself, which PostgreSQL marks valid once every partition has its
+    own (`CREATE INDEX ON ONLY ...` and one `ATTACH PARTITION` each); indexes on the partitions alone do not count;
+  - a table that others inherit from (`INHERITS`) and a view do not count;
+  - a key SQLAlchemy does not know as unique on its own (a table reflected without its primary key, one row per document
+    chosen from several revisions by a condition or `DISTINCT ON`): declare the primary key or the unique constraint in the `Table`.
 - **What is left to the index**, whose page can then be wrong:
   - more than 500,000 matching rows (child rows under child vectors): the WARNING `datatables_nearest_rows_approximate` says so for each full answer;
   - a table that sets `max_exact_rows`, above that number, with nothing logged;
   - a filter the library cannot see, inside a database view or a row-level security policy, in a request that has no
     other: nothing is logged. Declare the view's condition as `base_filter` over its table, or set `max_exact_rows` above
-    the view's rows. (With another filter, the 1,000 rows are read from the view, so they can be wrong too.)
+    the view's rows. (With another filter a view is measured exactly, as it has no index; under a policy the 1,000 rows are read
+    under the policy, so they can be wrong too.)
 - **What it costs:** the 1,000 nearest rows took 15 to 17 ms at 768 dimensions. A request they cannot serve then
   measures every matching row: 206 ms at 100,000 rows of 768 dimensions and 960 ms at 500,000, warm, with two parallel workers
   (282 and 1,417 ms without), the count beside it 6 and 22 ms. The time grows with the matching rows and with the
   dimensions. PostgreSQL takes the workers from `max_parallel_workers_per_gather` (2 by default) and
   `max_parallel_workers`, so several such requests at once share them, and with none free one core does the work. A
   `top_k` above 100 is always answered this way, as 1,000 rows seldom hold enough.
-  So is a request over a source whose key and vector are columns of two tables, joined one to one, also without a filter, as no
-  statement shows whether the join leaves rows out: declare the vector table's own key column as `unique_key`, or join
-  the vectors from their side with an outer join.
+  A source that is no `Table` (a select, a join) counts as filtered also in a request without a filter, as no
+  statement shows whether it leaves rows out: the 1,000 rows, which all pass, usually answer it, and with a `top_k` above 100, or a key
+  and a vector of two tables, every row is measured. Where that is too slow, set `max_exact_rows=10_000`, or
+  declare the vector table's own key column as `unique_key`.
 - **How often a request is served by the 1,000 rows:** 140,416 abstracts at `top_k` 100: of those asked under the
   abstract's own category 99.6%, under a filter that has nothing to do with the vectors 55% where it keeps 10% of the
   rows and all where it keeps 30% or 50%, and under other categories than its own 14%. An answer so served has the index's own recall, not an exact

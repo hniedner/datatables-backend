@@ -7,18 +7,17 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from typing import cast
 
-from sqlalchemy import CTE
 from sqlalchemy import Alias
-from sqlalchemy import Join
 from sqlalchemy import Label
+from sqlalchemy import PrimaryKeyConstraint
 from sqlalchemy import Select
 from sqlalchemy import Subquery
-from sqlalchemy import TableClause
-from sqlalchemy import select
+from sqlalchemy import Table
+from sqlalchemy import UniqueConstraint
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
+    from sqlalchemy import Constraint
+    from sqlalchemy import Index
     from sqlalchemy.sql import FromClause
 
     from .stored import Expr
@@ -36,8 +35,8 @@ class Origin:
 
     #: Whether the SQL can leave out rows
     filtered: bool
-    #: The name of the source's column that a probed row is found again by, and the stored table's columns of that value
-    #: and of the vector; None where no table holds both
+    #: The name of the source's column that a probed row is found again by, and the stored table's columns of that
+    #: value, unique there, and of the vector; None where no table holds both
     stored: tuple[str, Expr, Expr] | None = None
 
 
@@ -46,63 +45,37 @@ def seen_inside(
 ) -> tuple[bool, Probed | None]:
     """Whether a table's ``source``, or under child vectors ``child``, the child's source and its ``parent_key``, can
     leave out rows itself (``_filters``), and what a probe of the vector column ``field`` reads (``_probed``): under
-    child vectors the child rows by their ``parent_key``, which the table's ``key`` finds; None beside a child that
-    leaves rows out, as a parent's key does not tell which of its child rows it keeps."""
+    child vectors the child rows by their ``parent_key``, which the table's ``key`` finds, any number a key, as they are
+    grouped; None beside a child that leaves rows out, as a parent's key does not tell which of its child rows it
+    keeps."""
     if child is None:
-        vectors = source.columns[field]
-        return _filters(source, vectors), _probed(source, key, vectors)
+        return _filters(source), _found_by_one(_probed(source, key, source.columns[field]))
     children, parent_key = child
-    vectors = children.columns[field]
-    if _filters(children, vectors):
+    if _filters(children):
         return True, None
-    stored = _probed(children, children.columns[parent_key], vectors)
-    return _filters(source, key), None if stored is None else (key, *stored[1:])
+    stored = _probed(children, children.columns[parent_key], children.columns[field])
+    return _filters(source), None if stored is None else (key, *stored[1:])
 
 
-def _filters(source: FromClause, held: Expr) -> bool:
-    """Whether ``source`` can leave out rows of the table that holds its column ``held``: a condition, a join, a
-    ``LIMIT`` or anything else in its select; not a ``Table`` (whose name may be a database view's, which shows
-    nothing), an outer join from ``held``'s side, or a select of columns alone. A source of a shape not named here
-    can."""
-    if _is_table(source):
+def _found_by_one(probed: Probed | None) -> Probed | None:
+    """``probed`` where its stored key is one row's alone (``_unique``), else None."""
+    return probed if probed is not None and _unique(probed[1]) else None
+
+
+def _filters(source: FromClause) -> bool:
+    """Whether ``source`` can leave out rows: anything but a ``Table`` (whose name may be a database view's, which shows
+    nothing), an alias of one, or a text whose maker says it leaves out none. A select that shows no condition can get
+    one when it is compiled (single-table inheritance), and a join's can be in its data."""
+    if _table_of(source) is not None:
         return False
-    if isinstance(source, Join):
-        return _join_filters(source, held)
-    return not isinstance(source, Subquery | CTE) or _select_filters(source, held)
-
-
-def _is_table(source: object) -> bool:
-    """Whether ``source`` is a table or an alias of one."""
-    named = cast('object', source.element) if isinstance(source, Alias) else source
-    return isinstance(named, TableClause)
-
-
-def _join_filters(source: Join, held: Expr) -> bool:
-    """``_filters`` for a join: an outer one keeps every row of its left side."""
-    from_left = source.isouter and source.left.c.contains_column(held)
-    return not from_left or _filters(source.left, held)
-
-
-def _select_filters(source: Subquery | CTE, held: Expr) -> bool:
-    """``_filters`` for a subquery: what its maker says of a text (``Origin``), else its select read."""
     origin = _origin(source)
-    if origin is not None:
-        return origin.filtered
-    inner = _selected(source.element, held)
-    if inner is None:
-        return True
-    select_of = cast('RowsSelect', source.element)
-    froms = select_of.get_final_froms()
-    return not _of_columns_alone(select_of, froms) or _filters(froms[0], inner)
+    return origin is None or origin.filtered
 
 
-def _of_columns_alone(element: RowsSelect, froms: Sequence[FromClause]) -> bool:
-    """Whether ``element`` is a select of columns from one source and nothing more: SQLAlchemy compares it with one
-    built so, so that whatever else a select can hold (a condition, a grouping, a limit) tells the two apart."""
-    columns = list(element.selected_columns)
-    bare = cast('RowsSelect', select(*columns))
-    written = cast('RowsSelect', element.with_only_columns(*columns))
-    return len(froms) == 1 and any(written.compare(each) for each in (bare, bare.select_from(froms[0])))
+def _table_of(source: object) -> Table | None:
+    """The ``Table`` that ``source`` is or is an alias of, else None."""
+    named = cast('object', source.element) if isinstance(source, Alias) else source
+    return named if isinstance(named, Table) else None
 
 
 def _probed(source: FromClause, key: Expr, vectors: Expr) -> Probed | None:
@@ -122,15 +95,40 @@ def _probed(source: FromClause, key: Expr, vectors: Expr) -> Probed | None:
 def _stored(key: Expr | None, vectors: Expr | None) -> tuple[Expr, Expr] | None:
     """The columns of one stored table that ``key`` and ``vectors`` are, followed through joins and selects while both
     come from one place, None where they do not or are computed: two aliases of one table are two places here, as a
-    row's key and its vector must be of one row."""
-    table = _held_by(key)
-    if table is None or _held_by(vectors) is not table:
+    row's key and its vector must be of one row. They are the ``Table``'s own columns, as a mapped class's would bring
+    the class's conditions into the probe."""
+    held_by = _held_by(key)
+    if held_by is None or _held_by(vectors) is not held_by:
         return None
     key, vectors = cast('Expr', key), cast('Expr', vectors)  # each has a table, so neither is None
-    if _is_table(table):
-        return key, vectors
-    element = cast('object', getattr(table, 'element', None))
+    table = _table_of(held_by)
+    if table is not None:
+        return table.columns[_name(key)], table.columns[_name(vectors)]
+    element = cast('object', getattr(held_by, 'element', None))
     return _stored(_selected(element, key), _selected(element, vectors))
+
+
+def _unique(key: Expr) -> bool:
+    """Whether the stored column ``key`` alone tells one row of its table from every other, as SQLAlchemy knows it: its
+    primary key, a unique constraint or a unique index of no part of the rows. A probe finds a row again by its key, so
+    under any other key a row could take the distance of another one that shares it."""
+    table = cast('Table', _held_by(key))  # `_stored` and `Origin` give a table's own column
+    alone = [*map(_constrained, table.constraints), *map(_indexed, table.indexes)]
+    return any(len(columns) == 1 and columns[0] is key for columns in alone)
+
+
+def _constrained(constraint: Constraint) -> list[object]:
+    """The columns a primary key or a unique constraint keeps unique together, none for another constraint."""
+    return list(constraint.columns) if isinstance(constraint, PrimaryKeyConstraint | UniqueConstraint) else []
+
+
+def _indexed(index: Index) -> list[object]:
+    """What a unique index over every row keeps unique together, nothing for another index."""
+    return list(index.expressions) if _whole_and_unique(index) else []
+
+
+def _whole_and_unique(index: Index) -> bool:
+    return bool(index.unique) and index.dialect_options['postgresql'].get('where') is None
 
 
 def _held_by(column: Expr | None) -> object:
@@ -138,12 +136,16 @@ def _held_by(column: Expr | None) -> object:
     return cast('object', getattr(column, 'table', None))
 
 
+def _name(column: Expr) -> str:
+    """The name ``column``'s table knows it by."""
+    return cast('str', column.key)
+
+
 def _selected(element: object, column: Expr) -> Expr | None:
     """What a select selects as the subquery's ``column``, without its label; None for anything but a select."""
     if not isinstance(element, Select):
         return None
-    named = cast('str', column.key)
-    inner = cast('Expr | None', cast('RowsSelect', element).selected_columns.get(named))
+    inner = cast('Expr | None', cast('RowsSelect', element).selected_columns.get(_name(column)))
     return inner.element if isinstance(inner, Label) else inner
 
 

@@ -1979,7 +1979,7 @@ in the reverse of the order they come in.
 
 To decide PRD-C10, the filtered count, plus the total count when PRD-C8 does not reuse it, may run before the page
 query; with a query vector, so may the queries by which PRD-C21 finds the nearest rows (its counts, the rows nearest
-without the filter, the nearest rows) and, for a short answer, the reading of the database's setting, and with a query text the text matches' query (PRD-F50);
+without the filter and the lookup of their index, the nearest rows) and, for a short answer, the reading of the database's setting, and with a query text the text matches' query (PRD-F50);
 these are the only queries that may run before a refusal. With a query vector the filtered count is the number of
 rows kept (PRD-F49, PRD-F50), so `page_out_of_range` is decided by it. On every backend they also run first for a request
 for all rows (`length` `-1`, PRD-P13), which the filtered count decides and, on OpenSearch, sizes. The filtered count
@@ -2176,7 +2176,7 @@ sorted, so no index orders them; they are the `top_k` smallest distances, ties b
 
 1. Without a filter, the nearest-rows query is the one an index serves, and the database's answer is ranked as PRD-O10
    says.
-2. With a filter, where the table leaves `max_exact_rows` `None` and `top_k` is at most 100, the 1,000 rows nearest to
+2. With a filter, where the table leaves `max_exact_rows` `None`, `top_k` is at most 100 and an index serves it, the 1,000 rows nearest to
    the query vector are read as the index gives them without the filter, and the filters are applied to them after the
    limit. When at least `top_k` rows are left (under child vectors 1,000 child rows are read, and distinct rows
    counted), the nearest `top_k` of them are the answer: such an answer has the index's recall, and is not exact.
@@ -2188,12 +2188,23 @@ sorted, so no index orders them; they are the `top_k` smallest distances, ties b
 
 A `max_exact_rows` the table sets is the only bound: above it the index answers every request, filtered or not, and a
 full answer logs nothing. The numbers 1,000, 100 and 500,000 are no settings. A filter is a condition of the request, the
-scope, the base filter or one inside the table's source: a condition, a join or a limit of a select, or the QuerySet's
-own on `DjangoTable`. An outer join from the side of the vectors, a select of columns alone and an alias are none. Past a
-filter inside the source, step 2 reads the stored table that holds both the key and the vector (the model's own table
-on `DjangoTable`); where there is none (a computed vector, a key and a vector of two tables, SQL text of the app's, a
-forward path or an annotation, a distinct or grouped QuerySet, a filter inside the child of child vectors), step 2 is
-left out. What a database view or a row-level security policy leaves out is not seen (section 5).
+scope, the base filter or the table's source itself, which may leave rows out: every source but a `Table` and an alias of
+one counts as filtered, a select of columns alone included, as its condition can be added when it is compiled
+(single-table inheritance); on `DjangoTable`, a QuerySet with a condition, `distinct()`, `extra()` tables or an inner
+join, one of a model that inherits another's table, and one whose vector is read across a relation. So an unfiltered
+request over such a source is answered by step 2, which its rows pass, or, with a `top_k` above 100, by step 3; an
+explicit `max_exact_rows` gives the index's answer back.
+
+Step 2 reads the stored table that holds both the key and the vector (the model's own or its parent's on `DjangoTable`),
+and is left out where a found row could not be told from another or no index bounds the reading: where the key and the
+vector are not columns of one table (a computed vector, SQL text of the app's, a forward path or an annotation), or the
+key is not known to SQLAlchemy as unique there on its own (the whole primary key, a unique constraint, or a unique index
+without a WHERE clause; the `parent_key` of child vectors needs none), for a distinct or grouped QuerySet, a child source
+that counts as filtered, and a table without a valid HNSW or IVFFlat index of the declared distance over `vector_type`
+without a WHERE clause. The index is looked up in the catalogue by one statement of each query that would run step 2; on
+a partitioned table it is the one on the table itself, valid once every partition has its own, and a table that others inherit
+from (`INHERITS`) has none that serves. What a database view or a row-level security policy leaves out is not seen
+(section 5).
 
 An answer of the index with fewer than `top_k` rows (steps 1 and 4) reads the
 index's iterative-scan settings (`hnsw.iterative_scan`, `ivfflat.iterative_scan`) in a second statement on the same
@@ -3329,13 +3340,15 @@ decides. Each difference is stated here; every other answer is the same.
   matching rows, and a filtered one the rows that pass among the 1,000 nearest without the filter, or an exact answer: so
   a filter can change which rows are found, not only narrow them. The index alone answers a filtered request where more than
   500,000 rows with a vector (under child vectors, child rows) match, where the table sets `max_exact_rows`, and where the
-  filter is inside a database view or a row-level security policy, which no statement shows. Under a filter whose rows
+  only filter is inside a database view or a row-level security policy, which no statement shows. Under a filter whose rows
   lie far from the query such a full page can hold hardly any of the true nearest rows: on the abstracts of decision 039
   asked under other categories than their own, 73% of the true nearest 100 on the mean and less than half of them for 23% of the requests;
   in the worst case built, a filter keeping the 30% of the rows farthest from the query, 0.4%. Above the ceiling the WARNING
   `datatables_nearest_rows_approximate` tells of it; under a `max_exact_rows` of the table's or a view nothing does.
   The rows can change when a filter takes the count across a bound
-  or when `top_k` changes, and an answer the index cut short keeps fewer rows. On pgvector 0.8.x with its iterative
+  or when `top_k` changes, and an answer the index cut short keeps fewer rows. A source that is no table (a select, a join)
+  counts as filtered although it may leave no row out, as no statement shows it: with a `top_k` above 100 its unfiltered
+  requests are measured row by row up to 500,000, unless the table sets `max_exact_rows`. On pgvector 0.8.x with its iterative
   scan off, which managed services ship, an index's answer comes back short at the defaults (40 candidates
   for a `top_k` of 100, fewer under a filter), so such a request raises, while a filtered one up to the ceiling is
   answered exactly: the library sets no pgvector setting, which would change the app's own vector queries too, and an

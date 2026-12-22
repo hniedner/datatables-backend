@@ -326,7 +326,7 @@ class DjangoTable:
         columns = [replace(column, field=self._aliases[column.name]) for column in self._columns]
         vector_path = self._vector if vector else None
         values = self._values(queryset, vector_path)
-        source = selectable(values, vector_path, stored=stored_under(values, self._stored))
+        source = selectable(values, vector_path, stored=stored_under(values, self._stored, self._vector))
         text_search, texts = self._full_text_of(queryset, source, text)
         return self._sql_table(
             source,

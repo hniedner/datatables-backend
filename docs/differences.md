@@ -99,7 +99,8 @@ past 9999).
   on a table that leaves `max_exact_rows` unset PostgreSQL answers from the 1,000 rows nearest without the filter, and
   exactly where these do not hold `top_k` of the filter's, up to 500,000 matching rows ([decision
   039](decisions/039-a-filter-far-from-the-query.md)). So two filtered requests can differ much in time (about 15 ms or up to a second or so at 768 dimensions), and a
-  filter can bring up a row that the unfiltered answer missed. The index alone still answers a filtered request above 500,000 matching rows (logged as
+  filter can bring up a row that the unfiltered answer missed. A source that is no `Table` counts as filtered, as its SQL does not show whether
+  it leaves rows out; `max_exact_rows=10_000` answers as 2.5.0 did. The index alone still answers a filtered request above 500,000 matching rows (logged as
   `datatables_nearest_rows_approximate`), above a `max_exact_rows` the table sets, and where the filter is inside a
   database view, which the library cannot see ([the entry][databases-far-filter]). An answer
   the index cut short keeps fewer rows. The rows can change when a filter takes the count across a bound, or when

@@ -150,6 +150,7 @@ from ._sqlalchemy.vector import own_draws
 from ._sqlalchemy.vector import probes
 from ._sqlalchemy.vector import with_vector_up_to
 from ._sqlalchemy.vector_check import check_vector
+from ._sqlalchemy.vector_check import index_serves
 from .cache import AsyncTotalStore
 from .cache import KeptList
 from .cache import OptionsCache
@@ -996,10 +997,13 @@ class SQLTable:
         if vector[0].max_exact_rows is not None or (rows.whereclause is None and not inside):
             return None
         survivors = self._survivors(vector, rows, dialect, probed)
-        return filtered_draws(survivors, drawn, with_vector, vector[0].top_k, by_child=self._child is not None)
+        return filtered_draws(survivors, drawn, with_vector, vector[0], by_child=self._child is not None)
 
-    def _survivors(self, vector: Query, rows: RowsSelect, dialect: Dialect, probed: Probed | None) -> RowsSelect | None:
-        """The probe's rows (``nearest_unfiltered``) that every filter leaves, their keys ``k`` and distances ``d``:
+    def _survivors(
+        self, vector: Query, rows: RowsSelect, dialect: Dialect, probed: Probed | None
+    ) -> tuple[RowsSelect, Expr] | None:
+        """The probe's rows (``nearest_unfiltered``) that every filter leaves, their keys ``k`` and distances ``d``,
+        and the stored vector column they are ordered by:
         found by their key among ``rows``, so that a filter means what it means in every other statement. None where
         no stored table can be probed (``seen_inside``), or for a ``top_k`` too large (``probes``)."""
         if probed is None or not probes(vector[0].top_k):
@@ -1008,7 +1012,7 @@ class SQLTable:
         nearest = nearest_unfiltered((key, distance(vector, vectors, dialect)[0]), vectors, fresh_condition())
         read = ranked_key(self._tie_breakers[0], dialect, 'query_vector').column
         joined = rows.join(nearest, found_by == nearest.c.dtb_k)
-        return joined.with_only_columns(read.label('k'), nearest.c.dtb_d.label('d'))
+        return joined.with_only_columns(read.label('k'), nearest.c.dtb_d.label('d')), vectors
 
     @cached_property
     def _inside(self) -> tuple[bool, Probed | None]:
@@ -1409,13 +1413,21 @@ async def _nearest_keys(
 
 async def _filtered_keys(waits: Waits, filtered: Filtered, top_k: int) -> Sequence[object] | None:
     """The keys a filtered draw finds above the bound (PRD-C21, #704): the probe's where ``top_k`` of its rows pass the
-    filters, else the exact draw's for at most ``ceiling`` rows; None for more, which the index answers."""
-    if filtered.probe is not None:
-        found = (await waits.execute(filtered.probe)).scalars().all()
-        if len(found) >= top_k:
-            return found
+    filters (``_probed_keys``), else the exact draw's for at most ``ceiling`` rows; None for more, which the index
+    answers."""
+    found = await _probed_keys(waits, filtered)
+    if len(found) >= top_k:
+        return found
     matching = (await waits.execute(filtered.counted)).scalar_one()
     return (await waits.execute(filtered.exact)).scalars().all() if matching <= filtered.ceiling else None
+
+
+async def _probed_keys(waits: Waits, filtered: Filtered) -> Sequence[object]:
+    """The keys of the probe's rows that pass the filters, none without a probe or without an index that serves it
+    (``index_serves``): the probe would then read and sort the whole table, which nothing bounds."""
+    if filtered.probe is None or filtered.indexed is None or not await index_serves(waits, *filtered.indexed):
+        return ()
+    return (await waits.execute(filtered.probe)).scalars().all()
 
 
 async def _index_keys(waits: Waits, nearest: Nearest, index: Select[object]) -> Sequence[object]:
