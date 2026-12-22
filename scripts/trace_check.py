@@ -29,9 +29,10 @@ Findings, one line each on stderr, exit status 1:
 - an ``xfail`` in the tests, or in a ``*.py`` file under each ``--xfail-dirs`` directory (``scripts`` and
   ``examples``, whose names of requirements are not read), that is not a call of a mark with ``strict=True``,
   ``raises=`` and a ``reason`` that names an issue (``#47``): a bare mark, ``pytest.xfail()`` (it cannot be strict)
-  and ``xfail`` imported by name are findings too. That the issue exists, is still open and is the right one is not
-  checked, as that needs GitHub and this check runs offline: a fixed behaviour makes a strict xfail fail, and the
-  reviewer reads the rest at each issue close;
+  and ``xfail`` imported by name are findings too. The mark must omit ``run`` or set it to literal ``True`` and must
+  not unpack keywords: a test that never runs cannot produce a strict XPASS. That the issue exists, is still open and
+  is the right one is not checked, as that needs GitHub and this check runs offline. A fixed behaviour makes a strict
+  xfail fail, and the reviewer reads the rest at each issue close;
 - an ``--enforce`` entry (or ``ENFORCED`` one) that is neither a PRD id nor the letter of one.
 
 An unreadable PRD, tests or ``--xfail-dirs`` directory is a usage error (exit status 2).
@@ -134,15 +135,28 @@ def _xfail_finding(name: str, node: ast.AST, calls: dict[int, ast.Call]) -> str 
 
 
 def _mark_finding(call: ast.Call, where: str) -> str | None:
-    """The first of strict, raises and an issue in the reason that an xfail mark's call lacks."""
-    keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+    """The first of strict, a run, raises and an issue in the reason that an xfail mark's call lacks."""
+    keywords = _keywords(call)
     if _literal(keywords.get('strict')) is not True:
         return f'{where} is not strict'
+    if not _runs(keywords):
+        return f'{where} must run; omit run or use run=True, without keyword unpacking'
     if 'raises' not in keywords:
         return f'{where} names no expected exception (raises=)'
     if not ISSUE.search(str(_literal(keywords.get('reason')))):
         return f'{where} names no issue'
     return None
+
+
+def _keywords(call: ast.Call) -> dict[str | None, ast.expr]:
+    """A call's keyword arguments by name, a ``**`` unpacking under None."""
+    return {keyword.arg: keyword.value for keyword in call.keywords}
+
+
+def _runs(keywords: dict[str | None, ast.expr]) -> bool:
+    """Whether the mark runs its test: no ``run`` or a literal ``run=True``, and no ``**`` (key None), whose keywords
+    are unknown."""
+    return None not in keywords and _literal(keywords.get('run', ast.Constant(value=True))) is True
 
 
 def _literal(node: ast.expr | None) -> object:

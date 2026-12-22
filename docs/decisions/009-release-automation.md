@@ -156,6 +156,11 @@ release from a rehearsal by `github.ref_type == 'tag'` instead of `github.event_
 conditions of `draft-release` and `publish`). The job that dispatches has no `id-token`; the publish job has no `contents` or
 `actions` permission. **Cost:** `actions: write` on one job (it can also cancel and re-run workflows).
 
+**Update, 2026-12-22 (owner; #686):** option A, built by section 12, is removed again: no workflow creates a tag or
+dispatches `release.yml`. The owner pushes the tag, which starts `release.yml` on `push: tags`, as a tag pushed with
+his own credentials does; a dispatch on the tag (`gh workflow run release.yml --ref v<version>`) stays the fallback
+for a push that started no run, which is why the release jobs still run on `github.ref_type == 'tag'`.
+
 ## 3. The version from the tag at build time (Python only; automatic trigger only)
 
 The backend is hatchling, reading `__version__` from the source (READ, `pyproject.toml:1-3, 86-87`). With no commit to
@@ -484,6 +489,19 @@ coherent releases, as in section 9, and each release costs the owner a release P
 cases are written for contributors in CONTRIBUTING.md, "Releases".
 
 ## 12. A release merge tags itself (owner, 2026-11-29, following the advisor; #284)
+
+**Update, 2026-12-22 (owner; #686): the owner creates the tag.** `tag.yml` keeps its trigger and its conditions but
+holds only `contents: read`. `scripts/release_tag.py SHA` names the tag `v<version>` when the merge sets a new
+`__version__` and the tag does not exist yet, and the job writes the tag, with the commands that create it, to its
+summary. It creates no tag and dispatches nothing: the owner pushes an annotated tag, and that push starts
+`release.yml` (section 2). Who merged is no longer read, so `release_tag.py` takes no merger or owner argument. A
+second tag ruleset on `refs/tags/v*` restricts creation to repository admins (the `creation` rule, the Repository
+admin role as its one bypass actor), beside "release tags" (27804950), which still blocks deletion, update and
+non-fast-forward. **Reason:** it removes the privileged `workflow_run` job (`contents: write`, `actions: write`), and
+with it the only path by which the Actions token could create a `v*` tag and start `release.yml` on it.
+**Cost:** one tag push by the
+owner per release. What follows is the design of 2026-11-29: "CI must pass on the merge itself" still holds for the
+report; "A dispatch that fails", "Who merges", "The tag", "Settings" and "Cost" are replaced by this paragraph.
 
 The owner still starts every release through a release pull request (section 9, item 1); merging it now also tags
 it. After CI passes on a push to `main`, `.github/workflows/tag.yml` runs on `workflow_run` (section 5) with `main`'s

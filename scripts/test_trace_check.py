@@ -292,12 +292,26 @@ GOOD = 'reason="PRD-F1, issue #47", strict=True, raises=ValueError'
             'xfail names no expected exception (raises=)',
         ),
         (f'@pytest.mark.xfail({GOOD})\ndef f(): ...\n', None),
+        (f'@pytest.mark.xfail({GOOD}, run=True)\ndef f(): ...\n', None),
+        (
+            f'@pytest.mark.xfail({GOOD}, run=False)\ndef f(): ...\n',
+            'xfail must run; omit run or use run=True, without keyword unpacking',
+        ),
+        (
+            f'@pytest.mark.xfail({GOOD}, run=should_run)\ndef f(): ...\n',
+            'xfail must run; omit run or use run=True, without keyword unpacking',
+        ),
+        (
+            f'@pytest.mark.xfail({GOOD}, **options)\ndef f(): ...\n',
+            'xfail must run; omit run or use run=True, without keyword unpacking',
+        ),
         (f'X = pytest.mark.xfail({GOOD})\n', None),
         ('X = pytest.mark.xfail(reason="#47 and " "more", strict=True, raises=ValueError)\n', None),
     ],
 )
 def test_an_xfail_is_strict_names_its_exception_and_an_issue(tmp_path: Path, source: str, finding: str | None) -> None:
-    """An xfail that is not strict, passes on any error, names no issue or is not a call hides a failure for good."""
+    """An xfail that is not strict, may never run, passes on any error, names no issue or is not a call hides a failure
+    for good."""
     result = run(tmp_path, tests={**NAMED, 'test_a.py': source})
     if finding is None:
         assert result.returncode == 0, result.stderr

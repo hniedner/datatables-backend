@@ -1,4 +1,4 @@
-"""The tagging workflow names a tag only for a release pull request that the owner merged, and only once."""
+"""The Tag workflow names the tag a release merge is due, and only once; the owner creates it."""
 
 from pathlib import Path
 import subprocess
@@ -6,8 +6,6 @@ import subprocess
 import pytest
 
 import release_tag
-
-OWNER = 'owner'
 
 
 def git(repo: Path, *args: str) -> str:
@@ -43,39 +41,23 @@ def merge(repo: Path, version: str) -> str:
     return git(repo, 'rev-parse', 'HEAD')
 
 
-def test_a_release_merge_by_the_owner_names_its_tag(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_release_merge_names_its_tag(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     sha = merge(repo, '0.5.0')
-    assert release_tag.main([sha, OWNER, OWNER]) == 0
+    assert release_tag.main([sha]) == 0
     captured = capsys.readouterr()
     assert captured.out == 'v0.5.0\n'
-    assert captured.err == f'{sha} sets 0.5.0 (from 0.4.0), merged by the owner: tagging v0.5.0\n'
-
-
-@pytest.mark.parametrize(
-    ('merged_by', 'reason'),
-    [
-        ('someone', 'sets 0.5.0, but someone merged it, not the owner owner: no tag; the owner pushes v0.5.0 by hand'),
-        ('', 'sets 0.5.0, but it is not the merge of a pull request: no tag; the owner pushes v0.5.0 by hand'),
-    ],
-)
-def test_a_release_not_merged_by_the_owner_is_not_tagged(
-    merged_by: str, reason: str, repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Only the owner merges a release pull request (#284): the job's log says why it skipped."""
-    sha = merge(repo, '0.5.0')
-    assert release_tag.main([sha, merged_by, OWNER]) == 0
-    assert capsys.readouterr() == ('', f'{sha} {reason}\n')
+    assert captured.err == f'{sha} sets 0.5.0 (from 0.4.0): the owner tags it v0.5.0\n'
 
 
 def test_a_merge_that_keeps_the_version_is_not_tagged(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     sha = merge(repo, '0.4.0')
-    assert release_tag.main([sha, OWNER, OWNER]) == 0
+    assert release_tag.main([sha]) == 0
     assert capsys.readouterr() == ('', f'{sha} keeps 0.4.0: not a release, no tag\n')
 
 
-def test_a_version_already_tagged_is_not_tagged_again(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """A re-run of CI on the merge, or a tag the owner pushed by hand, must not make a second tag or dispatch."""
+def test_a_version_already_tagged_is_not_named_again(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A re-run of CI on the merge after the owner pushed the tag must not ask for it again."""
     sha = merge(repo, '0.5.0')
     git(repo, 'tag', 'v0.5.0', sha)
-    assert release_tag.main([sha, OWNER, OWNER]) == 0
+    assert release_tag.main([sha]) == 0
     assert capsys.readouterr() == ('', f'{sha} sets 0.5.0, but v0.5.0 exists already: no tag\n')

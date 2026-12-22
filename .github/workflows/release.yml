@@ -2,11 +2,12 @@ name: Release
 
 # A run on the tag v<version> publishes that version to PyPI by trusted publishing (OIDC: no token is stored), after a
 # draft GitHub release exists, makes the release public once the upload succeeded, and then deploys the documentation
-# site built from the tag to GitHub Pages (a final release only). The run starts when the tag is pushed by hand, or by a
-# dispatch on the tag from tag.yml, which creates the tag after the owner merges a release pull request (a tag created
-# with GITHUB_TOKEN starts no `push` run). A manual run on main is a rehearsal: everything but the release jobs
-# (`draft-release`, `publish`, `publish-release`, `site`, `pages`), and `check-tag` prints the CHANGELOG notes for the
-# version in the source. A manual run on a commit that is not in main fails in `check-tag`.
+# site built from the tag to GitHub Pages (a final release only). The run starts when the owner pushes the tag, which
+# tag.yml names in its job summary once CI passes on a release merge; only the owner can create a `v*` tag (a tag
+# ruleset restricts creation to admins), and no workflow creates one. If the push started no run, a dispatch on the
+# tag (`gh workflow run release.yml --ref v<version>`) starts it. A manual run on main is a rehearsal: everything but
+# the release jobs (`draft-release`, `publish`, `publish-release`, `site`, `pages`), and `check-tag` prints the
+# CHANGELOG notes for the version in the source. A manual run on a commit that is not in main fails in `check-tag`.
 on:
   push:
     tags: ['v*']
@@ -29,7 +30,8 @@ jobs:
   # Fails before anything is built unless the tag is `v` plus the version in the source and the commit is on main.
   # This workflow runs as the tagged commit holds it, so whoever can push a `v*` tag can also tag a commit whose
   # release.yml lacks these checks: they catch a mistaken tag, not a hostile one. What stops a hostile one is the
-  # `pypi` environment (a required reviewer, deployments from `v*` tags only) and a tag ruleset on `v*`.
+  # `pypi` environment (a required reviewer, deployments from `v*` tags only) and the tag rulesets on `v*` (creation by
+  # admins only; no update or deletion).
   check-tag:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -72,8 +74,15 @@ jobs:
   # `dist-check` job checks that upload.
   ci:
     needs: check-tag
+    # A called workflow's job gets no permission its caller withholds: through a call, GitHub's documentation says,
+    # permissions "can only be maintained or reduced". Whether a job asking for more fails the run or runs without it
+    # is not stated (decision 009, "Not established"). ci.yml's `coverage` asks for `id-token: write`, for its Codecov
+    # upload, so it is granted here, and only that job gets it. Its
+    # token names no environment, so PyPI's trusted publisher, bound to the `pypi` environment, refuses it, and the
+    # job holds no `pages: write`, which a Pages deployment needs. scripts/test_ci_gate.py checks the grant.
     permissions:
       contents: read
+      id-token: write
     # zizmor asks for `$/...` here, which actionlint 1.7.12 rejects (rhysd/actionlint#711): the ignore goes when
     # actionlint accepts it. actionlint 1.7.12 also rejects the `cache-mode` key: once it accepts that, a top-level
     # `cache-mode: none` belongs in this workflow, so that the jobs' tokens allow no cache access at all. Until then no
