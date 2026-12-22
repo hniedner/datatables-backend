@@ -1045,6 +1045,13 @@ is the nearest rows. A row scores `1/(60 + place)` in each half it is in; the ro
 going by the place among the nearest rows, then among the text matches. A row found by one half alone is kept, so a
 row not yet embedded can still be found by its words. `recordsFiltered` is the number of rows kept, at most `top_k`.
 
+**Does the text help beside the vector?** Not always: each half counts the same, so a weak text half pulls good rows
+down. On three judged English corpora, with one embedding model, the fusion ranked as well as the vector alone on one
+(nDCG@10 0.71 against 0.72) and worse on two (0.37 against 0.39, 0.35 against 0.42), while it found about as many
+relevant rows among the first 100 ([decision 040](decisions/040-no-weight-on-the-fusion.md)). Texts of codes, names and
+identifiers, and rows without a vector, were not among them, and are where the words can find what the vector misses.
+Compare both on queries of your own; to rank by the vector alone, pass no `query_text`.
+
 - **Any word, each once.** `websearch_to_tsquery` and `plainto_tsquery` ask for every word, so a sentence matches
   almost no row (none of 1,000,000 for a sentence of 254 characters, [decision 032](decisions/032-a-longer-query-text.md)),
   and the fusion silently ranks by the vector alone. The recipe reads the words through `to_tsvector`, which never
