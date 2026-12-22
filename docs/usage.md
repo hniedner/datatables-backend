@@ -807,14 +807,17 @@ beside `vector_search`, as a callable from the text to a pair: the match conditi
 ranking better. On PostgreSQL:
 
 ```python
-from sqlalchemy import func
+from sqlalchemy import Text, cast, func, literal, select
+from sqlalchemy.dialects.postgresql import TSQUERY
 
 from datatables_backend import FullTextSearch
 
 
 def by_words(text):
-    words = func.websearch_to_tsquery('english', text)
-    return documents_table.c.search_vector.op('@@')(words), func.ts_rank_cd(documents_table.c.search_vector, words)
+    # any of the words, each once, from the first 255 characters, in a subquery of its own
+    lexemes = cast(func.strip(func.to_tsvector('english', func.left(text, 255))), Text)
+    words = select(cast(func.replace(lexemes, literal("' '"), literal("' | '")), TSQUERY)).scalar_subquery()
+    return documents_table.c.search_vector.op('@@')(words), func.ts_rank(documents_table.c.search_vector, words)
 
 
 documents = SQLTable(
@@ -840,11 +843,22 @@ is the nearest rows. A row scores `1/(60 + place)` in each half it is in; the ro
 going by the place among the nearest rows, then among the text matches. A row found by one half alone is kept, so a
 row not yet embedded can still be found by its words. `recordsFiltered` is the number of rows kept, at most `top_k`.
 
-- **Use a parser that never raises.** `websearch_to_tsquery` and `plainto_tsquery` read any text; `to_tsquery` raises on
-  a stray `&` or `:`, which would fail the request in the database.
-- **The text is the user's.** A control character is answered `invalid_character`, and more than 255 characters
-  `value_too_long`, before anything is queried; any other text that is empty once trimmed is none, and the request
-  ranks by the vector alone.
+- **Any word, each once.** `websearch_to_tsquery` and `plainto_tsquery` ask for every word, so a sentence matches
+  almost no row (none of 1,000,000 for a sentence of 254 characters, [decision 032](decisions/032-a-longer-query-text.md)),
+  and the fusion silently ranks by the vector alone. The recipe reads the words through `to_tsvector`, which never
+  raises on any text and drops stop words, keeps each once (`strip`), and joins them with `|`: a text of one word
+  repeated costs as one word. `to_tsquery` on the text itself raises on a stray `&` or `:`.
+- **The first 255 characters.** The cost grows with the words times the rows they match: a sentence of 1,000
+  characters took 25 s at 1,000,000 rows unfiltered, its first 255 characters 0.26 s. The vector still reads the whole
+  text. The cut can split the last word, which then matches nothing or only its stem.
+- **The words in a subquery of their own.** A driver that prepares a statement it runs again (psycopg 3 from its fifth
+  execution, asyncpg always) lets PostgreSQL switch to a generic plan, which builds the words afresh for every row: 50
+  times slower in the measurement. In a scalar subquery they are built once.
+- **`ts_rank` rather than `ts_rank_cd`**, which costs about 4 times as much for a long text.
+- **The text is the user's.** A control character is answered `invalid_character`, and more than 1,000 characters
+  `value_too_long`, before anything is queried (the search box's own bound stays 255); any other text that is empty
+  once trimmed is none, and the request ranks by the vector alone. A query is often a sentence the app embeds whole,
+  so the bound is longer than the search box's; an app that wants less bounds the text itself before it embeds it.
 - **A text alone ranks too.** Without `query_vector`, `query_text` keeps the `top_k` rows the full-text query ranks
   best, in its order, on a table with or without `vector_search`; `FullTextSearch(query, top_k=50)` sets their number
   where the table has no `VectorSearch` (it takes `VectorSearch`'s otherwise, and two numbers raise `ValueError`). As
@@ -868,7 +882,7 @@ documents_fts = Table('documents_fts', MetaData(), Column('rowid', Integer), Col
 
 
 def by_words(text):
-    spaced = func.trim(func.replace(func.replace(text, '\n', ' '), '\r', ' '))
+    spaced = func.trim(func.replace(func.replace(func.substr(text, 1, 255), '\n', ' '), '\r', ' '))
     quoted = func.replace(spaced, '"', '""')
     words = literal('"', String()) + func.replace(quoted, ' ', '" OR "', type_=String()) + literal('"', String())
     matched = and_(documents_fts.c.rowid == documents_table.c.id, documents_fts.c.documents_fts.match(words))
@@ -906,7 +920,7 @@ chunk_fts = Table('chunk_fts', MetaData(), Column('rowid', Integer), Column('chu
 
 
 def by_chunk_words(text):
-    spaced = func.trim(func.replace(func.replace(text, '\n', ' '), '\r', ' '))
+    spaced = func.trim(func.replace(func.replace(func.substr(text, 1, 255), '\n', ' '), '\r', ' '))
     quoted = func.replace(spaced, '"', '""')
     words = literal('"', String()) + func.replace(quoted, ' ', '" OR "', type_=String()) + literal('"', String())
     matched = and_(chunk_fts.c.rowid == chunk.c.id, chunk_fts.c.chunk_fts.match(words))
@@ -931,12 +945,16 @@ called with the text on each request, which Django binds, and once when the tabl
 many-valued relation, which would repeat rows, raises `SchemaError`):
 
 ```python
+from functools import reduce
+import operator
+
 from django.contrib.postgres.search import SearchQuery, SearchRank
 from django.db.models import Q
 
 
 def by_words(text):
-    words = SearchQuery(text, search_type='websearch')
+    # any of the words, each once, from the first 255 characters
+    words = reduce(operator.or_, (SearchQuery(word) for word in dict.fromkeys(text[:255].split())))
     return Q(search_vector=words), SearchRank('search_vector', words)
 
 

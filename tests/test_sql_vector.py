@@ -64,6 +64,7 @@ import math
 import numbers
 from pathlib import Path
 import re
+from types import SimpleNamespace
 from typing import Any
 from typing import SupportsFloat
 from typing import cast
@@ -4335,9 +4336,9 @@ async def test_a_query_text_empty_once_trimmed_is_no_text_so_it_needs_no_query_v
 REFUSED_ALONE = [
     pytest.param(' \t ', 'invalid_character', id='blank, a tab'),
     pytest.param(' \x1f ', 'invalid_character', id='blank, a unit separator'),
-    pytest.param(' ' * 256, 'value_too_long', id='256 spaces'),
+    pytest.param(' ' * 1001, 'value_too_long', id='1,001 spaces'),
     pytest.param('ki\x07wi', 'invalid_character', id='a word with a control character'),
-    pytest.param('k' * 256, 'value_too_long', id='a word of 256 code points'),
+    pytest.param('k' * 1001, 'value_too_long', id='a word of 1,001 code points'),
 ]
 
 
@@ -4345,8 +4346,8 @@ REFUSED_ALONE = [
 async def test_a_query_text_the_search_text_refuses_is_answered_without_a_query_vector_before_any_statement(
     memory: Sessions, words: str, code: str
 ):
-    """PRD-F50, PRD-F14, PRD-F15, PRD-C11: a text that the search text's reading refuses (a control character, more
-    than 255 code points), blank or not, is the user's mistake, answered with its code and no row through `fetch_sync`
+    """PRD-F50, PRD-F14, PRD-F15, PRD-C11: a text that the reading of a query text refuses (a control character,
+    more than 1,000 code points, #645, whose message names `query_text` and the bound), blank or not, is the user's mistake, answered with its code and no row through `fetch_sync`
     and `fetch` on SQLite without a query vector, on a table that declares one and on one that does not (a text alone,
     #603), before any statement (`memory` holds no table: one sent fails as the missing table). Catches it read as an
     app's mistake, a `TypeError` for what the user typed (a 500 where an answer belongs: the release before #603 for a
@@ -4358,6 +4359,10 @@ async def test_a_query_text_the_search_text_refuses_is_answered_without_a_query_
             await table.fetch(params, memory.async_session, **fused_text(words)),
         ]
         assert [(response.errorCode, response.data) for response in responses] == [(code, [])] * 2
+        if code == 'value_too_long':  # the query text's own bound, not the search box's 255
+            assert [each for each in ('query', '1,000') if each not in str(responses[0].error)] == [], responses[
+                0
+            ].error
     assert memory.sent == []
 
 
@@ -4582,6 +4587,40 @@ async def test_postgresqls_full_text_match_and_rank_take_the_text_as_the_tables_
         assert ids(response) == [2, 4, 1]
 
 
+#: Texts PostgreSQL's own query syntax would refuse, or that hold no word it keeps, and the longest query text (#645)
+PG_ODD_TEXTS = ['"', "it's", 'a & b', 'a | b', '!a', 'x:*', '(kiwi', 'the and of', '!!!', 'kiwi\r\nfig', 'k' * 1000]
+
+
+@ON_PGVECTOR
+async def test_the_usage_guides_postgresql_recipe_as_printed_finds_a_sentence_by_any_of_its_words(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-F50 (#645): docs/usage.md's PostgreSQL `by_words`, run as printed with `documents_table.c.search_vector` the
+    labels' `to_tsvector('english', ...)`, ranks a sentence that holds `kiwi` among words no label holds by any of its
+    words: the rows whose label says `kiwi` (1, 2, 5), as a text alone of `top_k` 3, through the leg's sync and async
+    drivers; and each of `PG_ODD_TEXTS` is answered without an error code. Catches the recipe that asks for every word
+    (`websearch_to_tsquery`, which matches no row for a sentence and leaves the fusion to the vector alone), a recipe
+    that raises in the database on a user's text, and a guide whose recipe no longer runs as printed."""
+    blocks = [each for each in re.findall(r'```python\n(.*?)```', USAGE, re.DOTALL) if 'TSQUERY' in each]
+    precondition(len(blocks) == 1, f'{len(blocks)} blocks of the PostgreSQL recipe')
+    stand_in = SimpleNamespace(c=SimpleNamespace(search_vector=func.to_tsvector('english', items.c.label)))
+    recipe: dict[str, Any] = {'__name__': 'recipe', 'documents_table': stand_in}
+    exec(compile(blocks[0], 'docs/usage.md', 'exec'), recipe)  # noqa: S102
+    table = SQLTable(items, ITEM_COLUMNS, full_text_search=FullTextSearch(recipe['by_words'], top_k=3))
+    loaded(session, FUSION_ROWS)
+    sentence = 'yesterday the green kiwi was ripe and sweet'
+    for response in [
+        table.fetch_sync(request(*ITEM_NAMES), session, query_text=sentence),
+        await table.fetch(request(*ITEM_NAMES), async_session, query_text=sentence),
+    ]:
+        assert (sorted(ids(response)), response.recordsFiltered) == ([1, 2, 5], 3)
+    failed = []
+    for words in PG_ODD_TEXTS:
+        response = table.fetch_sync(request(*ITEM_NAMES), session, query_text=words)
+        failed += [] if response.errorCode is None else [(words[:12], response.errorCode)]
+    assert failed == []
+
+
 #: `chunk_texts` as PostgreSQL holds it: `words` generated from `body`
 CHUNK_TEXTS_TABLE = text(
     'CREATE TABLE dtb_test_vec_chunks (id integer PRIMARY KEY, parent_id integer, body text, '
@@ -4741,12 +4780,12 @@ def test_two_query_texts_share_one_cached_total_and_each_is_counted(session: Ses
 REFUSED_TEXTS = [
     pytest.param('ki\x07wi', 'invalid_character', id='a control character'),
     pytest.param(' \t ', 'invalid_character', id='a tab that trimming would leave nothing of'),
-    pytest.param('k' * 256, 'value_too_long', id='256 code points'),
-    pytest.param(' ' * 256, 'value_too_long', id='256 spaces, measured before trimming'),
+    pytest.param('k' * 1001, 'value_too_long', id='1,001 code points'),
+    pytest.param(' ' * 1001, 'value_too_long', id='1,001 spaces, measured before trimming'),
 ]
 ANSWERED_TEXTS = [
-    pytest.param('k' * 255, id='255 code points'),
-    pytest.param('\U0001f95d' * 255, id='255 code points of two UTF-16 units each'),
+    pytest.param('k' * 1000, id='1,000 code points, past the search box'),
+    pytest.param('\U0001f95d' * 1000, id='1,000 code points of two UTF-16 units each'),
     pytest.param('kiwi\r\nfig\n', id='CR and LF'),
     pytest.param(' '.join(['kiwi'] * 17), id="17 words, past the search's cap"),
 ]
@@ -4854,6 +4893,48 @@ async def test_djangotable_fuses_a_query_text_as_sqltable_does(
         assert answered.model_dump_json() == expected.model_dump_json()
     # once when the table is built, to check what it returns (PRD-F50), then with the text on each request
     assert set(recorded.given[1:]) == {'kiwi'}, recorded.given
+
+
+@ON_PGVECTOR
+async def test_the_usage_guides_djangotable_recipe_as_printed_finds_a_sentence_by_any_of_its_words(
+    session: Session, django_configured: None
+):
+    """PRD-F50 (#645): docs/usage.md's DjangoTable `by_words`, run as printed over `VecItem` with `search_vector` the
+    table's annotation `SearchVector('label')`, ranks a sentence that holds `kiwi` among words no label holds by any
+    of its words, a text alone of `top_k` 3: the rows whose label says `kiwi` (1, 2, 5), through `fetch_sync` on
+    Django's alias `reference`, and a text of PostgreSQL's query syntax is answered. Catches the recipe that asks for
+    every word (`search_type='websearch'`, which matches no row for a sentence), one that raises on a user's text, and
+    a guide whose recipe no longer runs as printed."""
+    from asgiref.sync import sync_to_async
+    from django.contrib.postgres.search import SearchVector
+    from django.db import connections
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    blocks = [each for each in re.findall(r'```python\n(.*?)```', USAGE, re.DOTALL) if 'SearchQuery(word)' in each]
+    precondition(len(blocks) == 1, f'{len(blocks)} blocks of the DjangoTable recipe')
+    recipe: dict[str, Any] = {'__name__': 'recipe', 'Document': VecItem, 'columns': ITEM_COLUMNS}
+    exec(compile(blocks[0].split('documents = DjangoTable(')[0], 'docs/usage.md', 'exec'), recipe)  # noqa: S102
+    loaded(session, FUSION_ROWS)
+    rows = VecItem.objects.using('reference').all()
+    sentence = 'yesterday the green kiwi was ripe and sweet'
+    try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
+        table = await sync_to_async(
+            lambda: DjangoTable(
+                VecItem,
+                ITEM_COLUMNS,
+                annotations={'search_vector': SearchVector('label')},
+                full_text_search=FullTextSearch(recipe['by_words'], top_k=3),
+            )
+        )()
+        found = await sync_to_async(lambda: table.fetch_sync(request(*ITEM_NAMES), rows, query_text=sentence))()
+        odd = await sync_to_async(lambda: table.fetch_sync(request(*ITEM_NAMES), rows, query_text="a & 'b' !c:*"))()
+    finally:
+        await sync_to_async(connections.close_all)()
+    assert (sorted(ids(found)), found.recordsFiltered) == ([1, 2, 5], 3)
+    assert odd.errorCode is None, odd.error
 
 
 @ON_PGVECTOR
