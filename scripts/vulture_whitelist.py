@@ -59,3 +59,6 @@ rounding  # _mongodb.query: decimal's Context rounds by it
 
 # Read outside the package
 note  # _backends.Entry: scripts/backends_table.py writes it into the README's backend table
+
+# A TypeDecorator's stored type, which SQLAlchemy reads as a class attribute
+impl  # _sqlalchemy.mssql_vec._JsonKeys

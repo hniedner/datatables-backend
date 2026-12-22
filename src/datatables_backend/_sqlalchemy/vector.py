@@ -11,6 +11,7 @@ from typing import Literal
 from sqlalchemy import ARRAY
 from sqlalchemy import DOUBLE_PRECISION
 from sqlalchemy import String
+from sqlalchemy import Table
 from sqlalchemy import any_
 from sqlalchemy import bindparam
 from sqlalchemy import cast as sql_cast
@@ -24,6 +25,7 @@ from ..columns import VectorSearch
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from sqlalchemy.sql import FromClause
     from sqlalchemy.sql import Select
     from sqlalchemy.sql.expression import CTE
     from sqlalchemy.types import TypeEngine
@@ -120,6 +122,20 @@ def log_short(nearest: Nearest, found: int, *, cause: Literal['short', 'capped']
     if drawn is not None:
         extra['drawn'] = drawn
     log.warning('datatables_nearest_rows_short', extra=extra)
+
+
+def table_names(declaration: VectorSearch, source: FromClause) -> tuple[str | None, str] | None:
+    """The schema and the name of ``source`` as declared, where it is a ``Table``, whose column type a catalogue
+    check reads (Oracle, SQL Server); for any other source, a join, a select or an alias, one WARNING that the type is
+    not checked, and None."""
+    if isinstance(source, Table):
+        return source.schema, source.name
+    log.warning(
+        "datatables_vector_search_check: the vector column's source is no Table but a join, a select or an alias, so "
+        "the vector column's type is not checked.",
+        extra={'vector_field': declaration.field},
+    )
+    return None
 
 
 _NAN = sql_cast(literal_column("'NaN'"), DOUBLE_PRECISION)

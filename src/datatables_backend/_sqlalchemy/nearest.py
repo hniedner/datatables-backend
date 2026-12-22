@@ -11,7 +11,6 @@ from typing import cast
 
 from sqlalchemy import and_
 from sqlalchemy import func
-from sqlalchemy import nulls_last
 from sqlalchemy import select
 
 from .._meaning import check_names
@@ -194,14 +193,15 @@ def _nearest_child(
     shown: Shown, distances: Subquery, usable: Callable[[ColumnElement[float]], ColumnElement[bool]]
 ) -> RowsSelect:
     """Each row's key, its least usable distance among its child rows in ``distances`` and the child columns of that
-    child row, a tie by the child's ``unique_key``: ranked once per row, an unusable distance last and its row then
-    left out, so a row with no usable distance is not found. The window's order is no index's: an index would serve
+    child row, a tie by the child's ``unique_key``: ranked once per row among its child rows with a usable distance, so
+    a row with none is not found (an unusable distance left out before the ranking, as SQL Server sorts NULL first and
+    has no ``NULLS LAST``). The window's order is no index's: an index would serve
     ``ORDER BY distance`` and filter by row after it, which can miss a row's nearest child row."""
     child = cast('FromClause', shown.child)
-    rank = func.row_number().over(partition_by=distances.c.k, order_by=(nulls_last(distances.c.d), distances.c.t))
-    ranked = select(distances, cast('Expr', rank.label('dtb_rank'))).subquery('dtb_ranked')
+    rank = func.row_number().over(partition_by=distances.c.k, order_by=(distances.c.d, distances.c.t))
+    ranked = select(distances, cast('Expr', rank.label('dtb_rank'))).where(usable(distances.c.d)).subquery('dtb_ranked')
     winner = and_(child.columns[shown.parent_key] == ranked.c.p, child.columns[shown.tie] == ranked.c.t)
     # each under a label of its own, whatever the child calls it (a child column `k` or `d`)
     values: list[Expr] = [child.columns[column.source].label(f'dtb_c{at}') for at, column in enumerate(shown.columns)]
     found: list[Expr] = [ranked.c.k, ranked.c.d, *values]
-    return select(*found).select_from(ranked.join(child, winner)).where(ranked.c.dtb_rank == 1, usable(ranked.c.d))
+    return select(*found).select_from(ranked.join(child, winner)).where(ranked.c.dtb_rank == 1)

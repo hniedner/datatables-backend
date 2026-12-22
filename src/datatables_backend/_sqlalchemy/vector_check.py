@@ -1,5 +1,5 @@
 """``check_vector_search``'s findings in PostgreSQL's catalogue (PRD-D25); those of a database that answers every
-request exact (SQLite, DuckDB, Oracle) are its ``ExactEngine.check``'s."""
+request exact (SQLite, DuckDB, Oracle, SQL Server) are its ``ExactEngine.check``'s."""
 
 from __future__ import annotations
 

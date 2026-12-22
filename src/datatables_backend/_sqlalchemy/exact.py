@@ -1,6 +1,7 @@
 """Search by meaning on the databases that answer every request exact, with no index (PRD-D25, PRD-C21, decisions
-030, 034 and 035): SQLite with sqlite-vec, DuckDB and Oracle. Each is an ``ExactEngine``, what the draw, the page and
-the check read of it; which databases run a search by meaning, and what each refuses, is ``unanswered``'s.
+030, 034, 035 and 038): SQLite with sqlite-vec, DuckDB, Oracle and SQL Server 2025. Each is an ``ExactEngine``, what
+the draw, the page and the check read of it; which databases run a search by meaning, and what each refuses, is
+``unanswered``'s, and what a server cannot run, ``incapable``'s.
 PostgreSQL's draws, the exact one and the one an index serves, are ``vector``'s and ``pgvector``'s."""
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from typing import TYPE_CHECKING
 from typing import cast
 
 from . import duckdb_vec
+from . import mssql_vec
 from . import oracle_vec
 from . import sqlite_vec
 from .vector import a_number
@@ -75,6 +77,12 @@ class ExactEngine:
     bound_keys: Callable[[Sequence[object]], list[object]] = list
     #: The drivers of its dialect it runs no search by meaning on, each with its message
     refused_drivers: Mapping[str, str] = field(default_factory=dict[str, str])
+    #: The rows whose key is among a query text alone's keys (PRD-F50), where they differ from ``in_draw``'s: on SQL
+    #: Server an ``IN`` list, as before the vectors
+    in_text_draw: Callable[[Expr, TypeEngine[object]], ColumnElement[bool]] | None = None
+    #: Whether the server runs a search by meaning, the message where it does not, read before a query vector's first
+    #: statement (SQL Server before 2025: ``mssql_vec.has_vectors``)
+    capable: Callable[[Waits], Awaitable[str | None]] | None = None
 
 
 def _not_null(computed: ColumnElement[float]) -> ColumnElement[bool]:
@@ -121,6 +129,20 @@ EXACT: dict[str, ExactEngine] = {
         bound_keys=oracle_vec.padded,
         refused_drivers=oracle_vec.REFUSED_DRIVERS,
     ),
+    'mssql': ExactEngine(
+        name='SQL Server',
+        refusals=mssql_vec.NOT_ON_SQLSERVER,
+        distance=mssql_vec.distance,
+        usable=mssql_vec.usable,
+        nearest_children=mssql_vec.nearest_children,
+        in_draw=mssql_vec.in_draw,
+        raw_keys=False,
+        unflattened=False,
+        check=mssql_vec.check_sqlserver,
+        nearest_first=mssql_vec.nearest_first,
+        in_text_draw=in_list,
+        capable=mssql_vec.has_vectors,
+    ),
 }
 
 
@@ -134,9 +156,10 @@ def unanswered(dialect: Dialect, declaration: VectorSearch, *, subject: str) -> 
     engine = EXACT.get(dialect.name)
     if engine is None:
         return (
-            f'{subject} needs PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB or Oracle 23.4 or later, and '
-            f'this table reads a {dialect.name} database: a search by meaning runs where the vectors are stored. '
-            'Elsewhere, find the nearest rows in the store that holds the vectors and pass their keys as ranked.'
+            f'{subject} needs PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB, Oracle 23.4 or later or SQL '
+            f'Server 2025, and this table reads a {dialect.name} database: a search by meaning runs where the vectors '
+            'are stored. Elsewhere, find the nearest rows in the store that holds the vectors and pass their keys as '
+            'ranked.'
         )
     return _refused(engine, dialect.driver, declaration, subject)
 
@@ -150,13 +173,33 @@ def _refused(engine: ExactEngine, driver: str, declaration: VectorSearch, subjec
     return f'On {engine.name}, {subject} cannot be answered: ' + ' '.join(found) if found else None
 
 
+async def incapable(waits: Waits, dialect: Dialect, *, subject: str) -> str | None:
+    """The message of a server that cannot run a search by meaning its dialect could (``ExactEngine.capable``: SQL
+    Server before 2025), or None."""
+    engine = EXACT.get(dialect.name)
+    if engine is None or engine.capable is None:
+        return None
+    refusal = await engine.capable(waits)
+    return None if refusal is None else f'On {engine.name}, {subject} cannot be answered: {refusal}'
+
+
 def exact_draw(drawn: RowsSelect, engine: ExactEngine, top_k: int) -> Select[object]:
     """The draw over ``drawn``'s keys ``k`` and distances ``d``, the rows with a vector the filters leave: the
     ``top_k`` nearest as the database writes them (``ExactEngine.nearest_first``), a tie by the key, a distance that
     is no number last (NULL, and NaN, which DuckDB and Oracle sort after every number and before NULL), which the
     reader drops (``drawn_keys``). Testing the distance in ``WHERE`` would compute it twice a row (decisions 030, 034
-    and 035)."""
+    and 035); SQL Server, which sorts NULL first, tests it outside a derived table (decision 038)."""
     return engine.nearest_first(drawn, top_k)
+
+
+def in_keys(dialect: Dialect, key: Expr, stored: TypeEngine[object], *, by_vector: bool) -> ColumnElement[bool] | None:
+    """The rows whose key is among a draw's keys on an ``ExactEngine``, a query vector's (``by_vector``) or a query
+    text alone's (``ExactEngine.in_text_draw``, where it differs); None on any other database."""
+    engine = EXACT.get(dialect.name)
+    if engine is None:
+        return None
+    taken = engine.in_draw if by_vector or engine.in_text_draw is None else engine.in_text_draw
+    return taken(key, stored)
 
 
 def bound_keys(dialect: Dialect, keys: Sequence[object]) -> list[object]:
