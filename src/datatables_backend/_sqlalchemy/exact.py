@@ -88,8 +88,8 @@ class ExactEngine:
     #: under cosine no zero vector (``mssql_vec.has_vector``)
     has_vector: Callable[[VectorSearch, Expr], ColumnElement[bool]] = lambda _, vectors: vectors.is_not(None)
     #: The rows of a statement whose distance ``d`` is usable, filtered before anything groups, ranks or reads them
-    #: (``mariadb_vec.kept``: MariaDB's hidden NaN; ``mssql_vec.kept``: SQL Server's NULL, sorted first); None where
-    #: an unusable distance sorts last and is dropped when read
+    #: (``mariadb_vec.kept``: MariaDB's hidden NaN; ``mssql_vec.kept``: all, SQL Server has no ``NULLS LAST``); None
+    #: where an unusable distance sorts last and is dropped when read
     kept: Callable[[RowsSelect], RowsSelect] | None = None
 
 
@@ -223,8 +223,8 @@ def exact_draw(drawn: RowsSelect, engine: ExactEngine, top_k: int) -> Select[obj
     ``top_k`` nearest as the database writes them (``ExactEngine.nearest_first``), a tie by the key, a distance that
     is no number last (NULL, and NaN, which DuckDB and Oracle sort after every number and before NULL), which the
     reader drops (``drawn_keys``); on MariaDB only the usable rows (``mariadb_vec.nearest_first``). Testing the
-    distance in ``WHERE`` would compute it twice a row (decisions 030, 034 and 035); SQL Server, which sorts NULL
-    first, tests it outside a derived table (decision 038)."""
+    distance in ``WHERE`` would compute it twice a row (decisions 030, 034 and 035); on SQL Server every
+    row drawn has a number (``mssql_vec.has_vector``, decision 038)."""
     return engine.nearest_first(drawn, top_k)
 
 

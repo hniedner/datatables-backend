@@ -713,8 +713,9 @@ it raises as on any other dialect. Cosine and l2 run there, and so do child vect
 On SQL Server `extension_schema`, `vector_type='halfvec'` and more than 1,998 `dimensions` (the most a `VECTOR` holds)
 raise `SchemaError` in the same way, before any statement; a server without vectors (SQL Server 2022 and earlier)
 raises `SchemaError` naming SQL Server 2025 before any statement reads the table, known by what the server is, not by
-its release alone (Azure SQL reports release 12 and has vectors): a release of 17 or later needs no statement, and
-any other server is asked its edition once for each engine. Every distance runs there (`'inner_product'` as SQL
+its release alone (Azure SQL reports release 12 and has vectors): a release of 17 or later, which the connection tells,
+needs no statement, any other server is asked its edition once for each engine, and one that is no SQL Server of an
+older release (Azure SQL, Fabric) answers for itself. Every distance runs there (`'inner_product'` as SQL
 Server's `dot`, the inner product negated), and so do child vectors, a query text and the row fields.
 A stored value that is no
 vector of `dimensions` float32 values (another length, a number, a text that is no
@@ -799,10 +800,11 @@ as NULL, so that a request answers no row), read from `information_schema.COLUMN
 refuses NaN, infinity and another length when it stores one. A source that is no `Table` is not checked there (one
 WARNING). On SQL Server the check raises the same way for what the request refuses there, for a server without vectors
 (naming SQL Server 2025), for a vector column the table lacks (the table resolved by `OBJECT_ID` as a request resolves
-its name, in the schema the connection's `schema_translate_map` gives it, a synonym in the same database followed to
-its table), and for one that is no `VECTOR` of `dimensions` float32 values (another type, other dimensions, the
+its name, in the schema the connection's `schema_translate_map` gives it, a synonym followed to its table, and read in
+the catalogue of the database that holds it), and for one that is no `VECTOR` of `dimensions` float32 values (another type, other dimensions, the
 preview's float16), read from `sys.columns`; it counts no value, as SQL Server refuses NaN, infinity and another
-length when it stores one. A source that is no `Table` is not checked there (one WARNING).
+length when it stores one. A source that is no `Table`, and a table of a linked server, is not checked there (one
+WARNING).
 
 `SearchTable.check_vector_search(client)` (`check_vector_search_sync` with a sync client) reads the vector field's
 mapping (on Elasticsearch with its defaults) in every index the table's `index` names, through `indices.get_field_mapping` (the clients
@@ -2192,8 +2194,8 @@ The query computes each distance once (under child vectors, each child row's, gr
 row without one (a zero vector under cosine, an element that is NaN) last, and such rows are left out of the rows kept;
 on MariaDB, which sends a zero vector's cosine distance as 0.0, such rows are left out before the sort, by a test
 (`d = d`) that also makes MariaDB read the query vector once instead of once a row; on SQL Server, which gives a zero
-vector's cosine distance as 1.0 and sorts NULL first, a zero vector is left out by its norm (`VECTOR_NORM`) with the
-rows without a vector, and a NULL distance before the sort.
+vector's cosine distance as 1.0, a zero vector is left out by its norm (`VECTOR_NORM`) with the rows without a vector,
+and so is one shorter or longer than SQL Server measures an angle by.
 Its time grows with the rows the filters leave, and from a cold disk
 it can grow beyond the cost of reading the whole table (decisions 030, 034, 035, 037 and 038).
 

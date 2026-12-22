@@ -65,7 +65,7 @@ ENTRIES: tuple[Entry, ...] = (
         ('2025', '2022'),
         ('pyodbc', 'pyodbc (ODBC Driver 18)'),
         ('aioodbc', 'aioodbc (ODBC Driver 18)'),
-        note='A search by meaning needs SQL Server 2025 or later, or Azure SQL (not tested).',
+        note='A search by meaning needs SQL Server 2025 or later, Azure SQL or Fabric (the last two not tested).',
     ),
     # The `oracle` job
     Entry(

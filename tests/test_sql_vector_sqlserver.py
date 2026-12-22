@@ -20,7 +20,8 @@ The legs: DTB_SQL_URL and DTB_SQL_ASYNC_URL naming a SQL Server database (`mssql
 vector type; on SQL Server 2022 (CI's 2022 leg), which has no `VECTOR` type, only the refusals that hold on both and
 the refusal of a server without vectors run, each other test skipping, saying so (`NO_VECTOR_TYPE`); on any other leg
 each test skips (`NO_SQLSERVER`). The tests own the tables `dtb_test_vec_items`, `dtb_test_vec_keys`,
-`dtb_test_vec_chunks` and `dtb_test_vec_passages` in the database's default schema, each dropped before each test; one
+`dtb_test_vec_chunks` and `dtb_test_vec_passages` in the database's default schema, each dropped before each test, the
+synonym `dtb_test_vec_alias`, and the database `dtb_test_vec_other` with its `dtb_test_vec_items`; one
 test turns the database's `PREVIEW_FEATURES` on for a float16 column and off again when it ends.
 """
 
@@ -984,7 +985,7 @@ async def test_a_key_of_another_collation_than_the_databases_is_read_back(
 #: the key's index rather than scan the table
 SEEK_ROWS = (
     'INSERT INTO dtb_test_vec_keys (id, label, embedding) '
-    "SELECT CONCAT('k', value), CONCAT('item ', value), CAST(CONCAT('[', value, ',0,0]') AS VECTOR(3)) "
+    "SELECT {key}, CONCAT('item ', value), CAST(CONCAT('[', value, ',0,0]') AS VECTOR(3)) "
     'FROM GENERATE_SERIES(1, 100000)'
 )
 #: The showplan namespace of SQL Server's XML plans
@@ -1027,24 +1028,57 @@ OPENJSON_PAGE = (
 )
 
 
-async def test_the_page_of_a_varchar_key_seeks_its_index(mss: Mss):
-    """PRD-F49, PRD-D25 on SQL Server 2025 (#647): over 100,000 rows keyed by a `VARCHAR` under a SQL collation, the
-    page of a draw of 1,000 keys (`top_k` 1,000, `length` 1,000) reads the table only by seeking the key's index, in
+@pytest.mark.parametrize(
+    ('kind', 'declared', 'made', 'key_of'),
+    [
+        pytest.param(
+            'VARCHAR(10) COLLATE SQL_Latin1_General_CP1_CI_AS',
+            String(10),
+            "CONCAT('k', value)",
+            lambda key: f'k{key}',
+            id='a VARCHAR key',
+        ),
+        pytest.param(
+            'VARCHAR(10) COLLATE Latin1_General_BIN2',
+            String(10),
+            "CONCAT('k', value)",
+            lambda key: f'k{key}',
+            id='a VARCHAR key in a binary collation',
+        ),
+        pytest.param('INT', Integer(), 'value', lambda key: key, id='an INT key'),
+        pytest.param(
+            'CHAR(32)',
+            Uuid(native_uuid=False),
+            "RIGHT(CONCAT(REPLICATE('0', 32), value), 32)",
+            lambda key: uuid.UUID(f'{key:032d}'),
+            id='a UUID key stored as 32 hex digits',
+        ),
+    ],
+)
+async def test_the_page_seeks_the_keys_index(
+    mss: Mss, kind: str, declared: TypeEngine[Any], made: str, key_of: Callable[[int], object]
+):
+    """PRD-F49, PRD-D25 on SQL Server 2025 (#647): over 100,000 rows (keyed by a `VARCHAR` under a SQL collation and under
+    a binary one, an `INT`, a UUID stored as text), the page of a draw of 1,000 keys (`top_k` 1,000, `length` 1,000) reads the table only by seeking the key's index, in
     the plan SQL Server runs for the page's statement as the library sent it, and the answer is the 1,000 nearest
     keys. The plans of two statements of the same shape, the keys bound as one JSON array and read as `VARCHAR(8000)`
     and as `NVARCHAR(4000)`, are asserted first: the first seeks, the second scans (a `VARCHAR` column compared with
-    an `NVARCHAR` value is converted row by row), so the plan tells the two apart on this server. Counts the plan's
-    operators, not time. Catches a page whose keys reach the comparison as `NVARCHAR` (a JSON array read as
+    an `NVARCHAR` value is converted row by row), so the plan tells the two apart on this server. Counts the plan's operators,
+    not time. Catches a page whose keys reach the comparison as `NVARCHAR` (a JSON array read as
     `NVARCHAR`, or keys bound one each as pyodbc sends a `str`): a scan of the whole table for every page."""
     mss.run(CREATE_KEYS.format(key='VARCHAR(10) COLLATE SQL_Latin1_General_CP1_CI_AS'))
-    mss.run(SEEK_ROWS)
-    drawn = [f'k{key}' for key in range(1, 1001)]
-    keys = json.dumps(drawn)
+    mss.run(SEEK_ROWS.format(key="CONCAT('k', value)"))
+    keys = json.dumps([f'k{key}' for key in range(1, 1001)])
     seeking = operators_on_keys(mss, OPENJSON_PAGE.format(type='VARCHAR(8000)'), [keys])
     scanning = operators_on_keys(mss, OPENJSON_PAGE.format(type='NVARCHAR(4000)'), [keys])
     precondition(bool(seeking) and set(seeking) <= SEEKS, f'a VARCHAR(8000) page is read by {seeking}')
     precondition(bool(set(scanning) - SEEKS), f'an NVARCHAR(4000) page is read by {scanning}: no scan to tell apart')
-    table = keyed_table(String(10), top_k=1000)
+    mss.run('DROP TABLE dtb_test_vec_keys')
+    mss.run(CREATE_KEYS.format(key=kind))
+    mss.run(SEEK_ROWS.format(key=made))
+    precondition(mss.found('SELECT COUNT(*) FROM dtb_test_vec_keys') == [100_000], 'the rows were not stored')
+    drawn = [key_of(key) for key in range(1, 1001)]
+    table = keyed_table(declared, top_k=1000)
     with Session(mss.engine) as session:
         _ = session.connection()
         mss.sent.clear()
@@ -1246,6 +1280,43 @@ async def test_a_sentence_finds_a_row_by_one_of_its_words_and_ranks_it_against_a
         assert (ids(response), response.recordsFiltered) == ([1, 5, 2], 3)
     for response in await answered(table, mss, request(*NAMES), **nearest(ORIGIN), query_text=SENTENCE):
         assert (ids(response), response.recordsFiltered) == ([2, 4, 1], 3)
+
+
+@pytest.mark.parametrize('shape', ['own column', 'child vectors'])
+async def test_a_vector_whose_length_sql_server_measures_no_angle_by_takes_no_part_under_cosine(mss: Mss, shape: str):
+    """PRD-F49, PRD-D26 on SQL Server 2025 (#647): SQL Server squares a vector's length in float32, so under cosine it
+    gives 0.0, the nearest distance, to a vector of the opposite direction with elements of 3e38, and 1.0 to one of the
+    query's own direction with elements of 1e-20 (each asserted first); neither takes part, on the table's own column
+    and as a parent's only child vector, while vectors of 1e-18 and 1e18 rank by their angle. Catches a row ranked by a
+    distance that is not its own."""
+    rows = {1: [-3e38] * 3, 2: [1e-20] * 3, 3: [1e18, 0, 0], 4: [1e-18] * 3}
+    if shape == 'own column':
+        stored(mss, [row(key, 'blue', vector) for key, vector in rows.items()])
+        table = searching()
+        given = "SELECT VECTOR_DISTANCE('cosine', embedding, CAST('[1,1,1]' AS VECTOR(3))) FROM dtb_test_vec_items ORDER BY id"
+        measured = mss.found(given)
+        precondition(measured[:2] == [0.0, 1.0], f'SQL Server measures {measured}')
+    else:
+        parent_rows = [(key, f'item {key}', 'blue', True) for key in rows]
+        family(mss, parent_rows, [(10 + key, key, vector) for key, vector in rows.items()])
+        table = by_children()
+    for response in await answered(table, mss, request(*NAMES), **nearest([1, 1, 1])):
+        assert (ids(response), response.recordsFiltered) == ([4, 3], 2)
+
+
+@pytest.mark.parametrize('distance', ['l2', 'inner_product'])
+async def test_a_distance_beyond_float32_raises_sql_servers_own_error(mss: Mss, distance: Distance):
+    """PRD-D25, a stated limit on SQL Server 2025 (#647): under l2 and the inner product, a stored vector whose distance
+    passes what float32 holds (elements of 3e38) fails each request that keeps its row with SQL Server's own error
+    (8115), unwrapped, and a request whose filters leave it out is answered. Pinned as today's result, which
+    docs/databases.md states."""
+    stored(mss, [row(1, 'blue', [3e38] * 3), row(2, 'crimson', [1, 0, 0])])
+    table = searching(distance=distance)
+    for outcome in await refused(table, mss, request(*NAMES), **nearest([-3e38] * 3)):
+        assert isinstance(outcome, DBAPIError), repr(outcome)
+        assert '8115' in str(outcome.orig), str(outcome.orig)
+    for response in await answered(table, mss, request(*NAMES, column_search=CRIMSON), **nearest(QUERY)):
+        assert ids(response) == [2]
 
 
 # -- child vectors: a parent's distance is its nearest child vector's (PRD-D26) -----------------------------------------
@@ -1706,64 +1777,3 @@ async def test_a_stored_zero_vector_under_cosine_is_never_nearest_and_its_row_sh
     ]
     for response in await answered(table, mss, request(*NAMES), **nearest(TOWARD_X), query_text='kiwi'):
         assert [(each['id'], *(each[name] for name in shown)) for each in response.data] == expected
-
-
-# TEMPORARY PROBE, removed in the next push
-def test_probe(mss: Mss):  # noqa: C901
-    import statistics
-    import time
-
-    out: list[str] = []
-
-    def ask(label: str, sql: str, *binds: object) -> None:
-        try:
-            out.append(f'{label}: {mss.found(sql, *binds)!r}'[:300])
-        except Exception as error:
-            out.append(f'{label}: ERROR {error!s}'[:300])
-
-    typed = "SELECT id FROM dtb_test_vec_keys WHERE id IN (SELECT value FROM OPENJSON(CAST(? AS NVARCHAR(MAX))) WITH (value {type} '$'))"
-    for kind in ('VARCHAR(20) COLLATE Latin1_General_BIN2', 'NVARCHAR(20) COLLATE Latin1_General_BIN2', 'INT'):
-        mss.run('DROP TABLE IF EXISTS dtb_test_vec_keys')
-        mss.run(CREATE_KEYS.format(key=kind))
-        mss.run('INSERT INTO dtb_test_vec_keys (id, label) SELECT value, value FROM GENERATE_SERIES(1, 100000)')
-        ask(f'{kind} rows', 'SELECT COUNT(*) FROM dtb_test_vec_keys')
-        for name in ('VARCHAR(8000)', 'NVARCHAR(4000)'):
-            ask(f'{kind} as {name}', typed.format(type=name), json.dumps(['1', '2']))
-    mss.run(CREATE.format(kind='VECTOR(768)').replace('team VARCHAR(10)', 'grp INT'))
-    made = (
-        "INSERT INTO dtb_test_vec_items (id, grp, embedding) SELECT r.value, r.value % 50, CAST(CONCAT('[', "
-        "STRING_AGG(CAST(CAST(CHECKSUM(NEWID()) / 2147483648.0 AS DECIMAL(9, 7)) AS VARCHAR(MAX)), ','), ']') AS VECTOR(768)) "
-        'FROM GENERATE_SERIES({low}, {high}) r CROSS JOIN GENERATE_SERIES(1, 768) d GROUP BY r.value'
-    )
-    for low in range(1, 100_001, 5000):
-        mss.run(made.format(low=low, high=low + 4999))
-    mss.run('CREATE INDEX dtb_test_vec_grp ON dtb_test_vec_items (grp)')
-    ask('loaded', 'SELECT COUNT(*) FROM dtb_test_vec_items')
-    query = json.dumps([math.sin(n * 12.9898) for n in range(768)])
-    d = "VECTOR_DISTANCE('cosine', embedding, CAST(CAST(? AS NVARCHAR(MAX)) AS VECTOR(768)))"
-    norm = "VECTOR_NORM(embedding, 'norm2')"
-    guards = {
-        'none': '',
-        '> 0': f' AND {norm} > 0',
-        '> 1.1e-19': f' AND {norm} > 1.1E-19',
-        'between': f' AND {norm} BETWEEN 1.1E-19 AND 1.8E19',
-        'log': f' AND ABS(LOG10({norm} + 1E-30)) < 18.9',
-    }
-    derived = 'SELECT TOP 100 k, d FROM (SELECT id AS k, {d} AS d FROM dtb_test_vec_items WHERE embedding IS NOT NULL{w}) AS t WHERE d IS NOT NULL ORDER BY d, k'
-    plain = 'SELECT TOP 100 id AS k, {d} AS d FROM dtb_test_vec_items WHERE embedding IS NOT NULL{w} ORDER BY d, k'
-    for scope in ('', ' AND grp = 7'):
-        forms = {
-            f'{shape} {guard}': sql.format(d=d, w=scope + w)
-            for shape, sql in (('derived', derived), ('plain', plain))
-            for guard, w in guards.items()
-        }
-        times: dict[str, list[float]] = {name: [] for name in forms}
-        answers = {name: mss.found(sql, query) for name, sql in forms.items()}
-        for _ in range(9):
-            for name, sql in forms.items():
-                started = time.perf_counter()
-                mss.found(sql, query)
-                times[name].append(time.perf_counter() - started)
-        out.append(f'scope {scope!r} same {len({str(each) for each in answers.values()}) == 1}')
-        out += [f'{name}: {statistics.median(each) * 1000:.1f} ms' for name, each in times.items()]
-    raise AssertionError('PROBE\n' + '\n'.join(out))

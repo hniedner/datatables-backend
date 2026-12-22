@@ -47,16 +47,29 @@ a branch and are not kept in the repository; the figures are copied from their o
   so the library takes it, as the row's condition: in the draw, the child rows' draw and the row fields' statement,
   under cosine alone, so a zero vector takes no part, as on the other databases, and a row only a query text found
   shows no distance for it.
+- MEASURED (CI run 51100048561): SQL Server squares a vector's length in float32. Under cosine a vector with elements of
+  3e38 is at 0.0 from its opposite and at 1.0 from any vector of ordinary length, one with elements of 1e-20 or less at
+  1.0 from its own direction, and one with elements of 1e18 or 1e19 is measured right; `VECTOR_NORM` is right for all of
+  them. So the guard keeps the vectors of a length from
+  10^-18.9 to 10^18.9, by one `VECTOR_NORM` and one comparison: `ABS(LOG10(VECTOR_NORM(v, 'norm2') + 1E-30)) < 18.9`,
+  where the added 1E-30 gives a zero vector a logarithm. A query vector of such a length is not told apart.
+- MEASURED (the same run): no distance was NULL, NaN or infinite, whatever the elements. Under l2 and dot a distance past
+  float32 fails with error 8115 (`Arithmetic overflow error converting expression to data type float`).
 
 ## The draw
 
 - MEASURED: SQL Server sorts NULL first ascending and has no `NULLS LAST`. At 100,000 rows with every tenth vector
   NULL: a plain `ORDER BY d, id` took 100 NULLs first (49 ms); `WHERE v IS NOT NULL` 51 ms; a `CASE` on the distance's
   NULL in the `ORDER BY`, the distance read from a `CROSS APPLY` or a derived table, 59 ms; the same `CASE` over the
-  distance written again in the `ORDER BY` 17.5 s, as SQL Server computed it again. So the draw reads its keys and
-  distances through a derived table and keeps those whose distance is not NULL, then orders by `d, k` under `TOP (n)`:
-  no `CASE`, and the distance written once.
-- MEASURED (the spike, decision 036's runs): unfiltered, top 100 of 100,000 rows of 768 dimensions: 43 ms warm and
+  distance written again in the `ORDER BY` 17.5 s, as SQL Server computed it again. As no distance is NULL once
+  the rows without a vector are left out, the draw orders by `d, k` under `TOP (n)`, with no `CASE`, no derived table and
+  the distance written once.
+- MEASURED (CI run 51101712079, a temporary test, warm median of 9 through pyodbc, top 100 of 100,000 rows of 768
+  dimensions, cosine, unfiltered and under `grp = 7`): the draw as the library sends it 71.3 and 10.1 ms; without a
+  guard 54.5 and 9.4 ms; with `VECTOR_NORM(v, 'norm2') > 0` 67.5 and 9.8 ms; with a `BETWEEN` for both ends 78.1 and
+  10.1 ms. The earlier form, through a derived table that tested `d IS NOT NULL`, took 77.0 and 10.3 ms with the guard
+  `> 0`. All answered the same keys.
+- MEASURED (the spike, decision 036's runs, without a guard): unfiltered, top 100 of 100,000 rows of 768 dimensions: 43 ms warm and
   734 ms cold; under `grp = 7`, which keeps 1 row in 50 through the index on `grp`, 5 ms warm (8 ms with the distance in
   a `CROSS APPLY`). The plan is a clustered index scan with a top-N sort at a degree of parallelism of 4; no vector
   index is read.
@@ -65,20 +78,26 @@ a branch and are not kept in the repository; the figures are copied from their o
 
 ## Child vectors
 
-- MEASURED: the child rows' distances grouped by `MIN` per parent in a derived table, then `WHERE d IS NOT NULL ORDER BY
-  d, k`, took 117 ms for 10,000 parents of 100,000 child rows; `MIN` leaves NULL out, so a parent whose child rows have
-  no distance is NULL and left out. SQL Server refuses `MIN` over an expression that mixes a column with an outer
+- MEASURED: the child rows' distances grouped by `MIN` per parent in a derived table, then ordered by `d, k`, took
+  117 ms for 10,000 parents of 100,000 child rows; a parent none of whose child rows takes part has no group. SQL Server refuses `MIN` over an expression that mixes a column with an outer
   reference (error 8124), which a correlated form would write.
 
 ## The keys of the page
 
-- MEASURED: a page of a draw's keys bound as one JSON array, `id IN (SELECT value FROM OPENJSON(?) WITH (value <type>
-  '$'))`, keeps one statement text for any number of keys and binds one parameter (SQL Server refuses a statement of
-  more than 2,100). Over 100,000 rows keyed by a `VARCHAR(10)` under `SQL_Latin1_General_CP1_CI_AS`, the keys read as
-  `VARCHAR(8000)` seek the key's index, and read as `NVARCHAR(4000)` scan the table, as a `VARCHAR` column compared with
-  an `NVARCHAR` value is converted row by row (the plans' operators, which the seek test asserts first). So
-  the type follows the key column's declared type: `VARCHAR(8000)` for a text that is not Unicode, `NVARCHAR(4000)` for a
-  Unicode one, else the stored type as SQL Server writes it. `OPENJSON` runs on 2022 too, at level 160.
+- MEASURED (CI run 51100048561, over 100,000 rows, 3 and 1,000 keys): a page of a draw's keys bound as one JSON array and
+  read by `OPENJSON` keeps one statement text for any number of keys and binds one parameter (SQL Server refuses a
+  statement of more than 2,100). Read as `VARCHAR(8000)`, the keys of a `VARCHAR` column of a Cyrillic or a UTF-8
+  collation in a database of `SQL_Latin1_General_CP1_CI_AS` became `?` and found no row; read as `NVARCHAR(4000)`, the
+  keys of a `VARCHAR` or `CHAR` column of the database's own collation found their rows by a scan. A UUID column
+  declared `sqlalchemy.UUID` has no type of that name on SQL Server, one stored as 32 hexadecimal digits
+  (`native_uuid=False`) holds no hyphens, and a bare `NUMERIC` holds 18 digits.
+- So the keys are given the key column's own type by the server: `ISNULL(c.k, j.value)`, `j.value` the key's text read as
+  `NVARCHAR(4000)` and `c` a `SELECT TOP 0` of the key column joined to it, which is always NULL. `ISNULL` returns its
+  second argument in the type, length and collation of its first. MEASURED: that form found every key of `BIGINT`,
+  `NUMERIC(20, 0)`, `CHAR(32)`, and `VARCHAR` and `NVARCHAR` columns of the database's, a Cyrillic and a UTF-8 collation,
+  each by an index seek, with the collation declared to SQLAlchemy or not.
+- MEASURED (runs 51100048561 and 51101712079): `OPENJSON`'s value compared with a column of another collation (Cyrillic,
+  binary, case-sensitive) raised no collation conflict (error 468) in either form.
 - READ: `OPENJSON` needs compatibility level 130 or later
   (https://learn.microsoft.com/en-us/sql/t-sql/functions/openjson-transact-sql). A query text alone, which 2.4.0 reads
   back through an `IN` list of one bound key each, keeps that list, so the library needs level 130 only for a search by
@@ -89,17 +108,22 @@ a branch and are not kept in the repository; the figures are copied from their o
 - MEASURED: SQL Server 2022 has no `VECTOR` type (error 2715 for a column, 243 for a cast), no `VECTOR_DISTANCE` (error
   195) and no `vector_dimensions` in `sys.columns` (error 207).
 - READ: Azure SQL Database and Azure SQL Managed Instance report release 12 (`SERVERPROPERTY('ProductVersion')`, which
-  SQLAlchemy's dialect reads as its `server_version_info`) and `EngineEdition` 5 and 8, and have the `VECTOR` type
-  (https://learn.microsoft.com/en-us/sql/t-sql/functions/serverproperty-transact-sql). So a server has vectors where
-  its release is 17 or later, or its edition 5 or 8: a release of 17 or later needs no statement, and any other server
-  is asked `SERVERPROPERTY('EngineEdition')` and `SERVERPROPERTY('ProductMajorVersion')` once, the answer kept for the
-  dialect, so once for each engine. Azure SQL is not run.
+  SQLAlchemy's dialect reads as its `server_version_info` when it connects). `EngineEdition` is 1 to 4 for SQL Server
+  itself, 5 for Azure SQL Database, 8 for Managed Instance and 12 for SQL database in Fabric
+  (https://learn.microsoft.com/en-us/sql/t-sql/functions/serverproperty-transact-sql). The `VECTOR` type is in all
+  three services, in Managed Instance under the always-up-to-date update policy
+  (https://learn.microsoft.com/en-us/sql/t-sql/data-types/vector-data-type). So only editions 1 to 4 below release 17
+  are refused, and any other server answers for itself. A release of 17 or later needs no statement, and an engine that
+  has not connected is connected first, as its dialect knows no release before; any other server is asked its edition
+  and `ProductMajorVersion` once, the answer kept for the dialect, so once for each engine. No service is run in CI.
 
 ## The check
 
 - MEASURED: `sys.columns` describes a vector column with `TYPE_NAME(user_type_id) = 'vector'`, `vector_dimensions` and
   `vector_base_type_desc` (`float32`, `float16`). The check reads them for the table `OBJECT_ID` resolves from the
-  table's name, as a request resolves it, a synonym followed to its table in the same database.
+  table's name, as a request resolves it, a synonym followed to its table, in the catalogue of that table's own
+  database (`[db].sys.columns`), as an object's id is one of its database alone. A linked server's catalogue is not read:
+  one WARNING.
 
 ## A query text
 

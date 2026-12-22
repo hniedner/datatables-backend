@@ -763,17 +763,19 @@ as the text of one JSON array, cast to `NVARCHAR(MAX)` and then to `VECTOR(n)`, 
 value ([the entry](databases.md#the-query-vector-is-bound-as-json-text-cast-through-nvarcharmax)). CI runs pyodbc and
 aioodbc (`fetch`) with ODBC Driver 18. What differs from PostgreSQL ([the limits](differences.md#search-by-meaning)):
 
-- **Every answer is exact**, and `max_exact_rows` has no effect: about 43 ms warm at 100,000 rows of 768 dimensions,
-  0.73 s cold, and 5 ms under a filter that keeps 1 row in 50 through an index on its column
+- **Every answer is exact**, and `max_exact_rows` has no effect: about 71 ms warm at 100,000 rows of 768
+  dimensions, 0.73 s cold, and 10 ms under a filter that keeps 1 row in 50 through an index on its column
   ([decision 038](decisions/038-search-by-meaning-on-sql-server.md)). SQL Server's vector index filters after its
   search, so the library writes no statement for it ([decision 036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)).
 - **Every distance** runs, and child vectors, a query text and the row fields run as on PostgreSQL. More than 1,998
   `dimensions` (the most a `VECTOR` holds), `extension_schema` and `vector_type='halfvec'` raise `SchemaError`
   before any statement; a float16 column (a preview) is reported by `check_vector_search`.
 - **A server without vectors** (SQL Server 2022 or earlier) raises `SchemaError` naming SQL Server 2025, before any
-  statement reads the table; Azure SQL, which has vectors, is not refused, and not tested.
+  statement reads the table; Azure SQL and SQL database in Fabric are not refused, and not tested
+  ([the entry](databases.md#a-search-by-meaning-needs-sql-server-2025-and-sql-server-2022-is-refused)).
 - **The page's keys** are bound as one JSON array that `OPENJSON` reads in the key column's type, so a draw of 1,000
-  keys is one statement, whose text is the same for any number of keys, and a `VARCHAR` key seeks its index. A query
+  keys is one statement, whose text is the same for any number of keys, and which seeks the key's index, in any
+  collation. A query
   text alone reads its keys back through an `IN` list, as before.
 - **A query text** is ranked by the app's `FullTextSearch` callable over SQL Server's SQL (`CHARINDEX`); SQL Server's
   own full text (`CONTAINS`, `FREETEXTTABLE`) was not tested, and there is no recipe for it.
