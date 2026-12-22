@@ -58,7 +58,8 @@ class ExactEngine:
 
 
 def _not_null(computed: ColumnElement[float]) -> ColumnElement[bool]:
-    """Whether a distance on SQLite is usable: sqlite-vec gives NULL for a zero vector under cosine."""
+    """Whether a distance on SQLite is usable: sqlite-vec gives NULL for a zero vector under cosine and for a vector
+    with a NaN element under either distance (SQLite holds a NaN as NULL)."""
     return computed.is_not(None)
 
 

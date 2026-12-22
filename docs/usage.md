@@ -499,8 +499,10 @@ documents = SQLTable(
 ```
 
 `VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None, extension_schema=None,
-vector_type='vector')` names the vector column as a column's `field` names its own (it is never shown), its length, and the distance its index is
-built for: `'cosine'`, `'l2'` or `'inner_product'`, pgvector's `<=>`, `<->` and `<#>`. A declaration that breaks a
+vector_type='vector', distance_column=None)` names the vector column as a column's `field` names its own (it is never
+shown), its length, and the distance its index is built for: `'cosine'`, `'l2'` or `'inner_product'`, pgvector's
+`<=>`, `<->` and `<#>`; `distance_column` names a row field for each row's distance
+([below](#the-distance-and-the-nearest-chunk-in-the-rows)). A declaration that breaks a
 rule raises when it is built (PRD-D25). The column's SQLAlchemy type does not matter (pgvector's `Vector`, a
 reflected column, a type of your own): the library binds the query vector as text cast to pgvector's type.
 `DjangoTable` takes the same `vector_search=` ([on Django](django.md)). The route, which expects the page to send
@@ -604,10 +606,11 @@ async with engine.connect() as connection:  # check_vector_search_sync on a sync
         ...  # it logged a WARNING: a missing or unchecked index costs speed; requests still work
 ```
 
-It reads only the catalogue and the settings. One `SchemaError` lists everything by which a request can raise: a
-database other than PostgreSQL, no pgvector or one before 0.8.0, the extension in another schema than `extension_schema`
-(or, with none declared, in one the search_path does not reach), a vector column that is missing, of other dimensions or
-of a type neither `vector_type` takes, and both iterative scans off, with the statements above. The last is reported
+On PostgreSQL it reads only the catalogue and the settings; on SQLite and DuckDB it reads every row of the table
+([below](#on-sqlite-with-sqlite-vec)), so at start-up it costs a full scan there. One `SchemaError` lists everything
+by which a request can raise: a database other than PostgreSQL, SQLite or DuckDB, no pgvector or one before 0.8.0,
+the extension in another schema than `extension_schema` (or, with none declared, in one the search_path does not
+reach), a vector column that is missing, of other dimensions or of a type neither `vector_type` takes, and both iterative scans off, with the statements above. The last is reported
 whatever the table's size and index, so on 0.8.x it fails while a small table's requests still work: they raise only
 once more than `max_exact_rows` rows match a request. One WARNING on the `datatables_backend` logger,
 `datatables_vector_search_check`, names each finding that costs speed or that it could not check: no index on the
@@ -677,7 +680,7 @@ What differs from PostgreSQL ([the limits](differences.md#search-by-meaning)):
   entry][databases-sqlite-vec] lists them); a JSON array text of the right length is read as a vector. Run
   `check_vector_search` after loading data: it counts every value that is no BLOB of the right length, texts included,
   over the whole table, and gives the condition that finds them. A row whose vector is NULL, the zero vector under
-  cosine, or one with a NaN element under `'l2'` takes no part.
+  cosine, or one with a NaN element under either distance takes no part.
 - **The database's error carries the statement's bound values**, the filter values and the query vector included, as
   every SQLAlchemy error does: create the engine with `hide_parameters=True` where such errors reach a log.
 
@@ -697,7 +700,8 @@ vector to `FLOAT[dimensions]`. What differs from PostgreSQL ([the limits](differ
   `extension_schema` and `vector_type='halfvec'` raise `SchemaError`.
 - **A stored value that is no vector of the declared length** (a NULL element, a list of another length, a DOUBLE
   beyond FLOAT's range) fails every request whose filters keep its row with DuckDB's own error: run
-  `check_vector_search_sync` after loading data, which counts them and gives the condition that finds them.
+  `check_vector_search_sync` after loading data, which counts them over the whole table and gives the condition that
+  finds them.
 - **Only `fetch_sync`** runs, as DuckDB has no async driver ([the entry](databases.md#only-fetch_sync-runs)).
 
 ### Over a child table of chunks
@@ -773,10 +777,11 @@ documents = SQLTable(
 Every row of every answer then carries `distance`, `chunk_text` and `page`, so a client's columns always find their
 data: under a query vector the distance as the declared distance defines it (the cosine distance, the L2 distance,
 the inner product negated) and the columns of the nearest chunk with a usable vector, the lower `unique_key` on a tie;
-`None` for a request without a query vector, for a row without a usable vector, and for a distance that is no finite
-number. A row only a query text found carries its own distance and nearest chunk too. `unique_key` needs to be unique
-only among one document's chunks; without it the chunk table's primary key decides, when it is one column. A table's
-own vector column takes `distance_column` alone. `row_hooks` see the fields.
+each `None` for a request without a query vector and for a row without a usable vector. A distance that is no finite
+number is `None` while the nearest chunk's columns stay. A row only a query text found carries its own distance and
+nearest chunk too. `unique_key` needs to be unique only among one document's chunks; without it the chunk table's
+primary key decides, when it is one column. A table's own vector column takes `distance_column` alone. `row_hooks`
+see the fields.
 
 The fields are no columns of the request: list them in the client as columns that only render, with
 `orderable: false`, and leave them out of SearchBuilder, SearchPanes and ColumnControl; a request that sorts or
@@ -881,12 +886,33 @@ documents = SQLTable(
 ```
 
 `SQLTable` calls the callable once, when the table is built, with a bind parameter in place of the text, so the text is
-always bound; a callable that raises or returns no such pair raises `TypeError` there. A query text holds up to 1,000
-characters, so the route bounds the text by that before it embeds it, not by the search box's 255. In the route,
-pass the same text as `query_text` beside the vector, and still clear the search value:
+always bound; a callable that raises or returns no such pair raises `TypeError` there. The route is the one above with
+two changes: a query text holds up to 1,000 characters, so it bounds the text by that before it embeds it, not by the
+search box's 255, and it passes the same text as `query_text` beside the vector, still clearing the search value:
 
 ```python
-    vector = await embed(text)
+from typing import Annotated, Any
+
+from fastapi import Depends
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from datatables_backend.fastapi import DataTablesParams
+
+MAX_QUERY_TEXT = 1_000  # the most characters the library takes in a query text (PRD-F50)
+
+
+@app.post('/documents/table')
+async def documents_route(
+    params: DataTablesParams,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    tenant: Annotated[int, Depends(current_tenant)],  # from the authenticated user, never from the request
+) -> dict[str, Any]:
+    scope = documents_table.c.tenant_id == tenant
+    text = params.search.value.strip()
+    if not text or len(text) > MAX_QUERY_TEXT:
+        # No word: the table as it is. Too long: nothing is embedded, and fetch answers value_too_long
+        return (await documents.fetch(params, session, scope=scope)).to_dict()
+    vector = await embed(text)  # the app's model: 1,536 floats, a list or a NumPy array
     params.search.value = ''  # the text reaches the table as query_text, not as a filter
     return (await documents.fetch(params, session, scope=scope, query_vector=vector, query_text=text)).to_dict()
 ```
@@ -928,10 +954,10 @@ shows with triggers; the declaration names it as a table of two columns, its `ro
 the table:
 
 ```python
-from sqlalchemy import Column, Integer, MetaData, String, Table, and_, func, literal
+from sqlalchemy import Column as SQLColumn, Integer, MetaData, String, Table, and_, func, literal
 
 # CREATE VIRTUAL TABLE documents_fts USING fts5(title, body, content='documents', content_rowid='id')
-documents_fts = Table('documents_fts', MetaData(), Column('rowid', Integer), Column('documents_fts', String))
+documents_fts = Table('documents_fts', MetaData(), SQLColumn('rowid', Integer), SQLColumn('documents_fts', String))
 
 
 def by_words(text):
@@ -948,8 +974,9 @@ The table is then declared as on PostgreSQL, with `full_text_search=FullTextSear
   table with its MATCH, so the condition carries the join, and only the text half's statement reads the FTS5 table.
   `content_rowid` names the table's INTEGER PRIMARY KEY, which the condition joins on; for a table keyed otherwise,
   leave `content_rowid` out and join on the table's `rowid`, declared on its `Table` as
-  `Column('rowid', Integer, system=True)`, which `CREATE TABLE` leaves out. `bm25()` is lower for a better match, so
-  its negation is the score.
+  `SQLColumn('rowid', Integer, system=True)`, which `CREATE TABLE` leaves out. `bm25()` is lower for a better match,
+  so its negation is the score. SQLAlchemy's `Column` is imported as `SQLColumn`, so the library's `Column` keeps its
+  name in the declaration.
 - **Each word is quoted, and the words are joined by `OR`.** FTS5 reads its own syntax in a MATCH text and raises on
   much of what a user types (a stray `"`, `AND` at the end, `it's`, `a.b`, `-word`, `name:word`); a text quoted word by
   word never raises, whatever it holds ([decision 031](decisions/031-child-vectors-and-full-text-on-sqlite.md)). A text
@@ -966,10 +993,10 @@ the chunk table's columns, and a document scores as its best-matching chunk. On 
 chunks:
 
 ```python
-from sqlalchemy import Column, Integer, MetaData, String, Table, and_, func, literal
+from sqlalchemy import Column as SQLColumn, Integer, MetaData, String, Table, and_, func, literal
 
 # CREATE VIRTUAL TABLE chunk_fts USING fts5(body, content='chunk', content_rowid='id')
-chunk_fts = Table('chunk_fts', MetaData(), Column('rowid', Integer), Column('chunk_fts', String))
+chunk_fts = Table('chunk_fts', MetaData(), SQLColumn('rowid', Integer), SQLColumn('chunk_fts', String))
 
 
 def by_chunk_words(text):
@@ -1002,14 +1029,14 @@ from functools import reduce
 import operator
 
 from django.contrib.postgres.search import SearchQuery, SearchRank
-from django.db.models import Q
+from django.db.models import F, Q
 
 
 def by_words(text):
     # any of the words, each once, from the first 255 characters
     first = dict.fromkeys(text.strip()[:255].split())  # never empty: the table passes no blank text
     words = reduce(operator.or_, (SearchQuery(word, config='english') for word in first))
-    return Q(search_vector=words), SearchRank('search_vector', words)
+    return Q(search_vector=words), SearchRank(F('search_vector'), words)
 
 
 documents = DjangoTable(
@@ -1018,7 +1045,9 @@ documents = DjangoTable(
 ```
 
 Give each `SearchQuery` the configuration the `search_vector` field or annotation is built with
-(`SearchVector('title', config='english')`), so that both read the words alike.
+(`SearchVector('title', config='english')`), so that both read the words alike. Pass the vector to `SearchRank` as
+`F('search_vector')`: given the name as a string, Django builds a new vector from the stored one's text, in which each
+word appears once, so every matching row scores alike and the rows come in key order.
 
 On `SearchTable` the callable returns a query, which the text half puts in `bool.must` beside the request's filters
 in `bool.filter`, so only it scores; it is called with the text on each request and once when the table is built, to

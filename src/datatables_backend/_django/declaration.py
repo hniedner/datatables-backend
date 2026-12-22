@@ -53,27 +53,36 @@ _REPEATS = (
 
 
 def check_full_text(full_text_search: object, vector_search: object) -> FullTextSearch[tuple[object, object]] | None:
-    """``full_text_search``, a ``FullTextSearch`` beside a vector declaration, or None (PRD-F50).
+    """``full_text_search``, a ``FullTextSearch``, or None (PRD-F50), with or without a vector declaration.
 
     Raises:
-        TypeError: it is no ``FullTextSearch``, or it is declared without ``vector_search``.
+        TypeError: it is no ``FullTextSearch``.
+        ValueError: it sets a ``top_k`` other than ``vector_search``'s.
     """
     declared = full_text_declaration(full_text_search, vector_search, '(match condition, score) from the text.')
     return cast('FullTextSearch[tuple[object, object]] | None', declared)
 
 
-def django_pair(built: object) -> tuple[object, object]:
-    """The app's query's answer as a pair of Django expressions (PRD-F50); no message shows it.
+def django_pair(full_text_search: FullTextSearch[tuple[object, object]], text: str) -> tuple[object, object]:
+    """The app's query of ``text`` as a pair of Django expressions (PRD-F50); no message shows the text, what the
+    query raised or what it returned.
 
     Raises:
-        TypeError: it is no pair.
+        TypeError: the query raises, or returns no pair.
     """
+    try:
+        built = cast('object', full_text_search.query(text))  # the app's callable may return anything
+    except Exception as error:
+        raise TypeError(
+            f"full_text_search's query raised {type(error).__name__} when it was called with a text: build Django "
+            "expressions from it, such as SearchQuery(text) and SearchRank(F('search_vector'), SearchQuery(text))."
+        ) from error
     kind = type(built).__name__
     pair: tuple[object, ...] = cast('tuple[object, ...]', built) if isinstance(built, tuple) else ()
     if len(pair) != 2:  # noqa: PLR2004  # a pair
         raise TypeError(
             f"full_text_search's query returned a {kind}, and it returns a pair of Django expressions: "
-            "(match condition, score), such as (Q(search_vector=query), SearchRank('search_vector', query))."
+            "(match condition, score), such as (Q(search_vector=query), SearchRank(F('search_vector'), query))."
         )
     return pair[0], pair[1]
 

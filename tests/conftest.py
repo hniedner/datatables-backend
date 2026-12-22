@@ -791,34 +791,30 @@ NO_LOADABLE_EXTENSIONS = (
 )
 
 
-def load_sqlite_vec(dbapi_connection: Any, _record: object) -> None:
-    """The `connect` listener of a pysqlite engine that loads sqlite-vec, as the app adds it (decision 030, point 6):
-    the library loads no extension."""
-    import sqlite_vec  # pyright: ignore[reportMissingTypeStubs]  # the package ships no types
+#: docs/usage.md's block that loads sqlite-vec on each connection of a pysqlite and of an aiosqlite engine, as the app
+#: adds it (decision 030, point 6): the library loads no extension
+(SQLITE_VEC_BLOCK,) = [
+    block
+    for block in re.findall(
+        r'```python\n(.*?)```', (Path(__file__).parents[1] / 'docs' / 'usage.md').read_text(), re.DOTALL
+    )
+    if 'sqlite_vec.load(connection)' in block
+]
 
-    dbapi_connection.enable_load_extension(True)
-    sqlite_vec.load(dbapi_connection)
-    dbapi_connection.enable_load_extension(False)
 
-
-def load_sqlite_vec_async(dbapi_connection: Any, _record: object) -> None:
-    """The `connect` listener of an aiosqlite engine (on its `sync_engine`) that loads sqlite-vec: SQLAlchemy hands it
-    an adapted connection, on which the sync listener fails, and `sqlite_vec.load()` on the aiosqlite connection never
-    awaits its coroutine; `run_async` awaits the two calls on the aiosqlite connection (decision 030, MEASURED)."""
-    import sqlite_vec  # pyright: ignore[reportMissingTypeStubs]  # the package ships no types
-
-    async def load(connection: Any) -> None:
-        await connection.enable_load_extension(True)
-        await connection.load_extension(sqlite_vec.loadable_path())
-        await connection.enable_load_extension(False)
-
-    dbapi_connection.run_async(load)
+def guide_listeners() -> tuple[Callable[..., None], Callable[..., None]]:
+    """The `connect` listeners of `SQLITE_VEC_BLOCK` as printed, the sync one and the async one (on the engine's
+    `sync_engine`), which every test of search by meaning on SQLite runs: the block's own engines never connect."""
+    scope: dict[str, Any] = {'__name__': 'guide'}
+    exec(compile(SQLITE_VEC_BLOCK, 'docs/usage.md', 'exec'), scope)  # noqa: S102
+    return scope['load_sqlite_vec'], scope['load_sqlite_vec_async']
 
 
 @dataclass
 class VecEngines:
-    """A pysqlite and an aiosqlite engine on one SQLite file, each connection with sqlite-vec loaded by the app's
-    listener, and every statement either sends with its parameters and its compiled form (`sent`)."""
+    """A pysqlite and an aiosqlite engine on one SQLite file, each connection with sqlite-vec loaded by the guide's
+    listener (`guide_listeners`), and every statement either sends with its parameters and its compiled form
+    (`sent`)."""
 
     engine: Engine
     async_engine: AsyncEngine
@@ -840,8 +836,9 @@ async def sqlite_vec(tmp_path: Path) -> AsyncIterator[VecEngines]:
         pytest.skip(NO_LOADABLE_EXTENSIONS)
     path = tmp_path / 'vectors.db'
     engines = VecEngines(create_engine(f'sqlite:///{path}'), create_async_engine(f'sqlite+aiosqlite:///{path}'), path)
-    event.listen(engines.engine, 'connect', load_sqlite_vec)
-    event.listen(engines.async_engine.sync_engine, 'connect', load_sqlite_vec_async)
+    load, load_async = guide_listeners()
+    event.listen(engines.engine, 'connect', load)
+    event.listen(engines.async_engine.sync_engine, 'connect', load_async)
 
     def record(_conn: object, _cursor: object, statement: str, parameters: Any, context: Any, _many: bool) -> None:
         engines.sent.append((statement, parameters, context.compiled))

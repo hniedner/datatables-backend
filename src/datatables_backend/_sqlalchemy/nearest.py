@@ -6,7 +6,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
-import math
 from typing import TYPE_CHECKING
 from typing import cast
 
@@ -15,7 +14,8 @@ from sqlalchemy import func
 from sqlalchemy import nulls_last
 from sqlalchemy import select
 
-from ..columns import Column
+from .._meaning import check_names
+from .._meaning import finite
 from ..protocol import SchemaError
 
 if TYPE_CHECKING:
@@ -25,48 +25,9 @@ if TYPE_CHECKING:
     from sqlalchemy.sql.elements import ColumnElement
     from sqlalchemy.sql.expression import Subquery
 
+    from ..columns import Column
     from .stored import Expr
     from .stored import RowsSelect
-
-#: The flags a child column may not set, each with the value that leaves it unset: it is shown, never searched or
-#: ordered by (PRD-D26)
-_UNSHOWN = (('options', False), ('search_value', None), ('many', False))
-
-
-def checked_child_columns(columns: object) -> tuple[Column, ...]:
-    """``ChildVectors.columns`` as a tuple, each a ``Column`` that is shown only (PRD-D26, ``_shown_only``).
-
-    Raises:
-        TypeError: ``columns`` is a ``str`` or no sequence.
-    """
-    if isinstance(columns, str) or not isinstance(columns, Sequence):
-        raise TypeError(
-            f'ChildVectors columns must be a sequence of Column, not {type(columns).__name__}: pass '
-            "columns=[Column('chunk_text', field='text')]."
-        )
-    return tuple(_shown_only(column) for column in columns)
-
-
-def _shown_only(column: object) -> Column:
-    """``column``, a child column that is shown, never searched or ordered by.
-
-    Raises:
-        TypeError: ``column`` is no ``Column``.
-        ValueError: it sets ``options``, ``search_value``, ``many`` or ``orderable=True``.
-    """
-    if not isinstance(column, Column):
-        raise TypeError(
-            f"ChildVectors columns must hold Column, not {type(column).__name__}: pass Column('chunk_text', "
-            "field='text')."
-        )
-    flags = [name for name, unset in _UNSHOWN if getattr(column, name) != unset]
-    flags += ['orderable=True'] * bool(column.orderable)
-    if flags:
-        raise ValueError(
-            f'The child column "{column.name}" sets {", ".join(flags)}: a child column is shown, never searched or '
-            'ordered by, so leave those flags unset.'
-        )
-    return column
 
 
 def check_child_key(unique_key: object) -> None:
@@ -119,13 +80,8 @@ class Shown:
         if found is None:
             return self.empty(row)
         gap, *values = found
-        distance = dict(zip(self.distance, (_finite(gap),), strict=False))
+        distance = dict(zip(self.distance, (finite(gap),), strict=False))
         return {**row, **distance, **dict(zip((column.name for column in self.columns), values, strict=True))}
-
-
-def _finite(gap: object) -> float | None:
-    """``gap``, a distance as the database returns it, when it is a finite number, else None."""
-    return gap if isinstance(gap, float) and math.isfinite(gap) else None
 
 
 def shown_fields(
@@ -145,22 +101,10 @@ def shown_fields(
     names = (*distance, *(column.name for column in columns))
     if not names:
         return None
-    _check_names(declared, names)
+    check_names(declared, names)
     if source is None:
         return Shown(distance)
     return Shown(distance, source, parent_key, *_child_columns(source, tuple(columns), unique_key))
-
-
-def _check_names(declared: Sequence[Column], fields: Sequence[str]) -> None:
-    """``SchemaError`` for a row field named like a declared column or another field (#602)."""
-    taken = {column.name for column in declared}
-    for name in fields:
-        if name in taken:
-            raise SchemaError(
-                f'The row field "{name}" is named twice: a declared column, a child column and the distance column '
-                'each need a name of their own.'
-            )
-        taken.add(name)
 
 
 def _child_columns(

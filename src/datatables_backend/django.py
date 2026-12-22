@@ -112,7 +112,8 @@ class DjangoTable:
             condition (a ``Q`` or a boolean expression) and the score, a higher score ranking better, such as
             ``SearchRank`` (PRD-F50). It is called on each request with a query text, which Django binds, and once here
             with a text of its own, to check what it returns. Raises ``TypeError`` unless a ``FullTextSearch`` or None,
-            or when it returns no pair, ``ValueError`` when its ``top_k`` is other than ``vector_search``'s, and
+            or when the query raises or returns no pair (here and on a request; the message names only the exception's
+            type), ``ValueError`` when its ``top_k`` is other than ``vector_search``'s, and
             ``SchemaError`` when it reads across a many-valued relation, which would repeat rows.
         nearest_child_columns: Beside child vectors, ``Column``s of the related model, each a field across
             ``vector_search``'s relation (``Column('chunk_text', field='chunks__text')``) shown as a row field holding
@@ -202,14 +203,15 @@ class DjangoTable:
         the database for the table's caches, which then share entries between processes (PRD-C15). ``ranked`` is a
         list of row keys, best first, as ``SQLTable.fetch`` takes it (PRD-F48, PRD-O9): the key is the table's unique
         key, else the model's primary key. ``query_vector`` is a vector to rank the rows by, on a table built with
-        ``vector_search``, as ``SQLTable.fetch`` takes it (PRD-F49). ``query_text`` is the user's text beside it, on
-        a table built with ``full_text_search``, as ``SQLTable.fetch`` takes it (PRD-F50).
+        ``vector_search``, as ``SQLTable.fetch`` takes it (PRD-F49). ``query_text`` is the user's text, ranked alone
+        or fused with a ``query_vector``, on a table built with ``full_text_search``, as ``SQLTable.fetch`` takes it
+        (PRD-F50).
 
         Raises:
             TypeError: ``queryset`` is no QuerySet, ``cache_namespace`` is no ``str``, ``ranked`` is refused for the
                 key column, is no sequence, is text or bytes, or holds a key that is no row key, or ``query_vector``
                 is given on a table without ``vector_search`` or is refused, or ``query_text`` is refused, as
-                ``SQLTable.fetch`` says.
+                ``SQLTable.fetch`` says; or ``full_text_search``'s query raises or returns no pair for the text.
             ValueError: ``cache_namespace`` is empty, ``ranked`` holds a key ``SQLTable.fetch`` refuses with it (a
                 whole number outside the key column's range, among others) or more than 256 different keys, the
                 unique key has several columns, or ``query_vector`` holds a value ``SQLTable.fetch`` refuses.
@@ -349,10 +351,11 @@ class DjangoTable:
         change with it.
 
         Raises:
+            TypeError: the app's query raises or returns no pair (``django_pair``).
             SchemaError: they read across a many-valued relation, which would repeat a row.
         """
         full_text = cast('FullTextSearch[tuple[object, object]]', self._full_text)
-        match, score = django_pair(full_text.query(text))
+        match, score = django_pair(full_text, text)
         wrapped = ExpressionWrapper(cast('Expression', match), output_field=BooleanField())
         # the rows as `_values` reads them
         rows = queryset_rows(queryset, grouped=self._grouped).annotate(**self._annotations)

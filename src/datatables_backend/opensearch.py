@@ -511,20 +511,24 @@ class SearchTable:
         the page and the counts find them again by ``_id`` under the same filters. It is checked as ``SQLTable.fetch``
         checks it, before any request; the draw takes the form of the engine the client serves.
 
-        ``query_text`` is the user's text beside the vector, on a table built with ``full_text_search``: the documents
-        are at most ``top_k``, the best when the text's matches and the nearest documents are fused by reciprocal rank,
-        each half under every filter (PRD-F50, PRD-O11). It is read and refused as ``SQLTable.fetch`` reads it.
+        ``query_text`` is the user's text, on a table built with ``full_text_search``: the documents are at most
+        ``top_k``, the text's best matches alone, or beside a ``query_vector`` the best when the text's matches and the
+        nearest documents are fused by reciprocal rank, each half under every filter (PRD-F50, PRD-O11). It is read and
+        refused as ``SQLTable.fetch`` reads it.
 
         Raises:
             TypeError: ``cache_namespace`` is not a ``str``; or ``ranked`` is given for a key column of another type
                 (a float kind, ``scaled_float``, a number column that declares no kind, a date, a boolean), or is no
                 sequence, is text or bytes, or holds a key that is None or of another kind than the key column's (a
-                ``bool``, a ``uuid.UUID``, a ``float``, a ``Decimal`` among them).
+                ``bool``, a ``uuid.UUID``, a ``float``, a ``Decimal`` among them); or ``query_vector`` is given for a
+                table without ``vector_search``, beside ``ranked``, or is no sized, ordered iterable of real numbers,
+                as ``SQLTable.fetch`` refuses it; or ``query_text`` is given for a table without ``full_text_search``,
+                beside ``ranked``, or is no ``str``.
             ValueError: ``cache_namespace`` is empty; or ``ranked`` holds a whole number outside the key column's
                 kind's range, or text that does not encode as UTF-8, or more than 256 different keys or more than
-                ``max_result_window``; or the table's unique key has several columns; or ``query_vector`` is
-                refused as ``SQLTable.fetch`` refuses it; or ``query_text`` is given for a table without
-                ``full_text_search``, beside ``ranked``, or is no ``str``.
+                ``max_result_window``; or the table's unique key has several columns; or ``query_vector`` holds a value
+                ``SQLTable.fetch`` refuses (another length than ``dimensions``, an element that is NaN, infinite or
+                too large, the zero vector under cosine).
         """
         text = self._query_text(query_text, ranked)
         vector = self._query_vector(query_vector, ranked, client)
