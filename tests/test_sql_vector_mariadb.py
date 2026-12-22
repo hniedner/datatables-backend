@@ -4,7 +4,7 @@
 MariaDB (from 11.7) stores a vector in a `VECTOR(n)` column of float32 values and computes two of the three distances
 (`VEC_DISTANCE_COSINE`, `VEC_DISTANCE_EUCLIDEAN`; it has no inner product), so a table on MariaDB takes
 `vector_search` under cosine and l2, and with it `child_vectors`, `full_text_search` and `child_text`; every answer is
-exact (the index draw is #692), so `max_exact_rows` changes nothing. The query vector is bound, never rendered. A
+exact (decision 036: no index draw), so `max_exact_rows` changes nothing. The query vector is bound, never rendered. A
 `VECTOR(n)` column refuses NaN, infinity, a number float32 cannot hold and any other length when stored (MEASURED on
 12.3.3), so a stored vector has no distance only where it is NULL, or a zero vector under cosine, whose distance is a
 NaN that MariaDB sends as 0.0 (and as NULL once a `SELECT DISTINCT` has written it to a temporary table; `d = d` is
@@ -45,6 +45,7 @@ import struct
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
+import uuid
 
 import pytest
 from sqlalchemy import Boolean
@@ -56,6 +57,7 @@ from sqlalchemy import LargeBinary
 from sqlalchemy import MetaData
 from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy import Uuid
 from sqlalchemy import create_engine
 from sqlalchemy import event
 from sqlalchemy import func
@@ -738,6 +740,28 @@ async def test_the_page_reads_a_draw_of_1000_keys_in_one_statement_in_its_order_
         for response, sent in await statements_of_one_request(table, maria, params, **nearest([0, 0, 0])):
             assert (ids(response), response.recordsFiltered) == (expected, 1000), case
             assert len(sent) == 3, (case, [each for each, _ in sent])
+
+
+@pytest.mark.parametrize('native', [True, False], ids=['a UUID', '32 hex digits'])
+async def test_a_uuid_key_is_read_back_as_the_column_stores_it(maria: Maria, *, native: bool):
+    """PRD-F49 on MariaDB (#647's review): a `Uuid` key, stored as MariaDB's `UUID` or as its 32 hexadecimal digits
+    (`native_uuid=False`), is drawn and read back, through `fetch_sync` and `fetch`. Catches the drawn keys bound in
+    another spelling than the stored one: an empty page beside a count of every row."""
+    keys = [uuid.UUID(int=place) for place in (2, 1)]
+    maria.run(
+        f'CREATE TABLE dtb_test_vec_keys (id {"UUID" if native else "CHAR(32)"} PRIMARY KEY, embedding VECTOR(3))'
+    )
+    rows = [(str(key) if native else key.hex, [place, 0, 0]) for place, key in enumerate(keys, 1)]
+    maria.run('INSERT INTO dtb_test_vec_keys (id, embedding) VALUES (%s, %s)', rows)
+    source = Table(
+        'dtb_test_vec_keys',
+        MetaData(),
+        SQLColumn('id', Uuid(native_uuid=native), primary_key=True),
+        SQLColumn('embedding', LargeBinary),
+    )
+    table = SQLTable(source, [Column('id')], vector_search=VectorSearch('embedding', 3, distance='l2'))
+    for response in await answered(table, maria, request('id'), **nearest([0, 0, 0])):
+        assert (ids(response), response.recordsFiltered) == (keys, 2)
 
 
 # -- nothing said of the client's values (PRD-A6) ---------------------------------------------------------------------

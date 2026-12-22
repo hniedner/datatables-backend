@@ -786,7 +786,8 @@ PGVECTOR_LEG = _pgvector_leg()
 NO_PGVECTOR = (
     'this test needs PostgreSQL with pgvector (PRD-D25): SQLite, MySQL, MariaDB, SQL Server, Oracle and DuckDB have no '
     'pgvector, so this leg has none to test (SQLite with sqlite-vec has tests/test_sql_vector_sqlite.py, DuckDB '
-    'tests/test_sql_vector_duckdb.py, Oracle tests/test_sql_vector_oracle.py, MariaDB tests/test_sql_vector_mariadb.py)'
+    'tests/test_sql_vector_duckdb.py, Oracle tests/test_sql_vector_oracle.py, MariaDB tests/test_sql_vector_mariadb.py, '
+    'SQL Server 2025 tests/test_sql_vector_sqlserver.py)'
 )
 ON_PGVECTOR = pytest.mark.skipif(not PGVECTOR_LEG, reason=NO_PGVECTOR)
 

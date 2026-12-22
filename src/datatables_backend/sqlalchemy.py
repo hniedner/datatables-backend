@@ -95,6 +95,8 @@ from ._sqlalchemy.exact import bound_keys
 from ._sqlalchemy.exact import drawn_keys
 from ._sqlalchemy.exact import exact_draw
 from ._sqlalchemy.exact import exact_engine
+from ._sqlalchemy.exact import in_keys
+from ._sqlalchemy.exact import incapable
 from ._sqlalchemy.exact import server_unknown
 from ._sqlalchemy.exact import unanswered
 from ._sqlalchemy.lists import Counts
@@ -378,10 +380,9 @@ class SQLTable:
             ``None``, the default, counts every match and leaves the key out. Raises ``TypeError`` or ``ValueError``
             unless None or a whole number of at least 1.
         vector_search: The table's vector column, a ``VectorSearch``, which a ``query_vector`` passed to ``fetch`` is
-            compared with, on PostgreSQL with pgvector 0.8.0 or later, on SQLite with sqlite-vec or on DuckDB
-            (PRD-D25). Raises
-            ``TypeError`` unless a ``VectorSearch`` or None, and ``SchemaError`` when the source has no column of its
-            ``field``.
+            compared with, on a database that runs a search by meaning (PRD-D25 names them, and docs/databases.md gives
+            each one's rules). Raises ``TypeError`` unless a ``VectorSearch`` or None, and ``SchemaError`` when the
+            source has no column of its ``field``.
         full_text_search: The table's full-text ranking, a ``FullTextSearch``, which ranks a ``query_text`` passed to
             ``fetch`` alone, or fused with the nearest rows beside a query vector (PRD-F50). Its ``query`` is called
             here, once, with a bind parameter in place of the text, and returns a pair of SQL expressions over the
@@ -485,15 +486,16 @@ class SQLTable:
         the column stores; at most 256 different keys, each taking one condition of the request's budget.
 
         ``query_vector`` is a vector, such as a model makes of the user's words, on a table built with
-        ``vector_search`` on PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB, Oracle or MariaDB (through a
-        ``mariadb+`` URL, or a ``mysql+`` one on a MariaDB server): the rows are at most ``top_k`` of those every other
-        filter leaves, the nearest to it by the declared distance, and with no applied order they come nearest first,
-        a tie broken by the key (PRD-F49, PRD-O10). It is a filter, so ``recordsTotal`` and the caches' keys do not
-        change, and ``recordsFiltered`` is the number of rows kept. When at most ``max_exact_rows`` rows with a vector
-        match, the rows are exact; above it they are the database's answer under the index (PRD-C21); on SQLite,
-        DuckDB, Oracle and MariaDB they are exact at every size. A row whose vector is NULL, or a zero vector under
-        cosine, is never kept. The vector is a sized, ordered iterable of ``dimensions`` real
-        numbers (a NumPy array passes), and the table's unique key is one column of the kinds ``ranked`` takes.
+        ``vector_search`` on PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB, Oracle, MariaDB (through a
+        ``mariadb+`` URL, or a ``mysql+`` one on a MariaDB server) or SQL Server 2025: the rows are at most ``top_k``
+        of those every other filter leaves, the nearest to it by the declared distance, and with no applied order they
+        come nearest first, a tie broken by the key (PRD-F49, PRD-O10). It is a filter, so ``recordsTotal`` and the
+        caches' keys do not change, and ``recordsFiltered`` is the number of rows kept. When at most
+        ``max_exact_rows`` rows with a vector match, the rows are exact; above it they are the database's answer under
+        the index (PRD-C21); on SQLite, DuckDB, Oracle, MariaDB and SQL Server they are exact at every size. A row
+        whose vector is NULL, or a zero vector under cosine, is never kept. The vector is a sized, ordered iterable of
+        ``dimensions`` real numbers (a NumPy array passes), and the table's unique key is one column of the kinds
+        ``ranked`` takes.
 
         ``query_text`` is the user's text, beside its ``query_vector``, on a table built with ``full_text_search``: the
         rows are at most ``top_k``, the best when the text's full-text ranking and the nearest rows are fused by
@@ -526,9 +528,11 @@ class SQLTable:
                 infinite or larger in magnitude than 3.4028235e38, or is the zero vector under cosine; or either is
                 given and the table's unique key has several columns.
             SchemaError: ``query_vector`` is given on a database other than PostgreSQL with pgvector, SQLite with
-                sqlite-vec, DuckDB, Oracle or MariaDB, or on SQLite, DuckDB, Oracle or MariaDB beside what only
-                pgvector has (``extension_schema``, ``vector_type='halfvec'``, and on SQLite and MariaDB
-                ``inner_product``), or on Oracle through SQLAlchemy's cx_Oracle dialect; after every mistake above.
+                sqlite-vec, DuckDB, Oracle, MariaDB or SQL Server 2025, or on SQLite, DuckDB, Oracle, MariaDB or SQL
+                Server beside what only pgvector has (``extension_schema``, ``vector_type='halfvec'``, and on SQLite
+                and MariaDB ``inner_product``), on SQL Server beside more than 1,998 dimensions or on a server without
+                vectors (before 2025: the one error a statement may precede, which asks the server's edition once per
+                engine), or on Oracle through SQLAlchemy's cx_Oracle dialect; after every mistake above.
         """
         waits = AsyncSQL(source, self._source, check_cache_namespace(cache_namespace))
         text = self._query_text(query_text, ranked, source)
@@ -570,9 +574,9 @@ class SQLTable:
         ``vector_search`` (PRD-D25): optional, at start-up, and nothing else depends on it. On PostgreSQL it reads only
         the catalogue and the settings; on SQLite and DuckDB it counts the stored values that are no vector of
         ``dimensions`` over the whole table (under child vectors, the child table), a read of every row; on Oracle it
-        reads the column's type in the catalogue, and counts them where the column is flexible; on MariaDB it reads the
-        column's type in the catalogue alone. A WARNING is logged for
-        each finding that costs speed or leaves something unchecked, before any raise.
+        reads the column's type in the catalogue, and counts them where the column is flexible; on MariaDB and SQL
+        Server it reads the column's type in the catalogue alone. A WARNING is logged for each finding that costs speed
+        or leaves something unchecked, before any raise.
 
         Returns:
             False when it logged a WARNING, True when it found nothing.
@@ -580,12 +584,13 @@ class SQLTable:
         Raises:
             TypeError: the table has no ``vector_search``.
             SchemaError: one, listing every finding by which a request would raise: another database than PostgreSQL,
-                SQLite, DuckDB, Oracle or MariaDB; on PostgreSQL no pgvector or one before 0.8.0, the extension in
-                another schema than ``extension_schema`` (or where the search_path does not find it), a vector column
-                that does not exist or is no ``vector`` of ``dimensions``, or neither iterative scan on; on SQLite,
-                DuckDB, Oracle and MariaDB what a request refuses there, a vector column the table cannot read or of
-                another type, and, but on MariaDB, the rows whose value is no vector of ``dimensions`` (their number
-                and the condition that finds them; on SQLite also sqlite-vec not loaded).
+                SQLite, DuckDB, Oracle, MariaDB or SQL Server 2025; on PostgreSQL no pgvector or one before 0.8.0, the
+                extension in another schema than ``extension_schema`` (or where the search_path does not find it), a
+                vector column that does not exist or is no ``vector`` of ``dimensions``, or neither iterative scan on;
+                on SQLite, DuckDB, Oracle, MariaDB and SQL Server what a request refuses there, a vector column the
+                table cannot read or of another type, and, but on MariaDB and SQL Server, the rows whose value is no
+                vector of ``dimensions`` (their number and the condition that finds them; on SQLite also sqlite-vec
+                not loaded; on SQL Server a server without vectors).
         """
         vectors = self._vectors, self._child is not None
         return await check_vector(AsyncSQL(source, self._source), self._vector_search, vectors)
@@ -651,6 +656,8 @@ class SQLTable:
         await self._refused_on_connection(waits, beside[1])
         dialect = dialect_of(waits.source, self._source)
         note_untested(dialect)
+        if beside[1] is not None and (refusal := await incapable(waits, dialect, subject='query_vector')) is not None:
+            raise SchemaError(refusal)
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
         try:
             statements = self._statements(params, dialect, scope, lists, beside)
@@ -842,7 +849,7 @@ class SQLTable:
         start, length = window
         page = None
         if length:
-            keyed = rows.where(self._in_draw(dialect))
+            keyed = rows.where(self._in_draw(dialect, by_vector=vector is not None))
             key = self._drawn_key(dialect).label(_RANKED_KEY)
             keyed = keyed.add_columns(key)
             page = self._ordered(keyed, request, dialect).offset(start).limit(length) if request.order else keyed
@@ -852,8 +859,8 @@ class SQLTable:
         """The statement of the page's row fields under ``vector`` (#602, ``fields_statement``): over the rows whose
         key is among the page's, bound as ``NEAREST_KEYS``, and their vectors with a usable distance, a number on
         PostgreSQL (where the statement holds the vector, so it takes ``fresh_condition``), as the ``ExactEngine``
-        writes it elsewhere (``ExactEngine.usable``), on MariaDB filtered first (``ExactEngine.kept``). None without a
-        query vector or row fields."""
+        writes it elsewhere (``ExactEngine.usable``), on MariaDB and SQL Server filtered first (``ExactEngine.kept``).
+        None without a query vector or row fields."""
         if vector is None or self._shown is None:
             return None
         declaration = vector[0]
@@ -864,7 +871,8 @@ class SQLTable:
         else:
             computed, fresh, usable, kept = distance(vector, vectors, dialect)[0], [fresh_condition()], a_number, None
         rows = (self._source, self._tie_breakers[0], self._drawn_key(dialect))
-        conditions = [self._in_draw(dialect), vectors.is_not(None), *fresh]
+        with_vector = vectors.is_not(None) if exact is None else exact.has_vector(declaration, vectors)
+        conditions = [self._in_draw(dialect, by_vector=True), with_vector, *fresh]
         return fields_statement(self._shown, rows, computed, (conditions, usable), kept=kept)
 
     def _pane_counts(
@@ -882,7 +890,7 @@ class SQLTable:
         last_key, without_last = (
             (None, filters.conditions) if apart is None else (apart[0], [*apart[2], *filters.listed])
         )
-        within = [] if query == (None, None) else [self._in_draw(dialect)]
+        within = [] if query == (None, None) else [self._in_draw(dialect, by_vector=query[0] is not None)]
         counts = {
             key: (
                 column,
@@ -939,7 +947,7 @@ class SQLTable:
         the rows' child rows, joined on the key (the child's ``parent_key``), and group them to rows, the other taking
         ``max_exact_rows`` child rows (``child_draws``, PRD-D26). Rows without a vector are left out of both, so the
         exact draw computes no distance for them. On a database that answers every request exact (SQLite, DuckDB,
-        Oracle, MariaDB) the draw is ``_exact_nearest``'s."""
+        Oracle, MariaDB, SQL Server) the draw is ``_exact_nearest``'s."""
         if exact_engine(dialect) is not None:
             return self._exact_nearest(vector, rows, request, dialect, window)
         declaration = vector[0]
@@ -970,9 +978,9 @@ class SQLTable:
         self, vector: Query, rows: RowsSelect, request: Plan, dialect: Dialect, window: tuple[int, int]
     ) -> Nearest:
         """A query vector's draw on a database that answers every request exact (``exact_engine``: SQLite with
-        sqlite-vec, DuckDB, Oracle, MariaDB; PRD-F49, PRD-C21, decisions 030, 034, 035 and 037): no count decides it
-        and ``max_exact_rows`` changes nothing; the rows with a vector the filters leave, their keys as the draw reads
-        them (``_drawn_key``) and their distance (``ExactEngine.distance``), the ``top_k`` nearest
+        sqlite-vec, DuckDB, Oracle, MariaDB, SQL Server; PRD-F49, PRD-C21, decisions 030, 034, 035, 037 and 038): no
+        count decides it and ``max_exact_rows`` changes nothing; the rows with a vector the filters leave, their keys
+        as the draw reads them (``_drawn_key``) and their distance (``ExactEngine.distance``), the ``top_k`` nearest
         (``ExactEngine.nearest_first``), a distance that is no number last and dropped when read (``exact_draw``).
         Under child vectors (PRD-D26) the distance of each child row with a vector is computed first and then grouped
         to its row, the least, which leaves a NULL distance out (``ExactEngine.nearest_children``); no draw is
@@ -983,7 +991,7 @@ class SQLTable:
         drawn = (
             self._with_children(rows)
             .with_only_columns(self._drawn_key(dialect).label('k'), computed.label('d'))
-            .where(vectors.is_not(None))
+            .where(engine.has_vector(declaration, vectors))
         )
         grouped = drawn if self._child is None else engine.nearest_children(drawn)
         draw = exact_draw(grouped, engine, declaration.top_k)
@@ -1024,15 +1032,16 @@ class SQLTable:
             matched = best_children(scored.where(match), nearest.top_k, best_first, unflattened=_unflattened(dialect))
         return replace(nearest, text=matched.params({QUERY_TEXT: text}))
 
-    def _in_draw(self, dialect: Dialect) -> ColumnElement[bool]:
-        """The rows whose key is among a draw's keys, bound as ``NEAREST_KEYS`` when the statement runs: one array in
-        the type the key column stores (a ``text[]`` against a ``CHAR(n)`` column compares as text and loses a padded
-        key), as an ``ExactEngine`` takes them (on SQLite one JSON array, ``sqlite_vec.in_draw``; on Oracle an ``IN``
-        list, ``in_list``)."""
+    def _in_draw(self, dialect: Dialect, *, by_vector: bool) -> ColumnElement[bool]:
+        """The rows whose key is among a draw's keys, a query vector's (``by_vector``) or a query text alone's, bound as
+        ``NEAREST_KEYS`` when the statement runs: one array in the type the key column stores (a ``text[]`` against a
+        ``CHAR(n)`` column compares as text and loses a padded key), as an ``ExactEngine`` takes them (``in_keys``: on
+        SQLite one JSON array, ``sqlite_vec.in_draw``; on Oracle an ``IN`` list, ``in_list``; on SQL Server a query
+        vector's as one JSON array, ``mssql_vec.in_draw``, and a text alone's as an ``IN`` list)."""
         key = ranked_key(self._tie_breakers[0], dialect, 'query_vector')
-        exact = exact_engine(dialect)
+        exact = in_keys(dialect, key.column, key.stored, by_vector=by_vector)
         if exact is not None:
-            return exact.in_draw(key.column, key.stored)
+            return exact
         if dialect.name != 'postgresql':  # a query text alone (PRD-F50)
             return in_list(key.column, key.stored)
         return in_array(key.column, key.stored)

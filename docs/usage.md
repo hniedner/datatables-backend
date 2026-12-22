@@ -562,10 +562,19 @@ How many rows, and how exact:
 - **`max_exact_rows`** (10,000 by default, at least `top_k`) decides how the nearest rows are found. When at most that
   many rows with a vector match the request's filters, every one of them is measured and sorted: the answer is exact,
   and needs no vector index (PRD-C21). Above it, the database answers with its vector index, which is fast and may
-  miss some of the true nearest rows, most under a filter that selects a region of the vectors. Raise the bound when
+  miss some of the true nearest rows. Raise the bound when
   exact answers matter more than the cost of sorting that many distances, and lower it when that sort is too slow
   (with an index serving the filters, under about 40 ms up to 10,000 matching rows,
   [decision 029](decisions/029-search-by-meaning.md)).
+
+  **Under a filter whose rows lie far from the query, the index can return wrong rows: a full page with nothing logged at
+  a small `top_k`, a short one with a WARNING at the default 100** ([#704](https://github.com/hniedner/datatables-backend/issues/704)): a user filters by a category about
+  another subject than the words they search for, and the index, which walks the rows nearest the query, finds hardly
+  any that the filter keeps. Measured at 100,000 rows of 768 dimensions, a filter keeping the 30% farthest from the
+  query: 1 to 6% of the true nearest 10 rows came back, on a full page. If your users filter a search by meaning,
+  declare a bound above the rows with a vector a filter can leave (over a child table, the chunks of those rows), `VectorSearch('embedding', 1536, max_exact_rows=40_000)`: every
+  answer under it is exact, in 85 to 90 ms at 30,000 matching rows of 768 dimensions, a time that grows with the
+  matching rows ([the entry](databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows)).
 - **The index.** Above `max_exact_rows`, create the index for the declared distance, or each request reads and sorts
   every matching row: `CREATE INDEX ON documents USING hnsw (embedding vector_cosine_ops);` (`vector_l2_ops` for `'l2'`,
   `vector_ip_ops` for `'inner_product'`). An index holds at most 2,000 dimensions
@@ -608,9 +617,9 @@ async with engine.connect() as connection:  # check_vector_search_sync on a sync
 
 On PostgreSQL it reads only the catalogue and the settings; on SQLite and DuckDB it reads every row of the table
 ([below](#on-sqlite-with-sqlite-vec)), so at start-up it costs a full scan there, and on Oracle the catalogue and,
-for a flexible column, every row ([below](#on-oracle)), and on MariaDB the catalogue ([below](#on-mariadb)). One
-`SchemaError` lists everything by which a request can raise: a database other than PostgreSQL, SQLite, DuckDB, Oracle
-or MariaDB, no pgvector or one before 0.8.0,
+for a flexible column, every row ([below](#on-oracle)), and on MariaDB and SQL Server the catalogue
+([below](#on-mariadb), [below](#on-sql-server)). One `SchemaError` lists everything by which a request can raise: a
+database other than PostgreSQL, SQLite, DuckDB, Oracle, MariaDB or SQL Server 2025, no pgvector or one before 0.8.0,
 the extension in another schema than `extension_schema` (or, with none declared, in one the search_path does not
 reach), a vector column that is missing, of other dimensions or of a type neither `vector_type` takes, and both iterative scans off, with the statements above. The last is reported
 whatever the table's size and index, so on 0.8.x it fails while a small table's requests still work: they raise only
@@ -743,7 +752,8 @@ PostgreSQL ([the limits](differences.md#search-by-meaning)):
 - **Every answer is exact**, and `max_exact_rows` has no effect: about 0.39 s warm at 100,000 rows of 768 dimensions,
   0.008 s under a filter that keeps 1 row in 50 through an index on its column, and several seconds at a million
   ([decision 037](decisions/037-search-by-meaning-on-mariadb.md)). MariaDB's vector index serves no request of the
-  library's; its draw is [#692](https://github.com/hniedner/datatables-backend/issues/692).
+  library's; it can fill a filtered page with wrong rows
+  ([#692](https://github.com/hniedner/datatables-backend/issues/692)).
 - **Cosine and l2** run, and child vectors, a query text and the row fields run as on PostgreSQL;
   `distance='inner_product'` (MariaDB has no function for it), `extension_schema` and `vector_type='halfvec'` raise
   `SchemaError`.
@@ -752,6 +762,33 @@ PostgreSQL ([the limits](differences.md#search-by-meaning)):
   value cannot be malformed, as MariaDB refuses NaN, infinity and another length when it stores one.
 - **A query text** is ranked by the app's `FullTextSearch` callable over MariaDB's SQL (`INSTR`, `REGEXP_INSTR`);
   MariaDB's own `MATCH ... AGAINST` was not tested.
+
+### On SQL Server
+
+The same declaration runs on SQL Server 2025 or later, with no extension: SQL Server computes every distance with
+`VECTOR_DISTANCE` (`'inner_product'` as its `dot`, the inner product negated). The vector column is a `VECTOR(n)` of
+float32 values (`embedding VECTOR(768)`), which SQLAlchemy reflects as `VARBINARY`; its declared or reflected type is
+never read, so declare it in any type (`LargeBinary` serves) or reflect the table. The library binds the query vector
+as the text of one JSON array, cast to `NVARCHAR(MAX)` and then to `VECTOR(n)`, so a vector of any length is one bound
+value ([the entry](databases.md#the-query-vector-is-bound-as-json-text-cast-through-nvarcharmax)). CI runs pyodbc and
+aioodbc (`fetch`) with ODBC Driver 18. What differs from PostgreSQL ([the limits](differences.md#search-by-meaning)):
+
+- **Every answer is exact**, and `max_exact_rows` has no effect: about 71 ms warm at 100,000 rows of 768
+  dimensions, and 10 ms under a filter that keeps 1 row in 50 through an index on its column
+  ([decision 038](decisions/038-search-by-meaning-on-sql-server.md)). SQL Server's vector index filters after its
+  search, so the library writes no statement for it ([decision 036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)).
+- **Every distance** runs, and child vectors, a query text and the row fields run as on PostgreSQL. More than 1,998
+  `dimensions` (the most a `VECTOR` holds), `extension_schema` and `vector_type='halfvec'` raise `SchemaError`
+  before any statement; a float16 column (a preview) is reported by `check_vector_search`.
+- **A server without vectors** (SQL Server 2022 or earlier) raises `SchemaError` naming SQL Server 2025, before any
+  statement reads the table; Azure SQL and SQL database in Fabric are not refused, and not tested
+  ([the entry](databases.md#a-search-by-meaning-needs-sql-server-2025-and-sql-server-2022-is-refused)).
+- **The page's keys** are bound as one JSON array that `OPENJSON` reads in the key column's type, so a draw of 1,000
+  keys is one statement, whose text is the same for any number of keys, and which seeks the key's index, in any
+  collation. A query
+  text alone reads its keys back through an `IN` list, as before.
+- **A query text** is ranked by the app's `FullTextSearch` callable over SQL Server's SQL (`CHARINDEX`); SQL Server's
+  own full text (`CONTAINS`, `FREETEXTTABLE`) was not tested, and there is no recipe for it.
 
 ### Over a child table of chunks
 
@@ -900,12 +937,16 @@ whose `_id`s repeat, a document inside the scope can take a nearest one's place,
 the indices `index` names. Any `unique_key` serves, one of several columns too.
 
 The answer is the engine's at every size, so `max_exact_rows` raises when the table is built, as do
-`extension_schema`, `vector_type='halfvec'` and a `top_k` above `max_result_window`. Lucene's recall was 0.98 to 1.0
-under every filter measured, Faiss's 0.84 for the nearest 1,000 ([decision 029](decisions/029-search-by-meaning.md)). An answer of
+`extension_schema`, `vector_type='halfvec'` and a `top_k` above `max_result_window`. **Under a filter
+whose documents lie far from the query, the page can be full of wrong documents, and nothing is logged**
+([#704](https://github.com/hniedner/datatables-backend/issues/704)): as little as 8 to 32% of the true nearest 10 came back on
+OpenSearch with Lucene and on Elasticsearch 8.19, where a request without a filter found 49 to 93%, on synthetic data,
+and the table has no setting against it yet
+([the entry](databases.md#under-a-filter-far-from-the-query-opensearch-and-elasticsearch-can-fill-the-page-with-wrong-documents)
+names what the engines offer). An answer of
 fewer than `top_k` documents is kept as found, with no error and no WARNING: it cannot be told from fewer matching
 documents. The `nmslib` engine refuses a filter inside the `knn` clause; index the field with `lucene` or `faiss`.
-On Elasticsearch the search considers `min(max(2 × top_k, 100), 10,000)` candidates per shard (`num_candidates`), as
-measured (recall 0.96 to 1.0). A `dot_product` field takes unit-length vectors only, and Elasticsearch refuses a query
+On Elasticsearch the search considers `min(max(2 × top_k, 100), 10,000)` candidates per shard (`num_candidates`). A `dot_product` field takes unit-length vectors only, and Elasticsearch refuses a query
 vector of another length with its own error: normalise the vector, or map the field `max_inner_product`.
 
 Check the declaration once, at start-up, with the client:
@@ -1145,7 +1186,8 @@ each half, are one row of the fusion (section 5 of the PRD).
 The limits, plainly ([differences.md](differences.md#search-by-meaning) gives each reason):
 
 - Only `SQLTable` on PostgreSQL with pgvector 0.8.0 or later, on SQLite with sqlite-vec, on DuckDB 1.1 or later and
-  on Oracle 23.4 or later through python-oracledb and on MariaDB 11.7 or later, `DjangoTable` over PostgreSQL, and `SearchTable` on OpenSearch and Elasticsearch. On another database a request with a query vector
+  on Oracle 23.4 or later through python-oracledb, on MariaDB 11.7 or later and on SQL Server 2025 or later,
+  `DjangoTable` over PostgreSQL, and `SearchTable` on OpenSearch and Elasticsearch. On another database a request with a query vector
   raises `SchemaError` before any query, after the app's own mistakes above, so the app's tests on any database find
   those. `query_vector` is not in the `SyncTable` and
   `AsyncTable` Protocols.

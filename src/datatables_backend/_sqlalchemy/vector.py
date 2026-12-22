@@ -110,8 +110,8 @@ def in_list(key: Expr, stored: TypeEngine[object]) -> ColumnElement[bool]:
 
 def table_names(declaration: VectorSearch, source: FromClause) -> tuple[str | None, str] | None:
     """The schema and the name of ``source`` as declared, where it is a ``Table``, whose vector column's type a check
-    reads in the catalogue (Oracle, MariaDB); for any other source (a join, a select, an alias) None, after one WARNING
-    that the type is not checked."""
+    reads in the catalogue (Oracle, MariaDB, SQL Server); for any other source (a join, a select, an alias) None, after
+    one WARNING that the type is not checked."""
     if isinstance(source, Table):
         return source.schema, source.name
     log.warning(

@@ -71,7 +71,9 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
 - **Search by meaning.** On PostgreSQL with pgvector, `vector_search=VectorSearch('embedding', 1536)` names the
   vector field as a column's `field` names its own (a field, a forward path or an annotation), and `fetch_sync(...,
   query_vector=...)` ranks the rows by it, as on `SQLTable`; on any other database a query vector raises
-  `SchemaError` (`SQLTable` runs the search on several of them). pgvector's `VectorField` works as it is: the
+  `SchemaError` (`SQLTable` runs the search on several of them). **When a filter can leave more rows than
+  `max_exact_rows` (10,000 by default), raise it above them: beyond it a page can be full of wrong rows** ([the entry](databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows)).
+  pgvector's `VectorField` works as it is: the
   vector is read by the draw only, never as a value. Under an aggregating annotation or a `distinct()` QuerySet the draw sorts
   every row ([Databases](databases.md#under-an-aggregating-annotation-or-distinct-djangotables-draw-sorts-every-row)).
   `check_vector_search_sync(queryset)` (`await check_vector_search(queryset)` from async code) checks the declaration on
