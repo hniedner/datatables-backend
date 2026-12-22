@@ -107,9 +107,14 @@ def check_metadata(what: str, text: str, version: str) -> list[str]:
         for name, value in wanted.items()
         if re.sub(r'\s+', '', metadata[name] or '') != re.sub(r'\s+', '', value)
     ]
-    stated = {normal(r): r for r in metadata.get_all('Requires-Dist') or []}
+    return findings + _requirement_findings(what, metadata.get_all('Requires-Dist') or [], requirements)
+
+
+def _requirement_findings(what: str, listed: list[str], requirements: dict[str, str]) -> list[str]:
+    """A requirement the metadata lists that pyproject.toml does not declare, and one it declares that the metadata
+    lacks, each compared by its normal form."""
+    stated = {normal(r): r for r in listed}
     return [
-        *findings,
         *(
             f'{what}: its metadata requires {stated[r]}, which pyproject.toml does not declare'
             for r in sorted(stated.keys() - requirements.keys())
@@ -124,32 +129,44 @@ def check_metadata(what: str, text: str, version: str) -> list[str]:
 def check_sdist(path: Path, version: str, tracked: set[str]) -> list[str]:
     prefix = f'{NAME}-{version}/'
     with tarfile.open(path) as archive:
-        findings = [f'sdist: {name.removeprefix(prefix)} {TWICE}' for name in repeated(archive.getnames())]
-        for name in dict.fromkeys(archive.getnames()):
+        names = archive.getnames()
+        findings = [f'sdist: {name.removeprefix(prefix)} {TWICE}' for name in repeated(names)]
+        for name in dict.fromkeys(names):
+            content = _content(archive, name)
             inner = name.removeprefix(prefix)
-            member = archive.getmember(name)  # the last copy, as a reader by name gets it
-            # None: not a regular file, never read (extractfile would follow a link, or fail on one that leads nowhere)
-            content = file.read() if member.isfile() and (file := archive.extractfile(member)) else None
-            if inner == name:
-                findings.append(f'sdist: {name} is outside {prefix}')
-            else:
-                findings += _sdist_member(inner, content, version, tracked)
-        if prefix + 'PKG-INFO' not in archive.getnames():
+            findings += (
+                [f'sdist: {name} is outside {prefix}']
+                if inner == name
+                else _sdist_member(inner, content, version, tracked)
+            )
+        if prefix + 'PKG-INFO' not in names:
             findings.append('sdist: no PKG-INFO')
     return findings
 
 
+def _content(archive: tarfile.TarFile, name: str) -> bytes | None:
+    """The bytes of the member ``name`` (its last copy, as a reader by name gets it); None when it is not a regular
+    file, which is never read (extractfile would follow a link, or fail on one that leads nowhere)."""
+    member = archive.getmember(name)
+    return file.read() if member.isfile() and (file := archive.extractfile(member)) else None
+
+
 def _sdist_member(inner: str, content: bytes | None, version: str, tracked: set[str]) -> list[str]:
     """The findings on one sdist member under the prefix, ``inner`` being its path below it."""
-    if set(PurePosixPath(inner).parts) & set(PRIVATE):
-        return [f'sdist: {inner} is private and must stay out']
-    if inner == 'PKG-INFO':
+    if inner == 'PKG-INFO':  # not private: its one part is none of PRIVATE
         return check_metadata('sdist', (content or b'').decode(), version)
+    if problem := _misplaced(inner, tracked):
+        return [f'sdist: {inner} {problem}']
+    return [] if content == committed(inner) else [f'sdist: {inner} is not the file as committed']
+
+
+def _misplaced(inner: str, tracked: set[str]) -> str | None:
+    """Why the sdist member at ``inner`` must not be there: it is private, or git does not track it."""
+    if set(PurePosixPath(inner).parts) & set(PRIVATE):
+        return 'is private and must stay out'
     if inner not in tracked:
-        return [f'sdist: {inner} is not tracked by git']
-    if content != committed(inner):
-        return [f'sdist: {inner} is not the file as committed']
-    return []
+        return 'is not tracked by git'
+    return None
 
 
 def check_wheel(path: Path, version: str, tracked: set[str]) -> list[str]:
@@ -159,8 +176,7 @@ def check_wheel(path: Path, version: str, tracked: set[str]) -> list[str]:
         findings = [f'wheel: {name} {TWICE}' for name in repeated(names)]
         for name in dict.fromkeys(names):
             findings += _wheel_member(archive, name, info)
-        package = {p.removeprefix('src/') for p in tracked if p.startswith(f'src/{NAME}/')}
-        findings += [f'wheel: {name} is missing' for name in sorted(package - set(names))]
+        findings += _missing(names, tracked)
         if info + 'METADATA' in names:
             findings += check_metadata('wheel', archive.read(info + 'METADATA').decode(), version)
         else:
@@ -168,17 +184,27 @@ def check_wheel(path: Path, version: str, tracked: set[str]) -> list[str]:
     return findings
 
 
+def _missing(names: list[str], tracked: set[str]) -> list[str]:
+    """A finding for each file git tracks under ``src/datatables_backend/`` that the wheel lacks."""
+    package = {p.removeprefix('src/') for p in tracked if p.startswith(f'src/{NAME}/')}
+    return [f'wheel: {name} is missing' for name in sorted(package - set(names))]
+
+
 def _wheel_member(archive: zipfile.ZipFile, name: str, info: str) -> list[str]:
     """The finding on one wheel member: where it lies, and, for a file git holds, whether it is the committed one."""
     if name.startswith(f'{NAME}/'):
-        source = f'src/{name}'
-    elif name == f'{info}licenses/LICENSE':
-        source = 'LICENSE'
-    elif name.startswith(info):
-        generated = name.removeprefix(info) in GENERATED
-        return [] if generated else [f'wheel: {name} is not a file a wheel of this project holds']
-    else:
+        return _as_committed(archive, name, f'src/{name}')
+    if not name.startswith(info):
         return [f'wheel: {name} is outside {NAME}/ and {info}']
+    if name == f'{info}licenses/LICENSE':
+        return _as_committed(archive, name, 'LICENSE')
+    return (
+        [] if name.removeprefix(info) in GENERATED else [f'wheel: {name} is not a file a wheel of this project holds']
+    )
+
+
+def _as_committed(archive: zipfile.ZipFile, name: str, source: str) -> list[str]:
+    """The finding when the wheel member ``name`` is not the file ``source`` as the commit holds it."""
     return [] if archive.read(name) == committed(source) else [f'wheel: {name} is not {source} as committed']
 
 

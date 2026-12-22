@@ -63,6 +63,7 @@ ENFORCED = (
 TABLE_ROW = re.compile(r'^\s*\|\s*[*_`~\[]*PRD-')
 LISTED = re.compile(r'^\s*(?:(?:[-*+]|\d+[.)])\s+[*_`~\[]*|\*\*|__)PRD-[A-Z]+\d')
 HEADING_LINE = re.compile(r'^\s*#')
+NAMING_HEADING_LINE = re.compile(r'^\s*#.*PRD-')  # a heading line that holds `PRD-`
 HEADING = re.compile(r'^#### (PRD-[A-Z]+\d+)$')
 SECTION = re.compile(
     r'(?:(?!- \*\*(?:Reason|Priority):\*\*).+\n)+'
@@ -77,11 +78,11 @@ def requirements(name: str, text: str) -> tuple[list[tuple[str, str]], list[str]
     """The requirements as (id, priority), and the findings on the PRD's sections."""
     rows: list[tuple[str, str]] = []
     findings: list[str] = []
-    lines = [line.rstrip() for line in text.splitlines()]
+    lines = list(map(str.rstrip, text.splitlines()))
     for number, line in enumerate(lines, 1):
         if form := _form_finding(line):
             findings.append(f'{name}:{number} {form}')
-        if not HEADING_LINE.match(line) or 'PRD-' not in line:
+        if not NAMING_HEADING_LINE.match(line):
             continue
         requirement = _requirement(lines, number)
         if isinstance(requirement, str):
@@ -123,7 +124,7 @@ def _xfail_finding(name: str, node: ast.AST, calls: dict[int, ast.Call]) -> str 
     if not isinstance(node, ast.Attribute | ast.Name) or getattr(node, 'attr', getattr(node, 'id', '')) != 'xfail':
         return None
     where = f'{name}:{node.lineno} xfail'
-    owner = node.value if isinstance(node, ast.Attribute) else None
+    owner = getattr(node, 'value', None)  # an ast.Name has none
     owner_name = getattr(owner, 'attr', getattr(owner, 'id', None))
     if (call := calls.get(id(node))) is None:
         return f'{where} is not called; write xfail(reason=..., strict=True, raises=...)'
@@ -135,51 +136,70 @@ def _xfail_finding(name: str, node: ast.AST, calls: dict[int, ast.Call]) -> str 
 def _mark_finding(call: ast.Call, where: str) -> str | None:
     """The first of strict, raises and an issue in the reason that an xfail mark's call lacks."""
     keywords = {keyword.arg: keyword.value for keyword in call.keywords}
-    strict, reason = keywords.get('strict'), keywords.get('reason')
-    if not (isinstance(strict, ast.Constant) and strict.value is True):
+    if _literal(keywords.get('strict')) is not True:
         return f'{where} is not strict'
     if 'raises' not in keywords:
         return f'{where} names no expected exception (raises=)'
-    if not (isinstance(reason, ast.Constant) and ISSUE.search(str(reason.value))):
+    if not ISSUE.search(str(_literal(keywords.get('reason')))):
         return f'{where} names no issue'
     return None
+
+
+def _literal(node: ast.expr | None) -> object:
+    """The value a node writes as a literal; None for any other node."""
+    return node.value if isinstance(node, ast.Constant) else None
 
 
 def check(prd_name: str, prd_text: str, tests: list[tuple[str, str]], enforce: list[str]) -> tuple[list[str], str]:
     """The findings, and the success line."""
     rows, findings = requirements(prd_name, prd_text)
-    if not rows:
-        findings.append('the PRD holds no requirement')
-    counts = Counter(rid for rid, _ in rows)
-    findings.extend(f'{rid} is defined {count} times in the PRD' for rid, count in counts.items() if count > 1)
+    findings += _row_findings(rows)
     priority = dict(rows)
-    known_letters = {rid[4:].rstrip('0123456789') for rid in priority}
-    findings.extend(
-        f'enforce entry {entry} names no PRD id or letter'
-        for entry in enforce
-        if entry not in priority.keys() | known_letters
-    )
-    named = {name: _named(text) for name, text in tests}
-    enforced = [
-        rid
-        for rid, level in priority.items()
-        if level != 'later' and (rid in enforce or rid[4:].rstrip('0123456789') in enforce)
-    ]
-    every = set().union(*named.values())
-    findings.extend(f'{rid} is named by no test' for rid in enforced if rid not in every)
-    findings.extend(
-        f'{name} names {rid}, which does not exist'
-        for name, ids in named.items()
-        for rid in sorted(ids - priority.keys())
-    )
-    for name, text in tests:
-        findings.extend(xfail_findings(name, text))
+    findings += _enforce_findings(priority, enforce)
+    enforced = _enforced(priority, enforce)
+    findings += _naming_findings({name: _named(text) for name, text in tests}, priority, enforced)
+    findings += [finding for name, text in tests for finding in xfail_findings(name, text)]
     levels = Counter(priority.values())
     summary = (
         f'trace check: {len(priority)} requirements ({levels["must"]} must, {levels["should"]} should, '
         f'{levels["later"]} later), {len(enforced)} enforced, each named by a test'
     )
     return findings, summary
+
+
+def _row_findings(rows: list[tuple[str, str]]) -> list[str]:
+    """The findings on the requirements as a whole: none at all, or an id defined twice."""
+    counts = Counter(rid for rid, _ in rows)
+    twice = [f'{rid} is defined {count} times in the PRD' for rid, count in counts.items() if count > 1]
+    return (['the PRD holds no requirement'] if not rows else []) + twice
+
+
+def _letter(rid: str) -> str:
+    """The group letter of a requirement id: ``F`` for ``PRD-F25``."""
+    return rid[4:].rstrip('0123456789')
+
+
+def _enforce_findings(priority: dict[str, str], enforce: list[str]) -> list[str]:
+    """A finding for each enforce entry that is neither a PRD id nor the letter of one."""
+    known = priority.keys() | {_letter(rid) for rid in priority}
+    return [f'enforce entry {entry} names no PRD id or letter' for entry in enforce if entry not in known]
+
+
+def _enforced(priority: dict[str, str], enforce: list[str]) -> list[str]:
+    """The must and should requirements that ``enforce`` names by id or by letter."""
+    return [rid for rid, level in priority.items() if level != 'later' and (rid in enforce or _letter(rid) in enforce)]
+
+
+def _naming_findings(named: dict[str, set[str]], priority: dict[str, str], enforced: list[str]) -> list[str]:
+    """An enforced requirement that no test names, and a requirement a test names that the PRD does not hold."""
+    every = set().union(*named.values())
+    missing = [f'{rid} is named by no test' for rid in enforced if rid not in every]
+    unknown = [
+        f'{name} names {rid}, which does not exist'
+        for name, ids in named.items()
+        for rid in sorted(ids - priority.keys())
+    ]
+    return missing + unknown
 
 
 def _named(text: str) -> set[str]:

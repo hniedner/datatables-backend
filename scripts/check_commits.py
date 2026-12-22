@@ -39,11 +39,16 @@ def git(*args: str) -> subprocess.CompletedProcess[bytes]:
 
 def hook() -> dict[str, Any]:
     """The commit-msg hook ``commit-header``, as the checkout's pre-commit configuration declares it."""
-    config = yaml.safe_load((ROOT / '.pre-commit-config.yaml').read_text(encoding='utf-8'))
-    found = [h for repo in config['repos'] for h in repo['hooks'] if h['id'] == 'commit-header']
+    found = [h for h in _hooks() if h['id'] == 'commit-header']
     if len(found) != 1 or found[0]['language'] != 'pygrep':
         sys.exit('.pre-commit-config.yaml must declare the pygrep hook commit-header once')
     return found[0]
+
+
+def _hooks() -> list[dict[str, Any]]:
+    """Every hook of the checkout's pre-commit configuration."""
+    config = yaml.safe_load((ROOT / '.pre-commit-config.yaml').read_text(encoding='utf-8'))
+    return [h for repo in config['repos'] for h in repo['hooks']]
 
 
 def refused_by_the_hook(headers: dict[str, bytes]) -> set[str]:
@@ -62,16 +67,31 @@ def refused_by_the_hook(headers: dict[str, bytes]) -> set[str]:
 
 def findings(headers: dict[str, bytes]) -> list[str]:
     """One line per refused header, in the order of ``headers``."""
+    reasons = _reasons(headers)
+    return [
+        f'{sha}: {reasons[sha]}: {CONTROL.sub("?", header.decode(errors="replace"))}'
+        for sha, header in headers.items()
+        if sha in reasons
+    ]
+
+
+def _reasons(headers: dict[str, bytes]) -> dict[str, str]:
+    """Why each refused header is refused, by its SHA: work in progress, or the hook refuses it."""
     wip = {sha for sha, header in headers.items() if WORK_IN_PROGRESS.match(header)}
     refused = refused_by_the_hook({sha: header for sha, header in headers.items() if sha not in wip})
-    shown = {sha: CONTROL.sub('?', header.decode(errors='replace')) for sha, header in headers.items()}
-    return [
-        f'{sha}: not for main (squash or reword it): {shown[sha]}'
-        if sha in wip
-        else f'{sha}: not a conventional header of at most 100 characters: {shown[sha]}'
-        for sha in headers
-        if sha in wip | refused
-    ]
+    return {
+        **dict.fromkeys(refused, 'not a conventional header of at most 100 characters'),
+        **dict.fromkeys(wip, 'not for main (squash or reword it)'),
+    }
+
+
+def _range_base(head: str, base: str) -> str:
+    """BASE, or ``HEAD~1`` when BASE is empty or not a commit of the clone."""
+    if base and git('cat-file', '-e', f'{base}^{{commit}}').returncode == 0:
+        return base
+    print('This event names no base commit in this clone (a new branch or tag, a release, a manual run):')
+    print(f'checking {head}~1..{head}.')
+    return f'{head}~1'
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -79,11 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('head')
     parser.add_argument('base', nargs='?', default='')
     args = parser.parse_args(argv)
-    base = args.base
-    if not base or git('cat-file', '-e', f'{base}^{{commit}}').returncode != 0:
-        print('This event names no base commit in this clone (a new branch or tag, a release, a manual run):')
-        print(f'checking {args.head}~1..{args.head}.')
-        base = f'{args.head}~1'
+    base = _range_base(args.head, args.base)
     listed = git('rev-list', '--no-merges', f'{base}..{args.head}')
     if listed.returncode != 0:  # an unknown head, or a root commit with no HEAD~1: nothing would be checked
         sys.exit(f'git rev-list {base}..{args.head} failed:\n{listed.stderr.decode()}')

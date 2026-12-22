@@ -21,10 +21,12 @@ than a break needs is refused even when the commits were not checked.
 """
 
 import argparse
+from collections.abc import Iterable
 from collections.abc import Iterator
 import re
 import subprocess
 import sys
+from typing import TypeGuard
 
 import griffe
 
@@ -79,22 +81,28 @@ def compared(was: _Loaded, now: _Loaded) -> list[griffe.Breakage]:
     directly, which covers a class's members only."""
     if was.name != now.name or was.parent is None or now.parent is None:
         return [*griffe.find_breaking_changes(was, now)]
-    return [
-        b
-        for b in griffe.find_breaking_changes(was.parent, now.parent)
-        if any(b.obj.path == path or b.obj.path.startswith(f'{path}.') for path in (was.path, now.path))
-    ]
+    return _under(griffe.find_breaking_changes(was.parent, now.parent), (was.path, now.path))
+
+
+def _under(found: Iterable[griffe.Breakage], paths: tuple[str, str]) -> list[griffe.Breakage]:
+    """The breaks filed under an object of ``paths`` or one of its members."""
+    return [b for b in found if any(b.obj.path == path or b.obj.path.startswith(f'{path}.') for path in paths)]
 
 
 def package_aliases(module: _Loaded) -> Iterator[griffe.Alias]:
     """The public names of the module and of its public submodules, depth first, that name an object of the
     package."""
     for member in module.members.values():
-        if isinstance(member, griffe.Alias) and member.is_public and member.target_path.startswith(f'{PACKAGE}.'):
+        if _names_ours(member):
             yield member
     for sub in module.modules.values():
         if not sub.name.startswith('_'):
             yield from package_aliases(sub)
+
+
+def _names_ours(member: _Loaded) -> TypeGuard[griffe.Alias]:
+    """A public alias that names an object of the package."""
+    return isinstance(member, griffe.Alias) and member.is_public and member.target_path.startswith(f'{PACKAGE}.')
 
 
 def previous(before: _Loaded, path: str) -> _Loaded | None:
