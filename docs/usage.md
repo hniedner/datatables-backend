@@ -1046,10 +1046,11 @@ going by the place among the nearest rows, then among the text matches. A row fo
 row not yet embedded can still be found by its words. `recordsFiltered` is the number of rows kept, at most `top_k`.
 
 **Does the text help beside the vector?** Not always: each half counts the same, so a weak text half pulls good rows
-down. On three judged English corpora, with one embedding model, the fusion ranked as well as the vector alone on one
-(nDCG@10 0.71 against 0.72) and worse on two (0.37 against 0.39, 0.35 against 0.42), while it found about as many
-relevant rows among the first 100 ([decision 040](decisions/040-no-weight-on-the-fusion.md)). Texts of codes, names and
-identifiers, and rows without a vector, were not among them, and are where the words can find what the vector misses.
+down. On four judged English corpora, with one embedding model, the fusion ranked better than the vector alone where the
+words alone did as well as the vector (nDCG@10 0.38 against 0.33), about the same on one (0.71 against 0.72), and worse on
+the two where the words were weakest beside it (0.37 against 0.39, 0.35 against 0.42)
+([decision 040](decisions/040-no-weight-on-the-fusion.md)). Texts of codes, names and identifiers, and rows without a
+vector, were not among them, and are where the words can find what the vector misses.
 Compare both on queries of your own; to rank by the vector alone, pass no `query_text`.
 
 - **Any word, each once.** `websearch_to_tsquery` and `plainto_tsquery` ask for every word, so a sentence matches
