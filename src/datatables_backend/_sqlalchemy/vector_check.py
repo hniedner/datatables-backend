@@ -1,5 +1,5 @@
 """``check_vector_search``'s findings in PostgreSQL's catalogue (PRD-D25); those of a database that answers every
-request exact (SQLite, DuckDB) are its ``ExactEngine.check``'s."""
+request exact (SQLite, DuckDB, Oracle) are its ``ExactEngine.check``'s."""
 
 from __future__ import annotations
 
@@ -32,11 +32,9 @@ from .pgvector import pgvector_names
 from .pgvector import scan_settings
 from .pgvector import scans_fix
 from .running import dialect_of
-from .running import synced_bind
+from .running import translated_schema
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from sqlalchemy.engine import Connection
     from sqlalchemy.engine import Dialect
     from sqlalchemy.engine import Engine
@@ -186,7 +184,7 @@ async def check_vector(waits: Waits, declaration: VectorSearch | None, vectors: 
             'dimensions) to SQLTable, or do not call it.'
         )
     dialect = dialect_of(waits.source, waits.table)
-    refusal = unanswered(dialect.name, declaration, subject='vector_search')
+    refusal = unanswered(dialect, declaration, subject='vector_search')
     if refusal is not None:
         raise SchemaError(refusal)
     exact = EXACT.get(dialect.name)
@@ -299,9 +297,7 @@ def relation_name(
     """A table's name, its schema and name, as the dialect quotes it, in the schema the connection's
     ``schema_translate_map`` gives it, as the requests read it."""
     schema, name = table
-    if running is not None:
-        translate = synced_bind(running).get_execution_options().get('schema_translate_map')
-        schema = cast('str | None', cast('Mapping[object, object]', translate or {}).get(schema, schema))
+    schema = translated_schema(schema, running)
     preparer = dialect.identifier_preparer
     return preparer.quote(name) if schema is None else f'{preparer.quote_schema(schema)}.{preparer.quote(name)}'
 

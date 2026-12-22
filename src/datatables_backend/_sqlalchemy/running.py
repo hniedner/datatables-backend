@@ -196,6 +196,15 @@ def pool_of(bind: Engine | Connection | AsyncConnection) -> object:
     return synced_bind(bind).engine.pool
 
 
+def translated_schema(schema: str | None, running: Engine | Connection | AsyncConnection | None) -> str | None:
+    """A table's schema as the connection's ``schema_translate_map`` gives it, as the requests read it; as declared
+    where ``running`` is None."""
+    if running is None:
+        return schema
+    translate = synced_bind(running).get_execution_options().get('schema_translate_map')
+    return cast('str | None', cast('Mapping[object, object]', translate or {}).get(schema, schema))
+
+
 def synced_bind(bind: Engine | Connection | AsyncConnection) -> Engine | Connection:
     """The sync engine or connection of ``bind``; an async one wraps one."""
     return cast('Engine | Connection', getattr(bind, 'sync_connection', None) or getattr(bind, 'sync_engine', bind))

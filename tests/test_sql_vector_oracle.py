@@ -1,0 +1,1648 @@
+"""Search by meaning on Oracle Database, exact, through the public API (PRD-D25, PRD-D26, PRD-F49, PRD-F50, PRD-C21,
+PRD-O10, #602, #646).
+
+Oracle Database 23ai computes the three distances with `VECTOR_DISTANCE(v, q, COSINE | EUCLIDEAN | DOT)` (DOT negated,
+as pgvector's `<#>`), so a table on the `oracle` dialect through python-oracledb takes `vector_search`, and with it
+`child_vectors`, `full_text_search` and `child_text`; every answer is exact, so `max_exact_rows` changes nothing, and
+that holds with an approximate index on the column (an HNSW or an IVF index: Oracle's plain `FETCH FIRST` takes one).
+The vector column is a `VECTOR` of FLOAT32 of the declared dimensions, fixed (`VECTOR(3, FLOAT32)`) or flexible
+(`VECTOR(*, *)`, `VECTOR(3, *)`, `VECTOR(*, FLOAT32)`) holding such vectors; the declared SQLAlchemy type is never read
+(`LargeBinary` here, `NullType` and a reflected table in one test). Each test creates its tables in raw SQL through
+python-oracledb's own cursor, a list bound as a FLOAT32 vector (`array('f')`), an `array.array` as it is (FLOAT64 `'d'`,
+INT8 `'b'`). A fixed column cannot hold NaN, infinity or another length (Oracle refuses them when stored: asserted as
+a precondition), so a stored vector has no distance only where it is NULL, or a zero vector under cosine (NaN). Every
+test runs `fetch_sync` and `fetch` (python-oracledb's thin mode, CI's), each on a session of its own; the expected rows
+come from the reference evaluator's `pgvector_distance` over small whole numbers and reuse
+tests/test_sql_vector_sqlite.py's rows, reckonings and helpers, where the vectors are the same, and, over random
+vectors, Oracle's own distances read in a full scan. A refusal is asserted on what `raised` returns, never with
+`pytest.raises`; a setup a test leans on is asserted first with `precondition`.
+
+The leg: DTB_SQL_URL and DTB_SQL_ASYNC_URL naming an Oracle database (`oracle+oracledb://dtb_test:...` and
+`oracle+oracledb_async://...`, CI's `oracle` job); on any other leg each test skips, saying so (`NO_ORACLE`), but the
+refusal of SQLAlchemy's cx_Oracle dialect, which runs on a stand-in in memory on every leg. The tests own the tables
+`dtb_test_vec_items` (and, quoted in lowercase, `"dtb_test_vec_items"`), `dtb_test_vec_keys`, `dtb_test_vec_chunks` and
+`dtb_test_vec_passages` in the user's schema, each dropped before each test, and the indexes on them. The HNSW case of
+the index test needs the instance's vector memory, which Oracle Database Free leaves at 0: as SYSDBA, `ALTER SYSTEM SET
+vector_memory_size=400M SCOPE=SPFILE`, then restart the instance (`SHUTDOWN IMMEDIATE`, `STARTUP`, `ALTER PLUGGABLE
+DATABASE ALL OPEN`), as CI's `oracle` job does before the tests; without it that case fails its precondition, saying
+so. The IVF case needs none (MEASURED: it builds at `vector_memory_size` 0).
+"""
+
+import array
+from collections.abc import AsyncIterator
+from collections.abc import Callable
+from collections.abc import Mapping
+from collections.abc import Sequence
+from dataclasses import dataclass
+from dataclasses import field
+from datetime import datetime
+from functools import partial
+import logging
+import math
+import random
+import re
+from typing import Any
+from typing import cast
+
+import pytest
+from sqlalchemy import Column as SQLColumn
+from sqlalchemy import DateTime
+from sqlalchemy import Engine
+from sqlalchemy import Integer
+from sqlalchemy import LargeBinary
+from sqlalchemy import MetaData
+from sqlalchemy import String
+from sqlalchemy import Table
+from sqlalchemy import create_engine
+from sqlalchemy import event
+from sqlalchemy import func
+from sqlalchemy.dialects import registry
+from sqlalchemy.dialects.sqlite.pysqlite import SQLiteDialect_pysqlite
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
+from sqlalchemy.types import NullType
+from sqlalchemy.types import TypeEngine
+
+from datatables_backend import Column
+from datatables_backend import DTParams
+from datatables_backend import DTResponse
+from datatables_backend import FullTextSearch
+from datatables_backend import SchemaError
+from datatables_backend import VectorSearch
+from datatables_backend.sqlalchemy import ChildVectors
+from datatables_backend.sqlalchemy import SQLTable
+
+from .conftest import SQL_URLS
+from .conftest import async_engine
+from .conftest import nearest
+from .conftest import request
+from .conftest import words_search
+from .reference_evaluator import Distance
+from .reference_evaluator import pgvector_distance
+from .test_sql import ids
+from .test_sql_vector import FUSED
+from .test_sql_vector import FUSION_ROWS
+from .test_sql_vector import ORIGIN
+from .test_sql_vector import child_text
+from .test_sql_vector import precondition
+from .test_sql_vector import raised
+from .test_sql_vector import raised_async
+from .test_sql_vector_sqlite import ALONE
+from .test_sql_vector_sqlite import ANOTHER
+from .test_sql_vector_sqlite import BOUND_CHILDREN
+from .test_sql_vector_sqlite import BOUND_PARENTS
+from .test_sql_vector_sqlite import CHILD_FUSED
+from .test_sql_vector_sqlite import CHILD_TEXTS
+from .test_sql_vector_sqlite import COUNT
+from .test_sql_vector_sqlite import CRIMSON
+from .test_sql_vector_sqlite import CRIMSON_ROWS
+from .test_sql_vector_sqlite import DISTANCE
+from .test_sql_vector_sqlite import E_TEAMS
+from .test_sql_vector_sqlite import FAMILY_CHILDREN
+from .test_sql_vector_sqlite import FAMILY_PARENTS
+from .test_sql_vector_sqlite import FUSION_CHILDREN
+from .test_sql_vector_sqlite import FUSION_GAPS
+from .test_sql_vector_sqlite import FUSION_NOTED
+from .test_sql_vector_sqlite import FUSION_PARENTS
+from .test_sql_vector_sqlite import KEPT
+from .test_sql_vector_sqlite import LEFT_OUT
+from .test_sql_vector_sqlite import NOTED_CHILDREN
+from .test_sql_vector_sqlite import NOTED_COLUMNS
+from .test_sql_vector_sqlite import NOTED_PARENTS
+from .test_sql_vector_sqlite import OWN
+from .test_sql_vector_sqlite import QUERY
+from .test_sql_vector_sqlite import SAME
+from .test_sql_vector_sqlite import SENTENCE
+from .test_sql_vector_sqlite import SPREAD
+from .test_sql_vector_sqlite import UNDISTANCED
+from .test_sql_vector_sqlite import UNSAID
+from .test_sql_vector_sqlite import UNSAID_TEXT
+from .test_sql_vector_sqlite import UNSAID_VECTOR
+from .test_sql_vector_sqlite import Child
+from .test_sql_vector_sqlite import ChildShape
+from .test_sql_vector_sqlite import Noted
+from .test_sql_vector_sqlite import Parent
+from .test_sql_vector_sqlite import close_to
+from .test_sql_vector_sqlite import in_body
+from .test_sql_vector_sqlite import instr
+from .test_sql_vector_sqlite import label_of
+from .test_sql_vector_sqlite import logged_by_library
+from .test_sql_vector_sqlite import nearest_noted
+from .test_sql_vector_sqlite import nearest_of
+from .test_sql_vector_sqlite import nearest_parents
+
+#: Whether the leg's database is Oracle (CI's `oracle` job)
+ORACLE_LEG = bool(SQL_URLS[0]) and make_url(SQL_URLS[0]).get_backend_name() == 'oracle'
+#: The reason a test of search by meaning on Oracle does not run elsewhere, said in its skip
+NO_ORACLE = (
+    'this test needs Oracle Database 23ai or later through python-oracledb (PRD-D25): DTB_SQL_URL names no Oracle '
+    'database, so this leg has none to test (PostgreSQL with pgvector has tests/test_sql_vector.py, SQLite with '
+    'sqlite-vec tests/test_sql_vector_sqlite.py, DuckDB tests/test_sql_vector_duckdb.py)'
+)
+#: The tables the tests own, as a DROP names them, each dropped before each test: Oracle holds the unquoted names in
+#: capitals, and one test's `dtb_test_vec_items` quoted in lowercase
+OWNED = (
+    'dtb_test_vec_items',
+    '"dtb_test_vec_items"',
+    'dtb_test_vec_keys',
+    'dtb_test_vec_chunks',
+    'dtb_test_vec_passages',
+)
+
+#: The column types a vector of 3 dimensions is stored in, each answered alike without a change of schema: fixed, and
+#: flexible in its dimensions, its format or both
+KINDS = ['VECTOR(3, FLOAT32)', 'VECTOR(*, *)', 'VECTOR(3, *)', 'VECTOR(*, FLOAT32)']
+#: Every distance the declaration names, each answered on Oracle (inner_product as pgvector's `<#>`, negated)
+DISTANCES: list[Distance] = ['cosine', 'l2', 'inner_product']
+#: Under each distance, a stored vector with no distance beside NULL, or NULL alone: a zero vector under cosine is NaN;
+#: under l2 and the inner product every vector Oracle stores has a distance
+UNDISTANCED_CASES = [
+    pytest.param('cosine', [0, 0, 0], id='a zero vector under cosine'),
+    pytest.param('l2', None, id='NULL alone under l2'),
+    pytest.param('inner_product', None, id='NULL alone under inner_product'),
+]
+
+CREATE = (
+    'CREATE TABLE dtb_test_vec_items (id NUMBER(10) PRIMARY KEY, label VARCHAR2(40), team VARCHAR2(10), '
+    'active NUMBER(1), embedding {kind})'
+)
+INSERT = 'INSERT INTO dtb_test_vec_items (id, label, team, active, embedding) VALUES (:1, :2, :3, :4, :5)'
+CREATE_UNVECTORED = (
+    'CREATE TABLE dtb_test_vec_items (id NUMBER(10) PRIMARY KEY, label VARCHAR2(40), team VARCHAR2(10), '
+    'active NUMBER(1))'
+)
+INSERT_PARENTS = 'INSERT INTO dtb_test_vec_items (id, label, team, active) VALUES (:1, :2, :3, :4)'
+
+
+def items(vector_type: TypeEngine[Any] | None = None) -> Table:
+    """`dtb_test_vec_items` as the tests declare it: a key, a label, a team, a flag (`NUMBER(1)`, 1 or 0) and the
+    vector column `embedding`, declared ``vector_type`` (`LargeBinary` by default; Oracle's type is never read)."""
+    return Table(
+        'dtb_test_vec_items',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('label', String(40)),
+        SQLColumn('team', String(10)),
+        SQLColumn('active', Integer),
+        SQLColumn('embedding', LargeBinary() if vector_type is None else vector_type),
+    )
+
+
+vectors = items()
+COLUMNS = [Column('id'), Column('label'), Column('team')]
+NAMES = ('id', 'label', 'team')
+
+type Stored = tuple[int, str, str, bool | None, object]
+
+
+def bound(value: object) -> object:
+    """A value as the tests store it through python-oracledb: a list as a FLOAT32 vector, a bool as 1 or 0, any other
+    value as it is (an `array.array` keeps its format)."""
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, list):
+        return array.array('f', [float(each) for each in cast('list[float]', value)])
+    return value
+
+
+@dataclass
+class Ora:
+    """The leg's sync and async engines on its Oracle database, and every statement either sends with its parameters
+    (`sent`)."""
+
+    engine: Engine
+    async_engine: AsyncEngine
+    sent: list[tuple[str, Any]] = field(default_factory=list)
+
+    def statements(self) -> list[str]:
+        """The text of every statement sent."""
+        return [statement for statement, _ in self.sent]
+
+    def run(self, statement: str, rows: Sequence[Sequence[object]] | None = None) -> None:
+        """``statement`` once, or for each of ``rows`` (`bound`), committed, through python-oracledb's own cursor, so a
+        vector is bound in the format the test gives; nothing of it is recorded. Oracle's own error is raised as it
+        is."""
+        import oracledb
+
+        connection = self.engine.raw_connection()
+        try:
+            cursor = cast('oracledb.Connection', connection.driver_connection).cursor()
+            if rows is None:
+                cursor.execute(statement)
+            elif rows:
+                values = [[bound(each) for each in row] for row in rows]
+                vectored = {place for row in values for place, each in enumerate(row) if isinstance(each, array.array)}
+                cursor.setinputsizes(
+                    *(oracledb.DB_TYPE_VECTOR if place in vectored else None for place in range(len(values[0])))
+                )
+                cursor.executemany(statement, values)
+            connection.commit()
+        finally:
+            connection.close()
+
+    def rows(self, query: str, **binds: object) -> list[tuple[Any, ...]]:
+        """``query``'s rows, run in raw SQL with ``binds`` (a list bound as a FLOAT32 vector)."""
+        with self.engine.connect() as connection:
+            result = connection.exec_driver_sql(query, {name: bound(value) for name, value in binds.items()})
+            return [tuple(each) for each in result]
+
+    def found(self, query: str, **binds: object) -> list[Any]:
+        """The first column of ``query``'s rows (`rows`)."""
+        return [each[0] for each in self.rows(query, **binds)]
+
+
+@pytest.fixture
+async def ora() -> AsyncIterator[Ora]:
+    """`Ora` on the leg's Oracle database, the tables the tests own dropped first; on any other leg the test skips,
+    saying so (`NO_ORACLE`)."""
+    if not ORACLE_LEG:
+        pytest.skip(NO_ORACLE)
+    ora = Ora(create_engine(SQL_URLS[0]), async_engine(SQL_URLS[1]))
+    for name in OWNED:
+        ora.run(f'DROP TABLE IF EXISTS {name} PURGE')
+
+    def record(_conn: object, _cursor: object, statement: str, parameters: Any, _context: object, _many: bool) -> None:
+        ora.sent.append((statement, parameters))
+
+    for each in (ora.engine, ora.async_engine.sync_engine):
+        event.listen(each, 'before_cursor_execute', record)
+    try:
+        yield ora
+    finally:
+        ora.engine.dispose()
+        await ora.async_engine.dispose()
+
+
+def row(key: int, team: str, vector: object, *, active: bool = True, label: str | None = None) -> Stored:
+    """A row of `dtb_test_vec_items`, its vector a list (stored as FLOAT32), an `array.array` or None."""
+    return key, label or f'item {key}', team, active, vector
+
+
+def stored(ora: Ora, rows: Sequence[Stored], kind: str = 'VECTOR(3, FLOAT32)') -> None:
+    """``rows`` in a new `dtb_test_vec_items` whose vector column is of the type ``kind``."""
+    ora.run(CREATE.format(kind=kind))
+    ora.run(INSERT, rows)
+
+
+def searching(**options: Any) -> SQLTable:
+    """`vectors` declaring its vector column `embedding` of 3 dimensions with ``options`` (PRD-D25)."""
+    return SQLTable(vectors, COLUMNS, vector_search=VectorSearch('embedding', 3, **options))
+
+
+async def answered(table: SQLTable, ora: Ora, params: DTParams, **keywords: Any) -> list[DTResponse]:
+    """The answers of `fetch_sync` and `fetch` to ``params`` with ``keywords``, each on a session of its own."""
+    with Session(ora.engine) as session:
+        synced = table.fetch_sync(params, session, **keywords)
+    async with AsyncSession(ora.async_engine) as async_session:
+        fetched = await table.fetch(params, async_session, **keywords)
+    return [synced, fetched]
+
+
+async def refused(table: SQLTable, ora: Ora, params: DTParams, **keywords: Any) -> list[Exception | None]:
+    """What `fetch_sync` and `fetch` raise for ``params`` with ``keywords`` (None for an answer)."""
+    with Session(ora.engine) as session:
+        synced = raised(lambda: table.fetch_sync(params, session, **keywords))
+    async with AsyncSession(ora.async_engine) as async_session:
+        fetched = await raised_async(lambda: table.fetch(params, async_session, **keywords))
+    return [synced, fetched]
+
+
+async def checked(table: SQLTable, ora: Ora) -> list[object]:
+    """What `check_vector_search_sync` and `check_vector_search` return, or what they raise."""
+    with Session(ora.engine) as session:
+        try:
+            synced: object = table.check_vector_search_sync(session)
+        except Exception as error:  # the outcome, asserted by the caller
+            synced = error
+    async with AsyncSession(ora.async_engine) as async_session:
+        try:
+            fetched: object = await table.check_vector_search(async_session)
+        except Exception as error:  # the outcome, asserted by the caller
+            fetched = error
+    return [synced, fetched]
+
+
+def named_in(message: str, *names: str) -> list[str]:
+    """Those of ``names`` that ``message`` does not hold as a word of its own, in any case (Oracle writes a name it
+    reads from its catalogue in capitals)."""
+    return [name for name in names if not re.search(rf'(?<![\w.]){re.escape(name)}(?![\w])', message, re.IGNORECASE)]
+
+
+def condition_of(message: str) -> str:
+    """The condition a check's message ends with, after its last `WHERE`."""
+    precondition('WHERE ' in message, f'the message names no condition: {message}')
+    return message.rsplit('WHERE ', 1)[1].rstrip().removesuffix('.')
+
+
+def label_at(text: Any) -> tuple[Any, Any]:
+    """tests/test_sql_vector_sqlite.py's `instr` over `vectors`, Oracle's `INSTR` alike: a row matches where its label
+    holds the text, nearer its start scoring higher, so `FUSED`'s reckoning holds on Oracle too."""
+    return instr(text, vectors)
+
+
+#: `KEPT` in `crimson` and active, and three rows at the query itself, each left out by one filter: 10 by the base
+#: filter (inactive), 11 by the scope, 12 by the request's filter (`blue`); as tests/test_sql_vector_sqlite.py's
+NEAR_ROWS = [
+    *(row(key, 'crimson', vector, label=label_of(key)) for key, vector in KEPT.items()),
+    row(10, 'crimson', QUERY, active=False),
+    row(11, 'crimson', QUERY),
+    row(12, 'blue', QUERY),
+]
+
+
+@pytest.mark.parametrize('kind', KINDS)
+@pytest.mark.parametrize('distance', DISTANCES)
+async def test_a_query_vector_answers_the_top_k_nearest_rows_under_every_filter_paged_and_ordered_within_them(
+    ora: Ora, distance: Distance, kind: str
+):
+    """PRD-D25, PRD-F49, PRD-O10, PRD-F31 on Oracle (#646): `fetch_sync` and `fetch` with a query vector answer the
+    `top_k` (4) rows nearest to it of those the base filter, the scope and the request's filter leave, by the declared
+    distance (cosine, l2, and inner_product as pgvector's negated inner product), nearest first and a tie by the key (3
+    and 6), whether the column is a fixed `VECTOR(3, FLOAT32)` or flexible; `recordsTotal` is the rows under the base
+    filter and the scope (10), `recordsFiltered` the rows kept (4); `start` and `length` walk the draw, and a client's
+    order sorts the draw's rows (by label) and then cuts its window. Each filter leaves out a row at the query itself,
+    which would rank first or second. Catches Oracle's refusal kept (today's `SchemaError` naming PostgreSQL, SQLite and
+    DuckDB), a distance refused or computed as another (DOT's sign), a query vector bound in a format a FLOAT32 column
+    refuses (FLOAT64), any filter dropped from the draw or applied after it, a tie broken otherwise, the page cut from
+    the whole table, and a client's order that sorts every row the filters leave."""
+    table = SQLTable(
+        vectors,
+        COLUMNS,
+        base_filter=vectors.c.active == 1,
+        vector_search=VectorSearch('embedding', 3, distance=distance, top_k=4),
+    )
+    stored(ora, NEAR_ROWS, kind)
+    drawn = nearest_of(KEPT, distance, 4)
+    precondition({3, 6} <= set(drawn), f'the draw {drawn} holds no tie')
+    by_label = sorted(drawn, key=label_of)
+    label_order = [{'column': 1, 'dir': 'asc'}]
+    cases = [
+        ('the whole draw', request(*NAMES, column_search=CRIMSON), drawn),
+        ('its first page of 2', request(*NAMES, column_search=CRIMSON, length=2), drawn[:2]),
+        ('its second page of 2', request(*NAMES, column_search=CRIMSON, start=2, length=2), drawn[2:]),
+        ('ordered by label', request(*NAMES, column_search=CRIMSON, order=label_order), by_label),
+        (
+            'ordered by label from 1, 2 rows',
+            request(*NAMES, column_search=CRIMSON, order=label_order, start=1, length=2),
+            by_label[1:3],
+        ),
+    ]
+    for case, params, expected in cases:
+        for response in await answered(table, ora, params, scope=vectors.c.id != 11, **nearest(QUERY)):
+            assert (ids(response), response.recordsTotal, response.recordsFiltered) == (expected, 10, 4), case
+
+
+@pytest.mark.parametrize('kind', ['VECTOR(3, FLOAT32)', 'VECTOR(*, *)'])
+@pytest.mark.parametrize(('distance', 'undistanced'), UNDISTANCED_CASES)
+async def test_a_row_without_a_vector_or_a_distance_takes_no_part_and_the_top_k_fills_from_the_usable_rows(
+    ora: Ora, distance: Distance, undistanced: list[float] | None, kind: str
+):
+    """PRD-F49 on Oracle (#646): a row whose vector is NULL, and one whose distance is NaN (a zero vector under cosine),
+    take no part, in a fixed and in a flexible column: of ten rows, four usable, `top_k` 3 answers the 3 nearest usable
+    rows, a full page though the six without a distance hold the lowest keys, and `top_k` 6 the 4 usable ones, nearest
+    first, `recordsFiltered` the rows answered, through `fetch_sync` and `fetch`. Catches a NaN distance kept as a row
+    of the answer and counted (Oracle sorts NaN after every number and before NULL, so it fills the draw's places the
+    usable rows leave), a NULL vector left in the draw, and rows without a distance dropped after a draw that took
+    their places (a short page)."""
+    usable = {7: [1, 0, 0], 8: [4, 2, 0], 9: [0, 1, 0], 10: [2, 2, 0]}
+    rows = [
+        row(1, 'crimson', None),
+        row(2, 'crimson', undistanced),
+        row(3, 'crimson', None),
+        row(4, 'crimson', undistanced),
+        row(5, 'crimson', undistanced),
+        row(6, 'crimson', undistanced),
+        *(row(key, 'crimson', vector) for key, vector in usable.items()),
+    ]
+    stored(ora, rows, kind)
+    for top_k in (3, 6):
+        expected = nearest_of(usable, distance, top_k)
+        table = searching(distance=distance, top_k=top_k)
+        for response in await answered(table, ora, request(*NAMES), **nearest(QUERY)):
+            assert (ids(response), response.recordsFiltered) == (expected, len(expected)), top_k
+
+
+async def statements_of_one_request(
+    table: SQLTable, ora: Ora, params: DTParams, **keywords: Any
+) -> list[tuple[DTResponse, list[tuple[str, Any]]]]:
+    """Each answer of `fetch_sync` and `fetch` to ``params``, with the statements that request alone sent: a first
+    connection learns the dialect, which is no statement of the request."""
+    outcomes: list[tuple[DTResponse, list[tuple[str, Any]]]] = []
+    with Session(ora.engine) as session:
+        _ = session.connection()
+        ora.sent.clear()
+        outcomes.append((table.fetch_sync(params, session, **keywords), list(ora.sent)))
+    async with AsyncSession(ora.async_engine) as async_session:
+        _ = await async_session.connection()
+        ora.sent.clear()
+        outcomes.append((await table.fetch(params, async_session, **keywords), list(ora.sent)))
+    return outcomes
+
+
+@pytest.mark.parametrize(('top_k', 'max_exact_rows'), [(1, 1), (3, 3), (3, 50_000)])
+async def test_max_exact_rows_changes_nothing_on_oracle_and_no_count_runs_beside_the_total(
+    ora: Ora, top_k: int, max_exact_rows: int
+):
+    """PRD-C21 on Oracle (#646): every answer is exact, so `max_exact_rows` at `top_k` (1 and 3, below the 11 rows with
+    a vector) and far above it answers the exact `top_k` nearest rows, and the request counts once, the total, so no
+    count of the rows with a vector runs before the draw, through `fetch_sync` and `fetch`. Catches the bound honoured as
+    on PostgreSQL (the count, then a draw an index would serve: a short or refused answer), and a count that decides
+    nothing sent on every request."""
+    stored(ora, NEAR_ROWS)
+    table = searching(top_k=top_k, max_exact_rows=max_exact_rows)
+    params = request(*NAMES, column_search=CRIMSON)
+    for response, sent in await statements_of_one_request(table, ora, params, **nearest(QUERY)):
+        assert ids(response) == nearest_of(CRIMSON_ROWS, 'cosine', top_k)
+        assert len([each for each, _ in sent if COUNT.search(each)]) == 1, [each for each, _ in sent]
+
+
+@pytest.mark.parametrize(
+    ('options', 'named'),
+    [
+        pytest.param({'extension_schema': 'extensions'}, ('extension_schema',), id='extension_schema'),
+        pytest.param({'vector_type': 'halfvec'}, ('vector_type', 'halfvec'), id="vector_type='halfvec'"),
+    ],
+)
+async def test_a_pgvector_option_raises_on_oracle_before_any_statement_naming_it_and_oracle(
+    ora: Ora, options: dict[str, Any], named: tuple[str, ...]
+):
+    """PRD-D25 on Oracle (#646): `extension_schema` and `vector_type='halfvec'`, pgvector's features, raise
+    `SchemaError` naming the option and Oracle before any statement, from `fetch_sync` and `fetch` with a query vector
+    and from `check_vector_search_sync` and `check_vector_search`, and the same table answers a request without a query
+    vector. Catches an option ignored (a halfvec distance answered in FLOAT32), a refusal left to the database, a
+    refusal that names neither the option nor Oracle (today's names PostgreSQL, SQLite and DuckDB), and the declaration
+    refused for a request that needs no vector."""
+    stored(ora, NEAR_ROWS)
+    table = searching(**options)
+    outcomes = [*await refused(table, ora, request(*NAMES), **nearest(QUERY)), *await checked(table, ora)]
+    for outcome in outcomes:
+        assert isinstance(outcome, SchemaError), repr(outcome)
+        assert [name for name in (*named, 'Oracle') if name not in str(outcome)] == [], str(outcome)
+    assert ora.statements() == []
+    for response in await answered(table, ora, request(*NAMES)):
+        assert ids(response) == list(range(1, 11))
+
+
+class CxOracle(SQLiteDialect_pysqlite):
+    """SQLite's dialect under the name and driver of SQLAlchemy's cx_Oracle dialect (`oracle+cx_oracle`), so that its
+    refusal runs on every leg, in memory, without the cx_Oracle package: a stand-in, as tests/test_sql_vector.py's
+    `NoVectors` is. Nothing of it but its name and driver is read before the refusal, and a statement sent fails as the
+    missing table."""
+
+    name = 'oracle'
+    driver = 'cx_oracle'
+    supports_statement_cache = True
+
+
+registry.register('dtb_cx_oracle.pysqlite', __name__, 'CxOracle')
+
+
+def test_a_table_on_sqlalchemys_cx_oracle_dialect_is_refused_before_any_statement_naming_python_oracledb():
+    """PRD-D25 on Oracle (#646): on SQLAlchemy's cx_Oracle dialect (`CxOracle`, its stand-in) a query vector raises
+    `SchemaError` from `fetch_sync`, and the declaration check from `check_vector_search_sync`, before any statement,
+    naming python-oracledb, the driver whose native vector bind the draw needs. It runs on every leg. SQLAlchemy has
+    no async cx_Oracle dialect, so the async paths are python-oracledb's alone. Catches a query vector sent through
+    cx_Oracle (which binds no `array('f')` as a VECTOR), a refusal left to the database (the missing table), and a
+    message that does not say which driver to use (today's names PostgreSQL, SQLite and DuckDB)."""
+    engine = create_engine('dtb_cx_oracle+pysqlite://')
+    sent: list[str] = []
+    event.listen(engine, 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    try:
+        with Session(engine) as session:
+            table = searching()
+            outcomes = [
+                raised(lambda: table.fetch_sync(request(*NAMES), session, **nearest(QUERY))),
+                raised(lambda: table.check_vector_search_sync(session)),
+            ]
+    finally:
+        engine.dispose()
+    for outcome in outcomes:
+        assert isinstance(outcome, SchemaError), repr(outcome)
+        assert 'python-oracledb' in str(outcome), str(outcome)
+    assert sent == []
+
+
+#: Each flexible column type's values that are no FLOAT32 vector of 3 dimensions, as it can hold them
+FLEXIBLE_MALFORMED = {
+    'VECTOR(*, *)': [
+        array.array('d', [1, 0, 0]),
+        array.array('b', [1, 0, 0]),
+        [1, 0],
+        [1, 0, 0, 0],
+        array.array('d', [1, 0]),
+    ],
+    'VECTOR(3, *)': [array.array('d', [1, 0, 0]), array.array('b', [1, 0, 0]), array.array('d', [0, 0, 1])],
+    'VECTOR(*, FLOAT32)': [[1, 0], [1, 0, 0, 0], [0, 1]],
+}
+
+
+@pytest.mark.parametrize('kind', KINDS)
+async def test_the_check_returns_true_for_a_vector_column_holding_float32_vectors_of_the_declared_dimensions(
+    ora: Ora, kind: str
+):
+    """PRD-D25 on Oracle (#646): `check_vector_search_sync` and `check_vector_search` return True for a table whose
+    vector column is `VECTOR(3, FLOAT32)`, or flexible (`VECTOR(*, *)`, `VECTOR(3, *)`, `VECTOR(*, FLOAT32)`) holding
+    only FLOAT32 vectors of 3 dimensions, NULL and a zero vector (no distance under cosine, but no data mistake). A fixed
+    column cannot hold NaN, infinity or another length, which Oracle refuses when they are stored (asserted first), so
+    the check need not count them. Catches Oracle's refusal kept (today's `SchemaError`), a flexible column refused
+    for its type alone, and NULL or a zero vector counted as malformed."""
+    import oracledb
+
+    stored(ora, [], kind)
+    if kind == 'VECTOR(3, FLOAT32)':
+        for value in ([math.nan, 1, 0], [math.inf, 1, 0], [1, 0], [1, 0, 0, 0]):
+            outcome = raised(lambda value=value: ora.run(INSERT, [row(9, 'blue', value)]))
+            precondition(isinstance(outcome, oracledb.DatabaseError), f'Oracle stored {value}: {outcome!r}')
+    ora.run(INSERT, [row(1, 'blue', [1, 0, 0]), row(2, 'blue', None), row(3, 'crimson', [0, 0, 0])])
+    assert await checked(searching(), ora) == [True, True]
+
+
+@pytest.mark.parametrize(
+    ('create', 'named'),
+    [
+        pytest.param(CREATE_UNVECTORED, ('embedding',), id='no vector column'),
+        pytest.param(CREATE.format(kind='VARCHAR2(100)'), ('embedding', 'VARCHAR2'), id='a VARCHAR2 column'),
+        pytest.param(CREATE.format(kind='BLOB'), ('embedding', 'BLOB'), id='a BLOB column, as LargeBinary declares it'),
+        pytest.param(CREATE.format(kind='VECTOR(4, FLOAT32)'), ('embedding', '4'), id='VECTOR(4, FLOAT32)'),
+        pytest.param(CREATE.format(kind='VECTOR(3, FLOAT64)'), ('embedding', 'FLOAT64'), id='VECTOR(3, FLOAT64)'),
+        pytest.param(CREATE.format(kind='VECTOR(3, INT8)'), ('embedding', 'INT8'), id='VECTOR(3, INT8)'),
+        pytest.param(
+            CREATE.format(kind='VECTOR(3, FLOAT32, SPARSE)'), ('embedding', 'SPARSE'), id='VECTOR(3, FLOAT32, SPARSE)'
+        ),
+    ],
+)
+async def test_the_check_reports_a_missing_vector_column_and_one_that_holds_no_dense_float32_vectors_of_its_length(
+    ora: Ora, create: str, named: tuple[str, ...]
+):
+    """PRD-D25 on Oracle (#646): on a table with no row, `check_vector_search_sync` and `check_vector_search` raise
+    `SchemaError` naming the vector column where the table lacks it, and naming the column and what is wrong where it is
+    no `VECTOR` (`VARCHAR2`, `BLOB`), a `VECTOR` of other dimensions (4), of another format (FLOAT64, INT8: the query
+    vector is FLOAT32, and Oracle refuses a distance across formats), or sparse (Oracle computes no distance between a
+    sparse and a dense vector); each would fail every request with a query vector. Catches a check that counts malformed
+    values alone (no row, no finding), one that reads the declared SQLAlchemy type (`LargeBinary`) instead of Oracle's,
+    one that takes any VECTOR, and a message that does not say which column and what it holds."""
+    ora.run(create)
+    for outcome in await checked(searching(), ora):
+        assert isinstance(outcome, SchemaError), repr(outcome)
+        assert named_in(str(outcome), *named) == [], str(outcome)
+
+
+#: Keys no message or log line may name: those of the malformed rows below
+MALFORMED_KEYS = range(4201, 4206)
+
+
+@pytest.mark.parametrize('kind', list(FLEXIBLE_MALFORMED))
+async def test_the_check_counts_every_value_a_flexible_column_holds_of_other_dimensions_or_format_and_finds_them(
+    ora: Ora, kind: str, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25 on Oracle (#646): on a flexible column, `check_vector_search_sync` and `check_vector_search` return True
+    for FLOAT32 vectors of 3 dimensions, NULL and a zero vector, and once values of other dimensions or another format
+    are added (`FLEXIBLE_MALFORMED`: 5, 3, 3 of them; one of `VECTOR(*, *)`'s both of another length and FLOAT64, so
+    counted once), some in rows the base filter leaves out, raise `SchemaError` with their count over the whole table,
+    the vector column, and a condition that finds them, the message's end after `WHERE`, which finds exactly those rows
+    when run as printed (`VECTOR_DIMENSION_COUNT`, `VECTOR_DIMENSION_FORMAT`); neither the message nor a log line names
+    a key. Catches a check that reads the column's type alone (a flexible column passes whatever it holds), a sample
+    read instead of the table, the count taken under the base filter, a value with both faults counted twice, a
+    condition that finds other rows or none, and a key named."""
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    clean = [row(1, 'blue', [1, 0, 0]), row(2, 'blue', None), row(3, 'crimson', [0, 0, 0])]
+    stored(ora, clean, kind)
+    table = SQLTable(vectors, COLUMNS, base_filter=vectors.c.active == 1, vector_search=VectorSearch('embedding', 3))
+    clean_outcomes = await checked(table, ora)
+    assert clean_outcomes == [True, True], repr(clean_outcomes)
+    malformed = FLEXIBLE_MALFORMED[kind]
+    keys = list(MALFORMED_KEYS)[: len(malformed)]
+    ora.run(
+        INSERT,
+        [row(key, 'crimson', value, active=key % 2 == 0) for key, value in zip(keys, malformed, strict=True)],
+    )
+    for outcome in await checked(table, ora):
+        assert isinstance(outcome, SchemaError), repr(outcome)
+        message = str(outcome)
+        assert re.search(rf'(?<![\d.]){len(malformed)}(?![\d.])', message), message
+        assert named_in(message, 'embedding') == [], message
+        assert [key for key in MALFORMED_KEYS if str(key) in message] == [], message
+        query = f'SELECT id FROM dtb_test_vec_items WHERE {condition_of(message)} ORDER BY id'  # noqa: S608  # the library's own condition
+        assert ora.found(query) == keys, message
+    assert [key for key in MALFORMED_KEYS if str(key) in logged_by_library(caplog)] == []
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        pytest.param(array.array('d', [1, 0, 0]), id='a FLOAT64 vector'),
+        pytest.param(array.array('b', [1, 0, 0]), id='an INT8 vector'),
+        pytest.param([1, 0], id='a vector of 2 dimensions'),
+    ],
+)
+async def test_a_stored_vector_of_another_format_or_length_raises_the_databases_error_where_kept(
+    ora: Ora, value: object
+):
+    """PRD-F49 on Oracle (#646): in a `VECTOR(*, *)` column, a FLOAT64 or INT8 vector, or one of another length than
+    the declared dimensions, is the app's data mistake: a request whose filters keep its row raises the database's own
+    error, unwrapped (SQLAlchemy's `DBAPIError` over python-oracledb's), from `fetch_sync` and `fetch`, and one whose
+    filters leave it out is answered. Catches the row dropped (which hides the mistake), the error wrapped in one of the
+    library's (`SchemaError`) or answered with an error code, and a request refused for a row its filters leave out."""
+    import oracledb
+
+    stored(ora, [row(1, 'blue', [1, 0, 0]), row(2, 'blue', [4, 2, 0]), row(3, 'crimson', value)], 'VECTOR(*, *)')
+    table = searching()
+    for error in await refused(table, ora, request(*NAMES, column_search=CRIMSON), **nearest(QUERY)):
+        assert isinstance(error, DBAPIError), repr(error)
+        assert isinstance(error.orig, oracledb.DatabaseError), repr(error.orig)
+    blue = request(*NAMES, column_search={'team': {'value': 'blue'}})
+    for response in await answered(table, ora, blue, **nearest(QUERY)):
+        assert ids(response) == nearest_of({1: [1, 0, 0], 2: [4, 2, 0]}, 'cosine', 2)
+
+
+#: `dtb_test_vec_items` created with its names quoted in lowercase, which Oracle keeps as written, and its one row
+QUOTED_LOWERCASE = (
+    'CREATE TABLE "dtb_test_vec_items" ("id" NUMBER(10) PRIMARY KEY, "label" VARCHAR2(40), "team" VARCHAR2(10), '
+    '"embedding" VECTOR(3, FLOAT32))',
+    'INSERT INTO "dtb_test_vec_items" ("id", "label", "team", "embedding") VALUES (:1, :2, :3, :4)',
+)
+
+
+@pytest.mark.parametrize('shape', ['quoted in lowercase', "under its owner's schema"])
+async def test_the_check_finds_the_vector_column_where_a_request_does(ora: Ora, shape: str):
+    """PRD-D25 on Oracle (#646): `check_vector_search_sync` and `check_vector_search` read the vector column of the
+    table a request reads, as Oracle resolves the names: a table and columns quoted in lowercase (declared with
+    `quote=True`), which Oracle keeps as written, beside the unquoted names every other test reads (kept in capitals),
+    and the table declared under its owner's schema (the leg's user, `dtb_test`, lowercase as an app writes it), each
+    answered by a request, check True. Catches a check that looks the names up in the catalogue in one case only (in
+    capitals, or as declared), or in the user's own tables alone when a schema is declared."""
+    quoted = shape == 'quoted in lowercase'
+    create, insert = QUOTED_LOWERCASE if quoted else (CREATE.format(kind='VECTOR(3, FLOAT32)'), INSERT)
+    ora.run(create)
+    ora.run(insert, [(1, 'item 1', 'blue', [1, 0, 0])] if quoted else [row(1, 'blue', [1, 0, 0])])
+    owner = None if quoted else cast('str', make_url(SQL_URLS[0]).username).lower()
+    source = Table(
+        'dtb_test_vec_items',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False, quote=quoted),
+        SQLColumn('label', String(40), quote=quoted),
+        SQLColumn('team', String(10), quote=quoted),
+        SQLColumn('embedding', LargeBinary, quote=quoted),
+        schema=owner,
+        quote=quoted,
+    )
+    table = SQLTable(source, COLUMNS, vector_search=VectorSearch('embedding', 3))
+    for response in await answered(table, ora, request(*NAMES), **nearest(QUERY)):
+        precondition(ids(response) == [1], f'answered {ids(response)}')
+    assert await checked(table, ora) == [True, True]
+
+
+async def test_the_checks_condition_names_the_stored_column_quoted_where_its_key_differs(ora: Ora):
+    """PRD-D25 on Oracle (#646): the condition the check's message gives runs as printed where the vector column is
+    declared under another key (`key='embedding'`) over a stored name that needs quoting (`"my embedding"`), in a
+    flexible column, and finds the malformed row alone. Catches a condition written with the declared key, which Oracle
+    cannot find, or with the name unquoted, which it cannot parse."""
+    ora.run(
+        'CREATE TABLE dtb_test_vec_items (id NUMBER(10) PRIMARY KEY, label VARCHAR2(40), team VARCHAR2(10), '
+        '"my embedding" VECTOR(*, *))'
+    )
+    ora.run(
+        'INSERT INTO dtb_test_vec_items (id, label, team, "my embedding") VALUES (:1, :2, :3, :4)',
+        [(1, 'a', 'blue', [1, 0, 0]), (2, 'b', 'blue', [1, 0])],
+    )
+    keyed = Table(
+        'dtb_test_vec_items',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('label', String(40)),
+        SQLColumn('team', String(10)),
+        SQLColumn('my embedding', LargeBinary, key='embedding'),
+    )
+    for outcome in await checked(SQLTable(keyed, COLUMNS, vector_search=VectorSearch('embedding', 3)), ora):
+        assert isinstance(outcome, SchemaError), repr(outcome)
+        query = f'SELECT id FROM dtb_test_vec_items WHERE {condition_of(str(outcome))} ORDER BY id'  # noqa: S608  # the library's own condition
+        assert ora.found(query) == [2], str(outcome)
+
+
+# -- the bound query vector, at every size (PRD-F49) ------------------------------------------------------------------
+
+#: The 3 rows of `runs_of_zeros` nearest to a vector of ones, by their runs of zeros, in no order of the keys
+RUNS_NEAREST = [3, 6, 1]
+
+
+def runs_of_zeros(ora: Ora, dimensions: int) -> list[float]:
+    """8 rows in a new `dtb_test_vec_items` whose column is `VECTOR(dimensions, FLOAT32)`: each a vector of ones with
+    a run of zeros as long as its place in no order of the keys, so the cosine distance to a vector of ones grows with
+    the run (`RUNS_NEAREST` first); and that vector of ones."""
+    ora.run(CREATE.format(kind=f'VECTOR({dimensions}, FLOAT32)'))
+    zeros = {key: ((37 * key) % 11 + 1) * (dimensions // 16) for key in range(1, 9)}
+    ora.run(
+        INSERT,
+        [row(key, 'crimson', [0.0] * zeros[key] + [1.0] * (dimensions - zeros[key])) for key in range(1, 9)],
+    )
+    precondition(sorted(zeros, key=zeros.__getitem__)[:3] == RUNS_NEAREST, f'the runs of zeros are {zeros}')
+    return [1.0] * dimensions
+
+
+@pytest.mark.parametrize('dimensions', [768, 3072, 16_000])
+async def test_the_query_vector_is_bound_as_a_native_float32_vector_at_every_size(ora: Ora, dimensions: int):
+    """PRD-F49, PRD-D25 on Oracle (#646): at 768 dimensions, at 3,072 (whose text, over 32,767 bytes, Oracle refuses
+    as a bound VARCHAR2 or CLOB: ORA-01460) and at 16,000 (the most `VectorSearch` takes; Oracle stores up to 65,535),
+    `fetch_sync` and `fetch` answer the 3 rows of 8 nearest to a vector of ones under cosine (each row a vector of ones
+    with a run of zeros, whose length orders the rows in no order of the keys: 3, 6, 1), and each request binds the
+    query vector as one `array('f')` of its dimensions; no statement is as long as the vector's text. Catches the
+    vector rendered into the SQL, bound as JSON text (refused from 3,072 dimensions), or bound as FLOAT64 (which a
+    FLOAT32 column refuses)."""
+    ones = runs_of_zeros(ora, dimensions)
+    table = SQLTable(vectors, COLUMNS, vector_search=VectorSearch('embedding', dimensions, top_k=3))
+    for response, sent in await statements_of_one_request(table, ora, request(*NAMES), **nearest(ones)):
+        assert ids(response) == RUNS_NEAREST
+        natives = {
+            (value.typecode, len(value))
+            for _, parameters in sent
+            for value in cast('Mapping[str, object]', parameters or {}).values()
+            if isinstance(value, array.array)
+        }
+        assert natives == {('f', dimensions)}, natives
+        assert [len(statement) for statement, _ in sent if len(statement) >= dimensions] == []
+
+
+@pytest.mark.parametrize(
+    'declared',
+    [
+        pytest.param(lambda _: items(NullType()), id='NullType, as SQLAlchemy 2.0 reflects a VECTOR'),
+        pytest.param(lambda _: items(String(10)), id='a String'),
+        pytest.param(
+            lambda engine: Table('dtb_test_vec_items', MetaData(), autoload_with=engine),
+            id='the table reflected by the SQLAlchemy that runs',
+        ),
+    ],
+)
+async def test_the_vector_columns_declared_type_is_never_read(ora: Ora, declared: Callable[[Engine], Table]):
+    """PRD-D25, PRD-F49 on Oracle (#646): the vector column is Oracle's `VECTOR` whatever SQLAlchemy type declares it,
+    so a table declaring it `NullType` (SQLAlchemy 2.0's reflection of a VECTOR, with a warning), a `String`, or
+    reflected by the SQLAlchemy that runs (2.1's `oracle.VECTOR`) answers the 3 nearest of `runs_of_zeros`' rows at
+    3,072 dimensions through `fetch_sync` and `fetch`. Catches a draw that binds the query vector through the column's
+    declared type (a `String` sends it as text, which Oracle refuses over 32,767 bytes; `NullType` leaves it to the
+    driver), or reads the type to decide the database."""
+    ones = runs_of_zeros(ora, 3072)
+    source = declared(ora.engine)
+    table = SQLTable(source, COLUMNS, vector_search=VectorSearch('embedding', 3072, top_k=3))
+    for response in await answered(table, ora, request(*NAMES), **nearest(ones)):
+        assert ids(response) == RUNS_NEAREST
+
+
+# -- exact with an approximate index on the column (PRD-C21) ----------------------------------------------------------
+
+#: The rows of the index test: 2,500 parents, each with 2 child vectors of 32 dimensions drawn from a seeded normal;
+#: an index built with a sparse graph (HNSW) or probing few partitions (IVF) at Oracle's default accuracy for it, 95,
+#: misses most of the 100 nearest (MEASURED on Oracle Database Free 23.26.4: 12 of 100 kept by HNSW, 46 by IVF)
+INDEXED_DIMENSIONS = 32
+INDEXED_PARENTS = 2500
+INDEXES = [
+    pytest.param(
+        'ORGANIZATION INMEMORY NEIGHBOR GRAPH DISTANCE COSINE WITH TARGET ACCURACY 95 '
+        'PARAMETERS (TYPE HNSW, NEIGHBORS 2, EFCONSTRUCTION 2)',
+        id='an HNSW index (needs vector_memory_size)',
+    ),
+    pytest.param(
+        'ORGANIZATION NEIGHBOR PARTITIONS DISTANCE COSINE WITH TARGET ACCURACY 95 '
+        'PARAMETERS (TYPE IVF, NEIGHBOR PARTITIONS 100)',
+        id='an IVF index',
+    ),
+]
+#: The child table of the index test: a key, its parent, a text and a vector of 32 dimensions
+indexed_chunks = Table(
+    'dtb_test_vec_chunks',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('parent_id', Integer),
+    SQLColumn('body', String(40)),
+    SQLColumn('embedding', LargeBinary),
+)
+#: The parents of child vectors: `vectors` without its vector column, which a parent need not have
+parents = Table(
+    'dtb_test_vec_items',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('label', String(40)),
+    SQLColumn('team', String(10)),
+    SQLColumn('active', Integer),
+)
+CREATE_INDEXED_CHUNKS = (
+    'CREATE TABLE dtb_test_vec_chunks (id NUMBER(10) PRIMARY KEY, parent_id NUMBER(10), body VARCHAR2(40), '
+    f'embedding VECTOR({INDEXED_DIMENSIONS}, FLOAT32))'
+)
+
+
+def indexed(ora: Ora, index: str) -> list[float]:
+    """`INDEXED_PARENTS` parents and their child vectors in new tables, the child vectors under ``index``; the query
+    vector, drawn from the same seeded normal. On an instance without vector memory an HNSW index cannot be built: the
+    precondition says what to set."""
+    generator = random.Random(646)  # noqa: S311  # seeded test data, no secret
+    ora.run(CREATE_UNVECTORED)
+    ora.run(CREATE_INDEXED_CHUNKS)
+    ora.run(INSERT_PARENTS, [(key, f'item {key}', 'crimson', True) for key in range(1, INDEXED_PARENTS + 1)])
+    ora.run(
+        'INSERT INTO dtb_test_vec_chunks (id, parent_id, body, embedding) VALUES (:1, :2, :3, :4)',
+        [
+            (key, (key + 1) // 2, f'chunk {key}', [generator.gauss(0, 1) for _ in range(INDEXED_DIMENSIONS)])
+            for key in range(1, 2 * INDEXED_PARENTS + 1)
+        ],
+    )
+    built = raised(
+        lambda: ora.run(f'CREATE VECTOR INDEX dtb_test_vec_chunks_index ON dtb_test_vec_chunks (embedding) {index}')
+    )
+    precondition(
+        built is None,
+        f'the index cannot be built ({str(built).splitlines()[:1]}); an HNSW index needs the vector memory: as SYSDBA, ALTER SYSTEM SET '
+        'vector_memory_size=400M SCOPE=SPFILE, then restart the instance',
+    )
+    return [generator.gauss(0, 1) for _ in range(INDEXED_DIMENSIONS)]
+
+
+@pytest.mark.parametrize('index', INDEXES)
+async def test_every_distance_ordered_statement_is_exact_with_an_approximate_index_on_the_column(ora: Ora, index: str):
+    """PRD-C21, PRD-D26, #602 on Oracle (#646): with an HNSW or an IVF index on the vector column, which Oracle's plain
+    `FETCH FIRST` over the distance takes (asserted first: the index's own draw, `FETCH APPROX FIRST`, misses rows of
+    the exact 100 nearest), `fetch_sync` and `fetch` answer each draw exact, reckoned from Oracle's own distances read
+    in a full scan: the 100 child rows nearest to the query vector over their own column (`top_k` 100, each with its
+    distance), and the 100 parents of child vectors ranked by their nearest child (a tie by the parent's key), each
+    with its nearest child's text and distance (#602's columns). Catches any distance-ordered statement written so that
+    Oracle can serve it from the index (`ORDER BY` the distance alone under `FETCH FIRST`, or `FETCH APPROX`): the own
+    draw, the child draw, or the nearest child's columns."""
+    query = indexed(ora, index)
+    gaps = {
+        key: (owner, gap)
+        for key, owner, gap in ora.rows(
+            'SELECT id, parent_id, VECTOR_DISTANCE(embedding, :q, COSINE) FROM dtb_test_vec_chunks', q=query
+        )
+    }
+    own = sorted(gaps, key=lambda key: (gaps[key][1], key))[:100]
+    approximate = ora.found(
+        'SELECT id FROM dtb_test_vec_chunks ORDER BY VECTOR_DISTANCE(embedding, :q, COSINE) '
+        'FETCH APPROX FIRST 100 ROWS ONLY',
+        q=query,
+    )
+    precondition(set(approximate) != set(own), 'the index finds the exact 100 nearest: it would catch no mistake')
+    nearest_child: dict[int, tuple[float, int]] = {}
+    for key, (owner, gap) in gaps.items():
+        nearest_child[owner] = min((gap, key), nearest_child.get(owner, (gap, key)))
+    by_parent = sorted(nearest_child, key=lambda owner: (nearest_child[owner][0], owner))[:100]
+    own_table = SQLTable(
+        indexed_chunks,
+        [Column('id'), Column('body')],
+        vector_search=VectorSearch('embedding', INDEXED_DIMENSIONS, top_k=100, distance_column=DISTANCE),
+    )
+    child_table = SQLTable(
+        parents,
+        COLUMNS,
+        vector_search=VectorSearch('embedding', INDEXED_DIMENSIONS, top_k=100, distance_column=DISTANCE),
+        child_vectors=ChildVectors(indexed_chunks, 'parent_id', columns=[Column('chunk_text', field='body')]),
+    )
+    every = request('id', 'body', length=100)
+    for response in await answered(own_table, ora, every, **nearest(query)):
+        assert [(each['id'], each[DISTANCE]) for each in response.data] == [
+            (key, close_to(gaps[key][1])) for key in own
+        ]
+    for response in await answered(child_table, ora, request(*NAMES, length=100), **nearest(query)):
+        assert [(each['id'], each['chunk_text'], each[DISTANCE]) for each in response.data] == [
+            (owner, f'chunk {nearest_child[owner][1]}', close_to(nearest_child[owner][0])) for owner in by_parent
+        ]
+
+
+# -- the page's keys (PRD-F49) ------------------------------------------------------------------------------------------
+
+#: 1,200 integer keys, and their texts, whose vectors' l2 distances to the origin are 1 to 1,200 in no order of the
+#: keys (tests/test_sql_vector_sqlite.py's `SPREAD`), so a draw of 1,000 leaves 200 rows out across the keys
+TEXT_KEYED = Table(
+    'dtb_test_vec_keys',
+    MetaData(),
+    SQLColumn('id', String(10), primary_key=True),
+    SQLColumn('label', String(20)),
+    SQLColumn('embedding', LargeBinary),
+)
+
+
+def spread(ora: Ora, *, text: bool, **options: Any) -> tuple[SQLTable, list[Any]]:
+    """`SPREAD`'s 1,200 rows keyed by integers in `dtb_test_vec_items`, or by texts (`k1`...) in `dtb_test_vec_keys`,
+    and the table over them under l2 with ``options``; and the keys nearest to the origin first."""
+    nearest_keys = sorted(SPREAD, key=SPREAD.__getitem__)
+    if text:
+        ora.run(
+            'CREATE TABLE dtb_test_vec_keys (id VARCHAR2(10) PRIMARY KEY, label VARCHAR2(20), embedding VECTOR(3, FLOAT32))'
+        )
+        ora.run(
+            'INSERT INTO dtb_test_vec_keys (id, label, embedding) VALUES (:1, :2, :3)',
+            [(f'k{key}', f'item {key}', [value, 0, 0]) for key, value in SPREAD.items()],
+        )
+        table = SQLTable(
+            TEXT_KEYED,
+            [Column('id'), Column('label')],
+            vector_search=VectorSearch('embedding', 3, distance='l2', **options),
+        )
+        return table, [f'k{key}' for key in nearest_keys]
+    stored(ora, [row(key, 'crimson', [value, 0, 0]) for key, value in SPREAD.items()])
+    return searching(distance='l2', **options), nearest_keys
+
+
+@pytest.mark.parametrize('keyed', ['an integer key', 'a text key'])
+async def test_the_page_reads_a_draw_of_1000_keys_in_one_statement_in_its_order_and_under_a_client_order(
+    ora: Ora, keyed: str
+):
+    """PRD-F49, PRD-D25 on Oracle (#646): `top_k` 1,000 draws 1,000 keys, integers or texts, and the page reads them
+    all back in one statement, nearest first (`length` 1,000); under a client's order (by key, descending, in the key's
+    own order: text sorts `k999` before `k1000`) the page reads every key of the draw and cuts its window (from 5, 10
+    rows); each request sends three statements: the total, the draw and the page, through `fetch_sync` and `fetch`.
+    Catches a page bound to `ranked`'s 256 keys, a page read in batches, a list Oracle refuses (more than 1,000
+    expressions: ORA-01795), keys read back in another type (a text key compared as a number), and a window cut from
+    the whole table under an order."""
+    table, nearest_keys = spread(ora, text=keyed == 'a text key', top_k=1000)
+    drawn = nearest_keys[:1000]
+    ordered = sorted(drawn, reverse=True)
+    cases = [
+        ('nearest first', request('id', 'label', length=1000), drawn),
+        (
+            'by key, descending, from 5',
+            request('id', 'label', order=[{'column': 0, 'dir': 'desc'}], start=5, length=10),
+            ordered[5:15],
+        ),
+    ]
+    for case, params, expected in cases:
+        for response, sent in await statements_of_one_request(table, ora, params, **nearest([0, 0, 0])):
+            assert (ids(response), response.recordsFiltered) == (expected, 1000), case
+            assert len(sent) == 3, (case, [each for each, _ in sent])
+
+
+#: A list of bound values in a statement's text: `IN (:a, :b, ...)`
+_IN_LIST = re.compile(r'\bIN \(((?::\w+)(?:, :\w+)*)\)', re.IGNORECASE)
+
+
+def in_lists(sent: Sequence[tuple[str, Any]]) -> list[list[object]]:
+    """The values bound in each `IN` list of the statements ``sent``, in their order."""
+    return [
+        [cast('Mapping[str, object]', parameters)[name.removeprefix(':')] for name in listed.split(', ')]
+        for statement, parameters in sent
+        for listed in _IN_LIST.findall(statement)
+    ]
+
+
+#: Each draw's number of keys and the length of the `IN` list the page binds them in: the next power of two, at most
+#: 1,000 (Oracle's most expressions in a list)
+PADDED = [
+    pytest.param(1, 1, id='1 key in a list of 1'),
+    pytest.param(3, 4, id='3 keys in a list of 4'),
+    pytest.param(5, 8, id='5 keys in a list of 8'),
+    pytest.param(100, 128, id='100 keys in a list of 128'),
+    pytest.param(1000, 1000, id='1,000 keys in a list of 1,000'),
+]
+
+
+@pytest.mark.parametrize(
+    ('keyed', 'shown'),
+    [
+        pytest.param('an integer key', False, id='an integer key'),
+        pytest.param('a text key', False, id='a text key'),
+        pytest.param('an integer key', True, id='an integer key, with the distance column'),
+    ],
+)
+@pytest.mark.parametrize(('drawn', 'listed'), PADDED)
+async def test_the_page_binds_the_drawn_keys_in_a_list_padded_to_the_next_power_of_two_by_the_last_key(
+    ora: Ora, keyed: str, shown: bool, drawn: int, listed: int
+):
+    """PRD-F49 on Oracle (#646): the page reads a draw's keys (1, 3, 5, 100, 1,000; integers or texts) through one
+    `IN` list of bound keys whose length is the next power of two, at most 1,000, padded with the draw's own keys (the
+    last repeated), so Oracle parses one statement for each of 11 lengths instead of one for every number of keys; with
+    the distance column (#602) the row fields' statement binds its keys alike. The answer is the draw, nearest first,
+    through `fetch_sync` and `fetch`. Catches a list as long as the draw (a statement Oracle parses again for each
+    number of keys), one padded with a key the draw does not hold (NULL, 0, which a row may hold), one longer than
+    1,000 (ORA-01795), and a pad that shows as a repeated row."""
+    table, nearest_keys = spread(
+        ora, text=keyed == 'a text key', top_k=drawn, **({'distance_column': DISTANCE} if shown else {})
+    )
+    expected = nearest_keys[:drawn]
+    for response, sent in await statements_of_one_request(
+        table, ora, request('id', 'label', length=1000), **nearest([0, 0, 0])
+    ):
+        assert ids(response) == expected
+        lists = in_lists(sent)
+        assert [len(each) for each in lists] == [listed] * (2 if shown else 1), [len(each) for each in lists]
+        assert [set(each) for each in lists] == [set(expected)] * len(lists)
+
+
+@pytest.mark.parametrize(
+    ('kept', 'listed'),
+    [
+        pytest.param(3, 4, id='3 keys in a list of 4'),
+        pytest.param(5, 8, id='5 keys in a list of 8'),
+        pytest.param(100, 128, id='100 keys in a list of 128'),
+        pytest.param(1000, 1000, id='1,000 keys in a list of 1,000'),
+    ],
+)
+async def test_a_query_text_alone_binds_its_kept_keys_in_a_list_padded_to_the_next_power_of_two(
+    ora: Ora, kept: int, listed: int
+):
+    """PRD-F50 (#603) on Oracle, as 2.4.0 answers it (#646): a query text alone, on a table without `vector_search`,
+    reads the rows it keeps (3, 5, 100, 1,000 of 1,200 matches, `top_k`) through the `IN` list a query vector's page
+    binds: the next power of two, at most 1,000, padded with its own keys, through `fetch_sync` and `fetch`; the
+    answer is the matches, best score first (`INSTR`'s position: every label starts with `kiwi`, so by the key).
+    Catches the text alone left on a list as long as its keys (2.4.0's, one statement per number of keys)."""
+    stored(ora, [row(key, 'crimson', None, label=f'kiwi {key}') for key in range(1, 1201)])
+    table = SQLTable(vectors, COLUMNS, full_text_search=words_search(label_at, kept))
+    expected = list(range(1, kept + 1))
+    for response, sent in await statements_of_one_request(table, ora, request(*NAMES, length=1000), query_text='kiwi'):
+        assert ids(response) == expected
+        lists = in_lists(sent)
+        assert [len(each) for each in lists] == [listed], [len(each) for each in lists]
+        assert set(lists[0]) == set(expected)
+
+
+# -- nothing said of the client's values (PRD-A6) ---------------------------------------------------------------------
+
+
+def binds_vector(parameters: object, vector: Sequence[float]) -> bool:
+    """Whether ``parameters`` hold ``vector`` as one bound FLOAT32 vector (`array('f')`)."""
+    values = cast('Mapping[str, object]', parameters or {}).values()
+    return any(
+        isinstance(each, array.array)
+        and each.typecode == 'f'
+        and len(each) == len(vector)
+        and all(math.isclose(a, b, rel_tol=1e-6) for a, b in zip(each, vector, strict=True))
+        for each in values
+    )
+
+
+#: The child table of texts, and of child vectors where they share it: `body` a text or NULL, `embedding` a vector or
+#: NULL
+texts = Table(
+    'dtb_test_vec_chunks',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('parent_id', Integer),
+    SQLColumn('body', String(40)),
+    SQLColumn('embedding', LargeBinary),
+)
+CREATE_TEXTS = (
+    'CREATE TABLE dtb_test_vec_chunks (id NUMBER(10) PRIMARY KEY, parent_id NUMBER(10), body VARCHAR2(40), '
+    'embedding VECTOR(3, FLOAT32))'
+)
+INSERT_TEXTS = 'INSERT INTO dtb_test_vec_chunks (id, parent_id, body, embedding) VALUES (:1, :2, :3, :4)'
+#: Another child table of texts, beside the child vectors in `dtb_test_vec_chunks`
+passages = Table(
+    'dtb_test_vec_passages',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('parent_id', Integer),
+    SQLColumn('body', String(40)),
+)
+CREATE_PASSAGES = (
+    'CREATE TABLE dtb_test_vec_passages (id NUMBER(10) PRIMARY KEY, parent_id NUMBER(10), body VARCHAR2(40))'
+)
+
+
+async def test_the_query_vector_and_text_are_bound_and_no_statement_message_or_log_line_holds_them_or_a_search_value(
+    ora: Ora, caplog: pytest.LogCaptureFixture
+):
+    """PRD-F49, PRD-F50, PRD-A6 on Oracle (#646): through `fetch_sync` and `fetch`, a query vector, a search value
+    (`qz7`) and a query text (`zq8`), which every label and every child text holds, are bound: each request binds the
+    vector as one `array('f')` and no statement's text holds any of them, over the table's rows and over a child
+    table's texts (`child_text`); no log line of the library holds any, at DEBUG, nor does any message it answers or
+    raises: a user's mistake beside the vector (a control character), and the refusal of `vector_type='halfvec'` and of
+    `extension_schema`. The requests are answered (the rows are found). Catches the vector, the value or the text
+    rendered into the SQL (a `TO_VECTOR` of a literal, `literal_execute`), and any of them quoted by a log line or a
+    message. It cannot see a log line or message of a path it does not run, nor the database's own error."""
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    rows = [row(key, 'crimson', [key * 0.25, 1.5, -0.75], label=f'qz7 {UNSAID_TEXT} item {key}') for key in range(1, 6)]
+    stored(ora, rows)
+    ora.run(CREATE_TEXTS)
+    ora.run(INSERT_TEXTS, [(key, key, f'{UNSAID_TEXT} chunk', None) for key in range(1, 6)])
+    fused = SQLTable(
+        vectors, COLUMNS, vector_search=VectorSearch('embedding', 3, top_k=3), full_text_search=FullTextSearch(label_at)
+    )
+    by_child_text = SQLTable(
+        vectors,
+        COLUMNS,
+        vector_search=VectorSearch('embedding', 3, top_k=3),
+        full_text_search=FullTextSearch(partial(in_body, table=texts)),
+        child_text=child_text(texts),
+    )
+    searched = request(*NAMES, search={'value': 'qz7', 'regex': False})
+    asked = {**nearest(UNSAID_VECTOR), 'query_text': UNSAID_TEXT}
+    bound_each: list[bool] = []
+    for table, keywords in ((fused, asked), (by_child_text, asked), (fused, nearest(UNSAID_VECTOR))):
+        start = len(ora.sent)
+        for response in await answered(table, ora, searched, **keywords):
+            precondition(len(ids(response)) == 3, f'answered {ids(response)}')
+        bound_each.append(any(binds_vector(parameters, UNSAID_VECTOR) for _, parameters in ora.sent[start:]))
+    assert bound_each == [True, True, True], ora.statements()
+    messages: list[str] = []
+    mistaken = request(*NAMES, search={'value': 'qz7\x01', 'regex': False})
+    for response in await answered(fused, ora, mistaken, **asked):
+        precondition(response.errorCode == 'invalid_character', f'answered {response.errorCode}')
+        messages.append(str(response.error))
+    for options in ({'vector_type': 'halfvec'}, {'extension_schema': 'extensions'}):
+        outcomes = await refused(searching(**options), ora, searched, **nearest(UNSAID_VECTOR))
+        precondition(all(isinstance(each, SchemaError) for each in outcomes), f'{options}: {outcomes}')
+        messages += [str(each) for each in outcomes]
+    statements = ora.statements()
+    assert [(needle, each) for each in statements for needle in UNSAID if needle in each] == []
+    logged = logged_by_library(caplog)
+    assert [needle for needle in UNSAID if needle in logged] == []
+    assert [(needle, each) for each in messages for needle in UNSAID if needle in each] == []
+
+
+# -- full text beside the vector (PRD-F50, #642, #643, #603) ----------------------------------------------------------
+
+#: tests/test_sql_vector.py's `FUSION_ROWS` as `dtb_test_vec_items` holds them
+FUSION_STORED: list[Stored] = [
+    (each['id'], each['label'], each['team'], each['active'], each['v']) for each in FUSION_ROWS
+]
+
+
+def fusing(query: Callable[[Any], Any] = label_at, **options: Any) -> SQLTable:
+    """`vectors` under l2 with `top_k` 3 and the full-text ranking ``query``, as tests/test_sql_vector.py's `fusing`."""
+    return SQLTable(
+        vectors,
+        COLUMNS,
+        vector_search=VectorSearch('embedding', 3, distance='l2', top_k=3, **options),
+        full_text_search=FullTextSearch(query),
+    )
+
+
+@pytest.mark.parametrize(('words', 'column_search', 'expected'), FUSED)
+async def test_a_query_text_and_a_query_vector_answer_the_top_k_rows_fused_by_reciprocal_rank_on_oracle(
+    ora: Ora, words: str, column_search: dict[str, dict[str, Any]], expected: list[int]
+):
+    """PRD-F50, PRD-O11 on Oracle (#646): with a query text beside a query vector, `fetch_sync` and `fetch` answer the
+    rows PostgreSQL, SQLite and DuckDB answer (tests/test_sql_vector.py's `FUSED`, reckoned by hand): the `top_k` best
+    sums of 1/(60 + place) over the text half (Oracle's `INSTR`) and the nearest rows, a tie by the nearest place; a
+    row without a vector (1) enters through the text; `recordsTotal` is every row, `recordsFiltered` the rows kept.
+    Catches Oracle's refusal kept (today's `SchemaError`), the halves not summed, a row without a vector dropped from
+    the text half, and a filter applied to one half only."""
+    stored(ora, FUSION_STORED)
+    params = request(*NAMES, column_search=column_search)
+    for response in await answered(fusing(), ora, params, **nearest(ORIGIN), query_text=words):
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == (expected, 6, len(expected))
+
+
+@pytest.mark.parametrize(('words', 'column_search', 'expected'), ALONE)
+async def test_a_query_text_alone_on_a_table_with_vector_search_answers_the_top_k_matches_on_oracle(
+    ora: Ora, words: str, column_search: dict[str, dict[str, Any]], expected: list[int]
+):
+    """PRD-F50 (#603) on Oracle, a still-works guard of #646: a query text without a query vector on a table that
+    declares `vector_search` beside its `full_text_search` is answered with the text half alone, `VectorSearch`'s
+    `top_k` (3), as on SQLite (`ALONE`), through `fetch_sync` and `fetch`; `recordsTotal` every row, `recordsFiltered`
+    the rows kept. Catches the text alone sent down the vector's draw (refused without a vector, or every row), and the
+    cut or the order lost."""
+    stored(ora, FUSION_STORED)
+    params = request(*NAMES, column_search=column_search)
+    for response in await answered(fusing(), ora, params, query_text=words):
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == (expected, 6, len(expected))
+
+
+def any_word_at(text: Any) -> tuple[Any, Any]:
+    """An app's ranking of a text by any of its words, in Oracle's SQL over the bound text: a row matches where its
+    label holds one of the text's words (`REGEXP_INSTR` over the words joined by `|`), nearer its start scoring higher.
+    For a text without regular-expression characters, as the test's own."""
+    position = func.regexp_instr(vectors.c.label, func.replace(text, ' ', '|'))
+    return position > 0, -position
+
+
+async def test_a_sentence_finds_a_row_by_one_of_its_words_and_ranks_it_against_another_row_on_oracle(ora: Ora):
+    """PRD-F50 on Oracle (#646): a sentence that holds `kiwi` among words no label holds (`SENTENCE`), under an app's
+    ranking by any of its words (`any_word_at`, over the bound text), finds the rows by that one word, ranked by where
+    it stands: alone, 1 (at 1), 5 (at 3), 2 (at 4), `ALONE`'s `kiwi`; beside the query vector, `FUSED`'s `kiwi`, 2, 4,
+    1, through `fetch_sync` and `fetch`. Catches the text bound where Oracle's SQL cannot read it as text (a function
+    over the bound value), the text half's order lost, and Oracle's refusal of the fusion kept (today's
+    `SchemaError`)."""
+    stored(ora, FUSION_STORED)
+    table = fusing(any_word_at)
+    for response in await answered(table, ora, request(*NAMES), query_text=SENTENCE):
+        assert (ids(response), response.recordsFiltered) == ([1, 5, 2], 3)
+    for response in await answered(table, ora, request(*NAMES), **nearest(ORIGIN), query_text=SENTENCE):
+        assert (ids(response), response.recordsFiltered) == ([2, 4, 1], 3)
+
+
+# -- child vectors: a parent's distance is its nearest child vector's (PRD-D26) -----------------------------------------
+
+#: The child table of child vectors: any number per parent, `parent_id` holding the parent's key
+chunks = Table(
+    'dtb_test_vec_chunks',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('parent_id', Integer),
+    SQLColumn('embedding', LargeBinary),
+)
+CREATE_CHUNKS = 'CREATE TABLE dtb_test_vec_chunks (id NUMBER(10) PRIMARY KEY, parent_id NUMBER(10), embedding {kind})'
+INSERT_CHUNKS = 'INSERT INTO dtb_test_vec_chunks (id, parent_id, embedding) VALUES (:1, :2, :3)'
+
+
+def family(
+    ora: Ora,
+    parent_rows: Sequence[Parent],
+    children: Sequence[Child],
+    *,
+    kind: str = 'VECTOR(3, FLOAT32)',
+    tables: tuple[str, str] = (CREATE_UNVECTORED, CREATE_CHUNKS),
+) -> None:
+    """``parent_rows`` in a new `dtb_test_vec_items` and ``children`` in a new `dtb_test_vec_chunks`, created by
+    ``tables``' two statements, a vector column of the type ``kind``."""
+    for create in tables:
+        ora.run(create.format(kind=kind))
+    ora.run(INSERT_PARENTS, parent_rows)
+    ora.run(INSERT_CHUNKS, children)
+
+
+def by_children(**options: Any) -> SQLTable:
+    """`parents` ranked by their nearest vector in `chunks`' column `embedding` of 3 dimensions, with ``options`` of
+    `VectorSearch` (PRD-D26); `base_filter` and `full_text_search` go to the table."""
+    table_options = {name: options.pop(name) for name in ('base_filter', 'full_text_search') if name in options}
+    return SQLTable(
+        parents,
+        COLUMNS,
+        vector_search=VectorSearch('embedding', 3, **options),
+        child_vectors=ChildVectors(chunks, 'parent_id'),
+        **table_options,
+    )
+
+
+@pytest.mark.parametrize('kind', ['VECTOR(3, FLOAT32)', 'VECTOR(*, *)'])
+@pytest.mark.parametrize(('distance', 'undistanced'), UNDISTANCED_CASES)
+async def test_child_vectors_rank_each_parent_once_by_its_nearest_usable_child_under_every_filter_paged_and_ordered(
+    ora: Ora, distance: Distance, undistanced: list[float] | None, kind: str
+):
+    """PRD-D26, PRD-F49, PRD-O10, PRD-C21 on Oracle (#646): `fetch_sync` and `fetch` with a query vector rank each
+    parent the base filter, the scope and the request's filter leave once, by its nearest child vector (cosine, l2,
+    inner_product), exact, a tie by the parent's key (3 before 6, whose child has the lower key), at most `top_k` (4),
+    in a fixed and in a flexible column: a child whose vector is NULL, or whose distance is NaN (a zero vector under
+    cosine), takes no part and never wins over a usable sibling (7's), a parent with only such children (13) or with
+    none (14) takes no part, so `top_k` 20 answers the 9 parents with a distance; `recordsTotal` counts parents under
+    the base filter and the scope (12), `recordsFiltered` the parents kept; `start` and `length` walk the draw, and a
+    client's order sorts the draw's parents (by label) and then cuts its window. Catches Oracle's refusal kept (today's
+    `SchemaError`), a NaN child that wins (a descending pick or `MAX` takes NaN, which Oracle sorts above every number)
+    or makes its parent's distance NaN, a parent of NaN children kept, a parent ranked by its farthest or average child
+    or repeated per child, a filter dropped, and `top_k` or either count taken in child rows."""
+    children = [*FAMILY_CHILDREN, (107, 5, None), (109, 7, undistanced), (113, 13, undistanced), (114, 13, None)]
+    family(ora, FAMILY_PARENTS, children, kind=kind)
+    active = parents.c.active == 1
+    drawn = nearest_parents(FAMILY_CHILDREN, set(range(1, 10)), distance, 4)
+    precondition({3, 6} <= set(drawn), f'the draw {drawn} holds no tie')
+    every = nearest_parents(FAMILY_CHILDREN, set(range(1, 10)), distance, 20)
+    by_label = sorted(drawn, key=label_of)
+    label_order = [{'column': 1, 'dir': 'asc'}]
+    four, twenty = (
+        by_children(distance=distance, top_k=4, base_filter=active),
+        by_children(distance=distance, top_k=20, base_filter=active),
+    )
+    cases = [
+        ('the whole draw', four, request(*NAMES, column_search=CRIMSON), drawn, 4),
+        ('its second page of 2', four, request(*NAMES, column_search=CRIMSON, start=2, length=2), drawn[2:], 4),
+        (
+            'ordered by label from 1, 2 rows',
+            four,
+            request(*NAMES, column_search=CRIMSON, order=label_order, start=1, length=2),
+            by_label[1:3],
+            4,
+        ),
+        ('top_k 20', twenty, request(*NAMES, column_search=CRIMSON, length=20), every, 9),
+    ]
+    for case, table, params, expected, filtered in cases:
+        for response in await answered(table, ora, params, scope=parents.c.id != 11, **nearest(QUERY)):
+            assert (ids(response), response.recordsTotal, response.recordsFiltered) == (expected, 12, filtered), case
+
+
+async def test_max_exact_rows_changes_nothing_under_child_vectors_on_oracle(ora: Ora):
+    """PRD-D26, PRD-C21 on Oracle (#646): with `max_exact_rows` at `top_k` (3) and six child rows, more than that,
+    `fetch_sync` and `fetch` answer the exact 3 nearest parents and count once, the total. Catches the bound honoured
+    as on PostgreSQL (the count, then a draw of 3 child rows, which holds parent 1 alone: a capped answer of one
+    parent)."""
+    family(ora, BOUND_PARENTS, BOUND_CHILDREN)
+    table = by_children(top_k=3, max_exact_rows=3)
+    for response, sent in await statements_of_one_request(table, ora, request(*NAMES), **nearest(QUERY)):
+        assert ids(response) == nearest_parents(BOUND_CHILDREN, {1, 2, 3, 4}, 'cosine', 3)
+        assert len([each for each, _ in sent if COUNT.search(each)]) == 1, [each for each, _ in sent]
+
+
+@pytest.mark.parametrize(
+    ('tables', 'children', 'named'),
+    [
+        pytest.param(
+            (CREATE_UNVECTORED, CREATE_CHUNKS),
+            [(1, 1, [1, 0, 0]), (2, 1, None)],
+            (),
+            id='a fitting child beside a parent without the column',
+        ),
+        pytest.param(
+            (CREATE, CREATE_CHUNKS),
+            [
+                (1, 1, [1, 0, 0]),
+                (2, 1, None),
+                (3, 1, [1, 0]),
+                (4, 1, array.array('d', [1, 0, 0])),
+                (5, 2, array.array('b', [1, 0, 0])),
+                (6, 2, [1, 0, 0, 0]),
+            ],
+            ('embedding',),
+            id='four values of other dimensions or format in the child beside a fitting parent',
+        ),
+        pytest.param(
+            (CREATE, 'CREATE TABLE dtb_test_vec_chunks (id NUMBER(10) PRIMARY KEY, parent_id NUMBER(10))'),
+            [],
+            ('embedding', 'dtb_test_vec_chunks'),
+            id='a child without the column beside a parent with it',
+        ),
+    ],
+)
+async def test_the_check_under_child_vectors_reads_the_childs_table(
+    ora: Ora, tables: tuple[str, str], children: list[Child], named: tuple[str, ...]
+):
+    """PRD-D26, PRD-D25 on Oracle (#646): under child vectors, `check_vector_search_sync` and `check_vector_search`
+    read the vector column in the child's table (a flexible `VECTOR(*, *)`): a fitting child (a vector and a NULL)
+    beside a parent without the column returns True; four values in the child of other dimensions or another format,
+    beside a parent whose own column holds only NULL, raise `SchemaError` with their count and the column; a child
+    without the column, beside a parent with it, raises `SchemaError` naming the column and the child's table. Catches
+    Oracle's refusal kept (today's `SchemaError`, which names none of these), and the parent's table checked in place
+    of the child's."""
+    two = [(1, 'item 1', 'crimson', True), (2, 'item 2', 'crimson', True)]
+    family(ora, two, children, kind='VECTOR(*, *)', tables=tables)
+    for outcome in await checked(by_children(), ora):
+        if not named:
+            assert outcome is True, repr(outcome)
+            continue
+        assert isinstance(outcome, SchemaError), repr(outcome)
+        message = str(outcome)
+        assert named_in(message, *named) == [], message
+        if children:
+            assert re.search(r'(?<![\d.])4(?![\d.])', message), message
+
+
+async def test_a_query_text_is_fused_with_the_nearest_parents_of_child_vectors_on_oracle(ora: Ora):
+    """PRD-F50, PRD-D26 on Oracle (#646): with child vectors, a query text beside the query vector is fused with the
+    nearest parents, each ranked once by its nearest child, through `fetch_sync` and `fetch`, as `FUSED`'s first case
+    reckons it: `kiwi` answers 2, 4, 1 (parent 1, whose only child has no vector, entering through the text),
+    `recordsTotal` the 6 parents and `recordsFiltered` the 3 rows kept. Catches Oracle's refusal kept (today's
+    `SchemaError`), and the fusion fed child rows instead of parents."""
+    family(ora, FUSION_PARENTS, FUSION_CHILDREN)
+    table = by_children(distance='l2', top_k=3, full_text_search=FullTextSearch(partial(instr, table=parents)))
+    for response in await answered(table, ora, request(*NAMES), **nearest(ORIGIN), query_text='kiwi'):
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([2, 4, 1], 6, 3)
+
+
+# -- a query text over a child table: a parent scores as its best child text (PRD-F50, #643) ------------------------
+
+
+def child_texted(ora: Ora, shape: str) -> tuple[SQLTable, Table]:
+    """tests/test_sql_vector_sqlite.py's `child_texted` on Oracle: #643's rows in ``shape``'s tables, and the table
+    over them (under l2 with `top_k` 3, the base filter `team` not `violet`, `in_body` over the child texts' table and
+    `child_text` naming it) and its parents' table; the vectors are the parents' own (`OWN`) or child vectors in
+    `dtb_test_vec_chunks` (`FUSION_CHILDREN`), beside the texts in `dtb_test_vec_passages` (`ANOTHER`) or among them
+    (`SAME`)."""
+    own = shape == OWN
+    ora.run(CREATE.format(kind='VECTOR(3, FLOAT32)') if own else CREATE_UNVECTORED)
+    ora.run(CREATE_TEXTS)
+    ora.run(CREATE_PASSAGES)
+    if own:
+        ora.run(INSERT, [*FUSION_STORED, *((*each, None) for each in LEFT_OUT)])
+    else:
+        ora.run(INSERT_PARENTS, [*FUSION_PARENTS, *LEFT_OUT])
+        ora.run(INSERT_TEXTS, [(key, owner, None, vector) for key, owner, vector in FUSION_CHILDREN])
+    if shape == ANOTHER:
+        ora.run('INSERT INTO dtb_test_vec_passages (id, parent_id, body) VALUES (:1, :2, :3)', CHILD_TEXTS)
+    else:
+        ora.run(INSERT_TEXTS, [(*each, None) for each in CHILD_TEXTS])
+    source = vectors if own else parents
+    child = passages if shape == ANOTHER else texts
+    vectored: dict[str, Any] = (
+        {} if own else {'child_vectors': ChildVectors(chunks if shape == ANOTHER else texts, 'parent_id')}
+    )
+    table = SQLTable(
+        source,
+        COLUMNS,
+        base_filter=source.c.team != 'violet',
+        vector_search=VectorSearch('embedding', 3, distance='l2', top_k=3),
+        full_text_search=FullTextSearch(partial(in_body, table=child)),
+        child_text=child_text(child),
+        **vectored,
+    )
+    return table, source
+
+
+@pytest.mark.parametrize('shape', [OWN, ANOTHER, SAME])
+async def test_a_query_text_over_child_texts_ranks_each_parent_once_by_its_best_child_on_oracle(ora: Ora, shape: str):
+    """#643, PRD-F50 over a child table on Oracle (#646): with `child_text`, the text half is the parents with a
+    matching child text under the base filter, the scope and the request's column search, each once and scored by its
+    best text, fused by parent with the nearest rows: `kiwi` answers `CHILD_FUSED`'s reckoning, 4, 3, 2, through
+    `fetch_sync` and `fetch`, `recordsTotal` the 7 parents under the base filter and the scope and `recordsFiltered`
+    the 3 kept, with the parents' own vectors, and with child vectors in another table or in the texts' own (the
+    vector alone answers 4, 2, 3: asserted first). Catches Oracle's refusal kept (today's `SchemaError`), and each
+    mistake `CHILD_FUSED` reckons (a parent by its worst or first text, repeated per text, `top_k` cut in texts, a tie
+    by the text's key, a filter left out of the text half)."""
+    table, source = child_texted(ora, shape)
+    params = request(*NAMES, column_search=E_TEAMS)
+    scope = source.c.id != 8
+    for response in await answered(table, ora, params, scope=scope, **nearest(ORIGIN)):
+        precondition(ids(response) == [4, 2, 3], f'the vector alone answers {ids(response)}')
+    for response in await answered(table, ora, params, scope=scope, **nearest(ORIGIN), query_text='kiwi'):
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == (CHILD_FUSED, 7, 3)
+
+
+async def test_a_query_text_alone_over_child_texts_ranks_each_parent_once_by_its_best_child_on_oracle(ora: Ora):
+    """PRD-F50 over a child table (#643) alone (#603) on Oracle, a still-works guard of #646: with `child_text` and no
+    query vector, `kiwi` is answered with the parents that have a matching child text under every filter, each once by
+    its best text, at most `top_k` (3): 3, 2, 4, `recordsTotal` 7 and `recordsFiltered` 3, as on SQLite, through
+    `fetch_sync` and `fetch`. Today's answer, pinned so that Oracle's new path leaves it as it is. Catches a parent
+    ranked by its worst text, repeated per text, the cut taken in texts, and a filter left out."""
+    _, source = child_texted(ora, OWN)
+    table = SQLTable(
+        source,
+        COLUMNS,
+        base_filter=source.c.team != 'violet',
+        full_text_search=words_search(partial(in_body, table=texts), 3),
+        child_text=child_text(texts),
+    )
+    params = request(*NAMES, column_search=E_TEAMS)
+    for response in await answered(table, ora, params, scope=source.c.id != 8, query_text='kiwi'):
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([3, 2, 4], 7, 3)
+
+
+# -- the distance and the nearest child's columns as row fields (#602) ------------------------------------------------
+
+
+def noted_table(key: str, *, with_parent: bool) -> Table:
+    """The child table of the tests below, keyed by its column ``key``, with its parent where ``with_parent``: a
+    parent, a text, a time and a vector."""
+    return Table(
+        'dtb_test_vec_chunks',
+        MetaData(),
+        SQLColumn(key, Integer, primary_key=True, autoincrement=False),
+        SQLColumn('parent_id', Integer, primary_key=with_parent, autoincrement=False),
+        SQLColumn('body', String(40)),
+        SQLColumn('written', DateTime),
+        SQLColumn('embedding', LargeBinary),
+    )
+
+
+#: A key of its own, `id`, unique over the table: `ChildVectors` takes the primary key
+OWN_KEY = ChildShape(
+    'CREATE TABLE dtb_test_vec_chunks (id NUMBER(10) PRIMARY KEY, parent_id NUMBER(10), body VARCHAR2(40), '
+    'written TIMESTAMP, embedding VECTOR(3, FLOAT32))',
+    noted_table('id', with_parent=False),
+    'INSERT INTO dtb_test_vec_chunks (id, parent_id, body, written, embedding) VALUES (:1, :2, :3, :4, :5)',
+    lambda parent, key: parent * 100 + key,
+    {},
+)
+#: Keyed by the parent and a position, which repeats across parents: `unique_key='position'`
+POSITIONED = ChildShape(
+    'CREATE TABLE dtb_test_vec_chunks (position NUMBER(10), parent_id NUMBER(10), body VARCHAR2(40), '
+    'written TIMESTAMP, embedding VECTOR(*, *), PRIMARY KEY (parent_id, position))',
+    noted_table('position', with_parent=True),
+    'INSERT INTO dtb_test_vec_chunks (position, parent_id, body, written, embedding) VALUES (:1, :2, :3, :4, :5)',
+    lambda _, key: key,
+    {'unique_key': 'position'},
+)
+CHILD_SHAPES = [
+    pytest.param(OWN_KEY, id="the child's key of one column, VECTOR(3, FLOAT32)"),
+    pytest.param(POSITIONED, id="a position unique among a parent's children, VECTOR(*, *)"),
+]
+
+
+def noted_family(
+    ora: Ora,
+    shape: ChildShape,
+    parent_rows: Sequence[Parent],
+    children: Sequence[Noted],
+    undistanced: list[float] | None,
+) -> None:
+    """``parent_rows`` in a new `dtb_test_vec_items` and ``children`` in a new `dtb_test_vec_chunks` of ``shape``, each
+    `UNDISTANCED` vector stored as ``undistanced``, each time as a `datetime`."""
+    ora.run(CREATE_UNVECTORED)
+    ora.run(shape.create)
+    ora.run(INSERT_PARENTS, parent_rows)
+    ora.run(
+        shape.insert,
+        [
+            (
+                shape.stored_key(owner, key),
+                owner,
+                body,
+                datetime.fromisoformat(written),
+                undistanced if vector == UNDISTANCED else vector,
+            )
+            for key, owner, body, written, vector in children
+        ],
+    )
+
+
+def by_nearest_child(shape: ChildShape, **options: Any) -> SQLTable:
+    """`parents` over child vectors in ``shape``'s table, showing `NOTED_COLUMNS` of the nearest child and the distance
+    (#602); `full_text_search` goes to the table, the rest of ``options`` to `VectorSearch`."""
+    table_options = {name: options.pop(name) for name in ('full_text_search',) if name in options}
+    return SQLTable(
+        parents,
+        COLUMNS,
+        vector_search=VectorSearch('embedding', 3, distance_column=DISTANCE, **options),
+        child_vectors=ChildVectors(shape.table, 'parent_id', columns=NOTED_COLUMNS, **shape.options),
+        **table_options,
+    )
+
+
+@pytest.mark.parametrize('distance', DISTANCES)
+async def test_each_row_carries_its_distance_to_the_query_vector_under_every_order_and_page(
+    ora: Ora, distance: Distance
+):
+    """#602, PRD-D25, PRD-O10 on Oracle (#646): a table that declares `distance_column` answers a query vector, through
+    `fetch_sync` and `fetch`, with each row's distance under that name, as the declared distance defines it (cosine, l2,
+    the negated inner product), nearest first, under a client's order (by label) and on each page of the draw. Catches
+    the distance of another metric or sign (Oracle's DOT unnegated), and a distance read from another row than its
+    own."""
+    table = SQLTable(
+        vectors,
+        COLUMNS,
+        base_filter=vectors.c.active == 1,
+        vector_search=VectorSearch('embedding', 3, distance=distance, top_k=4, distance_column=DISTANCE),
+    )
+    stored(ora, NEAR_ROWS)
+    drawn = nearest_of(KEPT, distance, 4)
+    by_label = sorted(drawn, key=label_of)
+    label_order = [{'column': 1, 'dir': 'asc'}]
+    cases = [
+        ('the whole draw', request(*NAMES, column_search=CRIMSON), drawn),
+        ('its second page of 2', request(*NAMES, column_search=CRIMSON, start=2, length=2), drawn[2:]),
+        (
+            'ordered by label from 1, 2 rows',
+            request(*NAMES, column_search=CRIMSON, order=label_order, start=1, length=2),
+            by_label[1:3],
+        ),
+    ]
+    for case, params, keys in cases:
+        expected = [(key, close_to(pgvector_distance(distance, KEPT[key], QUERY))) for key in keys]
+        for response in await answered(table, ora, params, scope=vectors.c.id != 11, **nearest(QUERY)):
+            assert [(each['id'], each[DISTANCE]) for each in response.data] == expected, case
+
+
+@pytest.mark.parametrize('shape', CHILD_SHAPES)
+@pytest.mark.parametrize(('distance', 'undistanced'), UNDISTANCED_CASES)
+async def test_each_row_carries_its_nearest_usable_childs_columns_and_distance_under_every_order_and_page(
+    ora: Ora, shape: ChildShape, distance: Distance, undistanced: list[float] | None
+):
+    """#602, PRD-D26 on Oracle (#646): under child vectors that declare child columns, each row of `fetch_sync` and
+    `fetch` carries, in `to_dict()`'s JSON values, its distance and the columns of its nearest child whose distance is
+    a number: a tie on distance by the child's key ascending (2's lower key, stored last), never a child whose vector
+    is NULL or whose distance is NaN (3's, of the lower keys: a zero vector under cosine), with the child table's own
+    key or a position unique among one parent's children (`unique_key`); nearest first, under a client's order, on a
+    page from the second row; a parent with no such child (5) takes no part. Catches Oracle's refusal kept (today's
+    `SchemaError`), a NaN child that wins (Oracle sorts NaN above every number, so a descending pick or `MAX` takes
+    it), a child picked by the order it was stored or by the highest key, the position joined without its parent, and
+    another row's fields."""
+    noted_family(ora, shape, NOTED_PARENTS, NOTED_CHILDREN, undistanced)
+    best = nearest_noted(NOTED_CHILDREN, distance)
+    precondition(sorted(best) == [1, 2, 3, 4], f'the parents with a usable child are {sorted(best)}')
+    drawn = sorted(best, key=lambda key: (best[key][0], key))
+    by_label = sorted(drawn, key=label_of)
+    label_order = [{'column': 1, 'dir': 'asc'}]
+    cases = [
+        ('nearest first', request(*NAMES), drawn),
+        ('a page of 2 from the second', request(*NAMES, start=1, length=2), drawn[1:3]),
+        ('ordered by label', request(*NAMES, order=label_order), by_label),
+    ]
+    table = by_nearest_child(shape, distance=distance)
+    for case, params, keys in cases:
+        expected = [
+            {
+                'id': key,
+                'label': label_of(key),
+                'team': 'crimson',
+                DISTANCE: close_to(best[key][0]),
+                'chunk_text': best[key][1][2],
+                'written': best[key][1][3].replace(' ', 'T'),
+            }
+            for key in keys
+        ]
+        for response in await answered(table, ora, params, **nearest(QUERY)):
+            assert response.to_dict()['data'] == expected, case
+
+
+@pytest.mark.parametrize('shape', ['own column', 'child vectors'])
+async def test_a_row_the_text_half_alone_finds_carries_its_own_distance_and_nearest_child_on_oracle(
+    ora: Ora, shape: str
+):
+    """#602, PRD-F50 on Oracle (#646): with a query text beside the query vector (`FUSED`'s `kiwi`, alone and among
+    `red`), each row of `fetch_sync` and `fetch` carries its distance (and its nearest child's columns) whichever half
+    found it: 5, which the text alone finds among `red`, its own (9, `near 5`); 1, which the text alone finds and has
+    no vector (NULL on its own column; two NULL children), None for each field. Catches a row the text half found
+    given None though it has a vector, and a row without a vector given a distance or a child's columns."""
+    if shape == 'own column':
+        stored(ora, FUSION_STORED)
+        table = fusing(distance_column=DISTANCE)
+        shown: tuple[str, ...] = (DISTANCE,)
+    else:
+        noted_family(ora, OWN_KEY, FUSION_PARENTS, FUSION_NOTED, None)
+        table = by_nearest_child(
+            OWN_KEY, distance='l2', top_k=3, full_text_search=FullTextSearch(partial(instr, table=parents))
+        )
+        shown = (DISTANCE, 'chunk_text')
+    red = {'team': {'value': 'red'}}
+    for column_search, keys in (({}, [2, 4, 1]), (red, [2, 5, 3])):
+        reckoned = {key: (close_to(FUSION_GAPS[key]), None if key == 1 else f'near {key}') for key in keys}
+        expected = [(key, *reckoned[key][: len(shown)]) for key in keys]
+        params = request(*NAMES, column_search=column_search)
+        for response in await answered(table, ora, params, **nearest(ORIGIN), query_text='kiwi'):
+            assert [(each['id'], *(each[name] for name in shown)) for each in response.data] == expected
