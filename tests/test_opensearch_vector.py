@@ -337,18 +337,25 @@ NESTED_FIELD = 'chunks.embedding'
 
 #: The script of the row fields' search, by whether the client is Elasticsearch's and by the declared distance, as
 #: #681's design measured each engine (OpenSearch 2.19.7 and 3.10.0, Elasticsearch 8.19.26 and 9.5.7): a score of
-#: at least 0, which Lucene requires, from which the distance PRD-D25 defines is computed back. `{F}` is the vector
-#: field: `doc['F']` on OpenSearch, `'F'` on Elasticsearch. Compared whitespace aside
+#: at least 0, which Lucene requires, and never NaN, which fails the whole search, from which the distance PRD-D25
+#: defines is computed back; 0 stands for no distance (a vector of no length under cosine, an inner product that is no
+#: finite number). `{F}` is the vector field: `doc['F']` on OpenSearch, `'F'` on Elasticsearch. Compared whitespace
+#: aside
 FIELD_SCRIPTS: dict[tuple[bool, str], str] = {
-    (False, 'cosine'): "Math.max(cosineSimilarity(params.q, doc['{F}']) + 1.0, 0.0)",
+    # the cosine clamped to [-1, 1] and shifted by 2: opposite vectors score 1, no distance 0
+    (False, 'cosine'): "double c = cosineSimilarity(params.q, doc['{F}']); "
+    'return Double.isNaN(c) ? 0.0 : Math.max(Math.min(c, 1.0), -1.0) + 2.0;',
     (False, 'l2'): "1/(1+Math.sqrt(l2Squared(params.q, doc['{F}'])))",
-    (False, 'inner_product'): "double d = innerProduct(params.q, doc['{F}']); return d >= 0 ? d + 1 : 1 / (1 - d);",
+    (False, 'inner_product'): "double d = innerProduct(params.q, doc['{F}']); "
+    'return Double.isNaN(d) || Double.isInfinite(d) ? 0.0 : d >= 0 ? d + 1 : 1 / (1 - d);',
     # Elasticsearch takes a stored vector whose squared length is within 0.001 of 1 for a unit vector in
-    # `cosineSimilarity`, so the cosine is computed from the inner product and the L2 distance (MEASURED on 9.5.7, #681)
-    (True, 'cosine'): "double d = dotProduct(params.q, '{F}'); double g = l2norm(params.q, '{F}'); double n = 0; "
-    'for (double x : params.q) { n += x * x; } return Math.max(d / Math.sqrt(n * (g * g + 2 * d - n)) + 1.0, 0.0);',
+    # `cosineSimilarity`, so the cosine is the inner product with the unit query vector over the stored vector's length,
+    # read as its L2 distance from the zero vector `params.z` (MEASURED on 9.5.7, #681)
+    (True, 'cosine'): "double m = l2norm(params.z, '{F}'); double c = dotProduct(params.q, '{F}') / m; "
+    'return m > 0 && !Double.isInfinite(m) && !Double.isNaN(c) ? Math.max(Math.min(c, 1.0), -1.0) + 2.0 : 0.0;',
     (True, 'l2'): "1/(1+l2norm(params.q, '{F}'))",
-    (True, 'inner_product'): "double d = dotProduct(params.q, '{F}'); return d >= 0 ? d + 1 : 1 / (1 - d);",
+    (True, 'inner_product'): "double d = dotProduct(params.q, '{F}'); "
+    'return Double.isNaN(d) || Double.isInfinite(d) ? 0.0 : d >= 0 ? d + 1 : 1 / (1 - d);',
 }
 
 
@@ -387,8 +394,10 @@ def engine_score(distance: str, query: Sequence[float], vector: Sequence[float])
     """The score `FIELD_SCRIPTS`' script of ``distance`` gives ``vector``, as the engine computes it, in single
     precision."""
     if distance == 'cosine':
-        similarity = dot(query, vector) / math.sqrt(dot(query, query) * dot(vector, vector))
-        return as_float32(max(similarity + 1.0, 0.0))
+        lengths = math.sqrt(dot(query, query) * dot(vector, vector))
+        if lengths == 0:
+            return 0.0  # a vector of no length: no distance
+        return as_float32(max(min(dot(query, vector) / lengths, 1.0), -1.0) + 2.0)
     if distance == 'l2':
         return as_float32(1 / (1 + math.sqrt(squared_gap(query, vector))))
     product = dot(query, vector)
@@ -501,10 +510,11 @@ class Cluster:
         inner = nested['query']['script_score']
         distance, name = scripted(inner['script'], elastic=self.elastic)
         assert conjuncts(inner['query']) == [json.dumps({'exists': {'field': name}})], inner['query']
-        shown = nested['inner_hits']
-        assert shown['size'] == 1, shown
-        assert 'docvalue_fields' not in shown, f'the columns are read from _source alone: {shown}'
-        source = shown.get('_source', True)
+        shown = nested.get('inner_hits')  # none where the table shows no nested column
+        if shown is not None:
+            assert shown['size'] == 1, shown
+            assert 'docvalue_fields' not in shown, f'the columns are read from _source alone: {shown}'
+        source = False if shown is None else shown.get('_source', True)
         assert source is False or set(source) == {'includes'}, shown
         relative = name.removeprefix(f'{NESTED}.')
         query_floats = inner['script']['params']['q']
@@ -527,7 +537,8 @@ class Cluster:
             if source is not False:
                 inner_hit['_source'] = included(chunk, source['includes'])
             hits = {'total': {'value': len(chunks), 'relation': 'eq'}, 'max_score': -negated, 'hits': [inner_hit]}
-            scored.append((document, -negated, {'inner_hits': {shown.get('name', NESTED): {'hits': hits}}}))
+            inner_hits = {} if shown is None else {'inner_hits': {shown.get('name', NESTED): {'hits': hits}}}
+            scored.append((document, -negated, inner_hits))
         return scored
 
     def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -3116,7 +3127,8 @@ async def test_each_row_carries_its_distance_to_the_query_vector_as_the_declared
 def test_the_fields_are_read_by_one_script_score_search_of_the_pages_documents_after_the_page(engine: str):
     """#681, PRD-D25: the row fields are read by one more search after the page's, of the page's documents alone: a
     `script_score` over the page's ids that hold the vector field (`exists`), of `size` the page's length and no
-    `_source`, the app's numbers as floats in `params.q` (Fractions here, which no JSON encoder writes). Catches a search
+    `_source`, the app's numbers as floats in `params.q` (Fractions here, which no JSON encoder writes); for
+    Elasticsearch's cosine scaled to unit length, with the zero vector in `params.z` (`FIELD_SCRIPTS`). Catches a search
     per row, one of the whole draw (4 ids for a page of 2) or sized by `top_k` or the engine's default of 10 (a page
     longer than 10 left short), the vector sent as the app passed it, a search that reads every document's source, a
     script the engine fails on a document without the vector (no `exists`), and the fields read before the page, whose
@@ -3134,7 +3146,9 @@ def test_the_fields_are_read_by_one_script_score_search_of_the_pages_documents_a
     assert client.searches.index(fields) > client.searches.index(page)
     assert (fields['size'], fields['_source']) == (2, False)
     spec = fields['query']['script_score']
-    assert spec['script']['params'] == {'q': QUERY_FLOATS}
+    length = math.sqrt(dot(QUERY_FLOATS, QUERY_FLOATS))
+    unit = {'q': pytest.approx([x / length for x in QUERY_FLOATS], rel=1e-12), 'z': [0.0, 0.0, 0.0]}
+    assert spec['script']['params'] == (unit if engine == 'elasticsearch' else {'q': QUERY_FLOATS})
     asked, others = asked_ids(spec['query'])
     assert sorted(each for ids in asked.values() for each in ids) == ['r-1', 'r-4']
     assert set(asked) <= {None, 'docs-1'}, asked
@@ -3144,10 +3158,14 @@ def test_the_fields_are_read_by_one_script_score_search_of_the_pages_documents_a
 @pytest.mark.parametrize(
     ('distance', 'score', 'expected'),
     [
-        pytest.param('cosine', 0.0, 2.0, id='cosine-opposite-vectors-clamped-to-0-are-2-not-none'),
-        pytest.param('cosine', 1.0, 1.0, id='cosine-orthogonal'),
-        pytest.param('cosine', 2.0, 0.0, id='cosine-at-the-query'),
+        pytest.param('cosine', 1.0, 2.0, id='cosine-opposite-vectors-score-1-and-are-2-not-none'),
+        pytest.param('cosine', 2.0, 1.0, id='cosine-orthogonal'),
+        pytest.param('cosine', 3.0, 0.0, id='cosine-at-the-query'),
+        pytest.param('cosine', 3.0000002, 0.0, id='cosine-a-rounding-above-the-query-is-0-not-below'),
+        pytest.param('cosine', 0.0, None, id='cosine-a-vector-of-no-length-none'),
+        pytest.param('cosine', 0.5, None, id='cosine-below-opposite-vectors-none'),
         pytest.param('l2', 1.0, 0.0, id='l2-at-the-query'),
+        pytest.param('l2', 1.0000001, 0.0, id='l2-a-rounding-above-the-query-is-0-not-below'),
         pytest.param('l2', 0.5, 1.0, id='l2-one-apart'),
         pytest.param('l2', 0.0, None, id='l2-infinitely-far-none'),
         pytest.param('inner_product', 7.5, -6.5, id='a-positive-inner-product-negated'),
@@ -3160,18 +3178,21 @@ def test_each_score_of_the_fields_search_is_read_back_into_the_distance_it_stand
     distance: str, score: float, expected: float | None
 ):
     """#681, PRD-D25, edge cases: the score `FIELD_SCRIPTS`' script of each distance answers is read back into the
-    distance PRD-D25 defines, a `float`: cosine 2 - s (0 for opposite vectors, which the script clamps at 0, is 2.0 and
-    not None), L2 1/s - 1, the inner product negated from either branch of its script (s - 1 at or above 1, 1 - 1/s
-    below); a score that stands for no finite distance (0 under L2 or the inner product) is None, with no
-    `ZeroDivisionError`. The score is canned, so that each boundary is exact. Catches a score of 0 taken for no vector,
-    a branch of the inner product's script read with the other's formula, its sign (the inner product itself shown),
-    1 - s for 1/s - 1, and a division by zero that fails the request."""
+    distance PRD-D25 defines, a `float`: cosine 3 - s (1 for opposite vectors is 2.0, and a score below 1, the script's
+    0 for a vector of no length, None), L2 1/s - 1, the inner product negated from either branch of its script (s - 1
+    at or above 1, 1 - 1/s below); a cosine or L2 score a rounding takes past the query's is exactly 0.0, never below;
+    a score that stands for no finite distance (0 under L2 or the inner product) is None, with no `ZeroDivisionError`.
+    The score is canned, so that each boundary is exact. Catches opposite vectors taken for no vector, a vector of no
+    length shown at a distance, a branch of the inner product's script read with the other's formula, its sign (the
+    inner product itself shown), 1 - s for 1/s - 1, a negative distance, and a division by zero that fails the
+    request."""
     client = Cluster(FIELD_DOCUMENTS)
     client.canned = {'r-1': score}
     searched = vector_table(vector={'distance': distance, 'top_k': 1, 'distance_column': DISTANCE})
     response = searched.fetch_sync(request(*NAMES), client, scope=SCOPE, **nearest(QUERY))
     assert row_values(response, DISTANCE) == [('k1', close_to(expected))]
     assert expected is None or type(response.data[0][DISTANCE]) is float
+    assert expected != 0.0 or response.data[0][DISTANCE] == 0.0
 
 
 def row_fields_table(shape: str, *, declared: bool = True) -> SearchTable:
@@ -3433,3 +3454,66 @@ def test_the_row_hooks_see_the_distance_and_the_nearest_chunks_columns():
     )
     fields = sorted([*NAMES, *CHUNK_FIELDS])
     assert response.data == [{'id': key, 'fields': fields, 'text': NEAREST_CHUNKS[key][1]} for key in NEAREST_CHUNKS]
+
+
+@ENGINES
+@pytest.mark.parametrize('declared', ['a str', 'NestedVectors without columns'])
+def test_a_nested_table_without_nested_columns_carries_each_rows_distance_and_asks_for_no_inner_hit(
+    engine: str, declared: str
+):
+    """#681, PRD-D26: a nested table that declares `distance_column` and no nested column (`nested_vectors='chunks'`,
+    or `NestedVectors('chunks')`), on OpenSearch and on Elasticsearch, carries each row's distance to its nearest chunk
+    with a vector and no chunk column, and its fields search asks for no inner hit, which costs most of that search
+    (MEASURED, docs/differences.md). Catches inner hits asked for and never read, a distance read from the inner hit
+    that is then missing, and a nested column field added to the rows."""
+    nested = NESTED if declared == 'a str' else nested_vectors(NESTED)
+    searched = SearchTable(
+        'docs',
+        COLUMNS,
+        unique_key='id',
+        base_filter=PUBLISHED,
+        vector_search=VectorSearch(NESTED_FIELD, 3, top_k=4, distance_column=DISTANCE),
+        nested_vectors=nested,
+    )
+    response, client = asyncio.run(
+        answered_on(
+            (engine, 'sync'),
+            searched,
+            request(*NAMES, order=[]),
+            NESTED_FIELD_DOCUMENTS,
+            nested=True,
+            scope=SCOPE,
+            **nearest(QUERY),
+        )
+    )
+    expected = [
+        (key, close_to(reference_distance('cosine', vector)), 'missing')
+        for key, (vector, _, _) in NEAREST_CHUNKS.items()
+    ]
+    assert row_values(response, DISTANCE, 'chunk_text') == expected
+    [fields] = fields_searches(client)
+    [clause] = listed(fields['query']['bool']['must'])
+    assert 'inner_hits' not in clause['nested'], clause
+
+
+#: A document at the query vector and one whose vector has no length, which the cosine script scores 0
+ZERO_DOCUMENTS = [
+    vectored('r-1', 'k1', 'b', [0.5, 2.0, -1.5], 0.9),
+    vectored('r-2', 'k2', 'd', [0.0, 0.0, 0.0], 0.8),
+]
+
+
+@THROUGH
+@ENGINES
+async def test_a_stored_vector_of_no_length_shows_no_distance_under_cosine_and_the_page_answers(
+    engine: str, through: str
+):
+    """#681, PRD-D25: under cosine a stored vector of no length (an l2 or inner-product mapping takes one) has no
+    distance: the script scores it 0, which reads back as None, beside the row at the query vector, exactly 0.0; the
+    page answers, on OpenSearch and on Elasticsearch, through `fetch_sync` and `fetch`. Catches the score of no
+    distance read as a distance (3.0 or 2.0), and the query's own row shown below 0."""
+    searched = vector_table(vector={'distance_column': DISTANCE})
+    response, _ = await answered_on(
+        (engine, through), searched, request(*NAMES, order=[]), ZERO_DOCUMENTS, scope=SCOPE, **nearest(QUERY)
+    )
+    assert row_values(response, DISTANCE) == [('k1', 0.0), ('k2', None)]

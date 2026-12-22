@@ -99,9 +99,10 @@ past 9999).
 - On `SearchTable` the row fields are read by one inline Painless `script_score` search of the page's documents after
   the page's (#681), so a cluster that refuses inline scripts fails every request with a query vector on a table that
   declares them, with the server's 400 ([the entry][databases-scripts]); a table without them sends no script. The
-  distance is read back from the engine's score, a single-precision number: about 1 part in 10 million of the score's
-  scale (MEASURED on OpenSearch 2.19.7 and 3.10.0 and Elasticsearch 8.19.26 and 9.5.7), where SQL computes it in double
-  precision. It is the exact distance of the stored vectors, not the approximate one the draw ranked by, so on an index
+  distance is read back from the engine's score, a single-precision number: within 2.6e-07 for the cosine distance,
+  and about 1 part in 10 million of an L2 distance or an inner product (MEASURED at 768 dimensions on OpenSearch
+  2.19.7 and 3.10.0 and Elasticsearch 8.19.26 and 9.5.7, [the entry][databases-scripts]), where SQL computes it in
+  double precision; a stored vector of no length under cosine shows `None`. It is the exact distance of the stored vectors, not the approximate one the draw ranked by, so on an index
   that quantizes its vectors rows nearest first can show their distances out of order. A nearest nested vector's
   columns are named by their full path (`NestedVectors('chunks', columns=[Column('chunk_text',
   field='chunks.text')])`), as `vector_search`'s field is, where a `ChildVectors` column names the child's own column;

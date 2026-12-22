@@ -3030,3 +3030,94 @@ async def test_a_document_without_chunks_that_the_text_half_found_carries_none_o
     for response in responses:
         assert ids(response) == ['m', 'w', 'p']
         assert [(key, *chunk_rows(response)[key]) for key in ids(response)] == expected
+
+
+@pytest.mark.parametrize('nested_vectors', ['chunks', 'NestedVectors'])
+async def test_a_nested_table_without_nested_columns_carries_each_rows_distance_on_the_cluster(
+    nested_client: SearchClient, async_client: AsyncSearchClient, nested_vectors: str
+):
+    """#681, PRD-D26 on the cluster, through `fetch_sync` and `fetch`: with `distance_column` and no nested column
+    (`nested_vectors='chunks'`, or `NestedVectors('chunks')`), the fields search asks for no inner hit, and each row
+    still carries its distance to its nearest chunk with a vector, reckoned in Python. Catches a nested query without
+    inner hits the cluster refuses or scores otherwise."""
+    declared = 'chunks' if nested_vectors == 'chunks' else cast('Any', opensearch_module).NestedVectors('chunks')
+    searched = SearchTable(
+        NESTED_INDEX,
+        [IndexColumn('id', text='keyword'), IndexColumn('tenant', text='keyword')],
+        unique_key='id',
+        vector_search=VectorSearch('chunks.embedding', 3, top_k=8, distance_column=DISTANCE_FIELD),
+        nested_vectors=declared,
+    )
+    expected = {
+        key: nearest_chunk(key, 'cosine')[0]
+        for key, (_, vectors) in NESTED_DOCUMENTS.items()
+        if any(vector is not None for vector in vectors)
+    }
+    for response in await vector_answers(searched, request('id', 'tenant', order=[]), nested_client, async_client):
+        assert distances(response) == expected
+        assert all('chunk_text' not in row for row in response.data)
+
+
+EDGE_INDEX = 'dtb-test-docs-vector-edge'  # owned by this module too: deleted and recreated on every run
+#: The edge index's documents, mapped as the vector index (#681): `q` holds `VECTOR_QUERY` itself under each field, `z`
+#: a vector of no length under the l2 and the inner-product fields (a cosine field refuses one), `o` one at a right
+#: angle to the query
+EDGE_DOCUMENTS: dict[str, dict[str, Any]] = {
+    'e1': {'id': 'q', 'team': 'red', 'embedding': [1, 0, 0], 'embedding_l2': [1, 0, 0], 'embedding_ip': [1, 0, 0]},
+    'e2': {'id': 'z', 'team': 'red', 'embedding_l2': [0, 0, 0], 'embedding_ip': [0, 0, 0]},
+    'e3': {'id': 'o', 'team': 'red', 'embedding': [0, 1, 0], 'embedding_l2': [0, 1, 0], 'embedding_ip': [0, 1, 0]},
+}
+
+
+@pytest.fixture(scope='module')
+def edge_client(vector_client: SearchClient) -> Iterator[SearchClient]:
+    """`EDGE_INDEX`, mapped as the vector index, holding `EDGE_DOCUMENTS`."""
+    if vector_client.indices.exists(index=EDGE_INDEX):  # left by an interrupted run
+        vector_client.indices.delete(index=EDGE_INDEX)
+    settings: dict[str, Any] = {'number_of_replicas': 0} | ({} if ELASTIC else {'knn': True})
+    vector_client.indices.create(index=EDGE_INDEX, body={'mappings': VECTOR_MAPPING, 'settings': settings})
+    for document, source in EDGE_DOCUMENTS.items():
+        vector_client.index(index=EDGE_INDEX, id=document, body=source)
+    vector_client.indices.refresh(index=EDGE_INDEX)
+    yield vector_client
+    vector_client.indices.delete(index=EDGE_INDEX)
+
+
+def edge_table(field: str, distance: str) -> SearchTable:
+    """The edge index's table of ``field`` under ``distance``, with the distance column."""
+    return SearchTable(
+        EDGE_INDEX,
+        VECTOR_COLUMNS,
+        unique_key='id',
+        vector_search=VectorSearch(field, 3, distance=cast('Any', distance), top_k=3, distance_column=DISTANCE_FIELD),
+    )
+
+
+@pytest.mark.parametrize('field', ['embedding_l2', 'embedding_ip'])
+async def test_a_stored_vector_of_no_length_under_cosine_shows_none_and_the_page_answers_on_the_cluster(
+    edge_client: SearchClient, async_client: AsyncSearchClient, field: str
+):
+    """#681, PRD-D25 on the cluster, through `fetch_sync` and `fetch`: a cosine declaration over a field the mapping
+    ranks by l2 or by the inner product, which takes a vector of no length: that row's distance is None, and the page
+    answers with the other rows' distances, the query's own exactly 0.0. Catches a cosine of NaN in the script, which
+    fails the whole search with a 400, and the score of no distance read as one."""
+    params = request('id', 'team', order=[])
+    for response in await vector_answers(edge_table(field, 'cosine'), params, edge_client, async_client):
+        shown = distances(response)
+        assert shown == {'q': 0.0, 'z': None, 'o': near(1.0)}
+        assert shown['q'] == 0.0
+
+
+@pytest.mark.parametrize(
+    ('field', 'distance', 'expected'),
+    [('embedding', 'cosine', 0.0), ('embedding_l2', 'l2', 0.0), ('embedding_ip', 'inner_product', -1.0)],
+)
+async def test_a_stored_vector_equal_to_the_query_vector_shows_its_exact_distance_on_the_cluster(
+    edge_client: SearchClient, async_client: AsyncSearchClient, field: str, distance: str, expected: float
+):
+    """#681, PRD-D25 on the cluster, through `fetch_sync` and `fetch`: the stored vector equal to `VECTOR_QUERY` shows
+    exactly 0.0 under cosine and l2, never below, and exactly -1.0 under the inner product (its own length's square,
+    negated). Catches a rounding of the score past the query's read back as a negative distance."""
+    params = request('id', 'team', order=[])
+    for response in await vector_answers(edge_table(field, distance), params, edge_client, async_client):
+        assert distances(response)['q'] == expected

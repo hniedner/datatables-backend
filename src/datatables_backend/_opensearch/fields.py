@@ -146,7 +146,7 @@ def fields_body(fields: RowFields, vector: Vector, hits: Sequence[Hit]) -> Query
     declaration = vector.declaration
     script = {
         'source': _script(declaration.distance, declaration.field, elastic=vector.elastic),
-        'params': {'q': list(vector.floats)},
+        'params': _script_params(vector),
     }
     has_vector: Query = {'exists': {'field': declaration.field}}
     page = _page_ids(hits)
@@ -165,29 +165,45 @@ def fields_body(fields: RowFields, vector: Vector, hits: Sequence[Hit]) -> Query
 
 
 def _script(distance: str, vector_field: str, *, elastic: bool) -> str:
-    """The script that scores a document by its distance to ``params.q``, at least 0 as Lucene requires, in the
-    engine's form (MEASURED on OpenSearch 2.19.7 and 3.10.0, Elasticsearch 8.19.26 and 9.5.7, #681): the cosine
-    similarity plus 1 (a rounding below 0 clamped), 1/(1 + the L2 distance), and the inner product as Elasticsearch's
-    ``max_inner_product`` scores it; ``_distance`` reads each back. Elasticsearch stores a vector whose squared length
-    is within 0.001 of 1 as it is and takes it for a unit vector, in its own ``cosineSimilarity`` too (a stored
-    [1, 0.01, 0] scores a cosine of exactly 1 against [1, 0, 0], MEASURED on 9.5.7), so its cosine is computed from the
-    inner product and the L2 distance, which read the stored vector as it is: the vector's squared length is
-    ``g * g + 2 * d - n``."""
+    """The script that scores a document by its distance to ``params.q``, in the engine's form (MEASURED on OpenSearch
+    2.19.7 and 3.10.0, Elasticsearch 8.19.26 and 9.5.7, #681); ``_distance`` reads each back. A score is at least 0,
+    as Lucene requires, and never NaN, which fails the whole search: 0 stands for no distance. The cosine is clamped
+    to [-1, 1] and shifted by 2, so opposite vectors score 1 and a vector of no length (whose cosine is NaN) 0;
+    1/(1 + the L2 distance); the inner product as Elasticsearch's ``max_inner_product`` scores it, 0 where it is no
+    finite number. Elasticsearch stores a vector whose squared length is within 0.001 of 1 as it is and takes it for
+    a unit vector in its own ``cosineSimilarity`` (a stored [1, 0.01, 0] scores a cosine of exactly 1 against
+    [1, 0, 0], MEASURED on 9.5.7), so there the cosine is the inner product with the unit query vector over the
+    stored vector's own length, ``l2norm`` from the zero vector ``params.z``."""
     named = f"'{vector_field}'" if elastic else f"doc['{vector_field}']"
     return _SCRIPTS[distance, elastic].replace('{F}', named)
 
 
+def _script_params(vector: Vector) -> dict[str, object]:
+    """The script's parameters: the query vector, and for Elasticsearch's cosine (``_script``) the query vector of
+    unit length, as the cosine does not depend on its length, with the zero vector ``z``."""
+    floats = list(vector.floats)
+    if not (vector.elastic and vector.declaration.distance == 'cosine'):
+        return {'q': floats}
+    length = math.sqrt(math.fsum(x * x for x in floats))
+    return {'q': [x / length for x in floats], 'z': [0.0] * len(floats)}
+
+
+#: The clamped cosine, shifted so that a score of 0 stays apart for no distance (``_script``)
+_SHIFTED = 'Math.max(Math.min(c, 1.0), -1.0) + 2.0'
+#: The inner product as ``max_inner_product`` scores it, 0 where it is no finite number (``_script``)
+_PRODUCT = 'return Double.isNaN(d) || Double.isInfinite(d) ? 0.0 : d >= 0 ? d + 1 : 1 / (1 - d);'
+
 #: ``_script``'s scripts by the distance and whether the engine is Elasticsearch, ``{F}`` the vector field
 _SCRIPTS: dict[tuple[str, bool], str] = {
-    ('cosine', False): 'Math.max(cosineSimilarity(params.q, {F}) + 1.0, 0.0)',
+    ('cosine', False): (f'double c = cosineSimilarity(params.q, {{F}}); return Double.isNaN(c) ? 0.0 : {_SHIFTED};'),
     ('cosine', True): (
-        'double d = dotProduct(params.q, {F}); double g = l2norm(params.q, {F}); double n = 0; '
-        'for (double x : params.q) { n += x * x; } return Math.max(d / Math.sqrt(n * (g * g + 2 * d - n)) + 1.0, 0.0);'
+        'double m = l2norm(params.z, {F}); double c = dotProduct(params.q, {F}) / m; '
+        f'return m > 0 && !Double.isInfinite(m) && !Double.isNaN(c) ? {_SHIFTED} : 0.0;'
     ),
     ('l2', False): '1/(1+Math.sqrt(l2Squared(params.q, {F})))',
     ('l2', True): '1/(1+l2norm(params.q, {F}))',
-    ('inner_product', False): 'double d = innerProduct(params.q, {F}); return d >= 0 ? d + 1 : 1 / (1 - d);',
-    ('inner_product', True): 'double d = dotProduct(params.q, {F}); return d >= 0 ? d + 1 : 1 / (1 - d);',
+    ('inner_product', False): f'double d = innerProduct(params.q, {{F}}); {_PRODUCT}',
+    ('inner_product', True): f'double d = dotProduct(params.q, {{F}}); {_PRODUCT}',
 }
 
 
@@ -220,8 +236,9 @@ def found_fields(fields: RowFields, vector: Vector, answered: Sequence[Hit]) -> 
 
 
 def _distance(distance: str, score: object) -> float | None:
-    """The distance PRD-D25 defines, from a score of ``_script``'s: cosine 2 - s, L2 1/s - 1, the inner product
-    negated, 1 - s at or above 1 and 1/s - 1 below; None for a score that stands for no finite distance."""
+    """The distance PRD-D25 defines, from a score of ``_script``'s: cosine 3 - s (None below 1, the score of no
+    distance), L2 1/s - 1, the inner product negated, 1 - s at or above 1 and 1/s - 1 below; a cosine or L2 distance
+    that a rounding takes below 0 is 0.0; None for a score that stands for no finite distance."""
     if isinstance(score, bool) or not isinstance(score, int | float):
         return None
     return finite(_READ_BACK[distance](float(score)))
@@ -232,10 +249,15 @@ def _reciprocal(score: float) -> float:
     return 1 / score - 1 if score > 0 else math.inf
 
 
+def _cosine(score: float) -> float:
+    """3 - s, at least 0.0, NaN for a score below 1 (no distance, ``_script``)."""
+    return max(3.0 - score, 0.0) if score >= 1 else math.nan
+
+
 #: How ``_distance`` reads each distance back from its score
 _READ_BACK: dict[str, Callable[[float], float]] = {
-    'cosine': lambda score: 2.0 - score,
-    'l2': _reciprocal,
+    'cosine': _cosine,
+    'l2': lambda score: max(_reciprocal(score), 0.0),
     'inner_product': lambda score: 1 - score if score >= 1 else _reciprocal(score),
 }
 
