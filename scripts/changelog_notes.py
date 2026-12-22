@@ -14,6 +14,7 @@ a pending release, the tag run).
 """
 
 import argparse
+from itertools import takewhile
 from pathlib import Path
 import re
 import sys
@@ -46,7 +47,7 @@ def check_shape(text: str, version: str) -> None:
         ShapeError: the first of the three that is missing, with the line to add.
     """
     opening = re.split(r'^### ', text, maxsplit=1, flags=re.MULTILINE)[0]
-    first = next((line for line in opening.splitlines() if line.strip()), '')
+    first = next(filter(str.strip, opening.splitlines()), '')  # the first line that is not blank
     section = f'CHANGELOG.md: the section "## [{version}]"'
     if not first or first.startswith(tuple(LINES)):
         raise ShapeError(
@@ -63,21 +64,30 @@ def check_shape(text: str, version: str) -> None:
 
 def notes(text: str, version: str) -> str:
     lines = text.splitlines()
+    body = '\n'.join(line for line in _section(lines, version) if not DEFINITION.match(line)).strip()
+    if not body:
+        raise NotesError(f'CHANGELOG.md: the section "## [{version}]" is empty')
+    used = _definitions_used(body, lines)
+    return body + ('\n\n' + '\n'.join(used) if used else '') + '\n'
+
+
+def _section(lines: list[str], version: str) -> list[str]:
+    """The lines of the one section ``## [version]`` below its heading, up to the next ``## [`` heading."""
     heading = re.compile(rf'^## \[{re.escape(version)}\](?: - .*)?$')
     starts = [i for i, line in enumerate(lines) if heading.match(line)]
     if not starts:
         raise NotesError(f'CHANGELOG.md has no section "## [{version}]"')
     if len(starts) > 1:
         raise NotesError(f'CHANGELOG.md has more than one section "## [{version}]"')
-    end = next((i for i in range(starts[0] + 1, len(lines)) if lines[i].startswith('## [')), len(lines))
+    return list(takewhile(lambda line: not line.startswith('## ['), lines[starts[0] + 1 :]))
+
+
+def _definitions_used(body: str, lines: list[str]) -> list[str]:
+    """The link reference definitions of the file that ``body`` uses, in the order the file defines them."""
     definitions = {m.group(1).lower(): line for line in lines if (m := DEFINITION.match(line))}
-    body = '\n'.join(line for line in lines[starts[0] + 1 : end] if not DEFINITION.match(line)).strip()
-    if not body:
-        raise NotesError(f'CHANGELOG.md: the section "## [{version}]" is empty')
     used = [definitions[label.lower()] for label in dict.fromkeys(LABEL.findall(body)) if label.lower() in definitions]
     order = list(definitions.values())
-    used.sort(key=order.index)
-    return body + ('\n\n' + '\n'.join(used) if used else '') + '\n'
+    return sorted(used, key=order.index)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -56,9 +56,11 @@ PATTERN = re.compile(
     r'|^(?P<label>\[[^\]^][^\]]*\]:[ \t]+)(?P<dtarget>[^\s#]*)(?P<danchor>#\S*)?',
     re.MULTILINE | re.DOTALL,
 )
-SCHEME = re.compile(r'^[a-z][a-z0-9+.-]*:', re.IGNORECASE)
+# A target that names no file of the repository: empty, a path from the server's root, or a URL (a scheme)
+KEPT = re.compile(r'^(?:\Z|/|[a-z][a-z0-9+.-]*:)', re.IGNORECASE)
 GITHUB = re.compile(rf'^{re.escape(REPO)}/(?P<kind>blob|tree)/main(?:/(?P<path>.*))?$')
 IMAGE = ('.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp')
+TREE = re.compile(rf'/\Z|^{re.escape(REPO)}/tree/')  # a directory: a target ending in `/`, or a GitHub tree URL
 
 
 def site_target(target: str, source: str, ref: str) -> str:
@@ -70,18 +72,25 @@ def site_target(target: str, source: str, ref: str) -> str:
     at ``ref`` otherwise: ``tree`` for a directory (a relative target ending in ``/``, or a GitHub ``tree`` URL). Any
     other target (empty, an anchor in the same page, an external URL, a path from the server's root) stays as it is.
     """
-    if github := GITHUB.match(target):
-        path = (github['path'] or '').rstrip('/')
-    elif not target or SCHEME.match(target) or target.startswith('/'):
+    path = _repository_path(target, source)
+    if path is None:
         return target
-    else:
-        path = posixpath.normpath(posixpath.join(posixpath.dirname(source), target))
     if path in PAGES:
         return PAGES[path]
     if path.lower().endswith(IMAGE):
         return f'{RAW}/{ref}/{path}'
-    kind = 'tree' if target.endswith('/') or (github and github['kind'] == 'tree') else 'blob'
+    kind = 'tree' if TREE.search(target) else 'blob'
     return f'{REPO}/{kind}/{ref}/{path}'.removesuffix('/')
+
+
+def _repository_path(target: str, source: str) -> str | None:
+    """The path of the file of the repository a link target in the page at ``source`` names; None for a target that
+    names none."""
+    if github := GITHUB.match(target):
+        return (github['path'] or '').rstrip('/')
+    if KEPT.match(target):
+        return None
+    return posixpath.normpath(posixpath.join(posixpath.dirname(source), target))
 
 
 def rewrite(text: str, source: str, ref: str) -> str:
