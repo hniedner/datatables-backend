@@ -82,6 +82,8 @@ VECTOR_TYPES: tuple[VectorType, ...] = ('vector', 'halfvec')
 MAX_DIMENSIONS = 16_000
 #: The most rows one request ranks (decision 029)
 MAX_TOP_K = 1_000
+#: The most rows a search by meaning or a query text ranks when no ``top_k`` is declared (PRD-D25, PRD-F50)
+DEFAULT_TOP_K = 100
 #: What ``max_exact_rows=None`` means (PRD-D25, PRD-C21)
 DEFAULT_MAX_EXACT_ROWS = 10_000
 
@@ -116,7 +118,7 @@ class VectorSearch:
     dimensions: int
     _: KW_ONLY
     distance: Distance = 'cosine'
-    top_k: int = 100
+    top_k: int = DEFAULT_TOP_K
     max_exact_rows: int | None = None
     extension_schema: str | None = None
     vector_type: VectorType = 'vector'
@@ -179,14 +181,26 @@ def _check_whole(name: str, value: object, highest: int, meaning: str) -> None:
 
 @dataclass(frozen=True)
 class FullTextSearch[Q]:
-    """The table's full-text ranking, which a ``query_text`` passed to ``fetch`` with a query vector is ranked by, the
-    two rankings fused by rank (PRD-F50).
+    """The table's full-text ranking, which a ``query_text`` passed to ``fetch`` is ranked by: alone, or with a query
+    vector, the two rankings fused by rank (PRD-F50).
 
     Args:
         query: The app's callable from the text to its full-text query: on ``SQLTable`` a pair of a match condition and
             a score expression, a higher score ranking better, called once when the table is built with a bind
             parameter in place of the text; on ``DjangoTable`` a pair of Django expressions, built with the text on each
             request; on ``SearchTable`` a query (a mapping), which the text half puts in ``bool.must``.
+        top_k: The most rows the text ranks, a whole number from 1 to 1,000; None, the default, takes the table's
+            ``VectorSearch``'s ``top_k`` where it has one, else 100. A table that declares both with two numbers raises
+            ``ValueError`` when it is built.
+
+    Raises:
+        TypeError: ``top_k`` is neither None nor a whole number.
+        ValueError: ``top_k`` is outside 1 to 1,000.
     """
 
     query: Callable[..., Q]
+    top_k: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.top_k is not None:
+            _check_whole('top_k', self.top_k, MAX_TOP_K, 'the most rows the text ranks, or None')

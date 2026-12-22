@@ -53,6 +53,7 @@ from .conftest import SQL_URLS
 from .conftest import criterion
 from .conftest import ranking
 from .conftest import request
+from .conftest import words_search
 
 #: A case that only PostgreSQL's SQL can state (a `::` cast, a text search configuration)
 ON_POSTGRESQL_ONLY = pytest.mark.skipif(
@@ -1056,6 +1057,59 @@ async def test_fetch_answers_a_ranked_list_as_fetch_sync(books: None):
         await sync_to_async(connections.close_all)()
     assert [row['title'] for row in expected.data] == ['Zoë again', "It's café"]
     assert answer.model_dump_json() == expected.model_dump_json()
+
+
+# -- a query text alone (PRD-F50, #603) -------------------------------------------------------------------------------
+
+
+def by_title(text: str) -> tuple[Any, Any]:
+    """A full-text ranking every Django backend runs (PRD-F50): a book matches where its title holds the text, and
+    scores the higher the nearer the title's start the text is."""
+    from django.db.models import Q
+    from django.db.models import Value
+    from django.db.models.functions import StrIndex
+
+    return Q(title__contains=text), StrIndex('title', Value(text)) * Value(-1)
+
+
+@pytest.mark.parametrize(
+    ('body', 'expected'),
+    [
+        # `a` at 1 in `a :b zzz`, 3 in Plain, 4 in No author, 5 in Zoë again, 7 in It's café; 50% off holds none
+        pytest.param({}, ['a :b zzz', 'Plain', 'No author'], id='best score first, cut at top_k'),
+        # the titles holding `o`: 50% off, No author, Zoë again; of them `a` matches No author (4), Zoë again (5)
+        pytest.param({'column_search': {'title': {'value': 'o'}}}, ['No author', 'Zoë again'], id='a column search'),
+    ],
+)
+async def test_a_query_text_alone_answers_the_top_k_matches_best_score_first(
+    books: None, body: dict[str, Any], expected: list[str]
+):
+    """PRD-F50 (#603): `DjangoTable` without `vector_search`, with `FullTextSearch(by_title, top_k=3)`, answers the
+    text `a` without a query vector through `fetch_sync` and `fetch` with the books its condition matches under the
+    request's column search, best score first, at most 3, in that order (no applied order), `recordsTotal` the 6
+    books and `recordsFiltered` those kept. Catches DjangoTable refusing a full-text ranking without `vector_search` or
+    a text without a vector (the release before #603), passing the text on to SQLTable without its query built from
+    it, the matches cut before the column search (No author alone), and `recordsFiltered` read as the matches (5)."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    book = app().Book
+    params = request('id', 'title', **body)
+    try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
+        table = await sync_to_async(
+            lambda: django_table(book, [Column('id'), Column('title')], full_text_search=words_search(by_title, 3))
+        )()
+        synced = await sync_to_async(lambda: table.fetch_sync(params, book.objects.all(), query_text='a'))()
+        fetched = await table.fetch(params, book.objects.all(), query_text='a')
+    finally:
+        await sync_to_async(connections.close_all)()
+    for response in (synced, fetched):
+        assert response.error is None, response.error
+        assert ([row['title'] for row in response.data], response.recordsTotal, response.recordsFiltered) == (
+            expected,
+            6,
+            len(expected),
+        )
 
 
 class AsyncStore:

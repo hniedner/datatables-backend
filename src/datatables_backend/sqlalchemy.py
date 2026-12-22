@@ -68,6 +68,7 @@ from ._meaning import ranked_key_column
 from ._meaning import ranked_keys
 from ._meaning import ranked_rows
 from ._meaning import read_query_text
+from ._meaning import text_top_k
 from ._plan import Capabilities
 from ._plan import Filter
 from ._plan import Group
@@ -416,6 +417,8 @@ class SQLTable:
         self._vectors: FromClause = source if self._child is None else self._child.source
         self._vector_search: VectorSearch | None = checked_vector_search(vector_search, self._vectors)
         self._full_text: TextQuery | None = full_text_query(full_text_search, self._vector_search)
+        #: The most rows a query text ranks (PRD-F50), checked by ``full_text_query`` above
+        self._text_top_k: int = text_top_k(cast('FullTextSearch[object] | None', full_text_search), self._vector_search)
         self._child_text: ChildText | None = _check_child_text(child_text, full_text_search, self._tie_breakers[0])
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
@@ -494,7 +497,7 @@ class SQLTable:
                 ``inner_product``); after every mistake above.
         """
         waits = AsyncSQL(source, self._source, check_cache_namespace(cache_namespace))
-        text = self._query_text(query_text, query_vector, ranked)
+        text = self._query_text(query_text, ranked)
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
         return await self._fetch(params, waits, scope, (keys, vector, text))
@@ -523,7 +526,7 @@ class SQLTable:
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
         waits = SyncSQL(source, self._source, check_cache_namespace(cache_namespace))
-        text = self._query_text(query_text, query_vector, ranked)
+        text = self._query_text(query_text, ranked)
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
         return drive(self._fetch(params, waits, scope, (keys, vector, text)))
@@ -573,12 +576,12 @@ class SQLTable:
             raise SchemaError(refusal)
         return checked
 
-    def _query_text(self, text: object, vector: object, ranked: object) -> str | None:
-        """The app's query text, fused with its query vector (PRD-F50): the app's mistakes raise here, before the
-        vector's dialect is checked, so that an app's tests on SQLite find them; the user's are answered
+    def _query_text(self, text: object, ranked: object) -> str | None:
+        """The app's query text, alone or fused with its query vector (PRD-F50): the app's mistakes raise here, before
+        the vector's dialect is checked, so that an app's tests on SQLite find them; the user's are answered
         (``_statements``)."""
         declared = self._full_text is not None
-        return read_query_text(text, declared=declared, vector=vector is not None, ranked=ranked is not None)
+        return read_query_text(text, declared=declared, ranked=ranked is not None)
 
     def _ranked(self, ranked: object, source: AsyncSource | SyncSource) -> tuple[object, ...] | None:
         """The app's ranked list, each key once in the form the rows are ranked by on the source's database
@@ -697,7 +700,7 @@ class SQLTable:
         total, filtered = self._counted(filters)
         # All rows are asked for at most the maximum: the filtered count, run first, refuses any more (PRD-P13)
         all_rows = params.length == ALL_ROWS
-        narrows = bool(filters.conditions) or vector is not None
+        narrows = bool(filters.conditions) or (vector, text) != (None, None)
         length = params.max_length if all_rows else params.length
         length = bounded_length(length, params.start, self._bound, filters=narrows)
         page, ranking, nearest = self._page_of(filters, dialect, (params.start, length), (vector, text))
@@ -745,10 +748,10 @@ class SQLTable:
         ``_in_draw``: in the draw's order with the key last, under an applied order in it with its own window
         (PRD-F49, PRD-O10)."""
         vector, text = query
-        if vector is None:
+        if vector is None and text is None:
             return *self._paged(filters, dialect, window), None
         rows, request = filters.rows, filters.request
-        nearest = self._nearest(vector, rows, request, dialect, window)
+        nearest = self._drawn(vector, rows, request, dialect, window)
         start, length = window
         page = None
         if length:
@@ -776,7 +779,7 @@ class SQLTable:
         last_key, without_last = (
             (None, filters.conditions) if apart is None else (apart[0], [*apart[2], *filters.listed])
         )
-        within = [] if query[0] is None else [self._in_draw(dialect)]
+        within = [] if query == (None, None) else [self._in_draw(dialect)]
         counts = {
             key: (
                 column,
@@ -803,11 +806,20 @@ class SQLTable:
         condition), that pane's key and its own draw, taken without its selection, whose keys its counts take (PRD-R8).
         Drawn only when its counts are read."""
         (vector, text), (key, without_last) = query, last
-        if vector is None or key is None or key not in panes:
+        if query == (None, None) or key is None or key not in panes:
             return None
         rows = filters.limited.where(*without_last)
-        drawn = self._nearest(vector, rows, filters.request, dialect, (0, 0))
+        drawn = self._drawn(vector, rows, filters.request, dialect, (0, 0))
         return key, self._with_text(drawn, rows, dialect, text)
+
+    def _drawn(
+        self, vector: Query | None, rows: RowsSelect, request: Plan, dialect: Dialect, window: tuple[int, int]
+    ) -> Nearest:
+        """The draw of a query vector (``_nearest``), or of a query text alone (PRD-F50): no vector half, so the text
+        half's keys are the draw's, at most the text's ``top_k``, read back as a query vector's are."""
+        if vector is not None:
+            return self._nearest(vector, rows, request, dialect, window)
+        return Nearest(None, 0, None, None, window, not request.order, self._text_top_k, '', '')
 
     def _nearest(
         self, vector: Query, rows: RowsSelect, request: Plan, dialect: Dialect, window: tuple[int, int]
@@ -910,6 +922,8 @@ class SQLTable:
         key = ranked_key(self._tie_breakers[0], dialect, 'query_vector')
         if dialect.name == 'sqlite':
             return sqlite_in_draw(key.column)
+        if dialect.name != 'postgresql':  # a query text alone (PRD-F50): one bound key each, at most 1,000
+            return key.column.in_(bindparam(NEAREST_KEYS, expanding=True, type_=without_collation(key.stored)))
         array = ARRAY(without_collation(key.stored))
         return key.column == any_(sql_cast(bindparam(NEAREST_KEYS, type_=array), array))
 
@@ -1205,35 +1219,40 @@ class SQLTable:
 async def _drawn_keys(waits: Waits, nearest: Nearest) -> Sequence[object]:
     """The keys a query vector draws: its nearest rows (``_nearest_keys``), fused with the text half's matches when
     there is a query text (PRD-F50)."""
-    drawn = await _nearest_keys(waits, nearest)
+    exact, index = nearest.exact, nearest.index
+    # a query text alone has no vector half (PRD-F50)
+    drawn = () if exact is None or index is None else await _nearest_keys(waits, nearest, (exact, index))
     if nearest.text is None:
         return drawn
     return fused(drawn, (await waits.execute(nearest.text)).scalars().all(), nearest.top_k)
 
 
-async def _nearest_keys(waits: Waits, nearest: Nearest) -> Sequence[object]:
+async def _nearest_keys(
+    waits: Waits, nearest: Nearest, draws: tuple[Select[object], Select[object]]
+) -> Sequence[object]:
     """The keys of a query vector's nearest rows, nearest first (PRD-F49): the exact draw when at most
     ``exact_up_to`` rows with a vector match, else the one an index serves (PRD-C21); without a count (SQLite), the
     exact draw at every size, its rows without a distance dropped (``drawn_keys``)."""
+    exact, index = draws
     if nearest.counted is None:
-        return drawn_keys(cast('Sequence[tuple[object, object]]', (await waits.execute(nearest.exact)).all()))
+        return drawn_keys(cast('Sequence[tuple[object, object]]', (await waits.execute(exact)).all()))
     matching = (await waits.execute(nearest.counted)).scalar_one()
     if matching <= nearest.exact_up_to:
-        return (await waits.execute(nearest.exact)).scalars().all()
+        return (await waits.execute(exact)).scalars().all()
     if nearest.capped_at is not None:
-        return await _child_keys(waits, nearest)
-    drawn = (await waits.execute(nearest.index)).scalars().all()
+        return await _child_keys(waits, nearest, index)
+    drawn = (await waits.execute(index)).scalars().all()
     if len(drawn) < nearest.top_k:
         await _short(waits, nearest, len(drawn))
     return drawn
 
 
-async def _child_keys(waits: Waits, nearest: Nearest) -> Sequence[object]:
+async def _child_keys(waits: Waits, nearest: Nearest, index: Select[object]) -> Sequence[object]:
     """The keys an index's draw of child rows finds, each beside the number of child rows drawn (PRD-D26): fewer
     than ``top_k`` rows in a draw of ``capped_at`` child rows are kept, with the WARNING
     ``datatables_nearest_rows_short`` of ``cause`` ``capped``; in a shorter draw they are PRD-C21's short
     answer."""
-    found = (await waits.execute(nearest.index)).all()
+    found = (await waits.execute(index)).all()
     keys = [row[0] for row in found]
     if len(keys) >= nearest.top_k:
         return keys

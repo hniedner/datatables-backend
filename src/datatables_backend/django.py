@@ -58,6 +58,7 @@ from ._lists import MAX_OPTIONS
 from ._meaning import query_vector as checked_query_vector
 from ._meaning import read_query_text
 from ._meaning import refused_query_text
+from ._meaning import text_top_k
 from .cache import check_cache_namespace
 from .columns import Column
 from .columns import FullTextSearch
@@ -193,9 +194,8 @@ class DjangoTable:
         namespace = check_cache_namespace(cache_namespace)
         declared = self._full_text is not None
         vector = query_vector is not None
-        text = read_query_text(query_text, declared=declared, vector=vector, ranked=ranked is not None)
-        # a text without a vector is one the search text's reading refuses, which SQLTable answers
-        table = self._table(queryset, vector=vector or text is not None, text=text)
+        text = read_query_text(query_text, declared=declared, ranked=ranked is not None)
+        table = self._table(queryset, vector=vector, text=text)
         if vector:
             # the app's mistakes with the vector itself first, as SQLTable finds them before a database's refusal
             # (PRD-D25); a unique key of several columns is SQLTable's to refuse, after SQLite's refusal here
@@ -300,7 +300,8 @@ class DjangoTable:
             return None
         if refused_query_text(text):
             return REFUSED_TEXT
-        return selected_text(source, self._text_source(queryset, text))
+        top_k = text_top_k(cast('FullTextSearch[object]', self._full_text), self._vector_search)
+        return selected_text(source, self._text_source(queryset, text), top_k)
 
     def _text_source(self, queryset: QuerySet[Model], text: str) -> FromClause:
         """A query text's match condition and score by row key, as the app's ``query`` builds them, in a subquery of

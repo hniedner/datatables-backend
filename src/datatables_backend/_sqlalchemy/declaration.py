@@ -79,8 +79,8 @@ def full_text_query(full_text_search: object, vector_search: VectorSearch | None
     message shows what the app's callable returned.
 
     Raises:
-        TypeError: it is no ``FullTextSearch``, it is declared without ``vector_search``, or its ``query`` raises or
-            returns no pair of SQL expressions.
+        TypeError: it is no ``FullTextSearch``, or its ``query`` raises or returns no pair of SQL expressions.
+        ValueError: its ``top_k`` is other than ``vector_search``'s.
     """
     full_text_search = full_text_declaration(full_text_search, vector_search, '(match condition, score) from the text.')
     if full_text_search is None:

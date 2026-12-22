@@ -55,12 +55,13 @@ class Nearest:
     the vector column's name, which the WARNING of a short draw gives (PRD-C21), and ``vector_type`` pgvector's type as
     the statements name it (``pgvector_names``), which reading the settings after a short draw casts to. On SQLite
     ``counted`` is None: the ``exact`` draw answers at every size, each row its key and its distance
-    (``sqlite_vec.exact_draw``)."""
+    (``sqlite_vec.exact_draw``). For a query text alone (PRD-F50) ``exact`` and ``index`` are None: the draw is the
+    text half's."""
 
     counted: Select[int] | None
     exact_up_to: int
-    exact: Select[object]
-    index: Select[object]
+    exact: Select[object] | None
+    index: Select[object] | None
     window: tuple[int, int]
     by_rank: bool
     top_k: int

@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 #: A draw: the search of the nearest documents, and with a query text the search of its matches, whose ids are fused
 #: with the nearest ones (PRD-F50)
-type Draw = tuple[Query, Query | None]
+type Draw = tuple[Query | None, Query | None]
 
 
 @dataclass(frozen=True)
@@ -162,8 +162,8 @@ def engine_full_text(
     """A search engine's ``full_text_search``, checked once with a text of its own, or None (PRD-F50).
 
     Raises:
-        TypeError: it is no ``FullTextSearch``, it is declared without ``vector_search``, or its ``query`` raises or
-            returns no mapping.
+        TypeError: it is no ``FullTextSearch``, or its ``query`` raises or returns no mapping.
+        ValueError: its ``top_k`` is other than ``vector_search``'s.
     """
     found = full_text_declaration(
         full_text_search, vector_search, "a query from the text, such as {'match': {'title': text}}."
@@ -196,11 +196,12 @@ def text_query(full_text: FullTextSearch[Mapping[str, object]], text: str) -> Qu
     return dict(cast('Mapping[str, object]', built))
 
 
-def draw_of(vector: Vector, matched: Query | None, query: Query, key: list[Query]) -> Draw:
-    """The draw under ``query``: the nearest documents' search, and with the app's query of a text (``matched``) the
-    search of its matches (``_text_body``), built from one call of the app's callable per request."""
-    nearest = _draw_body(vector, query, key)
-    return nearest, None if matched is None else _text_body(matched, query, key, vector.declaration.top_k)
+def draw_of(vector: Vector | None, matched: Query | None, query: Query, key: list[Query], top_k: int) -> Draw:
+    """The draw under ``query``: the nearest documents' search, none for a query text alone, and with the app's query
+    of a text (``matched``) the search of its matches (``_text_body``), its best ``top_k``, built from one call of the
+    app's callable per request."""
+    nearest = None if vector is None else _draw_body(vector, query, key)
+    return nearest, None if matched is None else _text_body(matched, query, key, top_k)
 
 
 def _text_body(matched: Query, query: Query, key: list[Query], top_k: int) -> Query:

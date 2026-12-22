@@ -13,7 +13,8 @@ plain arithmetic where the coordinates are larger. Child vectors (PRD-D26) rank 
 by their nearest vector in `dtb_test_vec_chunks`, also created in raw SQL; the full-text fusion (PRD-F50) is reckoned
 with tests/test_sql_vector.py's `FUSED`, through `instr` (`at_position`'s twin) and through docs/usage.md's FTS5
 recipe as printed; over a child table's texts (`child_text`, #643) with `CHILD_FUSED`, through `in_body` and through
-the guide's FTS5 recipe over chunks as printed. What stays refused on SQLite, DjangoTable (#640's "Not here"), is pinned here too; a database
+the guide's FTS5 recipe over chunks as printed; a query text alone (#603) with `ALONE`, through `instr`, the guide's
+FTS5 recipe and child texts. What stays refused on SQLite, DjangoTable (#640's "Not here"), is pinned here too; a database
 without vectors is tests/test_sql_vector.py's.
 
 A refusal is asserted on what `raised` returns, never with `pytest.raises`, so an answer where the library should
@@ -21,6 +22,7 @@ raise fails by an `AssertionError` that shows what came instead. A setup a test 
 `precondition`.
 """
 
+from collections.abc import Callable
 from collections.abc import Sequence
 from functools import partial
 import logging
@@ -60,6 +62,7 @@ from datatables_backend.sqlalchemy import SQLTable
 from .conftest import VecEngines
 from .conftest import nearest
 from .conftest import request
+from .conftest import words_search
 from .reference_evaluator import Distance
 from .reference_evaluator import pgvector_distance
 from .test_sql import ids
@@ -1247,6 +1250,187 @@ async def test_the_usage_guides_fts5_recipe_over_chunks_as_printed_ranks_each_pa
             responses = await answered(table, sqlite_vec, params, scope=scope, **nearest(ORIGIN), query_text=words)
             failed += [(words, str(each.errorCode)) for each in responses if each.errorCode is not None]
     assert failed == []
+
+
+# -- a query text alone: the rows its full-text ranking matches, best first (PRD-F50, #603) --------------------------
+# The text half of the fusion above, answered without a query vector: at most `top_k` of the rows the condition
+# matches under every filter, best score first, a tie by the key. tests/test_sql_ranked.py holds it on every dialect,
+# 1,000 kept rows and a bounded count among it; these hold SQLite's FTS5, child texts and what the statements carry.
+
+#: Each case's text, column search and rows, reckoned by hand with `instr` over `FUSION_STORED` (`top_k` 3): the text's
+#: position in the label, then the key
+ALONE = [
+    # `kiwi` at 1 in 1, at 3 in 5, at 4 in 2
+    pytest.param('kiwi', {}, [1, 5, 2], id='best score first'),
+    # `i` at 2 in 1 and 3, at 3 in 6, at 4 in 4 and 5, at 5 in 2: six matches, cut at top_k, a tie by the key
+    pytest.param('i', {}, [1, 3, 6], id='a tie by the key, cut at top_k'),
+    # red rows 2, 3, 5, 6: `kiwi` at 3 in 5, at 4 in 2
+    pytest.param('kiwi', {'team': {'value': 'red'}}, [5, 2], id='a column search, fewer rows than top_k'),
+]
+#: The two declarations a text alone is answered on: `top_k` 3 declared on the full-text ranking, or None beside
+#: `VectorSearch`'s 3, which it takes
+DECLARED_ALONE = [
+    pytest.param(lambda: SQLTable(vectors, COLUMNS, full_text_search=words_search(instr, 3)), id='no vector_search'),
+    pytest.param(fusing, id="beside vector_search, VectorSearch's top_k"),
+]
+
+
+@pytest.mark.parametrize('declared', DECLARED_ALONE)
+@pytest.mark.parametrize(('words', 'column_search', 'expected'), ALONE)
+async def test_a_query_text_alone_answers_the_top_k_matches_best_score_first_then_by_the_key_on_sqlite(
+    sqlite_vec: VecEngines,
+    declared: Callable[[], SQLTable],
+    words: str,
+    column_search: dict[str, dict[str, Any]],
+    expected: list[int],
+):
+    """PRD-F50 (#603) on SQLite: a query text without a query vector, on a table without `vector_search` (`top_k` 3
+    declared on `FullTextSearch`) and on one beside it (None, which takes `VectorSearch`'s 3), is answered through
+    `fetch_sync` and `fetch` with the text half alone: the rows `instr` matches under the request's filter, best
+    score first, a tie by the key, at most `top_k`, in that order with no applied order (`ALONE` holds each case's
+    reckoning); `recordsTotal` is every row, `recordsFiltered` the rows kept. Catches the text refused without a vector
+    (the release before #603) or ignored (every row), the matches ordered by the key or worst first, a tie by the key
+    descending, the cut not taken or taken before the filter, `top_k` read otherwise than declared (100 beside
+    `VectorSearch`'s 3), and `recordsFiltered` read as the matches, as `top_k` or as the rows the filters leave."""
+    stored(sqlite_vec, FUSION_STORED)
+    params = request(*NAMES, column_search=column_search)
+    for response in await answered(declared(), sqlite_vec, params, query_text=words):
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == (expected, 6, len(expected))
+
+
+#: `FUSION_STORED` and three rows whose label is `kiwi` (its best match, at 1), each left out by one filter of the test
+#: below: 7 by the base filter (`violet`), 8 by the scope, 9 by the column search `e` (`tan`)
+ALONE_LEFT_OUT: list[Stored] = [
+    (7, 'kiwi', 'violet', True, None),
+    (8, 'kiwi', 'teal', True, None),
+    (9, 'kiwi', 'tan', True, None),
+]
+
+
+async def test_a_query_text_alone_is_ranked_among_the_rows_the_base_filter_the_scope_and_the_request_leave(
+    sqlite_vec: VecEngines,
+):
+    """PRD-F50 (#603), PRD-F31 on SQLite: the text half alone is taken among the rows the base filter (`team` not
+    `violet`), the scope (`id` not 8) and the column search (`team` holding `e`) leave, through `fetch_sync` and
+    `fetch`: `kiwi` answers 1, 5, 2 (`ALONE`'s first case), `recordsTotal` the 7 rows the base filter and the scope
+    leave, `recordsFiltered` 3. Catches any one of the three left out of the text half, which puts its row, a `kiwi`
+    at 1, second (1, 7, 5; 1, 8, 5; 1, 9, 5)."""
+    stored(sqlite_vec, [*FUSION_STORED, *ALONE_LEFT_OUT])
+    table = SQLTable(vectors, COLUMNS, base_filter=vectors.c.team != 'violet', full_text_search=words_search(instr, 3))
+    params = request(*NAMES, column_search=E_TEAMS)
+    for response in await answered(table, sqlite_vec, params, scope=vectors.c.id != 8, query_text='kiwi'):
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([1, 5, 2], 7, 3)
+
+
+async def test_a_query_text_alones_rows_are_ordered_by_an_applied_order_and_paged_by_start_and_length(
+    sqlite_vec: VecEngines,
+):
+    """PRD-F50 (#603), PRD-O11 on SQLite: the rows `i` keeps (1, 3, 6 of its six matches, `ALONE`'s second case) come
+    in an applied order, the key descending (6, 3, 1), and a page of one row from the second is the second row kept
+    (3), `recordsFiltered` the 3 rows kept in both, through `fetch_sync` and `fetch`. Catches an applied order
+    ignored, one applied before the cut (the three largest keys that match, 6, 5, 4), and a page cut before the
+    ranking or out of its order (2)."""
+    stored(sqlite_vec, FUSION_STORED)
+    table = SQLTable(vectors, COLUMNS, full_text_search=words_search(instr, 3))
+    cases = [
+        (request(*NAMES, order=[{'column': 0, 'dir': 'desc'}]), [6, 3, 1]),
+        (request(*NAMES, start=1, length=1), [3]),
+    ]
+    for params, expected in cases:
+        for response in await answered(table, sqlite_vec, params, query_text='i'):
+            assert (ids(response), response.recordsFiltered) == (expected, 3)
+
+
+async def test_the_usage_guides_fts5_recipe_as_printed_ranks_a_text_alone_by_bm25_and_answers_any_text(
+    sqlite_vec: VecEngines,
+):
+    """PRD-F50 (#603) on SQLite, docs/usage.md's FTS5 recipe as printed (`documents_fts` and `by_words`, run with
+    `documents_table` bound to `vectors`) on a table without `vector_search`: through `fetch_sync` and `fetch`, `kiwi`
+    alone answers the FTS5 table's own order by `bm25()`, then the key (asserted first: 1, the shortest label, then 2
+    and 5, of one length, tied), `recordsFiltered` 3, and each of `FTS5_TEXTS` is answered without an error code.
+    Catches a text-alone statement that reads `bm25()` outside the statement whose FROM names the FTS5 table with its
+    MATCH (SQLite's `unable to use function bm25 in the requested context`), a score read the wrong way (5 or 2 first),
+    and a recipe whose text reaches MATCH as typed."""
+    with sqlite_vec.engine.connect() as connection:
+        compiled = connection.exec_driver_sql("SELECT sqlite_compileoption_used('ENABLE_FTS5')").scalar_one()
+    precondition(compiled == 1, "this Python's SQLite is built without FTS5")
+    stored(sqlite_vec, FUSION_STORED)
+    with sqlite_vec.engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE VIRTUAL TABLE documents_fts USING fts5(label, content='dtb_test_vec_items', content_rowid='id')"
+        )
+        connection.exec_driver_sql("INSERT INTO documents_fts(documents_fts) VALUES ('rebuild')")
+        ranked = connection.exec_driver_sql(
+            'SELECT rowid FROM documents_fts WHERE documents_fts MATCH \'"kiwi"\' ORDER BY bm25(documents_fts), rowid'
+        ).scalars()
+        precondition(list(ranked) == [1, 2, 5], 'FTS5 ranks the labels of `kiwi` otherwise')
+    sqlite_vec.sent.clear()
+    scope: dict[str, Any] = {'__name__': 'recipe', 'documents_table': vectors}
+    exec(compile(fts5_recipe(), 'docs/usage.md', 'exec'), scope)  # noqa: S102
+    table = SQLTable(vectors, COLUMNS, full_text_search=words_search(scope['by_words'], 3))
+    for response in await answered(table, sqlite_vec, request(*NAMES), query_text='kiwi'):
+        assert (ids(response), response.recordsFiltered) == ([1, 2, 5], 3)
+    failed: list[tuple[str, str]] = []
+    for words in FTS5_TEXTS:
+        outcomes = await refused(table, sqlite_vec, request(*NAMES), query_text=words)
+        failed += [(words, repr(each)) for each in outcomes if each is not None]
+        if not failed:  # answered, and by the text half: a refusal before MATCH would leave the recipe untried
+            responses = await answered(table, sqlite_vec, request(*NAMES), query_text=words)
+            failed += [(words, str(each.errorCode)) for each in responses if each.errorCode is not None]
+    assert failed == []
+
+
+async def test_a_query_text_alone_over_child_texts_ranks_each_parent_once_by_its_best_child_on_sqlite(
+    sqlite_vec: VecEngines,
+):
+    """PRD-F50 over a child table (#643) alone (#603) on SQLite: with `child_text` and no `vector_search`, `kiwi` is
+    answered through `fetch_sync` and `fetch` with the parents that have a matching child text under the base filter,
+    the scope and the column search, each once by its best text, best first, a tie by the parent's key, at most
+    `top_k` (3): 3 (its text at 1), 2 (at 3), 4 (at 7, tied with 6, the lower key), `recordsTotal` the 7 parents the
+    base filter and the scope leave and `recordsFiltered` 3 (`CHILD_TEXTS`). Catches a parent ranked by its worst text
+    (2, 4, 6), repeated per text (3, 2, 2), the cut taken in texts (3, 2), a tie by the text's key (3, 2, 6), and a
+    filter left out (7, 8 or 9, whose text is at 1, first)."""
+    _, source = child_texted(sqlite_vec, OWN)
+    table = SQLTable(
+        source,
+        COLUMNS,
+        base_filter=source.c.team != 'violet',
+        full_text_search=words_search(partial(in_body, table=texts), 3),
+        child_text=child_text(texts),
+    )
+    params = request(*NAMES, column_search=E_TEAMS)
+    for response in await answered(table, sqlite_vec, params, scope=source.c.id != 8, query_text='kiwi'):
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([3, 2, 4], 7, 3)
+
+
+async def test_a_query_text_alone_is_bound_and_no_statement_message_or_log_line_holds_it(
+    sqlite_vec: VecEngines, caplog: pytest.LogCaptureFixture
+):
+    """PRD-F50 (#603), PRD-A6 on SQLite: through `fetch_sync` and `fetch`, a query text alone (`zq8`), which every label
+    holds, is bound: the requests are answered (3 rows), every one binds the text, no statement's text holds it, no
+    log line of the library holds it at DEBUG, nor does the message of the user's mistake in it (`zq8` with a control
+    character). Catches the text rendered into the SQL of the text-alone path (a literal, `literal_execute`, or the
+    app's query called with the text, not the table's bind parameter) and a log line or message that quotes it. It
+    cannot see a log line or message of a path it does not run, nor the database's own error (decision 030, point
+    3)."""
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    stored(sqlite_vec, [row(key, 'crimson', None, label=f'{UNSAID_TEXT} item {key}') for key in range(1, 6)])
+    table = SQLTable(vectors, COLUMNS, full_text_search=words_search(instr, 3))
+    binding: list[bool] = []
+    with Session(sqlite_vec.engine) as session:
+        synced = table.fetch_sync(request(*NAMES), session, query_text=UNSAID_TEXT)
+    binding.append(any(UNSAID_TEXT in tuple(parameters) for _, parameters, _ in sqlite_vec.sent))
+    sent_sync = len(sqlite_vec.sent)
+    async with AsyncSession(sqlite_vec.async_engine) as async_session:
+        fetched = await table.fetch(request(*NAMES), async_session, query_text=UNSAID_TEXT)
+    binding.append(any(UNSAID_TEXT in tuple(parameters) for _, parameters, _ in sqlite_vec.sent[sent_sync:]))
+    assert [len(ids(synced)), len(ids(fetched))] == [3, 3]
+    assert binding == [True, True], sqlite_vec.statements()
+    mistaken = await answered(table, sqlite_vec, request(*NAMES), query_text=f'{UNSAID_TEXT}\x07')
+    precondition([each.errorCode for each in mistaken] == ['invalid_character'] * 2, f'answered {mistaken}')
+    assert [each for each in sqlite_vec.statements() if UNSAID_TEXT in each] == []
+    assert UNSAID_TEXT not in logged_by_library(caplog)
+    assert [str(each.error) for each in mistaken if UNSAID_TEXT in str(each.error)] == []
 
 
 async def test_a_djangotable_on_sqlite_keeps_refusing_a_query_vector_before_any_statement(django_configured: None):

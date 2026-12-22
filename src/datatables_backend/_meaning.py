@@ -24,6 +24,7 @@ from ._plan import SEARCH_CONTROL_CHARACTER
 from ._plan import SEARCH_TOO_LONG
 from ._plan import has_control_character
 from ._plan import mistake
+from .columns import DEFAULT_TOP_K
 from .columns import FullTextSearch
 from .columns import VectorSearch
 from .columns import VectorType
@@ -143,11 +144,13 @@ def vector_declaration(vector_search: object) -> VectorSearch | None:
 def full_text_declaration(
     full_text_search: object, vector_search: object, builds: str
 ) -> FullTextSearch[object] | None:
-    """A table's ``full_text_search``, a ``FullTextSearch`` beside a vector declaration, or None (PRD-F50); ``builds``
-    ends the message with what the backend's callable builds from the text.
+    """A table's ``full_text_search``, a ``FullTextSearch``, or None (PRD-F50); ``builds`` ends the message with what
+    the backend's callable builds from the text. Its ``top_k`` is the vector declaration's where it sets none
+    (``text_top_k``).
 
     Raises:
-        TypeError: it is no ``FullTextSearch``, or it is declared without ``vector_search``.
+        TypeError: it is no ``FullTextSearch``.
+        ValueError: it sets a ``top_k`` other than ``vector_search``'s.
     """
     if full_text_search is None:
         return None
@@ -156,28 +159,37 @@ def full_text_declaration(
             f'full_text_search must be a FullTextSearch, not {type(full_text_search).__name__}: pass '
             f'FullTextSearch(query), query building {builds}'
         )
-    if vector_search is None:
-        raise TypeError(
-            'full_text_search is fused with the nearest rows of a query vector: build the table with vector_search too.'
+    declared = full_text_search
+    if isinstance(vector_search, VectorSearch) and declared.top_k not in (None, vector_search.top_k):
+        raise ValueError(
+            f"full_text_search's top_k is {declared.top_k} and vector_search's {vector_search.top_k}: a query text is "
+            'fused with the nearest rows by one number, so set top_k on one of them, or the same on both.'
         )
-    return full_text_search
+    return declared
 
 
-def read_query_text(text: object, *, declared: bool, vector: bool, ranked: bool) -> str | None:
-    """The app's query text (PRD-F50), as it is fused with a query vector; None for none, and for a text that is empty
-    once trimmed and that the search text's reading does not refuse. The user's mistakes in it are
+def text_top_k(full_text_search: FullTextSearch[object] | None, vector_search: VectorSearch | None) -> int:
+    """The most rows a query text ranks (PRD-F50): ``full_text_search``'s ``top_k``, else ``vector_search``'s, else
+    100 (also without a ``full_text_search``, where no text is ranked)."""
+    if full_text_search is not None and full_text_search.top_k is not None:
+        return full_text_search.top_k
+    return DEFAULT_TOP_K if vector_search is None else vector_search.top_k
+
+
+def read_query_text(text: object, *, declared: bool, ranked: bool) -> str | None:
+    """The app's query text (PRD-F50), ranked alone or fused with a query vector; None for none, and for a text that
+    is empty once trimmed and that the search text's reading does not refuse. The user's mistakes in it are
     ``check_query_text``'s.
 
     Raises:
-        TypeError: the table declares no full-text ranking, the text is no ``str``, or it is passed without a query
-            vector or beside ``ranked``.
+        TypeError: the table declares no full-text ranking, the text is no ``str``, or it is passed beside ``ranked``.
     """
     if text is None:
         return None
     _query_text_taken(text, declared=declared)
     if not cast('str', text).strip():  # an empty box: none, unless the search text's reading refuses it (answered)
         return cast('str', text) if refused_query_text(cast('str', text)) else None
-    _fused_with_vector(vector=vector, ranked=ranked)
+    _not_beside_ranked(ranked=ranked)
     return cast('str', text)
 
 
@@ -192,18 +204,12 @@ def _query_text_taken(text: object, *, declared: bool) -> None:
         raise TypeError(f'query_text must be a str, not {type(text).__name__}: pass the text the user typed.')
 
 
-def _fused_with_vector(*, vector: bool, ranked: bool) -> None:
-    """``TypeError`` unless a query text that is not empty comes with what it is fused with (PRD-F50): a query
-    vector, and no ranked list."""
+def _not_beside_ranked(*, ranked: bool) -> None:
+    """``TypeError`` for a query text that is not empty beside a ranked list (PRD-F50)."""
     if ranked:
         raise TypeError(
             'query_text and ranked were both passed, and query_text is fused with a query_vector: pass query_vector '
             'with it, not ranked.'
-        )
-    if not vector:
-        raise TypeError(
-            'query_text is fused with the nearest rows of a query_vector, and none was passed: pass query_vector, the '
-            'vector of the same words, with it.'
         )
 
 

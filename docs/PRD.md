@@ -1557,12 +1557,16 @@ refuses a query vector of another length with its own error (`docs/databases.md`
 
 #### PRD-F50
 
-A query text passed to `fetch` with a query vector limits the rows of that request to at most `top_k` rows, those that
-rank best when the table's declared full-text ranking and the nearest rows (PRD-F49) are fused by reciprocal rank, each
-taken among the rows the base filter, the scope and every filter of the request leave.
+A query text passed to `fetch` limits the rows of that request to at most `top_k` rows, those that rank best by the
+table's declared full-text ranking, or, with a query vector beside it, when that ranking and the nearest rows (PRD-F49)
+are fused by reciprocal rank, each taken among the rows the base filter, the scope and every filter of the request
+leave.
 
 The text is the keyword argument `query_text` of `fetch` and `fetch_sync` on a `SQLTable`, `DjangoTable` or
-`SearchTable` built with `full_text_search=FullTextSearch(query)` beside `vector_search`. `query` is the app's callable
+`SearchTable` built with `full_text_search=FullTextSearch(query, top_k=None)`, with or without `vector_search`.
+`top_k` is the most rows the text ranks, as `VectorSearch`'s (1 to 1,000); `None` takes `vector_search`'s where the
+table declares one, else 100, and a table that declares both with two numbers raises `ValueError` when it is built, as
+the fusion ranks both halves by one number. `query` is the app's callable
 from the text to its full-text query: on SQL a pair of a match condition and a score, a higher score ranking better; on
 `SearchTable` a query, which the text half puts in `bool.must` beside the request's filters in `bool.filter`, so that
 only it scores, and which is built with the text on each request and once when the table is built, so that a callable
@@ -1576,7 +1580,10 @@ the QuerySet's fields and the table's `annotations`, built with the text on each
 when the table is built, so that a query that returns no pair raises `TypeError` and one that reads across a many-valued
 relation, which would repeat rows, `SchemaError` there; they are selected in a subquery of their own, so no cache key
 holds the text. The text half is the rows that match the condition under every filter, best score first, a tie broken by
-the unique key, at most `top_k`; the vector half is the nearest rows of PRD-F49 and PRD-C21. On `SQLTable` the text
+the unique key, at most `top_k`; without a query vector these are the rows kept, in that order where the request
+applies none, and with one the vector half is the nearest rows of PRD-F49 and PRD-C21. The page reads the kept rows'
+keys back as it reads a query vector's: on PostgreSQL one array, on SQLite one JSON array, on every other SQL database
+one bound key each, and on `SearchTable` by `_id`. On `SQLTable` the text
 may be in a child table that holds any number of texts per row: `child_text=ChildText(source, parent_key)` from
 `datatables_backend.sqlalchemy`, beside `full_text_search`, names it as `ChildVectors` names a child of vectors
 (PRD-D26), with the same rules, raised when the table is built, and `full_text_search`'s pair is then over the child's
@@ -1594,14 +1601,17 @@ the user's: it is read as the search text is, so a control character (PRD-F15) i
 than 255 code points `value_too_long` (PRD-F14), before anything is sent; any other text that is empty once trimmed is
 no text. The app's text mistakes are found before the query vector's dialect is (PRD-D25). The search text keeps its
 meaning (PRD-F1). The app's mistakes raise `TypeError` before anything is queried: a query text on a table without
-`full_text_search`, one without a query vector, one beside `ranked`, or one that is no `str`.
+`full_text_search`, one beside `ranked`, or one that is no `str`. `MongoTable` has no `full_text_search` in this
+release: MongoDB ranks words by `$text`, which needs a text index the app creates on the collection, at most one per
+collection, and the library builds no ranking on it.
 
 - **Reason:** A ranking by words finds the rows that name what the user typed, and the nearest rows find those that mean
   it; fusing the two by rank needs no common scale for their scores, and the key-free tie-break keeps the order the
   database gave each half (decision 029, point 3). Fusing in the library keeps one definition on every backend. The text
   half costs what sorting its matches costs, which grows with the rows a word matches: 136 ms where a word matched
-  257,000 of 1,000,000 rows (decision 029); `top_k` bounds the rows read, not the rows ranked. A text alone is a later,
-  additive issue (#603). Agreed with the advisor and approved by the owner 2026-12-20 (#580).
+  257,000 of 1,000,000 rows (decision 029); `top_k` bounds the rows read, not the rows ranked. A text alone (#603)
+  serves a table that has no vectors at all, with the same capped ranking a query vector gives. Agreed with the advisor
+  and approved by the owner 2026-12-20 (#580); the text alone agreed with the advisor 2026-12-21.
 - **Priority:** should
 
 ### 4.4 Ordering (O)

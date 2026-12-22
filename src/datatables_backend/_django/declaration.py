@@ -88,11 +88,11 @@ REFUSED_TEXT = FullTextSearch(_never_read)
 
 
 def selected_text(
-    source: FromClause, texts: FromClause
+    source: FromClause, texts: FromClause, top_k: int
 ) -> FullTextSearch[tuple[ColumnElement[bool], ColumnElement[object]]]:
     """The query text's match condition and score as ``texts`` selects them by the key of ``source``'s rows, for
-    ``SQLTable``'s full-text search: the text is bound in Django's SQL already, so the bind parameter ``SQLTable``
-    passes is not read."""
+    ``SQLTable``'s full-text search of ``top_k`` rows: the text is bound in Django's SQL already, so the bind parameter
+    ``SQLTable`` passes is not read."""
     # The column bare, not `IS true`: PostgreSQL pulls the subquery up, and `(tsv @@ q) IS TRUE` is no clause a GIN
     # index serves, where `tsv @@ q` is (MEASURED on PostgreSQL 18, docs/databases.md)
     match = and_(texts.c[KEY] == source.c[KEY], cast('ColumnElement[bool]', texts.c[TEXT_MATCH]))
@@ -101,7 +101,7 @@ def selected_text(
     def selected(_: object) -> tuple[ColumnElement[bool], ColumnElement[object]]:
         return match, score
 
-    return FullTextSearch(selected)
+    return FullTextSearch(selected, top_k=top_k)
 
 
 def check_store(total_cache: object) -> None:

@@ -74,6 +74,7 @@ from sqlalchemy.types import UserDefinedType
 
 from datatables_backend import Column
 from datatables_backend import DTParams
+from datatables_backend import FullTextSearch
 from datatables_backend import MalformedRequestError
 from datatables_backend import RowHooks
 from datatables_backend import parse_request
@@ -733,6 +734,14 @@ def nearest(vector: object) -> dict[str, Any]:
     mapping, since the tests also pass the app's mistakes (text, a mapping, a NaN), which its declared type would
     refuse."""
     return {'query_vector': vector}
+
+
+def words_search(query: Callable[[Any], Any], top_k: object = None) -> FullTextSearch[Any]:
+    """`FullTextSearch(query)`, with ``top_k`` where it is not None (PRD-F50, #603), built when a test runs: the keyword
+    goes in through a mapping, since the tests also pass the app's mistakes, which its declared type would refuse, and
+    without it each test fails at this one call with Python's own "unexpected keyword argument 'top_k'"."""
+    declared: dict[str, Any] = {} if top_k is None else {'top_k': top_k}
+    return FullTextSearch(query, **declared)
 
 
 def vector_text(vector: object) -> str | None:

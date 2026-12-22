@@ -68,6 +68,7 @@ from .conftest import logged_text
 from .conftest import nearest
 from .conftest import ranking
 from .conftest import request
+from .conftest import words_search
 
 SHARDS = {'total': 2, 'successful': 2, 'failed': 0}
 PUBLISHED = {'term': {'published': True}}
@@ -1696,11 +1697,14 @@ def raising(text: str) -> Any:
     raise ValueError(UNSHOWN)
 
 
-def declared_with(full_text_search: object, *, vector: bool = True) -> Callable[[], SearchTable]:
-    """`COLUMNS` on `docs` built with ``full_text_search``, beside `embedding` unless ``vector`` is False."""
-    vector_search = VectorSearch(FIELD, 3) if vector else None
+def declared_with(full_text_search: object) -> Callable[[], SearchTable]:
+    """`COLUMNS` on `docs` built with ``full_text_search`` beside `embedding`."""
     return lambda: SearchTable(
-        'docs', COLUMNS, unique_key='id', vector_search=vector_search, full_text_search=cast('Any', full_text_search)
+        'docs',
+        COLUMNS,
+        unique_key='id',
+        vector_search=VectorSearch(FIELD, 3),
+        full_text_search=cast('Any', full_text_search),
     )
 
 
@@ -1708,9 +1712,6 @@ def declared_with(full_text_search: object, *, vector: bool = True) -> Callable[
     ('table', 'named'),
     [
         pytest.param(declared_with(by_label), ('FullTextSearch(',), id='the query itself, no FullTextSearch'),
-        pytest.param(
-            declared_with(FullTextSearch(by_label), vector=False), ('vector_search',), id='no vector_search beside it'
-        ),
         pytest.param(declared_with(FullTextSearch(raising)), ('full_text_search', 'query'), id='a query that raises'),
         pytest.param(
             declared_with(FullTextSearch(lambda text: Unshown())), ('full_text_search', 'mapping'), id='no mapping'
@@ -1727,11 +1728,10 @@ def test_a_full_text_declaration_that_breaks_a_rule_raises_type_error_when_the_t
     table: Callable[[], SearchTable], named: tuple[str, ...]
 ):
     """PRD-F50: `SearchTable` refuses with `TypeError` when it is built a `full_text_search` that is no
-    `FullTextSearch`, one without `vector_search` (fusion only), and one whose query raises when called with a text,
-    or returns no mapping (something else, a list of queries, None), with a message that says what to change and
-    never shows what the query returned or raised. Catches a mistake left to the first request with a text (or to the
-    cluster's 400), a text half without the nearest documents it is fused with, and a message that quotes the app's
-    values."""
+    `FullTextSearch`, and one whose query raises when called with a text, or returns no mapping (something else, a
+    list of queries, None), with a message that says what to change and never shows what the query returned or
+    raised. Catches a mistake left to the first request with a text (or to the cluster's 400), and a message that
+    quotes the app's values."""
     with pytest.raises(TypeError) as raised:
         table()
     message = str(raised.value)
@@ -1749,8 +1749,8 @@ TEXT_MISTAKES = [
         id='a table without full_text_search',
     ),
     pytest.param(True, {**nearest(QUERY_FLOATS), **fused_text(UNSHOWN.encode())}, ('query_text', 'str'), id='bytes'),
+    pytest.param(False, fused_text(UNSHOWN), ('query_text', 'full_text_search'), id='alone, without full_text_search'),
     pytest.param(True, {**ranking(['k1']), **fused_text(UNSHOWN)}, ('query_text', 'ranked'), id='beside ranked'),
-    pytest.param(True, fused_text(UNSHOWN), ('query_text', 'query_vector'), id='without a query vector'),
 ]
 
 
@@ -1760,10 +1760,10 @@ async def test_an_apps_mistake_with_a_query_text_raises_type_error_before_any_re
     through: str, declared: bool, keywords: dict[str, Any], named: tuple[str, ...]
 ):
     """PRD-F50: `SearchTable` raises each mistake of the app with a query text as `SQLTable` does, through
-    `fetch_sync` and `fetch`, before anything is sent: a text for a table without `full_text_search`, one that is no
-    `str`, one beside `ranked`, and one without a query vector. The message names `query_text` and what to change, and
-    never shows the text. Catches the text ignored (the nearest documents answered as if no text was given), bytes
-    read as text, a mistake found after the draw ran, and a message that quotes the text."""
+    `fetch_sync` and `fetch`, before anything is sent: a text for a table without `full_text_search`, with a query
+    vector or alone, one that is no `str`, and one beside `ranked`. The message names `query_text` and what to change,
+    and never shows the text. Catches the text ignored (the nearest documents, or every document, answered as if no
+    text was given), bytes read as text, a mistake found after the draw ran, and a message that quotes the text."""
     client = cluster(through, FUSION_DOCUMENTS)
     searched = fusing() if declared else vector_table(vector={'top_k': 3})
     with pytest.raises(TypeError) as raised:
@@ -1782,6 +1782,8 @@ async def test_an_apps_mistake_with_a_query_text_raises_type_error_before_any_re
         pytest.param({**nearest(QUERY), **fused_text('k' * 256)}, 'value_too_long', id='256 code points'),
         pytest.param(fused_text(' \x1f '), 'invalid_character', id='blank, a control character, no vector'),
         pytest.param(fused_text(' ' * 256), 'value_too_long', id='256 spaces, no vector'),
+        pytest.param(fused_text('ki\x07wi'), 'invalid_character', id='a control character, no vector'),
+        pytest.param(fused_text('k' * 256), 'value_too_long', id='256 code points, no vector'),
     ],
 )
 async def test_a_users_mistake_in_a_query_text_is_answered_before_any_draw_and_never_given_to_the_apps_query(
@@ -1789,11 +1791,11 @@ async def test_a_users_mistake_in_a_query_text_is_answered_before_any_draw_and_n
 ):
     """PRD-F50, PRD-F14, PRD-F15, PRD-A6: a query text is read as the search text is (the bounds are tested on SQL,
     tests/test_sql_vector.py), so a control character is answered `invalid_character` and more than 255 code points
-    `value_too_long`, through `fetch_sync` and `fetch`, with no row, no draw, no text half and no page; a blank text
-    so refused is answered without a query vector too. The app's query is never called with the refused text (only
-    once, when the table is built). Catches the text unchecked (its half sent, or the cluster's error), a blank text
-    raised as a text without a vector (a `TypeError` for what the user typed), and the app's query given a text the
-    request refuses (which may raise in the app's code)."""
+    `value_too_long`, through `fetch_sync` and `fetch`, with no row, no draw, no text half and no page, beside a query
+    vector and without one (a text alone, #603), blank or not. The app's query is never called with the refused text
+    (only once, when the table is built). Catches the text unchecked (its half sent, or the cluster's error), a text
+    without a vector raised as the app's mistake (a `TypeError` for what the user typed: the release before #603 for
+    a text of words), and the app's query given a text the request refuses (which may raise in the app's code)."""
     recorded = Recorded(by_label)
     searched = fusing(recorded)
     client = cluster(through, FUSION_DOCUMENTS)
@@ -1809,7 +1811,8 @@ async def test_a_query_text_empty_once_trimmed_is_no_text(through: str, words: s
     """PRD-F50: a query text that is empty once trimmed is no text: beside a query vector, `fetch_sync` and `fetch`
     answer and send what the vector alone answers and sends, and without one, what a request without either does (an
     app passes the user's box as it is, and no vector for an empty box). Catches an empty text sent as a text half
-    (which matches every label, so k1 enters), and one refused as a text without a query vector."""
+    (which matches every label, so k1 enters beside the vector, and a text alone keeps 3 documents of 6), and one
+    refused."""
     for vector in (nearest(QUERY), {}):
         alone, with_words = cluster(through, FUSION_DOCUMENTS), cluster(through, FUSION_DOCUMENTS)
         expected = await fetched(fusing(), request(*NAMES), alone, scope=SCOPE, **vector)
@@ -1941,6 +1944,91 @@ def test_two_query_texts_share_one_cached_total_and_each_is_counted():
     assert store.puts == 1
     assert len(set(store.keys)) == 1
     assert client.counts == []
+
+
+# -- a query text alone (PRD-F50, #603) -------------------------------------------------------------------------------
+
+#: Each case's text, column search and documents for a text alone, reckoned by hand over `FUSION_DOCUMENTS` under
+#: PUBLISHED and SCOPE (`top_k` 3): the text's place in the label (`text_score`), then the key. k7 and k8, `kiwi` at 0,
+#: are outside the base filter and the scope
+TEXT_ALONE = [
+    # `kiwi` at 0 in k1, at 2 in k5, at 3 in k2
+    pytest.param('kiwi', {}, ['k1', 'k5', 'k2'], id='best score first'),
+    # `i` at 1 in k1 and k3, at 2 in k6, at 3 in k4 and k5, at 4 in k2: six hits, cut at top_k, a tie by the key
+    pytest.param('i', {}, ['k1', 'k3', 'k6'], id='a tie by the key, cut at top_k'),
+    # red k2, k3, k5, k6: `kiwi` at 2 in k5, at 3 in k2
+    pytest.param('kiwi', {'team': {'value': 'red'}}, ['k5', 'k2'], id='a column search, fewer than top_k'),
+]
+#: The two declarations a text alone is answered on: `top_k` 3 on the full-text ranking, or None beside
+#: `VectorSearch`'s 3, which it takes
+TEXT_ALONE_TABLES = [
+    pytest.param(
+        lambda: SearchTable(
+            'docs', COLUMNS, unique_key='id', base_filter=PUBLISHED, full_text_search=words_search(by_label, 3)
+        ),
+        id='no vector_search',
+    ),
+    pytest.param(fusing, id="beside vector_search, VectorSearch's top_k"),
+]
+
+
+@THROUGH
+@pytest.mark.parametrize('declared', TEXT_ALONE_TABLES)
+@pytest.mark.parametrize(('words', 'column_search', 'expected'), TEXT_ALONE)
+async def test_a_query_text_alone_answers_the_text_halfs_top_k_hits_by_score_then_the_key(
+    through: str,
+    declared: Callable[[], SearchTable],
+    words: str,
+    column_search: dict[str, dict[str, Any]],
+    expected: list[str],
+):
+    """PRD-F50 (#603): a query text without a query vector, on a table without `vector_search` and on one beside it,
+    is answered through `fetch_sync` and `fetch` with the text half alone: the app's query's hits under every filter,
+    by `_score`, then the key, at most `top_k`, in that order (`TEXT_ALONE` holds each case's reckoning);
+    `recordsTotal` the 6 documents the base filter and the scope leave, `recordsFiltered` those kept. No knn search is
+    sent, and the text half is the fusion's: `size` `top_k`, the app's query alone in `bool.must`, in its `bool.filter`
+    the request's own clauses without a vector, sorted by `_score` and then the key. Catches the text refused without a
+    vector (the release before #603) or ignored, a draw sent without a vector, the filters dropped (k7 and k8 first)
+    or put in `must`, where they score, hits ordered by the key or ties left to the engine, `top_k` read otherwise than
+    declared, and `recordsFiltered` read as the hits' total or the documents the filters leave."""
+    client = cluster(through, FUSION_DOCUMENTS)
+    params = request(*NAMES, column_search=column_search)
+    response = await fetched(declared(), params, client, scope=SCOPE, **fused_text(words))
+    assert (row_keys(response), response.recordsTotal, response.recordsFiltered) == (expected, 6, len(expected))
+    assert draws(client) == []
+    [half] = text_halves(client)
+    inner = half['query']['bool']
+    assert listed(inner['must']) == [by_label(words)]
+    assert knn_filters(inner) == conjuncts(plain_page(params, scope=SCOPE)['query'])
+    assert (half['size'], sort_fields(half['sort'])) == (3, [('_score', 'desc'), ('id', 'asc')])
+
+
+@pytest.mark.parametrize(
+    ('top_k', 'error'),
+    [
+        pytest.param(5, ValueError, id="top_k 5 beside VectorSearch's 3"),
+        pytest.param(3, None, id="top_k 3 beside VectorSearch's 3"),
+    ],
+)
+def test_a_full_text_top_k_other_than_the_vector_searchs_raises_value_error_when_the_table_is_built(
+    top_k: int, error: type[Exception] | None
+):
+    """PRD-F50 (#603): as on SQL (tests/test_sql_vector.py), `SearchTable` refuses a full-text `top_k` that contradicts
+    `VectorSearch`'s with `ValueError` naming `top_k` when it is built, and builds the same number. Catches the
+    contradiction left to a request, and an equal number refused."""
+    outcome: Exception | None = None
+    try:
+        SearchTable(
+            'docs',
+            COLUMNS,
+            unique_key='id',
+            vector_search=VectorSearch(FIELD, 3, top_k=3),
+            full_text_search=words_search(by_label, top_k),
+        )
+    except Exception as caught:  # the outcome, asserted below
+        outcome = caught
+    assert type(outcome) is (type(None) if error is None else error), repr(outcome)
+    assert outcome is None or 'top_k' in str(outcome), str(outcome)
 
 
 @THROUGH
