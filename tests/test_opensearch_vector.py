@@ -18,8 +18,11 @@ pane's own draw, the `dense_vector` findings). Last, a query text's half fused w
 stand-in's `match` query matches a field that holds the text and scores it by the text's position (`text_score`), so
 that the fused orders are reckoned by hand. Last, nested vectors (PRD-D26, #601): `NestedCluster` holds the same
 documents' vectors in the nested field `chunks`, answering as spike #601 measured, so that a nested table is compared
-with a flat one request by request, and the check against recorded answers of the client's `field_caps`. What the cluster
-makes of the bodies is tested in tests/test_opensearch_live.py.
+with a flat one request by request, and the check against recorded answers of the client's `field_caps`. Last, the row
+fields (#681): each row's distance (`distance_column`) and its nearest nested vector's columns (`NestedVectors`), read by
+one `script_score` search after the page, which `Cluster.fields` answers by scoring each document as the engine's
+script does (`FIELD_SCRIPTS`), so that the rows' distances are compared with distances reckoned by hand. What the
+cluster makes of the bodies is tested in tests/test_opensearch_live.py.
 
 Every table that declares `vector_search` is built inside a test, so that each test, and not the module's import,
 fails while `SearchTable` does not take it.
@@ -38,8 +41,10 @@ from fractions import Fraction
 import inspect
 import json
 import logging
+import math
 from pathlib import Path
 import re
+import struct
 from typing import Any
 from typing import cast
 
@@ -58,8 +63,12 @@ from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
 from datatables_backend import FullTextSearch
+from datatables_backend import PartialResultError
+from datatables_backend import RowHooks
 from datatables_backend import SchemaError
 from datatables_backend import VectorSearch
+from datatables_backend import elasticsearch as elasticsearch_module
+from datatables_backend import opensearch as opensearch_module
 from datatables_backend import parse_request
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import SearchTable
@@ -163,7 +172,9 @@ def listed(value: object) -> list[Mapping[str, Any]]:
 
 
 def held(document: Stored, name: str) -> Any:
-    """The value a field holds: a `.keyword` sub-field holds its field's."""
+    """The value a field holds: a `.keyword` sub-field holds its field's, and `_index` is the document's index."""
+    if name == '_index':
+        return document.index
     return document.source.get(name.removesuffix('.keyword'))
 
 
@@ -318,22 +329,213 @@ def aggregations_of(body: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return body.get('aggs', body.get('aggregations'))
 
 
+# -- the stand-in's search of the row fields (#681) ---
+
+#: The nested field the nested tables name, and their vector field's full path in it (PRD-D26)
+NESTED = 'chunks'
+NESTED_FIELD = 'chunks.embedding'
+
+#: The script of the row fields' search, by whether the client is Elasticsearch's and by the declared distance, as
+#: #681's design measured each engine (OpenSearch 2.19.7 and 3.10.0, Elasticsearch 8.19.26 and 9.5.7): a score of
+#: at least 0, which Lucene requires, from which the distance PRD-D25 defines is computed back. `{F}` is the vector
+#: field: `doc['F']` on OpenSearch, `'F'` on Elasticsearch. Compared whitespace aside
+FIELD_SCRIPTS: dict[tuple[bool, str], str] = {
+    (False, 'cosine'): "Math.max(cosineSimilarity(params.q, doc['{F}']) + 1.0, 0.0)",
+    (False, 'l2'): "1/(1+Math.sqrt(l2Squared(params.q, doc['{F}'])))",
+    (False, 'inner_product'): "double d = innerProduct(params.q, doc['{F}']); return d >= 0 ? d + 1 : 1 / (1 - d);",
+    # Elasticsearch takes a stored vector whose squared length is within 0.001 of 1 for a unit vector in
+    # `cosineSimilarity`, so the cosine is computed from the inner product and the L2 distance (MEASURED on 9.5.7, #681)
+    (True, 'cosine'): "double d = dotProduct(params.q, '{F}'); double g = l2norm(params.q, '{F}'); double n = 0; "
+    'for (double x : params.q) { n += x * x; } return Math.max(d / Math.sqrt(n * (g * g + 2 * d - n)) + 1.0, 0.0);',
+    (True, 'l2'): "1/(1+l2norm(params.q, '{F}'))",
+    (True, 'inner_product'): "double d = dotProduct(params.q, '{F}'); return d >= 0 ? d + 1 : 1 / (1 - d);",
+}
+
+
+def without_space(text: str) -> str:
+    return re.sub(r'\s', '', text)
+
+
+def scripted(script: Mapping[str, Any], *, elastic: bool) -> tuple[str, str]:
+    """The distance and the vector field of a fields search's ``script``, one of `FIELD_SCRIPTS` in the client's
+    engine's form; any other fails the test that sends it."""
+    for (engine, distance), source in FIELD_SCRIPTS.items():
+        for name in (FIELD, NESTED_FIELD):
+            if without_space(source.replace('{F}', name)) == without_space(script['source']):
+                assert engine == elastic, f'a script of the other engine: {script["source"]}'
+                return distance, name
+    raise AssertionError(f'a script the stand-in does not evaluate: {script}')
+
+
+def as_float32(number: float) -> float:
+    """``number`` as the engines answer a `_score`: a single-precision float, beyond its range infinite."""
+    if math.isfinite(number) and abs(number) > 3.4028235e38:
+        return math.copysign(math.inf, number)
+    return struct.unpack('f', struct.pack('f', number))[0]
+
+
+def dot(left: Sequence[float], right: Sequence[float]) -> float:
+    return sum(a * b for a, b in zip(left, right, strict=True))
+
+
+def squared_gap(left: Sequence[float], right: Sequence[float]) -> float:
+    """The squared L2 distance, infinite where it overflows (as `**` would raise)."""
+    return sum((a - b) * (a - b) for a, b in zip(left, right, strict=True))
+
+
+def engine_score(distance: str, query: Sequence[float], vector: Sequence[float]) -> float:
+    """The score `FIELD_SCRIPTS`' script of ``distance`` gives ``vector``, as the engine computes it, in single
+    precision."""
+    if distance == 'cosine':
+        similarity = dot(query, vector) / math.sqrt(dot(query, query) * dot(vector, vector))
+        return as_float32(max(similarity + 1.0, 0.0))
+    if distance == 'l2':
+        return as_float32(1 / (1 + math.sqrt(squared_gap(query, vector))))
+    product = dot(query, vector)
+    return as_float32(product + 1 if product >= 0 else 1 / (1 - product))
+
+
+def reference_distance(distance: str, vector: Sequence[float], query: Sequence[float] = QUERY_FLOATS) -> float:
+    """The distance PRD-D25 defines, reckoned by hand: the cosine distance, the L2 distance, the inner product
+    negated."""
+    if distance == 'cosine':
+        return 1 - dot(query, vector) / math.sqrt(dot(query, query) * dot(vector, vector))
+    if distance == 'l2':
+        return math.sqrt(squared_gap(query, vector))
+    return -dot(query, vector)
+
+
+def close_to(gap: float | None) -> object:
+    """``gap`` as a distance read back from a single-precision score equals it; None as None."""
+    return None if gap is None else pytest.approx(gap, rel=1e-6, abs=1e-6)
+
+
+def is_fields_search(body: Mapping[str, Any]) -> bool:
+    """Whether a search is the row fields' (#681): the only one that sends a `script_score`."""
+    return 'script_score' in json.dumps(body)
+
+
+def value_in(source: Mapping[str, Any], path: str) -> Any:
+    """The value at a dotted ``path`` of ``source``, None where it holds none."""
+    found: Any = source
+    for part in path.split('.'):
+        if not isinstance(found, Mapping):
+            return None
+        found = cast('Mapping[str, Any]', found).get(part)
+    return found
+
+
+def included(chunk: Mapping[str, Any], includes: Sequence[str]) -> dict[str, Any]:
+    """A nested inner hit's `_source` under `_source.includes` of full paths: the nested object's own fields that
+    the paths name, relative to the nested object, as the engines answer them."""
+    shown: dict[str, Any] = {}
+    for path in includes:
+        assert path.startswith(f'{NESTED}.'), f'an include outside the nested field: {path}'
+        relative = path.removeprefix(f'{NESTED}.')
+        value = value_in(chunk, relative)
+        if value is None:
+            continue
+        *parents, leaf_name = relative.split('.')
+        place = shown
+        for part in parents:
+            place = place.setdefault(part, {})
+        place[leaf_name] = value
+    return shown
+
+
 class Cluster:
     """Answers the searches and counts of the index `docs` over ``documents`` as the module docstring says, and keeps
-    every body it was sent."""
+    every body it was sent. The row fields' search (#681) is answered by `fields`; ``canned`` gives a document's
+    `_score` there by its `_id` instead of the script's, and ``partial`` answers it from one shard of two."""
+
+    #: The client is Elasticsearch's: the fields search's script takes its form
+    elastic = False
 
     def __init__(self, documents: Sequence[Stored] = DOCUMENTS):
         self.documents = list(documents)
         self.searches: list[Mapping[str, Any]] = []
         self.counts: list[Mapping[str, Any]] = []
+        self.canned: dict[str, float] | None = None
+        self.partial = False
 
     def found(self, query: Mapping[str, Any]) -> list[Stored]:
         return [document for document in self.documents if not document.gone and matches(query, document)]
+
+    def fields(self, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        """The row fields' search (#681): a `script_score` over the documents its query finds (each must hold the
+        vector field, or the engine fails the script), or a `bool` of document filters and one `nested` query of a
+        `script_score` over the chunks with a vector, scored by the best chunk, with its `inner_hits` of size 1;
+        every hit by its score, then as stored, at most `size`, with no `_source`."""
+        assert body['_source'] is False, body
+        query = body['query']
+        if 'script_score' in query:
+            scored = self.flat_scores(query['script_score'])
+        else:
+            scored = self.nested_scores(query['bool'])
+        ordered = sorted(scored, key=lambda each: -each[1])[: body['size']]
+        hits = [
+            {'_index': document.index, '_id': document.doc_id, '_score': score, **inner}
+            for document, score, inner in ordered
+        ]
+        found = answer(hits, len(scored))
+        if self.partial:
+            found['_shards'] = {'total': 2, 'successful': 1, 'failed': 1}
+        return found
+
+    def flat_scores(self, spec: Mapping[str, Any]) -> list[tuple[Stored, float, dict[str, Any]]]:
+        distance, name = scripted(spec['script'], elastic=self.elastic)
+        query_floats = spec['script']['params']['q']
+        scored: list[tuple[Stored, float, dict[str, Any]]] = []
+        for document in self.found(spec['query']):
+            vector = held(document, name)
+            assert vector is not None, f'the engine fails a script on a document without {name}: {spec["query"]}'
+            canned = None if self.canned is None else self.canned.get(document.doc_id)
+            scored.append((document, engine_score(distance, query_floats, vector) if canned is None else canned, {}))
+        return scored
+
+    def nested_scores(self, spec: Mapping[str, Any]) -> list[tuple[Stored, float, dict[str, Any]]]:
+        assert set(spec) == {'filter', 'must'}, spec
+        [clause] = listed(spec['must'])
+        nested = clause['nested']
+        assert (nested['path'], nested['score_mode']) == (NESTED, 'max'), nested
+        inner = nested['query']['script_score']
+        distance, name = scripted(inner['script'], elastic=self.elastic)
+        assert conjuncts(inner['query']) == [json.dumps({'exists': {'field': name}})], inner['query']
+        shown = nested['inner_hits']
+        assert shown['size'] == 1, shown
+        assert 'docvalue_fields' not in shown, f'the columns are read from _source alone: {shown}'
+        source = shown.get('_source', True)
+        assert source is False or set(source) == {'includes'}, shown
+        relative = name.removeprefix(f'{NESTED}.')
+        query_floats = inner['script']['params']['q']
+        scored: list[tuple[Stored, float, dict[str, Any]]] = []
+        for document in self.found({'bool': {'filter': spec['filter']}}):
+            chunks = [
+                (-engine_score(distance, query_floats, chunk[relative]), offset, chunk)
+                for offset, chunk in enumerate(document.source.get(NESTED, []))
+                if chunk.get(relative) is not None
+            ]
+            if not chunks:
+                continue  # no chunk holds a vector: the nested query does not match
+            negated, offset, chunk = min(chunks, key=lambda each: each[:2])  # a tie: the earlier chunk (MEASURED)
+            inner_hit: dict[str, Any] = {
+                '_index': document.index,
+                '_id': document.doc_id,
+                '_nested': {'field': NESTED, 'offset': offset},
+                '_score': -negated,
+            }
+            if source is not False:
+                inner_hit['_source'] = included(chunk, source['includes'])
+            hits = {'total': {'value': len(chunks), 'relation': 'eq'}, 'max_score': -negated, 'hits': [inner_hit]}
+            scored.append((document, -negated, {'inner_hits': {shown.get('name', NESTED): {'hits': hits}}}))
+        return scored
 
     def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
         assert index == 'docs'
         json.dumps(body)  # a client sends JSON: a value no encoder writes fails here
         self.searches.append(body)
+        if is_fields_search(body):
+            return self.fields(body)
         if 'knn' in body['query']:
             return self.drawn(body)
         found = self.found(body['query'])
@@ -416,11 +618,15 @@ def text_halves(client: Cluster) -> list[Mapping[str, Any]]:
 
 
 def pages(client: Cluster) -> list[Mapping[str, Any]]:
-    """The searches that read rows: neither a draw, nor a text half, nor a search of aggregations."""
+    """The searches that read rows: neither a draw, nor a text half, nor a search of aggregations, nor the search of
+    the row fields (#681)."""
     return [
         body
         for body in client.searches
-        if 'knn' not in body['query'] and not aggregations_of(body) and not is_text_half(body)
+        if 'knn' not in body['query']
+        and not aggregations_of(body)
+        and not is_text_half(body)
+        and not is_fields_search(body)
     ]
 
 
@@ -470,19 +676,17 @@ def row_keys(response: DTResponse) -> list[Any]:
             {'top_k': 6}, {'max_result_window': 5}, ('top_k', 'max_result_window'), id='top_k-above-the-window'
         ),
         pytest.param({'field': '_id'}, {}, ('_id',), id='the-document-id'),
-        # #602: the engines' rows carry no distance in this release
-        pytest.param({'distance_column': 'distance'}, {}, ('distance_column',), id='distance_column'),
     ],
 )
 def test_a_vector_declaration_the_search_engine_cannot_answer_raises_value_error_when_the_table_is_built(
     declared: dict[str, Any], options: dict[str, Any], named: tuple[str, ...]
 ):
     """PRD-D25: on `SearchTable` a set `max_exact_rows` or `extension_schema`, `vector_type='halfvec'`, a `top_k`
-    above the table's `max_result_window`, the `field` `_id` and a `distance_column` (#602) raise `ValueError` when
-    the table is built, naming what to change: the engines have no exact side, no extension, no half precision and no
-    distance column in this release, a draw past the window fails on the cluster, and `_id` is no vector field. Catches
-    a declaration taken and ignored (a `max_exact_rows` that promises exact rows the engine does not give, a distance
-    column whose field no row carries) and one left to fail at the first request."""
+    above the table's `max_result_window` and the `field` `_id` raise `ValueError` when the table is built, naming
+    what to change: the engines have no exact side, no extension and no half precision in this release, a draw past
+    the window fails on the cluster, and `_id` is no vector field. Catches a declaration taken and ignored (a
+    `max_exact_rows` that promises exact rows the engine does not give) and one left to fail at the first request.
+    A `distance_column` is taken (#681, the row fields' section)."""
     vector = {'field': FIELD, 'dimensions': 3, **declared}
     declaration = VectorSearch(vector.pop('field'), vector.pop('dimensions'), **vector)
     with pytest.raises(ValueError) as raised:
@@ -1232,6 +1436,7 @@ class ElasticCluster(Cluster):
     (spike #601), as the stand-in's scores are."""
 
     vector_field: str = FIELD
+    elastic = True
 
     def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
         if 'knn' not in body:
@@ -2068,10 +2273,7 @@ async def test_on_elasticsearch_the_vector_half_is_a_top_level_knn_search_and_th
 
 
 # -- nested vectors: a document's vectors in a nested field (PRD-D26, PRD-D25, #601) ---------------------------------
-
-#: The nested field the nested tables name, and their vector field's full path in it
-NESTED = 'chunks'
-NESTED_FIELD = 'chunks.embedding'
+# (`NESTED` and `NESTED_FIELD` are defined beside the stand-in's fields search, above)
 
 
 class NestedCluster(Cluster):
@@ -2614,3 +2816,620 @@ def test_the_usage_guides_searchtable_fusion_block_as_printed_ranks_the_text_by_
         request('id', 'title'), client, query_vector=[0.5] * 768, query_text='kiwi'
     )
     assert row_keys(response) == ['k2', 'k1', 'k4', 'k3']
+
+
+# -- the row fields: each row's distance and its nearest nested vector's columns (#681, PRD-D25, PRD-D26) ------------
+
+#: The row field each row's distance is carried under (`distance_column`)
+DISTANCE = 'distance'
+#: The nested tables' columns of the nearest chunk, by their full paths in `chunks`, one of them two levels down
+CHUNK_TEXT = Column('chunk_text', field='chunks.text')
+CHUNK_COLUMNS = [CHUNK_TEXT, Column('chunk_page', field='chunks.meta.page')]
+CHUNK_FIELDS = (DISTANCE, 'chunk_text', 'chunk_page')
+DISTANCES = ['cosine', 'l2', 'inner_product']
+#: Each test of the row fields' search runs on OpenSearch's stand-in and on Elasticsearch's own client
+ENGINES = pytest.mark.parametrize('engine', ['opensearch', 'elasticsearch'])
+#: A table of the vector field itself, and one of a nested field's vectors with the nearest chunk's columns
+SHAPES = ['flat', 'nested']
+#: The labels' order descending, column 2 of `NAMES`
+BY_LABEL = [{'column': 2, 'dir': 'desc'}]
+
+
+def nested_vectors(path: object, columns: object = ()) -> Any:
+    """`NestedVectors(path, columns=columns)` of `datatables_backend.opensearch` (#681), looked up when a test runs, so
+    that each test, and not the module's import, fails while the name is missing."""
+    return cast('Any', opensearch_module).NestedVectors(path, columns=columns)
+
+
+def raised(call: Callable[[], object]) -> Exception | None:
+    """What ``call`` raises, or None: a test of a refusal asserts on it, so that a library which builds or answers
+    instead fails by an `AssertionError`, and not by `pytest.raises`' `Failed`."""
+    try:
+        call()
+    except Exception as error:  # the outcome, asserted by the caller
+        return error
+    return None
+
+
+async def raised_async(call: Callable[[], Any]) -> Exception | None:
+    """`raised` for a call that returns a coroutine."""
+    try:
+        await call()
+    except Exception as error:  # the outcome, asserted by the caller
+        return error
+    return None
+
+
+def vectored(
+    doc_id: str, key: str, label: str, vector: list[float] | None, score: float | None, **fields: Any
+) -> Stored:
+    """A red document of `docs-1`, as `stored` makes it, holding ``vector`` in `embedding` (None: no vector); ``score``
+    is what the draw's knn query gives it."""
+    held_vector: dict[str, Any] = {} if vector is None else {FIELD: vector}
+    return stored(doc_id, key, 'red', label, score, **held_vector, **fields)
+
+
+def chunk(vector: list[float] | None, text: str, page: int | None) -> dict[str, Any]:
+    """A chunk of the nested field `chunks`: its vector in `embedding` (None: none), its `text` and its `meta.page`
+    (None: no `meta` at all)."""
+    held_vector: dict[str, Any] = {} if vector is None else {'embedding': vector}
+    meta: dict[str, Any] = {} if page is None else {'meta': {'page': page}}
+    return {**held_vector, 'text': text, **meta}
+
+
+#: The row fields' documents: the draw (`top_k` 4, by the knn score) is k1, k2, k4, k3, and by label descending k2, k4,
+#: k1, k3. k1's vector is the query's (`QUERY_FLOATS`), k3's its opposite (a cosine distance of 2, the inner product
+#: negative); k5 holds no vector
+FIELD_DOCUMENTS = [
+    vectored('r-1', 'k1', 'b', [0.5, 2.0, -1.5], 0.9),
+    vectored('r-2', 'k2', 'd', [1.0, 0.0, 0.0], 0.8),
+    vectored('r-3', 'k3', 'a', [-0.5, -2.0, 1.5], 0.6),
+    vectored('r-4', 'k4', 'c', [0.0, 1.0, 1.0], 0.7),
+    vectored('r-5', 'k5', 'e', None, None),
+]
+#: Each row field document's vector by its key
+VECTORS: dict[str, list[float]] = {each.source['id']: each.source[FIELD] for each in FIELD_DOCUMENTS[:4]}
+
+
+async def answered_on(
+    on: tuple[str, str],
+    searched: SearchTable,
+    params: DTParams,
+    documents: Sequence[Stored],
+    *,
+    nested: bool = False,
+    **keywords: Any,
+) -> tuple[DTResponse, Cluster]:
+    """The answer for ``params`` on ``on``'s engine and entry, (``engine``, ``through``): `fetch_sync` (``through``
+    'sync') or `fetch`, on that engine's stand-in of ``documents`` (OpenSearch's nested one for a ``nested`` table,
+    Elasticsearch's of `chunks.embedding`), and that stand-in."""
+    engine, through = on
+    if engine == 'elasticsearch':
+        vector_field = NESTED_FIELD if nested else FIELD
+        return await elastic_fetched(searched, params, through, documents, vector_field=vector_field, **keywords)
+    client = (nested_cluster if nested else cluster)(through, documents)
+    return await fetched(searched, params, client, **keywords), client
+
+
+def fields_searches(client: Cluster) -> list[Mapping[str, Any]]:
+    """The searches of the row fields (#681), in the order sent."""
+    return [body for body in client.searches if is_fields_search(body)]
+
+
+def row_values(response: DTResponse, *names: str) -> list[tuple[Any, ...]]:
+    """Each row's key and its values of ``names``, `missing` where the row carries no such field."""
+    assert response.error is None, response.error
+    return [(row['id'], *(row.get(name, 'missing') for name in names)) for row in response.data]
+
+
+def on_index(clause: Mapping[str, Any]) -> bool:
+    """Whether ``clause`` is a `term` on `_index`."""
+    return set(clause) == {'term'} and '_index' in clause['term']
+
+
+def asked_ids(query: Mapping[str, Any]) -> tuple[dict[str | None, list[str]], list[str]]:
+    """The `_id`s a fields search's query asks for, sorted, by the index a `term` on `_index` beside them names (None:
+    every index the table's `index` names), in one `ids` clause or in a `bool.should` of such clauses, one per index;
+    and its other clauses, as `conjuncts` reads them."""
+    clauses = [json.loads(each) for each in conjuncts(query)]
+    named = [leaf(clause['term'])[1] for clause in clauses if on_index(clause)]
+    asked: dict[str | None, list[str]] = {}
+    others: list[str] = []
+    for clause in clauses:
+        if set(clause) == {'ids'}:
+            [index] = named or [None]
+            asked[index] = sorted(clause['ids']['values'])
+        elif set(clause) == {'bool'} and 'should' in clause['bool']:
+            asked.update(branch_ids(clause['bool']['should']))
+        elif not on_index(clause):
+            others.append(json.dumps(clause, sort_keys=True))
+    return asked, others
+
+
+def branch_ids(should: object) -> dict[str | None, list[str]]:
+    """The ids of a `bool.should` of an index's ids each, as `asked_ids` reads them."""
+    asked: dict[str | None, list[str]] = {}
+    for branch in listed(should):
+        found, rest = asked_ids(branch)
+        assert rest == [], f'a branch of the ids holds more than an index and its ids: {branch}'
+        asked.update(found)
+    return asked
+
+
+@pytest.mark.parametrize(
+    ('table', 'error', 'named'),
+    [
+        # a row field is named once: by a declared column, a nested column or the distance column
+        pytest.param(
+            lambda: declared_fields(distance_column='label'),
+            SchemaError,
+            'label',
+            id='a distance column named as a declared column',
+        ),
+        pytest.param(
+            lambda: SearchTable(
+                'docs', COLUMNS, unique_key='id', vector_search=VectorSearch(FIELD, 3, distance_column='team')
+            ),
+            SchemaError,
+            'team',
+            id='a distance column named as a declared column, no nested vectors',
+        ),
+        pytest.param(
+            lambda: declared_fields([Column('team', field='chunks.text')]),
+            SchemaError,
+            'team',
+            id='a nested column named as a declared column',
+        ),
+        pytest.param(
+            lambda: declared_fields([Column(DISTANCE, field='chunks.text')]),
+            SchemaError,
+            DISTANCE,
+            id='a nested column named as the distance column',
+        ),
+        pytest.param(
+            lambda: declared_fields([CHUNK_TEXT, Column('chunk_text', field='chunks.meta.page')]),
+            SchemaError,
+            'chunk_text',
+            id='two nested columns of one name',
+        ),
+        pytest.param(lambda: declared_fields('chunks.text'), TypeError, 'Column', id='columns as a str'),
+        pytest.param(lambda: declared_fields(['chunks.text']), TypeError, 'Column', id='a column that is no Column'),
+        pytest.param(
+            lambda: declared_fields([Column('chunk_text', field='chunks.text', options=True)]),
+            ValueError,
+            'chunk_text',
+            id='a nested column with options',
+        ),
+        pytest.param(
+            lambda: declared_fields([Column('chunk_text', field='chunks.text', search_value=str.upper)]),
+            ValueError,
+            'chunk_text',
+            id='a nested column with search_value',
+        ),
+        pytest.param(
+            lambda: declared_fields([Column('chunk_text', field='chunks.text', many=True)]),
+            ValueError,
+            'chunk_text',
+            id='a nested column of many values',
+        ),
+        pytest.param(
+            lambda: declared_fields([Column('chunk_text', field='chunks.text', orderable=True)]),
+            ValueError,
+            'chunk_text',
+            id='a nested column declared orderable',
+        ),
+        pytest.param(lambda: declared_fields(path=''), ValueError, 'empty', id='an empty path'),
+        # the engines answer a field the inner hit does not hold with an empty _source and no error (#681's design)
+        pytest.param(
+            lambda: declared_fields([Column('chunk_text', field='text')]),
+            ValueError,
+            'chunk_text',
+            id='a field named inside the nested object, not by its full path',
+        ),
+        pytest.param(
+            lambda: declared_fields([Column('chunk_text', field='chunksx.text')]),
+            ValueError,
+            'chunk_text',
+            id='a field of a longer first name',
+        ),
+        pytest.param(
+            lambda: declared_fields([Column('chunk_text', field='chunks')]),
+            ValueError,
+            'chunk_text',
+            id='the nested field itself',
+        ),
+        pytest.param(
+            lambda: declared_fields([Column('chunk_id', field='_id')]), ValueError, 'chunk_id', id='the document id'
+        ),
+        pytest.param(lambda: declared_fields(path=cast('Any', 1)), TypeError, 'str', id='a path of no str'),
+        pytest.param(lambda: declared_fields(vector=False), TypeError, 'vector_search', id='no vector_search'),
+    ],
+)
+def test_a_row_field_declaration_that_breaks_a_rule_raises_when_the_table_is_built(
+    table: Callable[[], SearchTable], error: type[Exception], named: str
+):
+    """#681, PRD-D25, PRD-D26: `SearchTable` takes `distance_column` and `NestedVectors(path, columns=...)`, the same
+    object from `datatables_backend.elasticsearch`; a plain `str` is still taken. The declarations that are taken are
+    built first, so that each error is the mistake's own. A row field named as a declared column, a nested column or the
+    distance column raises `SchemaError` naming it; `columns` as a `str` or holding no `Column` `TypeError`; a nested
+    column with `options`, `search_value`, `many` or `orderable=True` `ValueError` naming it (it is shown, never
+    searched or ordered by); an empty path, and a field that is not a full path under it (its name inside the nested
+    object, a longer first name, the nested field itself, `_id`) `ValueError` naming the column; a path that is no
+    `str`, and nested vectors beside no `vector_search`, `TypeError`. Catches today's refusal of `distance_column`, one
+    row field silently overwriting another, a flag taken and ignored, and a field the engines would answer with an
+    empty `_source` and no error (the inner hit's own name, `text`), left to show None on every row."""
+    declared_fields(CHUNK_COLUMNS)
+    declared_fields(CHUNK_COLUMNS, distance_column=None)
+    SearchTable(
+        'docs',
+        COLUMNS,
+        unique_key='id',
+        vector_search=VectorSearch(NESTED_FIELD, 3, distance_column=DISTANCE),
+        nested_vectors=NESTED,
+    )
+    assert cast('Any', elasticsearch_module).NestedVectors is cast('Any', opensearch_module).NestedVectors
+    found = raised(table)
+    assert isinstance(found, error), repr(found)
+    assert named in str(found), found
+
+
+def declared_fields(columns: object = (CHUNK_TEXT,), *, path: object = NESTED, **declared: Any) -> SearchTable:
+    """`COLUMNS` on `docs` declaring `chunks.embedding` with the distance column `distance` unless ``declared`` gives
+    another (None: none), and `NestedVectors(path, columns=columns)`; no `vector_search` when ``declared`` holds
+    `vector=False`."""
+    vector = {'distance_column': DISTANCE, **declared}
+    with_vector = vector.pop('vector', True)
+    vector_search = VectorSearch(NESTED_FIELD, 3, **vector) if with_vector else None
+    return SearchTable(
+        'docs', COLUMNS, unique_key='id', vector_search=vector_search, nested_vectors=nested_vectors(path, columns)
+    )
+
+
+@THROUGH
+@ENGINES
+@pytest.mark.parametrize('distance', DISTANCES)
+async def test_each_row_carries_its_distance_to_the_query_vector_as_the_declared_distance_defines_it(
+    engine: str, through: str, distance: str
+):
+    """#681, PRD-D25, PRD-O10: a `SearchTable` that declares `distance_column` answers a query vector, on OpenSearch
+    and on Elasticsearch, through `fetch_sync` and `fetch`, with each row's distance under that name as `distance`
+    defines it, reckoned by hand from the documents' vectors: the cosine distance (2 for k3, the query's opposite), the
+    L2 distance, the inner product negated (-6.5 for k1, 6.5 for k3, whose inner product is negative); nearest first,
+    and under an applied order on a page from the second row. The stand-in scores as the engine's script does
+    (`FIELD_SCRIPTS`), in single precision, so each score is read back into the distance it stands for. Catches today's
+    `ValueError`, a score shown as the distance, the conversion of another distance or engine, the shift that keeps a
+    score at least 0 left in the distance, and a distance read from another row of the page."""
+    cases = [
+        ('nearest first', request(*NAMES, order=[]), ['k1', 'k2', 'k4', 'k3']),
+        ('by label, 2 rows from the second', request(*NAMES, order=BY_LABEL, start=1, length=2), ['k4', 'k1']),
+    ]
+    for case, params, keys in cases:
+        searched = vector_table(vector={'distance': distance, 'distance_column': DISTANCE})
+        response, _ = await answered_on(
+            (engine, through), searched, params, FIELD_DOCUMENTS, scope=SCOPE, **nearest(QUERY)
+        )
+        expected = [(key, close_to(reference_distance(distance, VECTORS[key]))) for key in keys]
+        assert row_values(response, DISTANCE) == expected, case
+
+
+@ENGINES
+def test_the_fields_are_read_by_one_script_score_search_of_the_pages_documents_after_the_page(engine: str):
+    """#681, PRD-D25: the row fields are read by one more search after the page's, of the page's documents alone: a
+    `script_score` over the page's ids that hold the vector field (`exists`), of `size` the page's length and no
+    `_source`, the app's numbers as floats in `params.q` (Fractions here, which no JSON encoder writes). Catches a search
+    per row, one of the whole draw (4 ids for a page of 2) or sized by `top_k` or the engine's default of 10 (a page
+    longer than 10 left short), the vector sent as the app passed it, a search that reads every document's source, a
+    script the engine fails on a document without the vector (no `exists`), and the fields read before the page, whose
+    ids under an applied order are known only once it is read."""
+    params = request(*NAMES, order=BY_LABEL, start=1, length=2)
+    searched = vector_table(vector={'distance_column': DISTANCE})
+    response, client = asyncio.run(
+        answered_on((engine, 'sync'), searched, params, FIELD_DOCUMENTS, scope=SCOPE, **nearest(QUERY))
+    )
+    assert row_keys(response) == ['k4', 'k1']
+    [fields] = fields_searches(client)
+    [page] = [
+        body for body in client.searches if not (is_draw(body) or aggregations_of(body) or is_fields_search(body))
+    ]
+    assert client.searches.index(fields) > client.searches.index(page)
+    assert (fields['size'], fields['_source']) == (2, False)
+    spec = fields['query']['script_score']
+    assert spec['script']['params'] == {'q': QUERY_FLOATS}
+    asked, others = asked_ids(spec['query'])
+    assert sorted(each for ids in asked.values() for each in ids) == ['r-1', 'r-4']
+    assert set(asked) <= {None, 'docs-1'}, asked
+    assert json.dumps({'exists': {'field': FIELD}}) in others, others
+
+
+@pytest.mark.parametrize(
+    ('distance', 'score', 'expected'),
+    [
+        pytest.param('cosine', 0.0, 2.0, id='cosine-opposite-vectors-clamped-to-0-are-2-not-none'),
+        pytest.param('cosine', 1.0, 1.0, id='cosine-orthogonal'),
+        pytest.param('cosine', 2.0, 0.0, id='cosine-at-the-query'),
+        pytest.param('l2', 1.0, 0.0, id='l2-at-the-query'),
+        pytest.param('l2', 0.5, 1.0, id='l2-one-apart'),
+        pytest.param('l2', 0.0, None, id='l2-infinitely-far-none'),
+        pytest.param('inner_product', 7.5, -6.5, id='a-positive-inner-product-negated'),
+        pytest.param('inner_product', 1.0, 0.0, id='an-inner-product-of-0'),
+        pytest.param('inner_product', 0.25, 3.0, id='a-negative-inner-product-negated'),
+        pytest.param('inner_product', 0.0, None, id='an-infinitely-negative-inner-product-none'),
+    ],
+)
+def test_each_score_of_the_fields_search_is_read_back_into_the_distance_it_stands_for(
+    distance: str, score: float, expected: float | None
+):
+    """#681, PRD-D25, edge cases: the score `FIELD_SCRIPTS`' script of each distance answers is read back into the
+    distance PRD-D25 defines, a `float`: cosine 2 - s (0 for opposite vectors, which the script clamps at 0, is 2.0 and
+    not None), L2 1/s - 1, the inner product negated from either branch of its script (s - 1 at or above 1, 1 - 1/s
+    below); a score that stands for no finite distance (0 under L2 or the inner product) is None, with no
+    `ZeroDivisionError`. The score is canned, so that each boundary is exact. Catches a score of 0 taken for no vector,
+    a branch of the inner product's script read with the other's formula, its sign (the inner product itself shown),
+    1 - s for 1/s - 1, and a division by zero that fails the request."""
+    client = Cluster(FIELD_DOCUMENTS)
+    client.canned = {'r-1': score}
+    searched = vector_table(vector={'distance': distance, 'top_k': 1, 'distance_column': DISTANCE})
+    response = searched.fetch_sync(request(*NAMES), client, scope=SCOPE, **nearest(QUERY))
+    assert row_values(response, DISTANCE) == [('k1', close_to(expected))]
+    assert expected is None or type(response.data[0][DISTANCE]) is float
+
+
+def row_fields_table(shape: str, *, declared: bool = True) -> SearchTable:
+    """`COLUMNS` on `docs` under PUBLISHED, `top_k` 3 with `by_label` as the full-text query, declaring the distance
+    column and, for the `nested` shape, `chunks.embedding` in `chunks` with `CHUNK_COLUMNS`; without either when not
+    ``declared``."""
+    nested = shape == 'nested'
+    vector: dict[str, Any] = {'top_k': 3, **({'distance_column': DISTANCE} if declared else {})}
+    options: dict[str, Any] = {}
+    if nested:
+        options['nested_vectors'] = nested_vectors(NESTED, CHUNK_COLUMNS) if declared else NESTED
+    return SearchTable(
+        'docs',
+        COLUMNS,
+        unique_key='id',
+        base_filter=PUBLISHED,
+        vector_search=VectorSearch(NESTED_FIELD if nested else FIELD, 3, **vector),
+        full_text_search=FullTextSearch(by_label),
+        **options,
+    )
+
+
+def row_fields(shape: str) -> tuple[str, ...]:
+    """The fields #681 adds to each row of a table of ``shape``."""
+    return (DISTANCE,) if shape == 'flat' else CHUNK_FIELDS
+
+
+@THROUGH
+@pytest.mark.parametrize('shape', SHAPES)
+async def test_a_request_without_a_query_vector_carries_the_fields_as_none_and_sends_no_fields_search(
+    through: str, shape: str
+):
+    """#681, PRD-D25, PRD-D26: a table that declares the row fields answers every request with rows of one shape: a
+    plain request, a ranked list and a query text alone carry each field as None on every row, through `fetch_sync` and
+    `fetch`, and send exactly what the table without the fields sends, with no fields search. Catches a field left out
+    where no vector was given (a row shape that changes from one request to the next), and a fields search sent with
+    no vector to score by (which the engine fails, or answers with another request's numbers)."""
+    cases = [
+        ('a plain request', {}),
+        ('a ranked list', ranking(['k5', 'k2'])),
+        ('a query text alone', fused_text('kiwi')),
+    ]
+    for case, keywords in cases:
+        declared, undeclared = cluster(through, FUSION_DOCUMENTS), cluster(through, FUSION_DOCUMENTS)
+        response = await fetched(row_fields_table(shape), request(*NAMES), declared, scope=SCOPE, **keywords)
+        expected = await fetched(
+            row_fields_table(shape, declared=False), request(*NAMES), undeclared, scope=SCOPE, **keywords
+        )
+        assert row_keys(expected) != [], case
+        assert response.data == [{**row, **dict.fromkeys(row_fields(shape))} for row in expected.data], case
+        assert (declared.searches, declared.counts) == (undeclared.searches, undeclared.counts), case
+
+
+#: Each fusion document's vector (k1 holds none), for the flat shape in `embedding`, and for the nested shape as the
+#: second of two chunks, after the query's opposite (the farthest under cosine); k1's one chunk holds no vector
+FUSION_VECTORS: dict[str, list[float]] = {
+    'k2': [1.0, 0.0, 0.0],
+    'k3': [0.0, 1.0, 0.0],
+    'k4': [1.0, 1.0, 0.0],
+    'k5': [0.0, 0.0, 1.0],
+    'k6': [1.0, 0.0, 1.0],
+    'k7': [0.5, 2.0, -1.5],
+    'k8': [1.0, 2.0, 0.0],
+}
+OPPOSITE = [-0.5, -2.0, 1.5]
+
+
+def with_row_fields(document: Stored, shape: str) -> Stored:
+    """A fusion document holding its `FUSION_VECTORS` vector as ``shape`` holds it."""
+    key = document.source['id']
+    vector = FUSION_VECTORS.get(key)
+    if shape == 'flat':
+        extra: dict[str, Any] = {} if vector is None else {FIELD: vector}
+    elif vector is None:
+        extra = {NESTED: [chunk(None, f'{key} without a vector', 1)]}
+    else:
+        extra = {NESTED: [chunk(OPPOSITE, f'far {key}', 1), chunk(vector, f'near {key}', 2)]}
+    return replace(document, source={**document.source, **extra})
+
+
+@THROUGH
+@pytest.mark.parametrize('shape', SHAPES)
+async def test_a_row_the_text_half_alone_finds_carries_its_own_distance_and_nearest_chunk(through: str, shape: str):
+    """#681, PRD-F50, PRD-D26: with a query text beside the query vector (`FUSED`'s `kiwi`, alone and among `red`),
+    each row of `fetch_sync` and `fetch` carries its distance, and on a nested table its nearest chunk's columns,
+    whichever half found it: k5, which only the text half finds among `red`, its own; k1, which only the text half
+    finds and which holds no usable vector (none of its own; one chunk without a vector), None for each field.
+    Catches the fields read from the draw's scores (k5 None though it has a vector), and a row without a usable vector
+    given a chunk's columns or a distance."""
+    documents = [with_row_fields(each, shape) for each in FUSION_DOCUMENTS]
+    for column_search, keys in (({}, ['k2', 'k4', 'k1']), ({'team': {'value': 'red'}}, ['k2', 'k5', 'k3'])):
+        client = (nested_cluster if shape == 'nested' else cluster)(through, documents)
+        params = request(*NAMES, column_search=column_search)
+        response = await fetched(
+            row_fields_table(shape), params, client, scope=SCOPE, **nearest(QUERY), **fused_text('kiwi')
+        )
+        expected = []
+        for key in keys:
+            vector = FUSION_VECTORS.get(key)
+            gap = None if vector is None else close_to(reference_distance('cosine', vector))
+            nearest_chunk = (None, None) if vector is None else (f'near {key}', 2)
+            expected.append((key, gap, *nearest_chunk) if shape == 'nested' else (key, gap))
+        assert row_values(response, *row_fields(shape)) == expected, column_search
+
+
+def test_a_page_without_rows_sends_no_fields_search():
+    """#681, PRD-C11, PRD-C3: the fields search runs only for a page that holds rows: a `start` past the draw's hits,
+    a request for all rows refused `page_out_of_range` over the maximum, and a draw that finds nothing (no document is
+    green) each answer no row and send no fields search. Catches a search of no ids (which the engine answers, at a
+    cost, or refuses), and the fields read before the refusal."""
+    cases = [
+        ('a start past the draw', asked(10, start=4, length=2)),
+        ('all rows refused over the maximum', asked(3)),
+        ('a draw that finds nothing', request(*NAMES, column_search={'team': {'value': 'green'}})),
+    ]
+    for case, params in cases:
+        client = Cluster(FIELD_DOCUMENTS)
+        response = vector_table(vector={'distance_column': DISTANCE}).fetch_sync(
+            params, client, scope=SCOPE, **nearest(QUERY)
+        )
+        assert (response.data, fields_searches(client)) == ([], []), case
+
+
+#: An alias over two indices whose `_id`s repeat (#681): r-1 in both, each a row of the draw, and r-4's twin in
+#: `docs-2`, outside the scope, at the query and scoring highest of all
+TWIN_DOCUMENTS = [
+    vectored('r-1', 'k1', 'b', [1.0, 0.0, 0.0], 0.9),
+    replace(vectored('r-1', 'a1', 'x', [0.0, 1.0, 1.0], 0.85), index='docs-2'),
+    vectored('r-4', 'k4', 'c', [0.0, 0.0, 1.0], 0.8),
+    replace(vectored('r-4', 'a4', 'y', [0.5, 2.0, -1.5], 0.99, tenant='b'), index='docs-2'),
+]
+
+
+@ENGINES
+def test_rows_whose_ids_repeat_across_indices_each_carry_their_own_distance(engine: str):
+    """#681, PRD-F49: `_id` is unique within an index only, so the fields search asks for each index's ids of the page
+    under a `term` on `_index`, one clause per index (docs-1: r-1, r-4; docs-2: r-1), and each row carries its own
+    document's distance: k1 and a1, which share `r-1`, theirs, and k4 its own though its twin in `docs-2` (outside the
+    scope, at the query) shares its id and would score highest. Catches the fields matched to the rows by `_id` alone
+    (k1 and a1 one distance), and a search of the ids alone, which finds the twin, whose score takes a place of the
+    page's `size` (k4 None, or the twin's 0)."""
+    searched = vector_table(vector={'distance_column': DISTANCE})
+    response, client = asyncio.run(
+        answered_on(
+            (engine, 'sync'), searched, request(*NAMES, order=[]), TWIN_DOCUMENTS, scope=SCOPE, **nearest(QUERY)
+        )
+    )
+    shown = dict(row_values(response, DISTANCE))
+    assert len(response.data) == 3
+    assert shown == {
+        key: close_to(reference_distance('cosine', vector))
+        for key, vector in (('k1', [1.0, 0.0, 0.0]), ('a1', [0.0, 1.0, 1.0]), ('k4', [0.0, 0.0, 1.0]))
+    }
+    [fields] = fields_searches(client)
+    asked, _ = asked_ids(fields['query']['script_score']['query'])
+    assert asked == {'docs-1': ['r-1', 'r-4'], 'docs-2': ['r-1']}
+
+
+@THROUGH
+async def test_a_fields_answer_that_does_not_cover_every_shard_raises_partial_result_error(through: str):
+    """#681, PRD-C11: a fields search answered by one shard of two raises `PartialResultError`, through `fetch_sync` and
+    `fetch`, as a partial page does, and its message holds no number of the query vector (PRD-F49). Catches a partial
+    answer shown as complete (rows of the missing shard None, unnoticed), and a message that quotes the vector."""
+    client = cluster(through, FIELD_DOCUMENTS)
+    client.partial = True
+    searched = vector_table(vector={'distance_column': DISTANCE})
+    error = await raised_async(lambda: fetched(searched, request(*NAMES), client, scope=SCOPE, **nearest(SECRET)))
+    assert isinstance(error, PartialResultError), repr(error)
+    assert len(fields_searches(client)) == 1
+    assert [number for number in ('0.123456789', '0.987654321') if number in str(error)] == []
+
+
+#: The nested row fields' documents: the draw (by the knn score) k1, k2, k3, by label descending k2, k1, k3. k1's
+#: nearest chunk is stored after a far one; k2's first chunk holds no vector; k3's one chunk has no `meta`; k4 has no
+#: chunk, so no draw finds it
+NESTED_FIELD_DOCUMENTS = [
+    stored('n-1', 'k1', 'red', 'b', 0.9, chunks=[chunk(OPPOSITE, 'k1 far', 1), chunk([1.0, 2.0, -1.0], 'k1 near', 7)]),
+    stored('n-2', 'k2', 'red', 'c', 0.8, chunks=[chunk(None, 'k2 without', 2), chunk([0.0, 1.0, 0.0], 'k2 usable', 4)]),
+    stored('n-3', 'k3', 'red', 'a', 0.7, chunks=[chunk([1.0, 0.0, 1.0], 'k3 only', None)]),
+    stored('n-4', 'k4', 'red', 'd', None, chunks=[]),
+]
+#: Each nested document's nearest chunk with a vector: that vector, its text and its page
+NEAREST_CHUNKS: dict[str, tuple[list[float], str, int | None]] = {
+    'k1': ([1.0, 2.0, -1.0], 'k1 near', 7),
+    'k2': ([0.0, 1.0, 0.0], 'k2 usable', 4),
+    'k3': ([1.0, 0.0, 1.0], 'k3 only', None),
+}
+
+
+def chunk_table(*, row_hooks: RowHooks | None = None, **declared: Any) -> SearchTable:
+    """`COLUMNS` on `docs` under PUBLISHED declaring `chunks.embedding` with `top_k` 4 and the distance column unless
+    ``declared`` says otherwise, in `NestedVectors('chunks', columns=CHUNK_COLUMNS)`."""
+    options: dict[str, Any] = {} if row_hooks is None else {'row_hooks': row_hooks}
+    return SearchTable(
+        'docs',
+        COLUMNS,
+        unique_key='id',
+        base_filter=PUBLISHED,
+        vector_search=VectorSearch(NESTED_FIELD, 3, **{'top_k': 4, 'distance_column': DISTANCE, **declared}),
+        nested_vectors=nested_vectors(NESTED, CHUNK_COLUMNS),
+        **options,
+    )
+
+
+@THROUGH
+@ENGINES
+async def test_each_row_carries_its_nearest_nested_vectors_columns_and_distance(engine: str, through: str):
+    """#681, PRD-D26: a table of `NestedVectors('chunks', columns=...)` answers a query vector, on OpenSearch and on
+    Elasticsearch, through `fetch_sync` and `fetch`, with each row's distance to its nearest chunk with a vector and
+    that chunk's columns: k1's second chunk (its first is farther), k2's usable chunk (its first holds no vector), k3's
+    one chunk, whose missing `meta.page` is None; nearest first, and under an applied order on a page from the second
+    row. The inner hit reads the columns by their full paths in `_source.includes`, never `docvalue_fields`, which can
+    format or normalise a value otherwise than `_source`, from which the page reads its own columns. Catches the first
+    chunk's columns, a chunk without a vector taken, the columns read by their names inside the chunk or two levels
+    down by the last name alone (`page`), doc values, and the fields of another row of the page."""
+    cases = [
+        ('nearest first', request(*NAMES, order=[]), ['k1', 'k2', 'k3']),
+        ('by label, 2 rows from the second', request(*NAMES, order=BY_LABEL, start=1, length=2), ['k1', 'k3']),
+    ]
+    for case, params, keys in cases:
+        response, client = await answered_on(
+            (engine, through), chunk_table(), params, NESTED_FIELD_DOCUMENTS, nested=True, scope=SCOPE, **nearest(QUERY)
+        )
+        expected = [
+            (key, close_to(reference_distance('cosine', vector)), text, page)
+            for key in keys
+            for vector, text, page in [NEAREST_CHUNKS[key]]
+        ]
+        assert row_values(response, *CHUNK_FIELDS) == expected, case
+        [fields] = fields_searches(client)
+        [clause] = listed(fields['query']['bool']['must'])
+        inner_hits = clause['nested']['inner_hits']
+        assert sorted(inner_hits['_source']['includes']) == ['chunks.meta.page', 'chunks.text'], inner_hits
+        assert 'docvalue_fields' not in inner_hits, inner_hits
+
+
+def test_a_nested_distance_that_is_no_finite_number_is_none_and_the_row_keeps_its_nearest_chunks_columns():
+    """#681, PRD-D26, PRD-R1: under L2 a chunk so far off that its distance is infinite (the engine's score 0) leaves
+    the row's distance None in `response.data` itself, and the row keeps that chunk's columns: it is the nearest, and
+    only its number is unusable; beside it the row at the query, 0.0. Catches the columns cleared with the distance, as
+    for a row without a vector, and a division by zero that fails the request."""
+    documents = [
+        stored('n-1', 'k1', 'red', 'b', 0.9, chunks=[chunk([0.5, 2.0, -1.5], 'k1 at the query', 3)]),
+        stored('n-2', 'k2', 'red', 'c', 0.8, chunks=[chunk([1e200, 0.0, 0.0], 'k2 far off', 5)]),
+    ]
+    response = chunk_table(distance='l2', top_k=2).fetch_sync(
+        request(*NAMES, order=[]), NestedCluster(documents), scope=SCOPE, **nearest(QUERY)
+    )
+    assert row_values(response, *CHUNK_FIELDS) == [('k1', 0.0, 'k1 at the query', 3), ('k2', None, 'k2 far off', 5)]
+
+
+def test_the_row_hooks_see_the_distance_and_the_nearest_chunks_columns():
+    """#681, PRD-R3: a `RowHooks(shape=...)` hook is given each row with the distance and the nearest chunk's columns
+    in it, and what it returns is the row, nothing added after it. Catches the fields added after the hooks ran, which
+    an app's shaping never sees, or added again to what the hook returned."""
+    hooks = RowHooks(shape=lambda row: {'id': row['id'], 'fields': sorted(row), 'text': row['chunk_text']})
+    response = chunk_table(row_hooks=hooks).fetch_sync(
+        request(*NAMES, order=[]), NestedCluster(NESTED_FIELD_DOCUMENTS), scope=SCOPE, **nearest(QUERY)
+    )
+    fields = sorted([*NAMES, *CHUNK_FIELDS])
+    assert response.data == [{'id': key, 'fields': fields, 'text': NEAREST_CHUNKS[key][1]} for key in NEAREST_CHUNKS]

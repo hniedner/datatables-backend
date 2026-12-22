@@ -787,14 +787,36 @@ The fields are no columns of the request: list them in the client as columns tha
 `orderable: false`, and leave them out of SearchBuilder, SearchPanes and ColumnControl; a request that sorts or
 searches by one is refused, as for any name the table does not declare. `DjangoTable` takes `distance_column`, and the
 chunk columns as `nearest_child_columns` by their path (`chunks__text`), with a `Q` over the chunks that bounds the
-chunks ranked and shown alike, `nearest_child_filter` ([on Django](django.md)); `SearchTable` refuses
-`distance_column` (#681).
+chunks ranked and shown alike, `nearest_child_filter` ([on Django](django.md)).
 
 They are read in one more statement once the page is read, for its rows alone, each row ranked once; a row deleted
 or left without a vector between the two statements shows `None`, and one embedded again its new distance. Without an index on the chunk table's document key that statement reads the
 whole chunk table, once a page: at 1,000,000 chunks of 768 dimensions and a page of 100, 600 ms more a request on
 SQLite and 27 to 39 ms on PostgreSQL, against 16 ms and 3 ms with the index ([decision
 033](decisions/033-the-nearest-childs-columns.md)).
+
+On OpenSearch and Elasticsearch `NestedVectors` names the nested field with the nearest chunk's columns, each by its
+full path, as the vector field is:
+
+```python
+documents = SearchTable(
+    'documents',
+    [IndexColumn('id', text='keyword'), IndexColumn('title', text='text')],
+    unique_key='id',
+    vector_search=VectorSearch('chunks.embedding', 1536, distance_column='distance'),
+    nested_vectors=NestedVectors(
+        'chunks', columns=[Column('chunk_text', field='chunks.text'), Column('page', field='chunks.page')]
+    ),
+)
+```
+
+The rows carry the fields as on SQL; a tie in distance goes to the chunk stored first, and no `unique_key` is
+declared. They are read by one `script_score` search of the page's documents after the page's, which needs inline
+scripts on the cluster ([the entry](databases.md#the-row-fields-of-a-search-by-meaning-need-inline-scripts)). The
+distance comes back in single precision, from the stored vectors, so on an index that quantizes them it can differ
+from the one the draw ranked by. The chunk columns cost most of that search: 11 to 167 ms for a page of 100 documents
+of 20 chunks each, 1.1 to 1.7 s for 1,000 ([the differences](differences.md)); a table that shows the distance alone
+pays a few ms.
 
 ### On OpenSearch and Elasticsearch
 

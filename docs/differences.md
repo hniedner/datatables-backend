@@ -87,20 +87,30 @@ past 9999).
   OpenSearch before 3.5.0 a nested draw finds no row under any filter other than exact values, as the engine's nested
   `knn` query finds no document under it (fixed in 3.5.0, [the entry][databases-nested]), and filtering after the draw
   would keep few of the nearest.
-- The rows carry no score: the rank is their order while the request applies none. On SQL a table may show each row's
-  distance as a row field (`distance_column`), as the declared distance defines it; `SearchTable` refuses it, as an
-  engine's score differs by distance and by engine (#681,
-  [decision 029](decisions/029-search-by-meaning.md#settled-in-review-with-reasons-listed-in-the-release-text-when-built)).
-  The distance and a nearest child's columns (`ChildVectors(columns=...)`) are shown, never searched or ordered by,
-  as they are no field of the source's rows; `DjangoTable` names them by a path across the reverse foreign key
-  (`nearest_child_columns`), and breaks a tie by the related model's primary key, with no `unique_key` to choose
-  another (#682).
+- The rows carry no score: the rank is their order while the request applies none. A table may show each row's
+  distance as a row field (`distance_column`), as the declared distance defines it. The distance and a nearest
+  child's columns (`ChildVectors(columns=...)`) are shown, never searched or ordered by, as they are no field of the
+  source's rows; `DjangoTable` names them by a path across the reverse foreign key (`nearest_child_columns`), and
+  breaks a tie by the related model's primary key, with no `unique_key` to choose another (#682).
+- On `SearchTable` the row fields are read by one inline Painless `script_score` search of the page's documents after
+  the page's (#681), so a cluster that refuses inline scripts fails every request with a query vector on a table that
+  declares them, with the server's 400 ([the entry][databases-scripts]); a table without them sends no script. The
+  distance is read back from the engine's score, a single-precision number: about 1 part in 10 million of the score's
+  scale (MEASURED on OpenSearch 2.19.7 and 3.10.0 and Elasticsearch 8.19.26 and 9.5.7), where SQL computes it in double
+  precision. It is the exact distance of the stored vectors, not the approximate one the draw ranked by, so on an index
+  that quantizes its vectors rows nearest first can show their distances out of order. A nearest nested vector's
+  columns are named by their full path (`NestedVectors('chunks', columns=[Column('chunk_text',
+  field='chunks.text')])`), as `vector_search`'s field is, where a `ChildVectors` column names the child's own column;
+  a tie in distance goes to the nested object stored first, with no `unique_key` to choose another. Reading them costs
+  most of the search: 11 to 167 ms for a page of 100 documents of 20 nested vectors each, 1.1 to 1.7 s for 1,000
+  (MEASURED on the four servers above, one shard, warm), against 0 to 14 ms at 100 for the distance alone.
 - Above `max_exact_rows` on PostgreSQL, under child vectors, a row's nearest child row shown can be one the draw did
   not take: its distance is then nearer than the one the row was ranked by, so rows nearest first can show their
   distances out of order. The library does not sort them again, as the order is the draw's
   ([decision 033](decisions/033-the-nearest-childs-columns.md)).
 
 [databases-nested]: databases.md#a-nested-vector-field-needs-nested_vectors-or-every-search-by-meaning-finds-nothing
+[databases-scripts]: databases.md#the-row-fields-of-a-search-by-meaning-need-inline-scripts
 [databases-iterative-scan]: databases.md#with-pgvector-08x-a-search-by-meaning-above-max_exact_rows-can-raise-until-an-iterative-scan-is-on
 
 ## SQL

@@ -1063,6 +1063,41 @@ values, and it sees nothing else.
   `dtb-test-docs-nested` (`tests/test_opensearch_live.py`).
 - **Requirement:** PRD-D25, PRD-D26.
 
+### The row fields of a search by meaning need inline scripts
+
+- **What you see:** on a table that declares `distance_column` or `NestedVectors` columns (#681), a request with a
+  query vector sends, after the page's search, one `script_score` search of the page's documents with an inline
+  Painless script: `cosineSimilarity`, `l2Squared` (OpenSearch) or `l2norm` (Elasticsearch), `innerProduct`
+  (OpenSearch) or `dotProduct` (Elasticsearch), on `doc['field']` on OpenSearch and on the field's name on
+  Elasticsearch. A cluster that does not allow inline scripts fails that search with a 400
+  `search_phase_execution_exception`, whose
+  root cause is a `query_shard_exception` "failed to create query: cannot execute [inline] scripts", raised to the
+  application as the client's error, on OpenSearch and Elasticsearch alike. Amazon OpenSearch Serverless' Classic
+  vector collections support no inline scripts (READ:
+  https://docs.aws.amazon.com/opensearch-service/latest/developerguide/serverless-vector-search.html, 2026-12-21), so
+  a table there cannot declare row fields. A table without them sends no script. The script reads the stored vector
+  itself, so the distance does not depend on the index's quantization or on the similarity the mapping names (an
+  Elasticsearch `dot_product` or `max_inner_product` field answers one inner product). A score is at least 0, as Lucene
+  requires: the cosine similarity plus 1, which a rounding can take a hair below 0 for opposite vectors (refused
+  without the clamp the script applies), 1/(1 + the L2 distance), and the inner product as `max_inner_product` scores
+  it. Elasticsearch keeps a cosine field's vector whose squared length is within 0.001 of 1 as it is and takes it
+  for a unit vector: its `cosineSimilarity` of a stored `[1, 0.01, 0]` and `[1, 0, 0]` is exactly 1, and the field's
+  `magnitude` reads 1 (MEASURED on 9.5.7), so on Elasticsearch the script computes the cosine from `dotProduct` and
+  `l2norm`, which read the stored vector as it is: the true cosine distance (5e-05 there), at a cost of 14 ms more for
+  100 documents of 20 nested vectors of 768 dimensions and 30 ms more for 1,000 (MEASURED on 9.5.7, one shard, warm).
+  Its own ranking of such a vector is not corrected (INFERRED), so the draw's order can differ from the distances
+  shown by up to about 0.0005. The nested columns come from one inner hit's `_source` of a `nested` query scored by the best nested vector; the
+  inner hits cost most of the search (see the cost in [the differences](differences.md)), and a table without nested
+  columns asks for none.
+- **What to do:** allow inline scripts on the cluster, or declare no row fields there.
+- **How it is known:** MEASURED 2026-12-21 on OpenSearch 2.19.7 and 3.10.0 and Elasticsearch 8.19.26 and 9.5.7, by
+  hand on a local server (no run id): each script against the distance computed in Python from the stored vectors at 3
+  and 768 dimensions, under `lucene`, `faiss`, `on_disk` and Elasticsearch's `hnsw`, `int8_hnsw` and `bbq_hnsw`, and
+  the refusal on a server started with inline scripts disabled; Elasticsearch's unit-length shortcut MEASURED
+  2026-12-22 on 9.5.7, by hand. CI's OpenSearch and Elasticsearch legs run the row fields on
+  `dtb-test-docs-vector`, `dtb-test-docs-vector-twin` and `dtb-test-docs-nested` (`tests/test_opensearch_live.py`).
+- **Requirement:** PRD-D25, PRD-D26.
+
 ### Sorting on the document `_id` is deprecated
 
 - **What you see:** a sort on `_id` is accepted on a default cluster (`indices.id_field_data.enabled` is `true`),

@@ -20,6 +20,7 @@ import os
 import re
 import time
 from typing import Any
+from typing import cast
 
 import pytest
 
@@ -31,6 +32,7 @@ from datatables_backend import PartialResultError
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
 from datatables_backend import VectorSearch
+from datatables_backend import opensearch as opensearch_module
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import NumberKind
 from datatables_backend.opensearch import SearchTable
@@ -2456,7 +2458,8 @@ VECTOR_INDEX = 'dtb-test-docs-vector'  # owned by this module too: deleted and r
 #: The field `embedding`, of 3 dimensions under cosine: on OpenSearch a `knn_vector` under Lucene's HNSW (decision
 #: 029's measured engine), on Elasticsearch an indexed `dense_vector`. And `embedding_default`, of 3 dimensions with
 #: nothing else set, which no document holds, read only by the check. And `title`, analysed text, which the full-text
-#: query of PRD-F50 matches (`match`), read by no column
+#: query of PRD-F50 matches (`match`), read by no column. Each document's vector is also held under l2
+#: (`embedding_l2`) and the inner product (`embedding_ip`), for the row fields' distances (#681)
 VECTOR_MAPPING = {
     'properties': {
         'id': {'type': 'keyword'},
@@ -2471,6 +2474,24 @@ VECTOR_MAPPING = {
                 'method': {'name': 'hnsw', 'engine': 'lucene', 'space_type': 'cosinesimil'},
             }
         ),
+        'embedding_l2': (
+            {'type': 'dense_vector', 'dims': 3, 'index': True, 'similarity': 'l2_norm'}
+            if ELASTIC
+            else {
+                'type': 'knn_vector',
+                'dimension': 3,
+                'method': {'name': 'hnsw', 'engine': 'lucene', 'space_type': 'l2'},
+            }
+        ),
+        'embedding_ip': (
+            {'type': 'dense_vector', 'dims': 3, 'index': True, 'similarity': 'max_inner_product'}
+            if ELASTIC
+            else {
+                'type': 'knn_vector',
+                'dimension': 3,
+                'method': {'name': 'hnsw', 'engine': 'lucene', 'space_type': 'innerproduct'},
+            }
+        ),
         'embedding_default': (
             {'type': 'dense_vector', 'dims': 3} if ELASTIC else {'type': 'knn_vector', 'dimension': 3}
         ),
@@ -2480,7 +2501,8 @@ VECTOR_MAPPING = {
 #: Elasticsearch's `cosine`, OpenSearch's `l2`
 DEFAULT_DISTANCE = 'cosine' if ELASTIC else 'l2'
 #: The documents by `_id`, indexed in this order: `c` before `b`, which hold one vector, so that their scores tie and
-#: only the key puts `b` first; `g` holds none. By cosine to `VECTOR_QUERY`: a, then b and c, then d, e and f. The word
+#: only the key puts `b` first; `g` holds none. By cosine to `VECTOR_QUERY`: a, then b and c, then d, e, f and h (the
+#: query's opposite, the farthest under cosine; its inner product with the query is negative). The word
 #: `kiwi` is in three titles of one, two and three words, so that a `match` of it scores g, then e, then b, the shorter
 #: field scoring higher (BM25's length norm, which the index's one shard computes alike for all three)
 VECTOR_DOCUMENTS: dict[str, dict[str, Any]] = {
@@ -2491,8 +2513,15 @@ VECTOR_DOCUMENTS: dict[str, dict[str, Any]] = {
     'v5': {'id': 'e', 'team': 'red', 'title': 'kiwi fig', 'embedding': [0, 1, 0]},
     'v6': {'id': 'f', 'team': 'blue', 'embedding': [-1, 1, 0]},
     'v7': {'id': 'g', 'team': 'red', 'title': 'kiwi'},
+    'v8': {'id': 'h', 'team': 'red', 'embedding': [-1, 0, 0]},
 }
 VECTOR_QUERY = [1.0, 0.0, 0.0]
+
+
+def indexed(source: dict[str, Any]) -> dict[str, Any]:
+    """A vector document as it is indexed: its `embedding` also under `embedding_l2` and `embedding_ip`."""
+    vector = source.get('embedding')
+    return source if vector is None else {**source, 'embedding_l2': vector, 'embedding_ip': vector}
 
 
 def vector_table(**declared: Any) -> SearchTable:
@@ -2514,7 +2543,7 @@ def vector_client() -> Iterator[SearchClient]:
     settings: dict[str, Any] = {'number_of_replicas': 0} | ({} if ELASTIC else {'knn': True})
     client.indices.create(index=VECTOR_INDEX, body={'mappings': VECTOR_MAPPING, 'settings': settings})
     for document, source in VECTOR_DOCUMENTS.items():
-        client.index(index=VECTOR_INDEX, id=document, body=source)
+        client.index(index=VECTOR_INDEX, id=document, body=indexed(source))
     client.indices.refresh(index=VECTOR_INDEX)
     yield client
     client.indices.delete(index=VECTOR_INDEX)
@@ -2655,16 +2684,20 @@ def nested_vector(similarity: str, space: str) -> dict[str, Any]:
     return {'type': 'knn_vector', 'dimension': 3, 'method': {'name': 'hnsw', 'engine': 'lucene', 'space_type': space}}
 
 
-#: `chunks`, nested, holds each chunk's vector twice: `embedding` under cosine, `embedding_l2` under l2
+#: `chunks`, nested, holds each chunk's vector twice: `embedding` under cosine, `embedding_l2` under l2, and its
+#: `text` and `page`, the nearest chunk's columns (#681). `title` is what the full-text query matches
 NESTED_MAPPING = {
     'properties': {
         'id': {'type': 'keyword'},
         'tenant': {'type': 'keyword'},
+        'title': {'type': 'text'},
         'chunks': {
             'type': 'nested',
             'properties': {
                 'embedding': nested_vector('cosine', 'cosinesimil'),
                 'embedding_l2': nested_vector('l2_norm', 'l2'),
+                'text': {'type': 'keyword'},
+                'page': {'type': 'integer'},
             },
         },
     }
@@ -2674,17 +2707,21 @@ NESTED_MAPPING = {
 #: cosine: m 0.99995, p 0.98058, u 0.94386, r 0.92848, s 0.83205, t 0.74329, v -0.98058;
 #: l2: m 0.01, r 0.4, s 0.60828, u 0.80306, t 0.9, p 1.41421, v 2.00998.
 #: `m` has six chunks, each nearer than any other document's nearest, so a draw that counted chunks would be `m` alone;
-#: `w` has none. Tenant `a`: m, r, t, v, w
-NESTED_DOCUMENTS: dict[str, tuple[str, list[list[float]]]] = {
+#: `w` has none. Tenant `a`: m, r, t, v, w. `r`'s first chunk holds no vector (None), and `u`'s two chunks hold one
+#: vector, a tie the earlier chunk wins (#681). Each chunk's `text` is its document's key and its place, its `page` its
+#: place (`r1` on page 1 is `r`'s second chunk)
+NESTED_DOCUMENTS: dict[str, tuple[str, list[list[float] | None]]] = {
     'm': ('a', [[1, 0.01 * step, 0] for step in range(1, 7)]),
     'p': ('b', [[0, 1, 0], [3, 0.6, 0]]),
-    'r': ('a', [[1, 0.4, 0]]),
+    'r': ('a', [None, [1, 0.4, 0]]),
     's': ('b', [[0.5, 0.5, 0], [0.9, 0.6, 0]]),
     't': ('a', [[1, 0, 0.9]]),
-    'u': ('b', [[0.2, 0, 0.07]]),
+    'u': ('b', [[0.2, 0, 0.07], [0.2, 0, 0.07]]),
     'v': ('a', [[-1, 0.2, 0]]),
     'w': ('a', []),
 }
+#: The documents whose `title` the full-text query matches: `w` alone, which has no chunk
+NESTED_TITLES = {'w': 'kiwi'}
 
 
 def nested_table(field: str = 'chunks.embedding', *, nested: bool = True, **declared: Any) -> SearchTable:
@@ -2709,8 +2746,13 @@ def nested_client() -> Iterator[SearchClient]:
     settings: dict[str, Any] = {'number_of_replicas': 0} | ({} if ELASTIC else {'knn': True})
     client.indices.create(index=NESTED_INDEX, body={'mappings': NESTED_MAPPING, 'settings': settings})
     for key, (tenant, vectors) in NESTED_DOCUMENTS.items():
-        chunks = [{'embedding': vector, 'embedding_l2': vector} for vector in vectors]
-        client.index(index=NESTED_INDEX, id=f'n-{key}', body={'id': key, 'tenant': tenant, 'chunks': chunks})
+        chunks = [
+            {'text': f'{key}{place}', 'page': place}
+            | ({} if vector is None else {'embedding': vector, 'embedding_l2': vector})
+            for place, vector in enumerate(vectors)
+        ]
+        title = {'title': NESTED_TITLES[key]} if key in NESTED_TITLES else {}
+        client.index(index=NESTED_INDEX, id=f'n-{key}', body={'id': key, 'tenant': tenant, 'chunks': chunks, **title})
     client.indices.refresh(index=NESTED_INDEX)
     yield client
     client.indices.delete(index=NESTED_INDEX)
@@ -2785,3 +2827,206 @@ async def test_the_vector_check_reads_the_nested_mapping_on_the_cluster(
     assert unnamed.check_vector_search_sync(nested_client) is False
     told = [record for record in caplog.records if record.name.startswith('datatables_backend')]
     assert [record.levelname for record in told] == ['WARNING'], caplog.text
+
+
+# -- the row fields: each row's distance and its nearest chunk's columns (#681, PRD-D25, PRD-D26) ---
+
+TWIN_INDEX = 'dtb-test-docs-vector-twin'  # owned by this module too: deleted and recreated on every run
+#: The twin index's one document, under the `_id` `v3`, which `a` has in the vector index: its own key and vector
+TWIN_DOCUMENT = {'id': 'a2', 'team': 'red', 'embedding': [0, 1, 1]}
+#: The row field of each row's distance (`distance_column`)
+DISTANCE_FIELD = 'distance'
+VECTOR_COLUMNS = [IndexColumn('id', text='keyword'), IndexColumn('team', text='keyword')]
+#: The nested tables' columns of the nearest chunk, by their full paths in `chunks`
+NEAREST_COLUMNS = [Column('chunk_text', field='chunks.text'), Column('chunk_page', field='chunks.page')]
+
+
+def reckoned(distance: str, vector: list[float], query: list[float] = VECTOR_QUERY) -> float:
+    """The distance PRD-D25 defines between ``vector`` and ``query``, reckoned in Python: the cosine distance, the L2
+    distance, the inner product negated."""
+    product = sum(a * b for a, b in zip(vector, query, strict=True))
+    if distance == 'cosine':
+        return 1 - product / math.sqrt(sum(a * a for a in vector) * sum(b * b for b in query))
+    if distance == 'l2':
+        return math.sqrt(sum((a - b) ** 2 for a, b in zip(vector, query, strict=True)))
+    return -product
+
+
+def near(gap: float | None) -> object:
+    """``gap`` as the engines' single-precision score gives it back; None as None."""
+    return None if gap is None else pytest.approx(gap, abs=1e-5)
+
+
+def distances(response: DTResponse) -> dict[str, Any]:
+    """Each row's distance by its key."""
+    assert response.error is None, response.error
+    return {row['id']: row[DISTANCE_FIELD] for row in response.data}
+
+
+def flat_distances(distance: str) -> dict[str, object]:
+    """Each vector document's distance to `VECTOR_QUERY` under ``distance``, by its key."""
+    return {
+        source['id']: near(reckoned(distance, source['embedding']))
+        for source in VECTOR_DOCUMENTS.values()
+        if 'embedding' in source
+    }
+
+
+@pytest.mark.parametrize(
+    ('field', 'distance'), [('embedding', 'cosine'), ('embedding_l2', 'l2'), ('embedding_ip', 'inner_product')]
+)
+async def test_each_row_carries_its_distance_as_the_declared_distance_defines_it_on_the_cluster(
+    vector_client: SearchClient, async_client: AsyncSearchClient, field: str, distance: str
+):
+    """#681, PRD-D25 on the cluster, through `fetch_sync` and `fetch`: with `distance_column` and a `top_k` past the
+    7 documents that hold a vector, each row carries its distance to `VECTOR_QUERY` as reckoned in Python, under cosine
+    (h, the query's opposite, 2.0), l2 and the inner product (negated: -1 for a, 1 for f and h, whose inner products
+    are negative). Catches a fields search the cluster refuses (a script function or a field reference the engine does
+    not take, a score below 0, which Lucene refuses), a score the engine computes otherwise than the recording tests'
+    stand-in (`FIELD_SCRIPTS` in tests/test_opensearch_vector.py), and its conversion into the distance."""
+    searched = SearchTable(
+        VECTOR_INDEX,
+        VECTOR_COLUMNS,
+        unique_key='id',
+        vector_search=VectorSearch(field, 3, distance=cast('Any', distance), top_k=8, distance_column=DISTANCE_FIELD),
+    )
+    for response in await vector_answers(searched, request('id', 'team', order=[]), vector_client, async_client):
+        assert distances(response) == flat_distances(distance)
+
+
+async def test_a_row_only_the_text_half_found_carries_its_distance_and_one_without_a_vector_none_on_the_cluster(
+    vector_client: SearchClient, async_client: AsyncSearchClient
+):
+    """#681, PRD-F50 on the cluster, through `fetch_sync` and `fetch`: the fusion of `kiwi` and `VECTOR_QUERY` (b, a,
+    g, e: the fusion test above) carries each row's cosine distance, e's too, which only the text half found, and None
+    for g, which holds no vector. Catches a fields search the cluster fails for a document without the vector field
+    (the script run where no `exists` keeps it out), and a row the text half found given None."""
+    searched = SearchTable(
+        VECTOR_INDEX,
+        VECTOR_COLUMNS,
+        unique_key='id',
+        vector_search=VectorSearch('embedding', 3, top_k=4, distance_column=DISTANCE_FIELD),
+        full_text_search=FullTextSearch(lambda text: {'match': {'title': text}}),
+    )
+    params = request('id', 'team', order=[])
+    responses = [
+        searched.fetch_sync(params, vector_client, **nearest(VECTOR_QUERY), query_text='kiwi'),
+        await searched.fetch(params, async_client, **nearest(VECTOR_QUERY), query_text='kiwi'),
+    ]
+    expected = [('b', near(1 - math.sqrt(0.5))), ('a', near(0.0)), ('g', None), ('e', near(1.0))]
+    for response in responses:
+        assert [(row['id'], row[DISTANCE_FIELD]) for row in response.data] == expected
+
+
+@pytest.fixture(scope='module')
+def twin_client(vector_client: SearchClient) -> Iterator[SearchClient]:
+    """`TWIN_INDEX`, mapped as the vector index, holding `TWIN_DOCUMENT` under the `_id` that `a` has there."""
+    if vector_client.indices.exists(index=TWIN_INDEX):  # left by an interrupted run
+        vector_client.indices.delete(index=TWIN_INDEX)
+    settings: dict[str, Any] = {'number_of_replicas': 0} | ({} if ELASTIC else {'knn': True})
+    vector_client.indices.create(index=TWIN_INDEX, body={'mappings': VECTOR_MAPPING, 'settings': settings})
+    vector_client.index(index=TWIN_INDEX, id='v3', body=indexed(TWIN_DOCUMENT))
+    vector_client.indices.refresh(index=TWIN_INDEX)
+    yield vector_client
+    vector_client.indices.delete(index=TWIN_INDEX)
+
+
+async def test_rows_whose_ids_repeat_across_two_indices_each_carry_their_own_distance_on_the_cluster(
+    twin_client: SearchClient, async_client: AsyncSearchClient
+):
+    """#681, PRD-F49 on the cluster, through `fetch_sync` and `fetch`: over the vector index and its twin, where `a`
+    and `a2` share the `_id` `v3`, every row of a draw of them all carries its own document's cosine distance: `a` 0.0
+    and `a2` 1.0. Catches the fields matched to the rows by `_id` alone, and a per-index clause (a `term` on `_index`
+    beside the ids) the cluster refuses or answers otherwise than the recording tests assume."""
+    searched = SearchTable(
+        f'{VECTOR_INDEX},{TWIN_INDEX}',
+        VECTOR_COLUMNS,
+        unique_key='id',
+        vector_search=VectorSearch('embedding', 3, top_k=9, distance_column=DISTANCE_FIELD),
+    )
+    expected = {**flat_distances('cosine'), 'a2': near(1.0)}
+    for response in await vector_answers(searched, request('id', 'team', order=[]), twin_client, async_client):
+        assert distances(response) == expected
+
+
+def nearest_chunk(key: str, distance: str) -> tuple[object, str | None, int | None]:
+    """The fields of ``key``'s row: its nearest chunk's distance to `VECTOR_QUERY` under ``distance``, a tie by the
+    earlier chunk, that chunk's text and its page; None for each where no chunk holds a vector."""
+    _, vectors = NESTED_DOCUMENTS[key]
+    found = [(reckoned(distance, vector), place) for place, vector in enumerate(vectors) if vector is not None]
+    if not found:
+        return None, None, None
+    gap, place = min(found)
+    return near(gap), f'{key}{place}', place
+
+
+def chunk_fields_table(field: str = 'chunks.embedding', **options: Any) -> SearchTable:
+    """The nested index's table of ``field`` with the distance column and `NEAREST_COLUMNS` in
+    `NestedVectors('chunks', ...)`, `top_k` 3 unless ``options`` say otherwise; `full_text_search` among ``options``
+    goes to the table, the rest to `VectorSearch`."""
+    table_options = {name: options.pop(name) for name in ('full_text_search',) if name in options}
+    declared = {'top_k': 3, 'distance_column': DISTANCE_FIELD, **options}
+    return SearchTable(
+        NESTED_INDEX,
+        [IndexColumn('id', text='keyword'), IndexColumn('tenant', text='keyword')],
+        unique_key='id',
+        vector_search=VectorSearch(field, 3, **declared),
+        nested_vectors=cast('Any', opensearch_module).NestedVectors('chunks', columns=NEAREST_COLUMNS),
+        **table_options,
+    )
+
+
+def chunk_rows(response: DTResponse) -> dict[str, tuple[Any, Any, Any]]:
+    """Each row's distance, nearest chunk's text and page, by its key."""
+    assert response.error is None, response.error
+    return {row['id']: (row[DISTANCE_FIELD], row['chunk_text'], row['chunk_page']) for row in response.data}
+
+
+@pytest.mark.parametrize(('field', 'distance'), [('chunks.embedding', 'cosine'), ('chunks.embedding_l2', 'l2')])
+async def test_each_row_carries_its_nearest_chunks_columns_and_distance_on_the_cluster(
+    nested_client: SearchClient, async_client: AsyncSearchClient, field: str, distance: str
+):
+    """#681, PRD-D26 on the cluster, through `fetch_sync` and `fetch`: a draw of the 7 documents that hold a chunk
+    carries each row's distance to its nearest chunk with a vector, reckoned in Python, and that chunk's `text` and
+    `page` read from `_source`: `r`'s second chunk, as its first holds no vector, and `u`'s first of two that hold one
+    vector, the tie going to the earlier chunk. Catches an inner hit the cluster refuses or shapes otherwise than the
+    recording tests assume (its `_source` relative to the chunk, its `_nested.offset`), a tie that goes to the later
+    chunk, a chunk without a vector the script fails on or scores, and a score the engine computes otherwise inside a
+    `nested` query."""
+    searched = chunk_fields_table(field, distance=distance, top_k=8)
+    expected = {
+        key: nearest_chunk(key, distance)
+        for key, (_, vectors) in NESTED_DOCUMENTS.items()
+        if any(vector is not None for vector in vectors)
+    }
+    params = request('id', 'tenant', order=[])
+    responses = [
+        searched.fetch_sync(params, nested_client, **nearest(VECTOR_QUERY)),
+        await searched.fetch(params, async_client, **nearest(VECTOR_QUERY)),
+    ]
+    for response in responses:
+        assert chunk_rows(response) == expected
+
+
+async def test_a_document_without_chunks_that_the_text_half_found_carries_none_on_the_cluster(
+    nested_client: SearchClient, async_client: AsyncSearchClient
+):
+    """#681, PRD-F50, PRD-D26 on the cluster, through `fetch_sync` and `fetch`: the text `kiwi`, which only `w`'s
+    title holds, fused with `VECTOR_QUERY`'s 3 nearest (m, p, u) by reciprocal rank, `top_k` 3: m (1/61), w (1/61, after
+    m by its nearest place), p (1/62). m and p carry their nearest chunk's distance and columns, and w, which has no
+    chunk, None for each. Catches a nested fields search the cluster fails or answers with an empty inner hit for a
+    document without the nested field, and that document given another's fields."""
+    searched = chunk_fields_table(full_text_search=FullTextSearch(lambda text: {'match': {'title': text}}))
+    params = request('id', 'tenant', order=[])
+    responses = [
+        searched.fetch_sync(params, nested_client, **nearest(VECTOR_QUERY), query_text='kiwi'),
+        await searched.fetch(params, async_client, **nearest(VECTOR_QUERY), query_text='kiwi'),
+    ]
+    expected = [
+        ('m', *nearest_chunk('m', 'cosine')),
+        ('w', None, None, None),
+        ('p', *nearest_chunk('p', 'cosine')),
+    ]
+    for response in responses:
+        assert ids(response) == ['m', 'w', 'p']
+        assert [(key, *chunk_rows(response)[key]) for key in ids(response)] == expected
