@@ -154,6 +154,30 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   (documented, not run: https://github.com/pgvector/pgvector/tree/v0.8.7#iterative-index-scans, opened 2026-12-20).
 - **Requirement:** PRD-C21, PRD-D25.
 
+### A filter far from the query can fill the page with wrong rows
+
+- **What you see:** above `max_exact_rows`, when an HNSW index answers and the rows the request's filters keep lie far
+  from the query vector, the page is full and holds few or none of the true nearest rows. Nothing is logged:
+  `recordsFiltered` is `top_k`, and only a short answer gives the WARNING `datatables_nearest_rows_short`. The index
+  walks the rows nearest the query and keeps those the filter lets through, so it ends before it reaches the region
+  the filter keeps. A filter that has nothing to do with the vectors loses no more than a request without one.
+- **Example:** 100,000 rows of 768 dimensions, a filter keeping the 30% farthest from the query, two data sets: a page
+  of 10 held 1% and 6% of the true nearest rows, full in 28 and 30 of 30 queries; at `top_k` 100, 1% and 3%, nearly
+  all short; at 1,000 PostgreSQL chose the exact plan, and every row was right. `strict_order` and `relaxed_order` do
+  the same, and the best of the settings tried (`hnsw.ef_search` 1,000, `hnsw.max_scan_tuples` 200,000,
+  `hnsw.scan_mem_multiplier` 8) reached 17% and 32% at `top_k` 10, 32% and 50% at 100.
+- **What to do:** declare a `max_exact_rows` above the rows with a vector a filter can leave (under child vectors, their
+  child rows, which the bound counts there). With 40,000 every one of these requests was exact, on the data set of the
+  1%, in 85 to 90 ms for 30,000 matching rows; the time grows with the matching rows. Where that is too slow,
+  pgvector's own ways lie in the schema: a partial index for each value of a filter with few values, or a table
+  partitioned by the filter's column (READ, not run with the library:
+  https://github.com/pgvector/pgvector/tree/v1.0.0#filtering).
+- **How it is known:** MEASURED 2026-12-22 on pgvector 1.0.0, PostgreSQL 18, through `fetch_sync`, the plans read by
+  `auto_explain`, on synthetic clusters: how often real data does this is not known. Not measured: pgvector 0.8.x,
+  IVFFlat, `halfvec`, child vectors, and the filtered `knn` of OpenSearch and Elasticsearch, so none of them is known
+  to be free of it. The defect is [#704](https://github.com/hniedner/datatables-backend/issues/704).
+- **Requirement:** PRD-C21.
+
 ### A server backend reads pgvector's settings only once it has used a vector
 
 - **What you see:** nothing; this is why the library reads the settings as it does. `current_setting(name, true)` is
