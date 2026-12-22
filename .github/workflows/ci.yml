@@ -749,6 +749,7 @@ jobs:
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
           tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
+          tests/test_sql_vector_mariadb.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-mariadb
@@ -793,6 +794,7 @@ jobs:
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
           tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_django.py
+          tests/test_sql_vector_mariadb.py
       # DjangoTable on Django 5.2, the oldest the django extra supports, and the oldest SQLAlchemy, whose mysqldb dialect
       # its MySQL route subclasses, with the reference property through it; `--no-sync` keeps them
       - run: uv pip install django==5.2 sqlalchemy==2.0.31

@@ -159,46 +159,70 @@ def fields_statement(
     rows: tuple[FromClause, Expr, Expr],
     computed: ColumnElement[float],
     where: tuple[Sequence[ColumnElement[bool]], Callable[[ColumnElement[float]], ColumnElement[bool]]],
+    *,
+    kept: Callable[[RowsSelect], RowsSelect] | None = None,
 ) -> RowsSelect:
     """The statement of the page's fields (#602) over ``rows``: the table's source, its key column and the key as the
     page reads it; ``where`` holds the conditions that keep the page's keys and the rows with a vector, and what makes
     a distance usable. Each row's key and distance, ``computed``; under child vectors the distances of its child rows
     are computed once each (``_child_distances``), and the row takes the least, with child columns those of its
-    nearest child row (``_nearest_child``)."""
+    nearest child row (``_nearest_child``). With ``kept`` (MariaDB, ``ExactEngine.kept``) only the usable distances
+    are read, grouped or ranked."""
     source, key, read = rows
     conditions, usable = where
     child = shown.child
     if child is None:
-        return select(read.label('k'), computed.label('d')).select_from(source).where(*conditions)
+        own = select(read.label('k'), computed.label('d')).select_from(source).where(*conditions)
+        return own if kept is None else kept(own)
     joined = source.join(child, child.columns[shown.parent_key] == key)
     keyed = select(read.label('k')).select_from(joined).where(*conditions)
     if not shown.columns:
-        # min() leaves out a NULL distance, and NaN sorts above every number: None once read, as PRD-D26 has it
+        return _least(keyed, computed, read, kept)
+    return _nearest_child(shown, _child_distances(shown, keyed, computed, kept), usable, ordered=kept is None)
+
+
+def _least(
+    keyed: RowsSelect, computed: ColumnElement[float], read: Expr, kept: Callable[[RowsSelect], RowsSelect] | None
+) -> RowsSelect:
+    """Each row's key and its least distance among its child rows in ``keyed``: ``min()`` leaves out a NULL distance,
+    and NaN sorts above every number, so a row with no usable distance gets None once read, as PRD-D26 has it; with
+    ``kept``, the least of the usable distances alone."""
+    if kept is None:
         return keyed.add_columns(func.min(computed)).group_by(read)
-    return _nearest_child(shown, _child_distances(shown, keyed, computed), usable)
+    usable_rows = kept(keyed.add_columns(computed.label('d'))).subquery('dtb_children')
+    return select(usable_rows.c.k, func.min(usable_rows.c.d)).group_by(usable_rows.c.k)
 
 
-def _child_distances(shown: Shown, keyed: RowsSelect, computed: ColumnElement[float]) -> Subquery:
+def _child_distances(
+    shown: Shown, keyed: RowsSelect, computed: ColumnElement[float], kept: Callable[[RowsSelect], RowsSelect] | None
+) -> Subquery:
     """``keyed``, each child row of the page's rows with its row's key ``k``, with its ``parent_key`` ``p``, its
-    ``unique_key`` ``t`` and its distance ``d``: the window over it carries no vector or child column through its sort.
-    A plain subquery, which any SQLite since window functions (3.25) runs: a ``MATERIALIZED`` CTE (SQLite 3.35) would
-    compute the distance once a child row instead of twice, which the page's few child rows do not need (MEASURED,
-    decision 033)."""
+    ``unique_key`` ``t`` and its distance ``d`` (with ``kept``, the child rows whose distance is usable alone): the
+    window over it carries no vector or child column through its sort. A plain subquery, which any SQLite since window
+    functions (3.25) runs: a ``MATERIALIZED`` CTE (SQLite 3.35) would compute the distance once a child row instead of
+    twice, which the page's few child rows do not need (MEASURED, decision 033)."""
     child = cast('FromClause', shown.child)
-    return keyed.add_columns(
+    distances = keyed.add_columns(
         child.columns[shown.parent_key].label('p'), child.columns[shown.tie].label('t'), computed.label('d')
-    ).subquery('dtb_child_distances')
+    )
+    return (distances if kept is None else kept(distances)).subquery('dtb_child_distances')
 
 
 def _nearest_child(
-    shown: Shown, distances: Subquery, usable: Callable[[ColumnElement[float]], ColumnElement[bool]]
+    shown: Shown,
+    distances: Subquery,
+    usable: Callable[[ColumnElement[float]], ColumnElement[bool]],
+    *,
+    ordered: bool,
 ) -> RowsSelect:
     """Each row's key, its least usable distance among its child rows in ``distances`` and the child columns of that
-    child row, a tie by the child's ``unique_key``: ranked once per row, an unusable distance last and its row then
-    left out, so a row with no usable distance is not found. The window's order is no index's: an index would serve
-    ``ORDER BY distance`` and filter by row after it, which can miss a row's nearest child row."""
+    child row, a tie by the child's ``unique_key``: ranked once per row, an unusable distance last (where ``ordered``;
+    else ``distances`` holds no unusable one, and MariaDB has no ``NULLS LAST``) and its row then left out, so a row
+    with no usable distance is not found. The window's order is no index's: an index would serve ``ORDER BY distance``
+    and filter by row after it, which can miss a row's nearest child row."""
     child = cast('FromClause', shown.child)
-    rank = func.row_number().over(partition_by=distances.c.k, order_by=(nulls_last(distances.c.d), distances.c.t))
+    nearest = nulls_last(distances.c.d) if ordered else distances.c.d
+    rank = func.row_number().over(partition_by=distances.c.k, order_by=(nearest, distances.c.t))
     ranked = select(distances, cast('Expr', rank.label('dtb_rank'))).subquery('dtb_ranked')
     winner = and_(child.columns[shown.parent_key] == ranked.c.p, child.columns[shown.tie] == ranked.c.t)
     # each under a label of its own, whatever the child calls it (a child column `k` or `d`)

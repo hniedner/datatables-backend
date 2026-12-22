@@ -5,14 +5,12 @@ natively, the first rows a draw takes, the keys a page binds, the grouping of ch
 from __future__ import annotations
 
 from array import array
-import logging
 import re
 from typing import TYPE_CHECKING
 from typing import cast
 
 from sqlalchemy import Float
 from sqlalchemy import String
-from sqlalchemy import Table
 from sqlalchemy import and_
 from sqlalchemy import bindparam
 from sqlalchemy import case
@@ -29,6 +27,7 @@ from sqlalchemy.types import NullType
 from ..protocol import SchemaError
 from .running import dialect_of
 from .running import translated_schema
+from .vector import table_names
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -45,8 +44,6 @@ if TYPE_CHECKING:
     from .stored import Expr
     from .stored import RowsSelect
     from .vector import Query
-
-log = logging.getLogger('datatables_backend')
 
 #: Oracle's metric of each distance: its DOT is the inner product negated, as pgvector's ``<#>`` (decision 035)
 _METRICS: dict[Distance, str] = {'cosine': 'COSINE', 'l2': 'EUCLIDEAN', 'inner_product': 'DOT'}
@@ -151,13 +148,8 @@ async def check_oracle(waits: Waits, declaration: VectorSearch, source: FromClau
     ``dimensions``, either flexible; where it is flexible, no value is of another length or format, counted over the
     whole table, as such a value fails a request that keeps its row. A source that is no ``Table`` is not checked: one
     WARNING, and False. The message names no key."""
-    names = _table_names(source)
+    names = table_names(declaration, source)
     if names is None:
-        log.warning(
-            "datatables_vector_search_check: the vector column's source is no Table but a join, a select or an "
-            "alias, so the vector column's type is not checked.",
-            extra={'vector_field': declaration.field},
-        )
         return False
     column = cast('Expr', source.columns[declaration.field])
     dialect = dialect_of(waits.source, waits.table)
@@ -177,11 +169,6 @@ async def check_oracle(waits: Waits, declaration: VectorSearch, source: FromClau
             f"VECTOR_DIMENSION_FORMAT({named}) <> 'FLOAT32'."
         )
     return True
-
-
-def _table_names(source: FromClause) -> tuple[str | None, str] | None:
-    """The schema and the name of ``source``, a ``Table``, as declared; None for any other source."""
-    return (source.schema, source.name) if isinstance(source, Table) else None
 
 
 async def _vector_info(
