@@ -921,7 +921,7 @@ class SQLTable:
             return None
         rows = filters.limited.where(*without_last)
         drawn = self._drawn(vector, rows, filters.request, dialect, (0, 0))
-        return _broken_last(dialect, (key, self._with_text(drawn, rows, dialect, text)))
+        return key, self._with_text(drawn, rows, dialect, text)
 
     def _drawn(
         self, vector: Query | None, rows: RowsSelect, request: Plan, dialect: Dialect, window: tuple[int, int]
@@ -1334,10 +1334,6 @@ class SQLTable:
 
 
 # -- a query vector's draw, read (PRD-F49, PRD-C21) ---
-
-
-def _broken_last(dialect: Dialect, last: tuple[str, Nearest]) -> tuple[str, Nearest] | None:
-    return None if dialect.name == 'mssql' else last
 
 
 async def _drawn_keys(waits: Waits, nearest: Nearest) -> Sequence[object]:

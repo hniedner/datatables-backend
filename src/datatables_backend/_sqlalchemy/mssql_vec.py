@@ -252,7 +252,7 @@ async def _asked(waits: Waits) -> bool:
     """Whether the server may have vectors, by its edition and its release, as it answers them: any but a SQL Server
     of an older release, so that a service of Microsoft's answers for itself."""
     edition, major = cast('tuple[int | None, int | None]', tuple((await waits.execute(_SERVER, beside=True)).one()))
-    return edition in _SQL_SERVER_EDITIONS and (major or 0) >= _FIRST_RELEASE
+    return edition not in _SQL_SERVER_EDITIONS or (major or 0) >= _FIRST_RELEASE
 
 
 async def check_sqlserver(waits: Waits, declaration: VectorSearch, source: FromClause) -> bool:
@@ -277,12 +277,9 @@ async def _located(waits: Waits, declaration: VectorSearch, source: FromClause) 
     for a source that is no ``Table`` or a table of a linked server."""
     names = table_names(declaration, source)
     if names is None:
-        raise SchemaError('the source is no Table')
-    dialect = dialect_of(waits.source, waits.table)
-    schema = translated_schema(names[0], await waits.running(source))
-    if schema != names[0]:
         return None
-    named = _qualified(dialect, schema, names[1])
+    dialect = dialect_of(waits.source, waits.table)
+    named = _qualified(dialect, translated_schema(names[0], await waits.running(source)), names[1])
     relation, database, server = (await waits.execute(_resolved(named), beside=True)).one()
     if server is None:
         return relation, database
