@@ -749,6 +749,7 @@ jobs:
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
           tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
+          tests/test_sql_vector_mariadb.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-mariadb
@@ -793,6 +794,7 @@ jobs:
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
           tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_django.py
+          tests/test_sql_vector_mariadb.py
       # DjangoTable on Django 5.2, the oldest the django extra supports, and the oldest SQLAlchemy, whose mysqldb dialect
       # its MySQL route subclasses, with the reference property through it; `--no-sync` keeps them
       - run: uv pip install django==5.2 sqlalchemy==2.0.31
@@ -842,10 +844,22 @@ jobs:
   # Oracle Database Free, the free edition of Oracle's current release, from gvenzl/oracle-free, a community build of
   # it. Its faststart tag holds a database already created, so the job does not wait for one to be made, and APP_USER
   # creates the user dtb_test, whose schema holds the tables (tests/conftest.py checks the user's name). The digest is
-  # the multi-architecture index of 23.26.4-slim-faststart.
+  # the multi-architecture index of 23.26.4-slim-faststart. The `minimum` leg runs the same tests on the lowest supported
+  # SQLAlchemy and Pydantic (on Python 3.14), installed over the locked environment as the elasticsearch 8 leg installs
+  # its client: SQLAlchemy 2.0's Oracle dialect writes SQL of its own (#698), which the SQLite-only minimum-versions job
+  # does not reach.
   oracle:
+    name: oracle (${{ matrix.versions }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - versions: locked
+            pins: ''
+          - versions: minimum
+            pins: sqlalchemy==2.0.31 pydantic==2.12.0
     services:
       oracle:
         image: gvenzl/oracle-free:23.26.4-slim-faststart@sha256:cebd977833411a42170777d8e9ccf616a028a2bb137ae96498354ab6c7510268
@@ -863,6 +877,7 @@ jobs:
       DTB_SQL_DIALECT: oracle
       # Python's local zone, which python-oracledb gives the session, far from UTC, as on the mysql leg.
       TZ: America/Adak
+      PINS: ${{ matrix.pins }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -871,12 +886,41 @@ jobs:
         with:
           python-version: '3.14'
       - run: uv sync --locked --group containers
-      - run: >-
-          uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
-          tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
+      - name: Install the lowest supported SQLAlchemy and Pydantic
+        if: matrix.pins != ''
+        run: |
+          read -ra pins <<< "$PINS"
+          uv pip install "${pins[@]}"
+          uv pip check
+          uv run --no-sync python -c 'import sqlalchemy, pydantic; print(sqlalchemy.__version__, pydantic.VERSION)'
+      # The HNSW case of tests/test_sql_vector_oracle.py needs vector memory, which Oracle Database Free leaves at 0.
+      # The setting is read when the instance starts, so it goes into the server parameter file and the instance is
+      # restarted; the step then waits for the image's own health check.
+      - name: The instance has vector memory for an HNSW index
+        env:
+          ORACLE_CONTAINER: ${{ job.services.oracle.id }}
+        run: |
+          docker exec -i "$ORACLE_CONTAINER" sqlplus -s / as sysdba <<'SQL'
+          WHENEVER SQLERROR EXIT FAILURE
+          ALTER SYSTEM SET vector_memory_size=400M SCOPE=SPFILE;
+          SHUTDOWN IMMEDIATE
+          STARTUP
+          ALTER PLUGGABLE DATABASE ALL OPEN;
+          EXIT
+          SQL
+          for _ in $(seq 60); do
+            if docker exec "$ORACLE_CONTAINER" healthcheck.sh; then exit 0; fi
+            sleep 5
+          done
+          exit 1
+      # --no-sync keeps the minimum leg's versions installed above; the leg asserts them first, so a step that syncs
+      # the lock again cannot leave it running the locked SQLAlchemy unnoticed.
+      - run: |
+          uv run --no-sync python -c 'import os, sqlalchemy; pins = os.environ["PINS"].split(); assert not pins or f"sqlalchemy=={sqlalchemy.__version__}" in pins, sqlalchemy.__version__'
+          uv run --no-sync pytest --cov=datatables_backend --cov-branch --cov-report= tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector_oracle.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-oracle
+          name: coverage-oracle-${{ matrix.versions }}
           path: .coverage
           include-hidden-files: true
           if-no-files-found: error
@@ -953,6 +997,7 @@ jobs:
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
           tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
+          tests/test_sql_vector_sqlserver.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-sqlserver-${{ matrix.release }}

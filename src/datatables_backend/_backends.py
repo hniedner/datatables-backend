@@ -29,8 +29,10 @@ class Entry:
     note: str = ''
 
 
-def _supported_sql(engine: str, versions: tuple[str, ...], *drivers: tuple[str, str]) -> tuple[Entry, ...]:
-    return tuple(Entry('sqlalchemy', engine, driver, 'supported', label, versions) for driver, label in drivers)
+def _supported_sql(
+    engine: str, versions: tuple[str, ...], *drivers: tuple[str, str], note: str = ''
+) -> tuple[Entry, ...]:
+    return tuple(Entry('sqlalchemy', engine, driver, 'supported', label, versions, note) for driver, label in drivers)
 
 
 ENTRIES: tuple[Entry, ...] = (
@@ -55,13 +57,26 @@ ENTRIES: tuple[Entry, ...] = (
         ('pymysql', 'pymysql'),
         ('aiomysql', 'aiomysql'),
         ('mysqldb', 'mysqlclient 2.3 (sync only)'),
+        note='A search by meaning needs MariaDB 11.7 or later.',
     ),
     # The `sqlserver` job's matrix
     *_supported_sql(
-        'mssql', ('2025', '2022'), ('pyodbc', 'pyodbc (ODBC Driver 18)'), ('aioodbc', 'aioodbc (ODBC Driver 18)')
+        'mssql',
+        ('2025', '2022'),
+        ('pyodbc', 'pyodbc (ODBC Driver 18)'),
+        ('aioodbc', 'aioodbc (ODBC Driver 18)'),
+        note='A search by meaning needs SQL Server 2025 or later, Azure SQL or Fabric (the last two not tested).',
     ),
     # The `oracle` job
-    *_supported_sql('oracle', ('23.26.4',), ('oracledb', 'python-oracledb (sync and async)')),
+    Entry(
+        'sqlalchemy',
+        'oracle',
+        'oracledb',
+        'supported',
+        'python-oracledb (sync and async)',
+        ('23.26.4',),
+        note='A search by meaning needs Oracle Database 23.4 or later.',
+    ),
     # The `opensearch` job's matrix
     Entry('opensearch', 'opensearch', None, 'supported', 'opensearch-py (sync and async)', ('3.10.0', '2.19.7')),
     # The `elasticsearch` job's matrix: the OpenSearch backend with elasticsearch-py (SPEC-L1.1 to L1.7)
@@ -77,7 +92,15 @@ ENTRIES: tuple[Entry, ...] = (
     # The `mongodb` job's matrix
     Entry('mongodb', 'mongodb', None, 'supported', 'pymongo (sync and async)', ('9.0.9', '8.0.40')),
     # The `duckdb` job; the version is the `duckdb` package of uv.lock, as the database runs in the process
-    Entry('sqlalchemy', 'duckdb', 'duckdb_engine', 'supported', 'duckdb-engine (sync only)', ('2.0.1',)),
+    Entry(
+        'sqlalchemy',
+        'duckdb',
+        'duckdb_engine',
+        'supported',
+        'duckdb-engine (sync only)',
+        ('2.0.1',),
+        note='A search by meaning needs DuckDB 1.1 or later; before 2.0 a zero vector ranks farthest under cosine.',
+    ),
     Entry(
         'sqlalchemy',
         'duckdb',

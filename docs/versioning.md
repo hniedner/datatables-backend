@@ -25,6 +25,8 @@ Each is stated in the notes of the release that makes it:
 - A patch or minor release may refuse a request to close a security hole.
 - It may correct an answer that was wrong, or refuse a number that the database or the library cannot represent, since
   such an answer was never promised.
+- Where a callable the app passed fails, the library may raise an exception of its own in place of the callable's, and a
+  minor release may start to. The library's own exception types and what a client is answered stay as they are.
 - Where the documentation says a case is not supported, its answer is not promised, and a minor release may define it;
   its notes say so.
 

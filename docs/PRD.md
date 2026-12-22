@@ -668,7 +668,13 @@ extension_schema=None, vector_type='vector', distance_column=None)`, passed as `
 pgvector 0.8.0 or later (`docs/databases.md` gives the versions tested and pgvector's bounds), and `DjangoTable` over
 it, on SQLite with the sqlite-vec extension, which the app loads on each connection, over a BLOB column of
 `dimensions` float32 values, and on DuckDB 1.1 or later over a list or an array of FLOAT or DOUBLE (`FLOAT[]`,
-`FLOAT[n]`, `DOUBLE[]`, `DOUBLE[n]`), computed in FLOAT by its core functions; `SearchTable` takes it on OpenSearch and Elasticsearch, and `MongoTable` has none. `field` is the
+`FLOAT[n]`, `DOUBLE[]`, `DOUBLE[n]`), computed in FLOAT by its core functions, and on Oracle Database 23.4 or later
+through python-oracledb over a dense `VECTOR` column of FLOAT32 values of `dimensions`, fixed or flexible
+(`VECTOR(n, FLOAT32)`, `VECTOR(*, *)`), computed by `VECTOR_DISTANCE`, and on MariaDB 11.7 or later, named by
+SQLAlchemy's `mariadb` dialect or by its `mysql` one on a MariaDB server, over a `VECTOR(dimensions)` column, computed
+by `VEC_DISTANCE_COSINE` and `VEC_DISTANCE_EUCLIDEAN`, and on SQL Server 2025 or later (or Azure SQL, or SQL database in Fabric) over a
+`VECTOR(dimensions)` column of float32 values, computed by `VECTOR_DISTANCE`; `SearchTable` takes it on OpenSearch and
+Elasticsearch, and `MongoTable` has none. `field` is the
 source's name for the vector column, as `Column.field` names a column's (it is never shown), and a source without it
 raises `SchemaError` when the table is built; `dimensions` is the vector's length, a whole number from 1 to 16,000,
 declared, so nothing is read from the database per request. `distance` is `'cosine'`, `'l2'` or `'inner_product'`, the
@@ -687,17 +693,31 @@ page's rows by one more statement after the page's, run only for a request with 
 declares such fields (a row deleted or left without a vector between the two shows `None`, one embedded again its new
 distance), is no declared column (it is never searched or ordered by, PRD-D6), and a name a
 declared column has raises `SchemaError` when the table is built; `DjangoTable` takes it as `SQLTable` does, and
-`SearchTable` refuses it with `ValueError` (#681).
+`SearchTable` as the paragraph on the engines below says.
 A declaration that breaks one of these rules, or names an empty `field` or `extension_schema`, raises `TypeError` or
 `ValueError` when it is built. A `fetch` with a query vector on another dialect raises `SchemaError` before any query,
-naming PostgreSQL with pgvector, SQLite with sqlite-vec and DuckDB, after the app's mistakes of PRD-F49, so that an app's own
+naming PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB, Oracle, MariaDB and SQL Server 2025, after the app's mistakes of PRD-F49, so that an app's own
 tests find those on any database. On SQLite, where the dialect is known only at the request, `extension_schema`,
 `vector_type='halfvec'` and `distance='inner_product'` (sqlite-vec has no inner product) raise `SchemaError` there,
 before any query, naming what to change; child vectors (PRD-D26) and a query text (PRD-F50) run there as on
-PostgreSQL, and `DjangoTable` on SQLite raises, as Django has no vector field there, after the mistakes of the vector
+PostgreSQL, and `DjangoTable` on any database but PostgreSQL raises, before any query, after the mistakes of the vector
 itself (a unique key of several columns is refused only where a search by meaning runs). On DuckDB `extension_schema`
 and `vector_type='halfvec'` raise `SchemaError` in the same way; every distance runs there, and so do child vectors,
-a query text and the row fields. A stored value that is no
+a query text and the row fields. On Oracle the same two raise `SchemaError` in the same way, and so does a table on
+SQLAlchemy's cx_Oracle dialect, naming python-oracledb, whose native bind of the query vector the query needs; every
+distance runs there (`'inner_product'` as Oracle's `DOT`, the inner product negated), and so do child vectors, a query
+text and the row fields. On MariaDB `extension_schema`, `vector_type='halfvec'` and `distance='inner_product'` (MariaDB
+has no inner product) raise `SchemaError` in the same way; on SQLAlchemy's `mysql` dialect, whose first connection
+tells a MariaDB server from MySQL, a request with a query vector opens the connection before it decides, and on MySQL
+it raises as on any other dialect. Cosine and l2 run there, and so do child vectors, a query text and the row fields.
+On SQL Server `extension_schema`, `vector_type='halfvec'` and more than 1,998 `dimensions` (the most a `VECTOR` holds)
+raise `SchemaError` in the same way, before any statement; a server without vectors (SQL Server 2022 and earlier)
+raises `SchemaError` naming SQL Server 2025 before any statement reads the table, known by what the server is, not by
+its release alone (Azure SQL reports release 12 and has vectors): a release of 17 or later, which the connection tells,
+needs no statement, any other server is asked its edition once for each engine, and one that is no SQL Server of an
+older release (Azure SQL, Fabric) answers for itself. Every distance runs there (`'inner_product'` as SQL
+Server's `dot`, the inner product negated), and so do child vectors, a query text and the row fields.
+A stored value that is no
 vector of `dimensions` float32 values (another length, a number, a text that is no
 JSON array of `dimensions` numbers) fails in the database for a request whose filters keep its row, with the
 extension's own error, unwrapped; a JSON array text of `dimensions` numbers is read as a vector. A
@@ -716,11 +736,20 @@ without the check: the rows come ranked by the mapping's space. A set `max_exact
 built: the engines have no exact side in this release (PRD-C21). The rows are found again by the hit's `_id`, so any
 `unique_key` serves, one of several columns included. Which engine a client serves is told by its library
 (elasticsearch-py serves Elasticsearch alone), and the nearest-rows query is written in that engine's form.
+On `SearchTable` `distance_column` is read by one `script_score` search after the page's, of the page's documents
+alone (each index's `_id`s under a `term` on `_index`, as an `_id` repeats across indices) that hold the vector field,
+on both engines: its inline Painless script scores each document from its stored vector and the query vector, at least
+0 and never NaN (the cosine clamped to [-1, 1] plus 2, 1/(1 + the L2 distance), the inner product as
+`max_inner_product` scores it, whatever similarity the mapping names, and 0 for no distance: a stored vector of no
+length under cosine, an inner product that is no finite number), and the library reads the distance back from that
+score, a single-precision number (#681). A row the search does not answer shows `None`. A cluster that refuses inline scripts fails such a request
+with the server's error.
 
 The declaration check is `SQLTable.check_vector_search(source)` (`check_vector_search_sync` for a sync source). It is
-optional, and nothing else depends on it; on PostgreSQL it reads only the catalogue and the settings, and on SQLite and
-DuckDB it reads every row of the table (below). It raises one `SchemaError` that
-lists every finding by which a request would raise: another dialect than PostgreSQL, SQLite or DuckDB, no pgvector extension or one before
+optional, and nothing else depends on it; on PostgreSQL it reads only the catalogue and the settings, on SQLite and
+DuckDB it reads every row of the table, on Oracle the catalogue and, for a flexible column, every row, and on MariaDB
+and SQL Server the catalogue (below). It raises one `SchemaError` that
+lists every finding by which a request would raise: another dialect than PostgreSQL, SQLite, DuckDB, Oracle, MariaDB or SQL Server, no pgvector extension or one before
 0.8.0, the extension in another schema than `extension_schema` (or, with none declared, in one the search_path does not
 find), a vector column that does not exist, is of other dimensions or of a type neither `vector_type` computes over (a
 `halfvec` one of other dimensions under `'vector'` is named with the fix `vector_type='halfvec'`), and neither
@@ -749,12 +778,33 @@ On SQLite the check raises `SchemaError` for what the request refuses there (abo
 connection (`vec_version()` fails), for a vector column the table cannot read, and for the rows whose value is no BLOB
 of `dimensions` float32 values, NULL aside: it counts them over the whole table (under child vectors, the child
 table), under no base filter, as one such row fails every request that keeps it, and names their number and the
-condition that finds them, never a key. It logs no WARNING. `DjangoTable`'s check raises on SQLite, as its requests do.
+condition that finds them, never a key. It logs no WARNING. `DjangoTable`'s check raises on any database but
+PostgreSQL, as its requests do.
 On DuckDB the check raises the same way for what the request refuses there, for a vector column the table lacks or
 whose type is no list or array of FLOAT or DOUBLE (an array of another length included), and for the rows whose value
 is no vector of `dimensions` numbers FLOAT holds (a list of another length, a NULL element, a DOUBLE beyond FLOAT's
 range), counted over the whole table with the condition that finds them; such a value fails a request that keeps its
-row with DuckDB's own error, unwrapped.
+row with DuckDB's own error, unwrapped. On Oracle the check raises the same way for what the request refuses there, for
+a vector column the table lacks in the schema a request reads it in (the declared one, else the session's current
+schema, each name as Oracle stores it, a name that is a synonym followed to the table it names, as a request reads
+it: the schema's private synonym first, then for a name without a schema a PUBLIC one), and for one that is no dense
+`VECTOR` of FLOAT32 values of `dimensions` (another
+type, other dimensions, another format, sparse), read from `ALL_TAB_COLUMNS`; where the column is flexible in its
+dimensions or its format it counts the values of another length or format over the whole table, with the condition
+that finds them, as such a value fails a request that keeps its row with Oracle's own error, unwrapped. A source that
+is no `Table` is not checked there (one WARNING). On MariaDB the check raises the same way for what the request refuses
+there, for a vector column the table lacks in the database a request reads it in (the declared schema, else
+`DATABASE()`, a table's and a database's name compared as `lower_case_table_names` stores them, a column's in any case),
+and for one that is no `VECTOR` of `dimensions` (another type, or other dimensions, whose every distance MariaDB gives
+as NULL, so that a request answers no row), read from `information_schema.COLUMNS`; it counts no value, as MariaDB
+refuses NaN, infinity and another length when it stores one. A source that is no `Table` is not checked there (one
+WARNING). On SQL Server the check raises the same way for what the request refuses there, for a server without vectors
+(naming SQL Server 2025), for a vector column the table lacks (the table resolved by `OBJECT_ID` as a request resolves
+its name, in the schema the connection's `schema_translate_map` gives it, a synonym followed to its table, and read in
+the catalogue of the database that holds it), and for one that is no `VECTOR` of `dimensions` float32 values (another type, other dimensions, the
+preview's float16), read from `sys.columns`; it counts no value, as SQL Server refuses NaN, infinity and another
+length when it stores one. A source that is no `Table`, and a table of a linked server, is not checked there (one
+WARNING).
 
 `SearchTable.check_vector_search(client)` (`check_vector_search_sync` with a sync client) reads the vector field's
 mapping (on Elasticsearch with its defaults) in every index the table's `index` names, through `indices.get_field_mapping` (the clients
@@ -816,8 +866,9 @@ every one is computed and each row ranked by its nearest; above it, one nearest-
 child rows the index serves, and the rows among them are ranked by their nearest drawn vector (PRD-O10). When the
 drawn child rows hold fewer than `top_k` rows, no second draw runs: a draw of `max_exact_rows` child rows keeps the
 rows found and logs `datatables_nearest_rows_short` with `cause` `capped`, and a shorter one is PRD-C21's short answer;
-under child vectors that WARNING also gives `drawn`, the number of child rows drawn. On SQLite every child row with a
-vector the join leaves is measured, at every size (PRD-C21): `max_exact_rows` has no effect, and no draw is capped.
+under child vectors that WARNING also gives `drawn`, the number of child rows drawn. On SQLite, DuckDB, Oracle, MariaDB and SQL Server every
+child row with a vector the join leaves is measured, at every size (PRD-C21): `max_exact_rows` has no effect, and no
+draw is capped.
 `check_vector_search` looks the vector column and its index up in the child's table; `docs/differences.md` states the
 capped draw.
 
@@ -855,7 +906,9 @@ keeps the child rows the draw ranks and the child row shown alike, so both read 
 child vectors, columns that are no sequence of `Column`, or a filter that is no `Q` raise `TypeError`; a child column of
 another path, a field Django converts in Python, a type the table does not read (`GenericIPAddressField`, `FileField`,
 `DurationField`), a related model whose primary key is several columns, and a filter that is no filter of the related
-model or crosses a many-valued relation of it raise `SchemaError`, when the table is built.
+model or crosses a many-valued relation of it raise `SchemaError`, when the table is built. The child vectors are the
+related model's table, narrowed by `nearest_child_filter` alone, not by its default manager, which decides the child
+texts of PRD-F50's `child_text` (`docs/differences.md`).
 
 On `SearchTable` the child vectors are a `nested` field of the mapping: `nested_vectors='chunks'` names it, and
 `vector_search`'s `field` is the vector field's full path in it (`'chunks.embedding'`), a `knn_vector` or a
@@ -866,7 +919,15 @@ OpenSearch a `nested` query, scored by the best of the document's vectors, aroun
 top-level `knn` on the field's path, which ranks so on its own. The engines count documents, not vectors, so a draw
 holds `top_k` documents whenever that many match, and none is capped; a document without a nested vector is never
 among them. On Elasticsearch `nested_vectors` changes no request and tells the check what the mapping must hold
-(PRD-D25).
+(PRD-D25). `nested_vectors=NestedVectors('chunks', columns=[Column('chunk_text', field='chunks.text')])` from
+`datatables_backend.opensearch` (and `datatables_backend.elasticsearch`) names the same field with child columns
+(#681): each `field` is the full path under it, as `vector_search`'s is (a `ChildVectors` column names the child's own
+column), and the fields search (PRD-D25) reads them from the `_source` of one inner hit of a `nested` query of the
+script, scored by the best nested vector, so the nearest; a tie in distance goes to the nested object stored first
+(its lower `_nested.offset`), and no `unique_key` is declared. A path that is no `str` or columns that are no
+sequence of `Column` raise `TypeError`, and an empty path, a column whose field is not a full path under it, or one
+with `options`, `search_value`, `many` or `orderable=True` raise `ValueError`, when it is built; a name a declared
+column, another child column or `distance_column` has raises `SchemaError` when the table is built.
 
 - **Reason:** A document split into chunks keeps one vector per chunk, and its best chunk is what makes it relevant.
   Under a filter, the exact grouping of the child rows (each row's nearest) costs less than repeated larger draws up
@@ -1625,20 +1686,30 @@ message naming only the exception's type) and one that reads across a many-value
 holds the text. The text half is the rows that match the condition under every filter, best score first, a tie broken by
 the unique key, at most `top_k`; without a query vector these are the rows kept, in that order where the request
 applies none, and with one the vector half is the nearest rows of PRD-F49 and PRD-C21. The page reads the kept rows'
-keys back as it reads a query vector's: on PostgreSQL one array, on SQLite one JSON array, on every other SQL database
-one bound key each, and on `SearchTable` by `_id`. On `SQLTable` the text
+keys back as it reads a query vector's: on PostgreSQL and DuckDB one array, on SQLite one JSON array, on Oracle one
+bound key each in a list padded to the next power of two (at most 1,000) by the last key, so that Oracle parses one
+statement for each of 11 lengths, on every other SQL database one bound key each, and on `SearchTable` by `_id`. On `SQLTable` the text
 may be in a child table that holds any number of texts per row: `child_text=ChildText(source, parent_key)` from
 `datatables_backend.sqlalchemy`, beside `full_text_search`, names it as `ChildVectors` names a child of vectors
 (PRD-D26), with the same rules, raised when the table is built, and `full_text_search`'s pair is then over the child's
 columns. The child rows are joined to the rows every filter leaves, a row's score is that of its best-matching child
 row, each row is once in the text half, and the fusion is by row; `child_text` needs no `child_vectors`. On
-`DjangoTable` a text across a reverse relation stays refused as above, and on `SearchTable` the app's query can be a
-`nested` one. On `SearchTable` the text
+`DjangoTable`, `child_text='chunks'` names one many-valued relation of the model, a reverse foreign key or a
+many-to-many as a QuerySet filter names it, and the pair is then over the related model's own fields: the related rows
+are those its default manager gives on the request QuerySet's database, without its `Meta.ordering`, and the rules of
+`ChildText` hold. A `child_text` that is no `str` or beside no `full_text_search` raises `TypeError`; one that names
+no reverse foreign key or many-to-many (a field, a forward foreign key, a reverse one-to-one, an unknown name), a
+`GenericRelation` or a path of several hops, one beside a `unique_key` other than the primary key, and a pair that
+aggregates or reads no field of the related model raise `SchemaError`, when the table is built and, for the pair, on
+each request, with a message that never shows the text; a pair across a many-valued relation without `child_text`
+stays refused as above, its message naming `child_text`. On `SearchTable` the app's query can be a `nested` one. On
+`SearchTable` the text
 half is the hits of the app's query under every filter, by `_score` and then the key, at most `top_k`, whose `_id`s join
 the nearest documents' (a document of another index that shares an `_id` is one row of the fusion, section 5). Each row
 of either half scores `1/(60 + place)` for each half it is in, its place counted from 1, the sum taken exactly; the rows
 kept are the `top_k` best. A row found by one half alone is kept, so a row without a usable vector can enter through the
-text half. It is a filter as a query vector is: `recordsTotal` and every cache key are unchanged, the shortcut of PRD-C8
+text half; on every table that declares them, `SearchTable` with `NestedVectors` included, it carries its row fields
+(PRD-D25, PRD-D26) as any other row does. It is a filter as a query vector is: `recordsTotal` and every cache key are unchanged, the shortcut of PRD-C8
 is not taken, `recordsFiltered` is the number of rows kept, and a bounded filtered count (PRD-C20) cuts it. The text is
 the user's: a control character (PRD-F15) is answered `invalid_character` and more than 1,000 code points
 `value_too_long`, with a message of its own that names the bound, before anything is sent; any other text that is
@@ -2109,16 +2180,24 @@ found are kept, `recordsFiltered` is their number, and the WARNING `datatables_n
 vector field and the `max_exact_rows` in effect, with `cause` `short` (PRD-D26 gives the other cause). With one setting on and the other off, a short answer is kept, as
 the library cannot tell which index answered. A short answer is never run again exactly, and gets no error code. The
 rule holds for every nearest-rows query of a request, the `searchPanesLast` pane's of PRD-R8 included. Above the
-bound, any full answer can miss some of the true nearest rows, most under a filter that selects a region of the
-vectors (section 5).
+bound, any full answer can miss some of the true nearest rows, and under a filter whose rows lie far from the query it
+can miss nearly all of them, with nothing logged (section 5, #704).
 
-On SQLite and on DuckDB the nearest rows are exact at every size, as neither has an index the library uses for them
-(DuckDB's `vss` extension is experimental): no count runs before the nearest-rows query, and `max_exact_rows` is
-validated and has no effect, so one declaration serves PostgreSQL, SQLite and DuckDB.
+On SQLite, on DuckDB, on Oracle, on MariaDB and on SQL Server the nearest rows are exact at every size, as none has an
+index the library uses for them (DuckDB's `vss` extension is experimental; on Oracle every statement ordered by a
+distance asks for an exact answer, `FETCH EXACT`, so an HNSW or IVF index on the column changes nothing; MariaDB's
+vector index serves no statement the library writes, as it can fill a filtered page with wrong rows (#692); SQL Server's vector index filters after its
+search, which cannot keep `top_k` rows under a filter, decision 036): no count runs before the nearest-rows query, and
+`max_exact_rows` is validated and has no effect, so one declaration serves PostgreSQL, SQLite, DuckDB, Oracle, MariaDB
+and SQL Server.
 The query computes each distance once (under child vectors, each child row's, grouped to the row's nearest), sorts a
-row without one (a zero vector under cosine, an element that is NaN) last, and such rows are left out of the rows kept.
+row without one (a zero vector under cosine, an element that is NaN) last, and such rows are left out of the rows kept;
+on MariaDB, which sends a zero vector's cosine distance as 0.0, such rows are left out before the sort, by a test
+(`d = d`) that also makes MariaDB read the query vector once instead of once a row; on SQL Server, which gives a zero
+vector's cosine distance as 1.0, a zero vector is left out by its norm (`VECTOR_NORM`) with the rows without a vector,
+and so is one shorter or longer than SQL Server measures an angle by.
 Its time grows with the rows the filters leave, and from a cold disk
-it can grow beyond the cost of reading the whole table (decisions 030 and 034).
+it can grow beyond the cost of reading the whole table (decisions 030, 034, 035, 037 and 038).
 
 On the search engines the nearest rows are the engine's answer at every size: one nearest-rows query of `top_k`, the
 request's filters inside it, sorted by the score and then the unique key, whose hits are the rows kept. On Elasticsearch
@@ -3201,7 +3280,8 @@ decides. Each difference is stated here; every other answer is the same.
   - **Between:** `DjangoTable` and `SQLTable`
   - **Requirement:** PRD-J1, PRD-C18
 - A search by meaning (PRD-F49) exists only on a table that declares a vector column, and only `SQLTable` on
-  PostgreSQL with pgvector, on SQLite with sqlite-vec and on DuckDB, `DjangoTable` over PostgreSQL, and `SearchTable`
+  PostgreSQL with pgvector, on SQLite with sqlite-vec, on DuckDB, on Oracle, on MariaDB and on SQL Server 2025,
+  `DjangoTable` over PostgreSQL, and `SearchTable`
   on OpenSearch and Elasticsearch take one; it is
   not in the `SyncTable` and `AsyncTable` Protocols. MongoDB has none: its neighbour query has no portable form.
   - **Between:** MongoDB, and the other backends
@@ -3220,8 +3300,10 @@ decides. Each difference is stated here; every other answer is the same.
   - **Requirement:** PRD-C21
 - Above `max_exact_rows`, the nearest rows are the index's answer, as an exact answer's cost grows with the matching
   rows: any full answer can miss some of the true nearest
-  rows, most under a filter that selects a region of the vectors (a mean of 65 to 86% kept in decision 029's region
-  cells, and a single query kept as few as none), the rows can change when a filter takes the count across the bound
+  rows, most under a filter that selects a region of the vectors: under one that keeps the 30% of 100,000 rows farthest
+  from the query a full page of 10 held 1 to 6% of them, with nothing logged (#704; a mean of 65 to 86% in decision
+  029's region cells, on other data). A `max_exact_rows` above the rows with a vector (under child vectors, the child rows)
+  such a filter leaves answers it exactly. The rows can change when a filter takes the count across the bound
   or when `top_k` changes, and an answer the index cut short keeps fewer rows. On pgvector 0.8.x with its iterative
   scan off, which managed services ship, an answer above the bound comes back short at the defaults (40 candidates
   for a `top_k` of 100, fewer under a filter), so such a request raises while one below the bound works: the library
@@ -3244,8 +3326,8 @@ decides. Each difference is stated here; every other answer is the same.
   - **Requirement:** PRD-R8
 - The rows of a search by meaning carry no score: the rank is their order while the request applies none. On SQL a
   table may show each row's distance (`distance_column`, PRD-D25), as the declared distance defines it, which is no
-  field of the request: no order by it is offered, and the search engines refuse it, as their score differs by
-  distance and by engine (#681, decision 029).
+  field of the request: no order by it is offered. The search engines read it from a score of their own script
+  (#681).
   - **Between:** A search by meaning and a vector store's own answer
   - **Requirement:** PRD-O10
 - On `SearchTable` the nearest documents are found again by `_id`, which is unique per index only: over several

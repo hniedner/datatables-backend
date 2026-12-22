@@ -37,6 +37,7 @@ traceback
 sort  # mongodb._Find
 skip
 matched_queries  # _opensearch.clients.Hit
+inner_hits  # _opensearch.clients.Hit: the row fields' nested inner hit (#681)
 doc_count  # _opensearch.lists: a terms aggregation's answer
 key_as_string
 buckets
@@ -58,3 +59,6 @@ rounding  # _mongodb.query: decimal's Context rounds by it
 
 # Read outside the package
 note  # _backends.Entry: scripts/backends_table.py writes it into the README's backend table
+
+# A TypeDecorator's stored type, which SQLAlchemy reads as a class attribute
+impl  # _sqlalchemy.mssql_vec._JsonKeys

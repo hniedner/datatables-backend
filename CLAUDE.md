@@ -43,9 +43,22 @@ requirements and milestones. Notes about the application this was derived from l
   `postgresql+psycopg_async://...`) and `DTB_SQL_DIALECT` its dialect, and `TZ` naming a zone far from UTC on every
   database (CI uses `America/Adak`) and on PostgreSQL `PGTZ` too (CI uses `Pacific/Kiritimati`), or the timezone test
   fails; on Oracle the user is the database the name check reads (CI runs
-  `oracle+oracledb://dtb_test:...@127.0.0.1:1521/?service_name=FREEPDB1` and `oracle+oracledb_async://...`); DuckDB
+  `oracle+oracledb://dtb_test:...@127.0.0.1:1521/?service_name=FREEPDB1` and `oracle+oracledb_async://...`), and
+  `tests/test_sql_vector_oracle.py` runs there too, owning `dtb_test_vec_items` (and, quoted in lowercase,
+  `"dtb_test_vec_items"`), `dtb_test_vec_keys`, `dtb_test_vec_chunks` and `dtb_test_vec_passages` and the indexes on
+  them, its HNSW case after `vector_memory_size` is set and the instance restarted, as the `oracle` job's step does;
+  on MariaDB, through `mariadb+` URLs, `tests/test_sql_vector_mariadb.py` runs there too, owning `dtb_test_vec_items`
+  (and, where `lower_case_table_names` is 0, `Dtb_Test_Vec_Items`), `dtb_test_vec_keys`, `dtb_test_vec_chunks` and
+  `dtb_test_vec_passages`, and the database `dtb_test_vec_other`, which it creates when it is missing (so the user must
+  be allowed to create it), with its `dtb_test_vec_items`;
+  on SQL Server `tests/test_sql_vector_sqlserver.py` runs there too (on 2025 every test, on 2022 the refusals),
+  owning `dtb_test_vec_items`, `dtb_test_vec_keys`, `dtb_test_vec_chunks` and `dtb_test_vec_passages` in the default
+  schema, the synonym `dtb_test_vec_alias` and the database `dtb_test_vec_other`, which it creates when it is missing (so
+  the user must be allowed to create it), with its `dtb_test_vec_items`, and turning the database's `PREVIEW_FEATURES` on for one float16 test and off again, so the user must be
+  allowed to alter the database's scoped configuration;
+  DuckDB
   needs no server: `uv sync --group duckdb`, `DTB_SQL_URL=duckdb:///<dir>/dtb_test.duckdb` alone (it has no async
-  driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; the search-by-meaning tests that need a database run on PostgreSQL only,
+  driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; the pgvector search-by-meaning tests that need a database run on PostgreSQL only,
   on a server with pgvector (CI uses `pgvector/pgvector:1.0.0-pg18`, and `0.8.7-pg18` for the vector tests alone) and `CREATE EXTENSION vector` run in the
   database; or
   `uv run pytest tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py` with
@@ -61,7 +74,7 @@ requirements and milestones. Notes about the application this was derived from l
   named `dtb_test_dj_...` and Django's `django_content_type` (on PostgreSQL also in the database
   `dtb_test_django_other`, which it creates when it is missing), and the live OpenSearch tests own the indices
   `dtb-test-docs`, `dtb-test-docs-phrases`, `dtb-test-docs-lines`, `dtb-test-docs-panes`, `dtb-test-docs-oracle`,
-  `dtb-test-docs-ranked`, `dtb-test-docs-sveltedt`, `dtb-test-docs-vector` and `dtb-test-docs-nested`: each run drops them first. MongoDB: `uv run pytest tests/test_mongodb_live.py
+  `dtb-test-docs-ranked`, `dtb-test-docs-sveltedt`, `dtb-test-docs-vector`, `dtb-test-docs-vector-twin`, `dtb-test-docs-vector-edge` and `dtb-test-docs-nested`: each run drops them first. MongoDB: `uv run pytest tests/test_mongodb_live.py
   tests/test_reference_mongodb.py` with `DTB_MONGODB_URL` naming a server (e.g. `mongodb://localhost:27017`; the tests use its database `dtb_test`;
   CI runs 9.0.9 and 8.0.40 and also sets `DTB_MONGODB_VERSION`, which a test compares with the server's); the tests own the collections `dtb_test_live`, `dtb_test_live_folded` and
   `dtb_test_oracle`, each dropped first.

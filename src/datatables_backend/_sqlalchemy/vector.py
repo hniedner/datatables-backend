@@ -11,6 +11,7 @@ from typing import Literal
 from sqlalchemy import ARRAY
 from sqlalchemy import DOUBLE_PRECISION
 from sqlalchemy import String
+from sqlalchemy import Table
 from sqlalchemy import any_
 from sqlalchemy import bindparam
 from sqlalchemy import cast as sql_cast
@@ -24,6 +25,7 @@ from ..columns import VectorSearch
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from sqlalchemy.sql import FromClause
     from sqlalchemy.sql import Select
     from sqlalchemy.sql.expression import CTE
     from sqlalchemy.types import TypeEngine
@@ -97,6 +99,27 @@ def in_array(key: Expr, stored: TypeEngine[object]) -> ColumnElement[bool]:
     a padded key), so a page of any number of keys is one statement (PostgreSQL, DuckDB)."""
     array = ARRAY(without_collation(stored))
     return key == any_(sql_cast(bindparam(NEAREST_KEYS, type_=array), array))
+
+
+def in_list(key: Expr, stored: TypeEngine[object]) -> ColumnElement[bool]:
+    """The rows whose key ``key`` is among a draw's keys, bound as ``NEAREST_KEYS`` when the statement runs: one bound
+    key each in an ``IN`` list, in the type the key column stores, at most 1,000 (Oracle, and a query text alone on
+    MySQL, MariaDB and SQL Server, which take no array)."""
+    return key.in_(bindparam(NEAREST_KEYS, expanding=True, type_=without_collation(stored)))
+
+
+def table_names(declaration: VectorSearch, source: FromClause) -> tuple[str | None, str] | None:
+    """The schema and the name of ``source`` as declared, where it is a ``Table``, whose vector column's type a check
+    reads in the catalogue (Oracle, MariaDB, SQL Server); for any other source (a join, a select, an alias) None, after
+    one WARNING that the type is not checked."""
+    if isinstance(source, Table):
+        return source.schema, source.name
+    log.warning(
+        "datatables_vector_search_check: the vector column's source is no Table but a join, a select or an alias, so "
+        "the vector column's type is not checked.",
+        extra={'vector_field': declaration.field},
+    )
+    return None
 
 
 def log_short(nearest: Nearest, found: int, *, cause: Literal['short', 'capped'], drawn: int | None) -> None:

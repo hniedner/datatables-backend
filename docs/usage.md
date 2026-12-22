@@ -562,10 +562,19 @@ How many rows, and how exact:
 - **`max_exact_rows`** (10,000 by default, at least `top_k`) decides how the nearest rows are found. When at most that
   many rows with a vector match the request's filters, every one of them is measured and sorted: the answer is exact,
   and needs no vector index (PRD-C21). Above it, the database answers with its vector index, which is fast and may
-  miss some of the true nearest rows, most under a filter that selects a region of the vectors. Raise the bound when
+  miss some of the true nearest rows. Raise the bound when
   exact answers matter more than the cost of sorting that many distances, and lower it when that sort is too slow
   (with an index serving the filters, under about 40 ms up to 10,000 matching rows,
   [decision 029](decisions/029-search-by-meaning.md)).
+
+  **Under a filter whose rows lie far from the query, the index can return wrong rows: a full page with nothing logged at
+  a small `top_k`, a short one with a WARNING at the default 100** ([#704](https://github.com/hniedner/datatables-backend/issues/704)): a user filters by a category about
+  another subject than the words they search for, and the index, which walks the rows nearest the query, finds hardly
+  any that the filter keeps. Measured at 100,000 rows of 768 dimensions, a filter keeping the 30% farthest from the
+  query: 1 to 6% of the true nearest 10 rows came back, on a full page. If your users filter a search by meaning,
+  declare a bound above the rows with a vector a filter can leave (over a child table, the chunks of those rows), `VectorSearch('embedding', 1536, max_exact_rows=40_000)`: every
+  answer under it is exact, in 85 to 90 ms at 30,000 matching rows of 768 dimensions, a time that grows with the
+  matching rows ([the entry](databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows)).
 - **The index.** Above `max_exact_rows`, create the index for the declared distance, or each request reads and sorts
   every matching row: `CREATE INDEX ON documents USING hnsw (embedding vector_cosine_ops);` (`vector_l2_ops` for `'l2'`,
   `vector_ip_ops` for `'inner_product'`). An index holds at most 2,000 dimensions
@@ -607,8 +616,10 @@ async with engine.connect() as connection:  # check_vector_search_sync on a sync
 ```
 
 On PostgreSQL it reads only the catalogue and the settings; on SQLite and DuckDB it reads every row of the table
-([below](#on-sqlite-with-sqlite-vec)), so at start-up it costs a full scan there. One `SchemaError` lists everything
-by which a request can raise: a database other than PostgreSQL, SQLite or DuckDB, no pgvector or one before 0.8.0,
+([below](#on-sqlite-with-sqlite-vec)), so at start-up it costs a full scan there, and on Oracle the catalogue and,
+for a flexible column, every row ([below](#on-oracle)), and on MariaDB and SQL Server the catalogue
+([below](#on-mariadb), [below](#on-sql-server)). One `SchemaError` lists everything by which a request can raise: a
+database other than PostgreSQL, SQLite, DuckDB, Oracle, MariaDB or SQL Server 2025, no pgvector or one before 0.8.0,
 the extension in another schema than `extension_schema` (or, with none declared, in one the search_path does not
 reach), a vector column that is missing, of other dimensions or of a type neither `vector_type` takes, and both iterative scans off, with the statements above. The last is reported
 whatever the table's size and index, so on 0.8.x it fails while a small table's requests still work: they raise only
@@ -684,8 +695,7 @@ What differs from PostgreSQL ([the limits](differences.md#search-by-meaning)):
 - **The database's error carries the statement's bound values**, the filter values and the query vector included, as
   every SQLAlchemy error does: create the engine with `hide_parameters=True` where such errors reach a log.
 
-`DjangoTable` on SQLite raises for a query vector, as Django has no vector field there: answer such a table with
-`SQLTable`.
+`DjangoTable` raises for a query vector on every database but PostgreSQL: answer such a table with `SQLTable`.
 
 ### On DuckDB
 
@@ -703,6 +713,82 @@ vector to `FLOAT[dimensions]`. What differs from PostgreSQL ([the limits](differ
   `check_vector_search_sync` after loading data, which counts them over the whole table and gives the condition that
   finds them.
 - **Only `fetch_sync`** runs, as DuckDB has no async driver ([the entry](databases.md#only-fetch_sync-runs)).
+
+### On Oracle
+
+The same declaration runs on Oracle Database 23.4 or later through python-oracledb (`oracle+oracledb://` for
+`fetch_sync`, `oracle+oracledb_async://` for `fetch`), with no extension: Oracle computes the three distances with
+`VECTOR_DISTANCE`. The vector column is a dense `VECTOR` of FLOAT32 values (`embedding VECTOR(768, FLOAT32)`), or a
+flexible one (`VECTOR(*, *)`) holding such vectors; its SQLAlchemy type does not matter (`LargeBinary`, or the
+`NullType` SQLAlchemy 2.0 reflects it as, serves). The library binds the query vector as one `array('f')`, which
+python-oracledb sends as a VECTOR, so a vector of any length is one bound value. What differs from PostgreSQL
+([the limits](differences.md#search-by-meaning)):
+
+- **Every answer is exact**, with any vector index on the column, and `max_exact_rows` has no effect: about 0.94 s warm
+  at 1,000,000 rows of 768 dimensions, 0.026 s under a filter that keeps 1 row in 50 through an index on its column
+  ([decision 035](decisions/035-search-by-meaning-on-oracle.md)). An HNSW or IVF index on the column serves no request
+  of the library's ([the entry](databases.md#every-statement-ordered-by-a-distance-asks-for-fetch-exact-as-a-plain-fetch-first-takes-a-vector-index)).
+- **All three distances** run (`'inner_product'` as Oracle's `DOT`, the inner product negated), and child vectors, a
+  query text and the row fields run as on PostgreSQL; `extension_schema`, `vector_type='halfvec'` and a table on
+  SQLAlchemy's cx_Oracle dialect raise `SchemaError`.
+- **A column of another format** (FLOAT64, INT8, BINARY), a sparse one, and, in a flexible column, a stored value of
+  another length or format fail every request whose filters keep the row with Oracle's own error: run
+  `check_vector_search` after loading data. It reads the column's type in `ALL_TAB_COLUMNS` and, for a flexible column,
+  counts such values over the whole table and gives the condition that finds them.
+- **A query text** is ranked by the app's `FullTextSearch` callable over Oracle's SQL (`INSTR`, `REGEXP_INSTR`); Oracle
+  Text was not tested ([the entry](databases.md#oracle-text-was-not-tested-see-694)).
+
+### On MariaDB
+
+The same declaration runs on MariaDB 11.7 or later, with no extension: MariaDB computes cosine and l2 with
+`VEC_DISTANCE_COSINE` and `VEC_DISTANCE_EUCLIDEAN`. A `mariadb+` URL (`mariadb+pymysql://`, `mariadb+mysqldb://`,
+`mariadb+aiomysql://` for `fetch`) and a `mysql+` one on a MariaDB server serve alike: a request with a query vector
+learns the server from its first connection. The vector column is a `VECTOR(n)` (`embedding VECTOR(768)`), and SQLAlchemy
+cannot reflect a table that has one: declare the table, the vector column in any type (`LargeBinary` serves), or
+reflect it as [the entry](databases.md#a-search-by-meaning-reads-a-vectorn-column-which-sqlalchemy-cannot-reflect)
+shows. The library binds the query vector as one JSON array text, which `VEC_FromText` reads. What differs from
+PostgreSQL ([the limits](differences.md#search-by-meaning)):
+
+- **Every answer is exact**, and `max_exact_rows` has no effect: about 0.39 s warm at 100,000 rows of 768 dimensions,
+  0.008 s under a filter that keeps 1 row in 50 through an index on its column, and several seconds at a million
+  ([decision 037](decisions/037-search-by-meaning-on-mariadb.md)). MariaDB's vector index serves no request of the
+  library's; it can fill a filtered page with wrong rows
+  ([#692](https://github.com/hniedner/datatables-backend/issues/692)).
+- **Cosine and l2** run, and child vectors, a query text and the row fields run as on PostgreSQL;
+  `distance='inner_product'` (MariaDB has no function for it), `extension_schema` and `vector_type='halfvec'` raise
+  `SchemaError`.
+- **A column of other dimensions** gives every distance as NULL, so each request answers no row, with no error: run
+  `check_vector_search` after creating the table. It reads the column's type in `information_schema.COLUMNS`. A stored
+  value cannot be malformed, as MariaDB refuses NaN, infinity and another length when it stores one.
+- **A query text** is ranked by the app's `FullTextSearch` callable over MariaDB's SQL (`INSTR`, `REGEXP_INSTR`);
+  MariaDB's own `MATCH ... AGAINST` was not tested.
+
+### On SQL Server
+
+The same declaration runs on SQL Server 2025 or later, with no extension: SQL Server computes every distance with
+`VECTOR_DISTANCE` (`'inner_product'` as its `dot`, the inner product negated). The vector column is a `VECTOR(n)` of
+float32 values (`embedding VECTOR(768)`), which SQLAlchemy reflects as `VARBINARY`; its declared or reflected type is
+never read, so declare it in any type (`LargeBinary` serves) or reflect the table. The library binds the query vector
+as the text of one JSON array, cast to `NVARCHAR(MAX)` and then to `VECTOR(n)`, so a vector of any length is one bound
+value ([the entry](databases.md#the-query-vector-is-bound-as-json-text-cast-through-nvarcharmax)). CI runs pyodbc and
+aioodbc (`fetch`) with ODBC Driver 18. What differs from PostgreSQL ([the limits](differences.md#search-by-meaning)):
+
+- **Every answer is exact**, and `max_exact_rows` has no effect: about 71 ms warm at 100,000 rows of 768
+  dimensions, and 10 ms under a filter that keeps 1 row in 50 through an index on its column
+  ([decision 038](decisions/038-search-by-meaning-on-sql-server.md)). SQL Server's vector index filters after its
+  search, so the library writes no statement for it ([decision 036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)).
+- **Every distance** runs, and child vectors, a query text and the row fields run as on PostgreSQL. More than 1,998
+  `dimensions` (the most a `VECTOR` holds), `extension_schema` and `vector_type='halfvec'` raise `SchemaError`
+  before any statement; a float16 column (a preview) is reported by `check_vector_search`.
+- **A server without vectors** (SQL Server 2022 or earlier) raises `SchemaError` naming SQL Server 2025, before any
+  statement reads the table; Azure SQL and SQL database in Fabric are not refused, and not tested
+  ([the entry](databases.md#a-search-by-meaning-needs-sql-server-2025-and-sql-server-2022-is-refused)).
+- **The page's keys** are bound as one JSON array that `OPENJSON` reads in the key column's type, so a draw of 1,000
+  keys is one statement, whose text is the same for any number of keys, and which seeks the key's index, in any
+  collation. A query
+  text alone reads its keys back through an `IN` list, as before.
+- **A query text** is ranked by the app's `FullTextSearch` callable over SQL Server's SQL (`CHARINDEX`); SQL Server's
+  own full text (`CONTAINS`, `FREETEXTTABLE`) was not tested, and there is no recipe for it.
 
 ### Over a child table of chunks
 
@@ -787,14 +873,38 @@ The fields are no columns of the request: list them in the client as columns tha
 `orderable: false`, and leave them out of SearchBuilder, SearchPanes and ColumnControl; a request that sorts or
 searches by one is refused, as for any name the table does not declare. `DjangoTable` takes `distance_column`, and the
 chunk columns as `nearest_child_columns` by their path (`chunks__text`), with a `Q` over the chunks that bounds the
-chunks ranked and shown alike, `nearest_child_filter` ([on Django](django.md)); `SearchTable` refuses
-`distance_column` (#681).
+chunks ranked and shown alike, `nearest_child_filter` ([on Django](django.md)).
 
 They are read in one more statement once the page is read, for its rows alone, each row ranked once; a row deleted
 or left without a vector between the two statements shows `None`, and one embedded again its new distance. Without an index on the chunk table's document key that statement reads the
 whole chunk table, once a page: at 1,000,000 chunks of 768 dimensions and a page of 100, 600 ms more a request on
 SQLite and 27 to 39 ms on PostgreSQL, against 16 ms and 3 ms with the index ([decision
 033](decisions/033-the-nearest-childs-columns.md)).
+
+On OpenSearch and Elasticsearch `NestedVectors` names the nested field with the nearest chunk's columns, each by its
+full path, as the vector field is:
+
+```python
+from datatables_backend.opensearch import NestedVectors
+
+documents = SearchTable(
+    'documents',
+    [IndexColumn('id', text='keyword'), IndexColumn('title', text='text')],
+    unique_key='id',
+    vector_search=VectorSearch('chunks.embedding', 1536, distance_column='distance'),
+    nested_vectors=NestedVectors(
+        'chunks', columns=[Column('chunk_text', field='chunks.text'), Column('page', field='chunks.page')]
+    ),
+)
+```
+
+The rows carry the fields as on SQL; a tie in distance goes to the chunk stored first, and no `unique_key` is
+declared. They are read by one `script_score` search of the page's documents after the page's, which needs inline
+scripts on the cluster ([the entry](databases.md#the-row-fields-of-a-search-by-meaning-need-inline-scripts)). The
+distance comes back in single precision, from the stored vectors, so on an index that quantizes them it can differ
+from the one the draw ranked by. The chunk columns cost most of that search: 11 to 167 ms for a page of 100 documents
+of 20 chunks each, 1.1 to 1.7 s for 1,000 ([the differences](differences.md)); a table that shows the distance alone
+pays a few ms.
 
 ### On OpenSearch and Elasticsearch
 
@@ -827,12 +937,16 @@ whose `_id`s repeat, a document inside the scope can take a nearest one's place,
 the indices `index` names. Any `unique_key` serves, one of several columns too.
 
 The answer is the engine's at every size, so `max_exact_rows` raises when the table is built, as do
-`extension_schema`, `vector_type='halfvec'` and a `top_k` above `max_result_window`. Lucene's recall was 0.98 to 1.0
-under every filter measured, Faiss's 0.84 for the nearest 1,000 ([decision 029](decisions/029-search-by-meaning.md)). An answer of
+`extension_schema`, `vector_type='halfvec'` and a `top_k` above `max_result_window`. **Under a filter
+whose documents lie far from the query, the page can be full of wrong documents, and nothing is logged**
+([#704](https://github.com/hniedner/datatables-backend/issues/704)): as little as 8 to 32% of the true nearest 10 came back on
+OpenSearch with Lucene and on Elasticsearch 8.19, where a request without a filter found 49 to 93%, on synthetic data,
+and the table has no setting against it yet
+([the entry](databases.md#under-a-filter-far-from-the-query-opensearch-and-elasticsearch-can-fill-the-page-with-wrong-documents)
+names what the engines offer). An answer of
 fewer than `top_k` documents is kept as found, with no error and no WARNING: it cannot be told from fewer matching
 documents. The `nmslib` engine refuses a filter inside the `knn` clause; index the field with `lucene` or `faiss`.
-On Elasticsearch the search considers `min(max(2 × top_k, 100), 10,000)` candidates per shard (`num_candidates`), as
-measured (recall 0.96 to 1.0). A `dot_product` field takes unit-length vectors only, and Elasticsearch refuses a query
+On Elasticsearch the search considers `min(max(2 × top_k, 100), 10,000)` candidates per shard (`num_candidates`). A `dot_product` field takes unit-length vectors only, and Elasticsearch refuses a query
 vector of another length with its own error: normalise the vector, or map the field `max_inner_product`.
 
 Check the declaration once, at start-up, with the client:
@@ -1017,7 +1131,7 @@ as `by_words` above is over the document's. The library scores each chunk first 
 `bm25()` inside an aggregate, so the form a query would write by hand, `max(bm25(...))` with `GROUP BY`, raises
 there. 77 ms where a word was in 100,000 of 1,000,000 chunks
 ([decision 031](decisions/031-child-vectors-and-full-text-on-sqlite.md#a-text-ranking-over-a-child-table-643)).
-`DjangoTable` has no `child_text` (a pair across a reverse relation raises, as below; #678), and on `SearchTable` the
+`DjangoTable` names the relation instead ([below](#over-a-child-tables-texts-on-django)), and on `SearchTable` the
 callable returns a `nested` query over the chunks, with `score_mode: max`.
 
 On `DjangoTable` the callable returns Django expressions over the QuerySet's fields and the table's `annotations` and is
@@ -1071,7 +1185,8 @@ each half, are one row of the fusion (section 5 of the PRD).
 
 The limits, plainly ([differences.md](differences.md#search-by-meaning) gives each reason):
 
-- Only `SQLTable` on PostgreSQL with pgvector 0.8.0 or later, on SQLite with sqlite-vec and on DuckDB 1.1 or later,
+- Only `SQLTable` on PostgreSQL with pgvector 0.8.0 or later, on SQLite with sqlite-vec, on DuckDB 1.1 or later and
+  on Oracle 23.4 or later through python-oracledb, on MariaDB 11.7 or later and on SQL Server 2025 or later,
   `DjangoTable` over PostgreSQL, and `SearchTable` on OpenSearch and Elasticsearch. On another database a request with a query vector
   raises `SchemaError` before any query, after the app's own mistakes above, so the app's tests on any database find
   those. `query_vector` is not in the `SyncTable` and
@@ -1092,6 +1207,39 @@ The limits, plainly ([differences.md](differences.md#search-by-meaning) gives ea
   takes the nearest rows again under the new filter: a count of 3 can be followed by up to `top_k` rows.
 - If pgvector is installed in a schema the search_path does not reach, declare it:
   `VectorSearch('embedding', 1536, extension_schema='extensions')`.
+
+### Over a child table's texts on Django
+
+When a `Chunk` model holds the text, with `document = ForeignKey(Document, related_name='chunks')`, name the relation
+with `child_text`, as a QuerySet filter names it, and write the callable over the chunk model's own fields; a document
+then scores as its best-matching chunk, with the chunk's `search_vector` built in the english configuration:
+
+```python
+from functools import reduce
+import operator
+
+from django.contrib.postgres.search import SearchQuery, SearchRank
+from django.db.models import F, Q
+
+
+def by_chunk_words(text):
+    # any of the words, each once, from the first 255 characters; over the chunk's own fields
+    first = set(text.strip()[:255].split())  # never empty: the table passes no blank text
+    words = reduce(operator.or_, (SearchQuery(word, config='english') for word in first))
+    return Q(search_vector=words), SearchRank(F('search_vector'), words)
+
+
+documents = DjangoTable(Document, columns, full_text_search=FullTextSearch(by_chunk_words), child_text='chunks')
+```
+
+The text half is then the documents with a matching chunk under every filter of the request's QuerySet, each once by
+its best chunk's score, at most `top_k`; with a query vector the fusion is by document, as without chunks (PRD-F50).
+The relation is a reverse foreign key or a many-to-many, and the chunks are those the chunk model's default manager
+gives, on the QuerySet's database: a manager that hides deleted chunks hides them from the ranking too. The callable
+returns the chunk's own match and score; an aggregate in it (`Max(...)`) raises `SchemaError`, as the table keeps
+each document's best chunk itself, and so does a `child_text` that names a field, a forward foreign key, a reverse
+one-to-one, a `GenericRelation` or a path of several hops. `child_text` needs no `vector_search`, and its chunks need
+not be those of `VectorSearch('chunks__embedding', ...)`.
 
 [databases-iterative-scan]: databases.md#with-pgvector-08x-a-search-by-meaning-above-max_exact_rows-can-raise-until-an-iterative-scan-is-on
 [databases-sqlite-vec]: databases.md#a-stored-value-that-is-no-vector-fails-a-search-by-meaning-with-sqlite-vecs-own-error

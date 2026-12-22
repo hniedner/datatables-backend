@@ -154,6 +154,35 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   (documented, not run: https://github.com/pgvector/pgvector/tree/v0.8.7#iterative-index-scans, opened 2026-12-20).
 - **Requirement:** PRD-C21, PRD-D25.
 
+### A filter far from the query can fill the page with wrong rows
+
+- **What you see:** above `max_exact_rows`, when an HNSW index answers and the rows the request's filters keep lie far
+  from the query vector, the answer holds few or none of the true nearest rows. With a small `top_k` (10) the page is full
+  and nothing is logged; at the default `top_k` of 100 the answer mostly comes back short, with the WARNING
+  `datatables_nearest_rows_short`, which tells that rows are missing and not that the rows shown are wrong. The index
+  walks the rows nearest the query and keeps those the filter lets through; far from the query it meets few
+  before it stops at its bounds (`hnsw.max_scan_tuples`, `hnsw.scan_mem_multiplier`), and those in hardly any order. A filter that kept 30% of the
+  rows and had nothing to do with the vectors lost no more than a request without one; in decision 029 one that kept
+  10% did (0.75 to 0.78 against 0.91 to 0.99).
+- **Example:** 100,000 rows of 768 dimensions, a filter keeping the 30% farthest from the query, two data sets: a page
+  of 10 held 1% and 6% of the true nearest rows, full in 28 and 30 of 30 queries; at `top_k` 100, 1% and 3%, nearly
+  all short; at 1,000 PostgreSQL chose the exact plan, and every row was right. `strict_order` and `relaxed_order` do
+  the same, and the best of the settings tried (`hnsw.ef_search` 1,000, `hnsw.max_scan_tuples` 200,000,
+  `hnsw.scan_mem_multiplier` 8) reached 17% and 32% at `top_k` 10, 32% and 50% at 100.
+- **What to do:** declare a `max_exact_rows` above the rows with a vector a filter can leave (under child vectors, their
+  child rows, which the bound counts there). With 40,000 every one of these requests was exact, on the data set of the
+  1%, in 85 to 90 ms for 30,000 matching rows; the time grows with the matching rows. At `top_k` 100
+  an exact request took 0.27 s at 100,000 matching rows of 768 dimensions, 1.1 s at 300,000 and 2.8 s at 1,000,000,
+  warm (a `halfvec` column 0.26, 0.75 and 1.1 s). A partial index on the filter's rows and a table partitioned by the
+  filter's column, pgvector's own ways to filter, do not mend it: 22% (5 queries) and 40% of the true nearest 10 at the
+  defaults, 42% and 77% at larger settings.
+- **How it is known:** MEASURED 2026-12-22 on pgvector 1.0.0, PostgreSQL 18, through `fetch_sync`, the plans read by
+  `auto_explain`, on synthetic clusters: how often real data does this is not known. pgvector 0.8.7 with
+  `relaxed_order`, `halfvec` and child vectors under the index do the same (2 to 8% at `top_k` 10); 0.8.7 with its scan
+  off raises, as the entry above says. IVFFlat is not measured, so it is not known to be free of it. OpenSearch and
+  Elasticsearch have [an entry of their own](#under-a-filter-far-from-the-query-opensearch-and-elasticsearch-can-fill-the-page-with-wrong-documents). The defect is [#704](https://github.com/hniedner/datatables-backend/issues/704).
+- **Requirement:** PRD-C21.
+
 ### A server backend reads pgvector's settings only once it has used a vector
 
 - **What you see:** nothing; this is why the library reads the settings as it does. `current_setting(name, true)` is
@@ -350,11 +379,15 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 - **What you see:** SQLAlchemy names the dialect `mariadb` only for a `mariadb+` URL (`mariadb+pymysql://`,
   `mariadb+aiomysql://`); a `mysql+` URL against a MariaDB server keeps the name `mysql`. The library's MariaDB
-  branches (its NULL ordering and its day text) follow the name, so name the server in the URL.
-- **Example:** `mysql+pymysql://` against MariaDB takes the MySQL branches.
+  branches (its NULL ordering and its day text) follow the name, so name the server in the URL. A search by meaning
+  follows the server instead: SQLAlchemy learns it is MariaDB (`is_mariadb`) on the engine's first connection, which a
+  request with a query vector, or `check_vector_search`, opens before it decides.
+- **Example:** `mysql+pymysql://` against MariaDB takes the MySQL branches, and runs a search by meaning.
 - **How it is known:** the `mariadb+` URLs MEASURED 2026-11-24 (the dialect name read in a local run against 12.3.3,
-  CI's `mariadb` job); a `mysql+` URL against a MariaDB server: READ in SQLAlchemy's `_mariadb_shim`, not run.
-- **Requirement:** PRD-Q2.
+  CI's `mariadb` job); a `mysql+` URL against a MariaDB server: READ in SQLAlchemy's `_mariadb_shim`, and MEASURED
+  2026-12-22 for a search by meaning (the name `mysql` and `is_mariadb` False before the first connection), pinned by
+  `test_a_mysql_url_on_a_mariadb_server_runs_the_search_by_meaning`.
+- **Requirement:** PRD-Q2, PRD-D25.
 
 ### A list of two or more text constants is compared with a `DECIMAL` column as doubles
 
@@ -368,6 +401,87 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `tests/test_reference_properties.py`, which CI's `mariadb` job runs, failed against a mutant that bound the number as
   text (a one-off run of the property). Not measured on MySQL.
 - **Requirement:** PRD-F20, PRD-F25.
+
+### A search by meaning reads a `VECTOR(n)` column, which SQLAlchemy cannot reflect
+
+- **What you see:** `vector_search` runs on a `VECTOR(n)` column of float32 values, under cosine
+  (`VEC_DISTANCE_COSINE`) and l2 (`VEC_DISTANCE_EUCLIDEAN`); MariaDB has no inner product, so `'inner_product'` raises
+  `SchemaError`, as do `extension_schema` and `vector_type='halfvec'`. The column's SQLAlchemy type is never read, but
+  SQLAlchemy has no type for it: reflecting a table that has one warns `Did not recognize type 'vector'` and raises
+  `TypeError: NullType() takes no arguments`. Declare the table (the vector column as `LargeBinary`, or any type), or
+  give the engine's dialect a type for the name before reflecting:
+  `engine.dialect.ischema_names = {**engine.dialect.ischema_names, 'vector': LargeBinary}`, which reflects the column
+  as `LargeBinary` on that engine alone. MariaDB refuses NaN, infinity, a number float32 cannot hold and another
+  length when it stores a value, so no stored value is malformed; a column of other dimensions than the declaration's
+  gives every distance as NULL, with no error, so each request answers no row: `check_vector_search` reads the
+  column's type in `information_schema.COLUMNS` and reports it.
+- **Example:** `VectorSearch('embedding', 768)` over `embedding VECTOR(768)` answers through `fetch` and `fetch_sync`,
+  with the column declared `LargeBinary`, `NullType` or `String`.
+- **How it is known:** MEASURED 2026-12-22 on MariaDB 12.3.3 with SQLAlchemy 2.1.10 (the reflection and its
+  workaround, by hand; [decision 037](decisions/037-search-by-meaning-on-mariadb.md)); pinned by
+  `tests/test_sql_vector_mariadb.py`
+  (`test_the_vector_columns_declared_type_is_never_read_as_no_table_with_one_can_be_reflected`,
+  `test_the_check_returns_true_for_a_vector_column_of_the_declared_dimensions`), which CI's `mariadb` and
+  `mariadb-mysqlclient` jobs run.
+- **Requirement:** PRD-D25.
+
+### The query vector is bound as one JSON array text, which `VEC_FromText` reads
+
+- **What you see:** the library binds the query vector as one text, its JSON array, and the statement reads it with
+  `VEC_FromText(...)`; it is never written into the SQL, so a statement's text does not depend on the vector. That
+  form runs on every driver CI runs: PyMySQL and mysqlclient (sync), aiomysql (`fetch`); the vector's float32 bytes
+  bound as they are fail on aiomysql (`TypeError: 'str' object is not callable`). PyMySQL and mysqlclient
+  write the bound values into the statement on the client, so the server parses each request as a new text and keeps
+  no plan per vector. MariaDB Connector/Python (`mariadb+mariadbconnector://`) and asyncmy were not tested. An app
+  that writes its own vectors as float32 bytes through mysqlclient connects with
+  `connect_args={'binary_prefix': True}`: without it mysqlclient sends bytes as a plain string, which MariaDB refuses
+  for a `VECTOR` column (`1292, Incorrect vector value`); PyMySQL marks bytes `_binary` itself.
+- **Example:** a vector of 16,000 dimensions, the most `VectorSearch` takes (MariaDB's `VECTOR` holds up to 16,383),
+  is one bound value.
+- **How it is known:** MEASURED 2026-12-22 on MariaDB 12.3.3 through PyMySQL and aiomysql, at 768 and 16,000
+  dimensions, and the bytes by hand ([decision 037](decisions/037-search-by-meaning-on-mariadb.md)); mysqlclient by
+  CI's `mariadb-mysqlclient` job, which also showed its bytes refused without `binary_prefix` (the tests' own rows);
+  that PyMySQL and mysqlclient write the values in on the client READ in their
+  `Cursor.execute`; pinned by
+  `test_the_query_vector_is_bound_as_one_json_text_at_every_size`, which CI runs through PyMySQL, mysqlclient and
+  aiomysql.
+- **Requirement:** PRD-F49.
+
+### A zero vector's cosine distance is a NaN that MariaDB sends as 0.0
+
+- **What you see:** under cosine, a zero vector's distance is NaN, which MariaDB sends as 0.0 and sorts before every
+  number, so it would be the nearest row. The one test that tells it is `d = d`, false for it and for NULL. So every statement the library computes a
+  distance in (the draw, the child rows' draw, the row fields' statement, a pane's draw) filters it by `d = d` in a
+  derived table before it orders, groups, ranks or reads a distance: the row takes no part, as a NULL vector takes
+  none, and a parent whose only child vectors are such takes none. The same filter stands in for `NULLS LAST`, which
+  MariaDB lacks, and makes MariaDB read the query vector once instead of once a row: 0.39 s against 12.1 s at
+  100,000 rows of 768 dimensions. MariaDB's documentation does not describe the NaN.
+- **Example:** rows of `[0, 0, 0]` and `[1, 0, 0]`, a query of `[1, 0, 0]` under cosine: `SELECT VEC_DISTANCE_COSINE`
+  gives 0.0 for both, and the library answers the second alone.
+- **How it is known:** MEASURED 2026-12-22 on MariaDB 12.3.3 ([decision 037](decisions/037-search-by-meaning-on-mariadb.md));
+  guarded by a live test in every MariaDB leg of CI (`tests/test_sql_vector_mariadb.py`, its `UNDISTANCED_CASES`,
+  which first asserts that MariaDB still gives the 0.0), so a release that changes it fails there.
+- **Requirement:** PRD-F49, PRD-D26.
+
+### What a search by meaning runs on MariaDB
+
+- **What you see:** every shape runs, exact: a table's own vector column, child vectors (a parent's distance is its
+  nearest child's), the distance and the nearest child's columns as row fields (#602), a query text fused with the
+  nearest rows, and a query text over child texts, each through the app's `FullTextSearch` callable over portable SQL
+  (`INSTR`, `REGEXP_INSTR`). MariaDB's own full-text index (`MATCH ... AGAINST` over a `FULLTEXT` index) was not
+  tested, and there is no recipe for it.
+- **How it is known:** MEASURED 2026-12-22 on MariaDB 12.3.3, pinned by `tests/test_sql_vector_mariadb.py`.
+- **Requirement:** PRD-D25, PRD-D26, PRD-F50.
+
+### A search by meaning needs MariaDB 11.7 or later
+
+- **What you see:** the `VECTOR` type and the `VEC_DISTANCE_*` functions came with MariaDB Community Server 11.7 and
+  MariaDB Enterprise Server 11.4.5-3. On an older server no `VECTOR` column can be created, and a request with a query
+  vector fails with the server's own error naming `VEC_FromText` or the distance function, unwrapped.
+- **How it is known:** the releases READ in MariaDB's documentation of the vector type
+  (https://mariadb.com/kb/en/vector); what an older server answers INFERRED, not run. MEASURED
+  2026-12-22 on MariaDB 11.7.2: `tests/test_sql_vector_mariadb.py` passes whole there, as on the 12.3.3 CI runs.
+- **Requirement:** PRD-D25.
 
 ## SQL Server
 
@@ -406,7 +520,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   fail on SQL Server. A query text alone (PRD-F50) reads its kept rows back by one bound key each, up to `top_k`
   (1,000 at most), beside the budget: at `top_k` 1,000 a request at the budget leaves about 140 parameters for the
   `base_filter`, the `scope` and expression columns (INFERRED from the compiled page; a request at the budget with a
-  text alone was not run on SQL Server).
+  text alone was not run on SQL Server). A query vector's keys are one bound JSON array (the entry on `OPENJSON`
+  below), beside the budget too.
 - **Example:** the global search `ann` over 2,098 columns binds 2,098 parameters in the filtered count and is refused;
   over 2,097 columns the count is answered and its page, which binds two more, is refused.
 - **How it is known:** MEASURED 2026-11-22 on SQL Server 2022 with ODBC Driver 18 (CI runs 45083578654 and
@@ -444,9 +559,11 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 - **What you see:** CI runs SQL Server 2025 on a database at compatibility level 170 and SQL Server 2022 at 160, the
   level a new database gets from each server (the workflow sets none), and a database at a lower level is not run.
-  The SQL the library writes only for SQL Server is three functions: `SWITCHOFFSET(..., '+00:00')` to give a
-  time-zone-aware column's UTC time, `CONVERT(VARCHAR(10), ..., 23)` for its day text and `FORMAT(..., 'R', 'en-US')`
-  for a float's search text. None is tied to a level that Microsoft's pages name (`FORMAT`'s page was not opened). The
+  The SQL the library writes only for SQL Server, beside a search by meaning, is three functions:
+  `SWITCHOFFSET(..., '+00:00')` to give a time-zone-aware column's UTC time, `CONVERT(VARCHAR(10), ..., 23)` for its
+  day text and `FORMAT(..., 'R', 'en-US')` for a float's search text. None is tied to a level that Microsoft's pages
+  name (`FORMAT`'s page was not opened). A search by meaning reads a draw's keys by `OPENJSON`, which needs level 130
+  (the entry on `OPENJSON` below). The
   SQL that SQLAlchemy's SQL Server dialect writes (the page's offset and limit, for one) is SQLAlchemy's, and its needs
   are not checked here: unknown.
 - **Example:** a database set to `COMPATIBILITY_LEVEL = 120` is the case no run of this project covers.
@@ -460,6 +577,126 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   2026-11-23) name no compatibility level for `SWITCHOFFSET` or for style 23. The second names levels only for the
   default style of `time` and `datetime2` (110).
 - **Requirement:** PRD-F21, PRD-F42, PRD-F23.
+
+### A search by meaning reads a `VECTOR(n)` column of float32 values, which SQLAlchemy reflects as `VARBINARY`
+
+- **What you see:** `vector_search` runs on a `VECTOR(n)` column of float32 values (the default base type), under
+  cosine, l2 (`euclidean`) and the inner product (`dot`, the inner product negated, as pgvector's `<#>`), each by
+  `VECTOR_DISTANCE`. The column's SQLAlchemy type is never read: SQLAlchemy has no type for it and reflects a
+  `VECTOR(3)` as `VARBINARY(20)`, and a declared `LargeBinary`, `NullType` or `String` answers alike. A `VECTOR` holds at
+  most 1,998 float32 values (error 2717 past it), so a declaration of more `dimensions` raises `SchemaError` before any
+  statement. SQL Server refuses NaN, infinity, a number float32 cannot hold and another length when it stores a value,
+  so no stored value is malformed; `check_vector_search` reads the column's type, its dimensions and its base type in
+  `sys.columns` and reports a column of another type, of other dimensions, or of float16, a preview feature
+  (`PREVIEW_FEATURES = ON`) whose distance to the float32 query vector SQL Server refuses (error 42243). A table of
+  another database (`schema='otherdb.dbo'`, or a synonym) is read in that database's `sys.columns`; one of a linked
+  server is not checked: one WARNING, and False. Under l2 and the inner product a distance past what float32 holds
+  (elements near 3e38) fails each request that keeps the row with SQL Server's own error 8115, unwrapped.
+- **Example:** `VectorSearch('embedding', 1998)` over `embedding VECTOR(1998)` answers through `fetch` and
+  `fetch_sync`, with the column declared `LargeBinary`, `NullType`, `String` or reflected.
+- **How it is known:** MEASURED 2026-12-22 on SQL Server 2025 RTM-CU11-GDR (17.0.5075.4) in CI
+  ([decision 038](decisions/038-search-by-meaning-on-sql-server.md)); pinned by `tests/test_sql_vector_sqlserver.py`,
+  which CI's `sqlserver` job runs.
+- **Requirement:** PRD-D25.
+
+### The query vector is bound as JSON text cast through `NVARCHAR(MAX)`
+
+- **What you see:** the library binds the query vector as one text, its JSON array, and the statement reads it as
+  `CAST(CAST(? AS NVARCHAR(MAX)) AS VECTOR(n))`; it is never written into the SQL. Without the first cast a text of more
+  than 2,000 characters, which a vector of about 100 dimensions passes, fails: pyodbc sends a text whose type it is not
+  given as `ntext`, which converts to no `VECTOR` (error 529, `Explicit conversion from data type ntext to vector is
+  not allowed`). The draw's keys go the same way (below). CI runs pyodbc and aioodbc with Microsoft's ODBC Driver 18;
+  mssql-python and pymssql were not run. An app that stores its own vectors binds them the same way.
+- **Example:** a vector of 1,998 dimensions, about 40,000 characters of JSON, is one bound value.
+- **How it is known:** MEASURED 2026-12-22 on SQL Server 2025 through pyodbc 5.5.0: 2,000 characters answer, 2,001
+  fail ([decision 038](decisions/038-search-by-meaning-on-sql-server.md)); pinned by
+  `test_the_query_vector_is_bound_as_the_json_text_of_its_numbers_at_every_size`, through pyodbc and aioodbc.
+- **Requirement:** PRD-F49.
+
+### NULL sorts first, so a draw leaves out the rows without a vector
+
+- **What you see:** SQL Server sorts NULL before every number and has no `NULLS LAST`, so a plain
+  `ORDER BY distance` would take a row without a vector first. Every statement the library computes a distance in
+  (the draw, the child rows' draw, the row fields' statement, a pane's draw) leaves those rows out by its `WHERE`, and
+  no other distance is NULL. A `CASE` in the `ORDER BY` would write the distance again, and SQL Server then computes it
+  again (17 s against 0.05 s at 100,000 rows of 768 dimensions). Child vectors take each parent's least distance by
+  `MIN` in a derived table: SQL Server refuses an aggregate over an expression that mixes an outer reference with a
+  column (error 8124).
+- **How it is known:** MEASURED 2026-12-22 on SQL Server 2025 in CI, NULL distances looked for with elements from 1e-45
+  to 3e38 ([decision 038](decisions/038-search-by-meaning-on-sql-server.md)); that a row without a vector takes no part
+  is pinned by
+  `test_a_row_without_a_vector_or_a_usable_distance_takes_no_part_and_the_top_k_fills_from_the_usable_rows`.
+- **Requirement:** PRD-F49, PRD-D26.
+
+### A zero vector's cosine distance is 1.0, so the library leaves it out by its norm
+
+- **What you see:** under cosine SQL Server gives a zero vector's distance as 1.0, a number, where it has no direction
+  to compare, so it would rank among the rows at 1.0 and before every row farther. It squares lengths in float32, so a
+  vector shorter than about 1e-19 is at 1.0 from its own direction too, and one longer than about 1.8e19 can be at 0.0
+  from its opposite. Under cosine every statement the library computes a distance in (the draw, the child rows' draw,
+  the row fields' statement, a pane's draw) keeps only the rows whose vector is not NULL and whose
+  `VECTOR_NORM(v, 'norm2')` is between about 1.3e-19 and 7.9e18: any other row takes no part, as a NULL vector takes
+  none, a parent whose only child vectors are such takes none, and a row only a query text found shows no distance. The
+  test costs 17 ms of a draw of 71 ms at 100,000 rows of 768 dimensions, and under 1 ms under a filter that keeps 1 row
+  in 50; written as a `CASE` around the distance it would cast the query vector once a row (56 s). Under l2 and the
+  inner product a zero vector has a distance, as everywhere. The query vector's own length is not tested beyond zero:
+  one outside those bounds ranks by a wrong angle.
+- **Example:** rows of `[0, 0, 0]`, `[1, 0, 0]` and `[0, 1, 0]`, a query of `[1, 0, 0]` under cosine: `VECTOR_DISTANCE`
+  gives 1.0, 0.0 and 1.0, and the library answers the second and the third.
+- **How it is known:** MEASURED 2026-12-22 on SQL Server 2025 in CI runs 51086666718, 51100048561 and 51101712079
+  ([decision 038](decisions/038-search-by-meaning-on-sql-server.md)); pinned by `UNDISTANCED_CASES`,
+  `test_a_stored_zero_vector_under_cosine_is_never_nearest_and_its_row_shows_no_distance` and
+  `test_a_vector_whose_length_sql_server_measures_no_angle_by_takes_no_part_under_cosine` in
+  `tests/test_sql_vector_sqlserver.py`.
+- **Requirement:** PRD-F49, PRD-D26.
+
+### The page reads a draw's keys by `OPENJSON`, in the key column's type
+
+- **What you see:** under a query vector, the page, the row fields' statement and the panes' counts bind a draw's keys
+  as one JSON array of texts, read by `OPENJSON`, so the statement's text is the same for 3 keys as for 1,000 and SQL
+  Server's limit of 2,100 parameters is never near. `ISNULL(<the key column of no row>, value)` gives each text the key
+  column's own type, length and collation, as SQL Server has them, not as SQLAlchemy declares them: the comparison
+  follows the column's collation (`a` is not `A` in a case-sensitive one) and seeks its index, and a `VARCHAR` key in
+  another code page than the database's, Cyrillic or UTF-8, keeps its characters. Whole-number, text and UUID keys are
+  read back, a UUID stored as `UNIQUEIDENTIFIER` or as 32 hexadecimal digits (`native_uuid=False`). A query text alone
+  reads its kept keys back through an `IN` list of one bound key each, as it did before (the entry on 2,097 parameters
+  above). `OPENJSON` needs a database at compatibility level 130 or later (READ,
+  https://learn.microsoft.com/en-us/sql/t-sql/functions/openjson-transact-sql), so a search by meaning does too.
+- **Example:** over 100,000 rows keyed by a `VARCHAR(10)`, the page of a draw of 1,000 keys reads the table by an
+  index seek alone.
+- **How it is known:** MEASURED 2026-12-22 on SQL Server 2025 in CI (the plans' operators); pinned by
+  `test_the_page_seeks_the_keys_index`, `test_a_key_of_another_collation_than_the_databases_is_read_back` and
+  `test_the_page_reads_up_to_1000_drawn_keys_in_one_statement_whose_text_is_the_same_for_any_number`.
+- **Requirement:** PRD-F49.
+
+### A search by meaning needs SQL Server 2025, and SQL Server 2022 is refused
+
+- **What you see:** the `VECTOR` type and `VECTOR_DISTANCE` came with SQL Server 2025 (release 17). On SQL Server 2022
+  a request with a query vector raises `SchemaError` naming SQL Server 2025, before any statement reads the table,
+  and `check_vector_search` raises the same, where `sys.columns` has no `vector_dimensions` column (error 207). The
+  library knows the server by what it is: a release of 17 or later, which the first connection tells, needs no
+  statement, and any other server is asked `SERVERPROPERTY('EngineEdition')` once for each engine: SQL Server itself (1
+  to 4) of an older release is refused, and any other answers for itself. Azure SQL Database (5), Azure SQL Managed
+  Instance (8) and SQL database in Fabric (12) have the `VECTOR` type whatever release they report, Managed Instance
+  under its always-up-to-date update policy; CI runs none of them.
+- **How it is known:** MEASURED 2026-12-22 on SQL Server 2022 CU27-GDR2 in CI; the editions READ in
+  https://learn.microsoft.com/en-us/sql/t-sql/functions/serverproperty-transact-sql and the services' vectors in
+  https://learn.microsoft.com/en-us/sql/t-sql/data-types/vector-data-type; pinned by
+  `test_a_server_without_the_vector_type_refuses_a_query_vector_and_the_check_naming_sql_server_2025` and
+  `test_a_service_that_is_no_sql_server_of_an_older_release_is_asked_and_answers_for_itself` on the 2022 leg, and by
+  `test_a_new_engine_asks_a_server_with_vectors_nothing_about_itself` on the 2025 one.
+- **Requirement:** PRD-D25.
+
+### What a search by meaning runs on SQL Server
+
+- **What you see:** every shape runs, exact: a table's own vector column, child vectors (a parent's distance is its
+  nearest child's), the distance and the nearest child's columns as row fields (#602), a query text fused with the
+  nearest rows, and a query text over child texts, each through the app's `FullTextSearch` callable over SQL Server's
+  SQL (`CHARINDEX`, `STRING_SPLIT`). SQL Server's own full text (`CONTAINS`, `FREETEXTTABLE` over a full-text index)
+  was not tested, and there is no recipe for it. No vector index is used: `VECTOR_SEARCH` over a DiskANN index filters
+  after its search ([decision 036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)).
+- **How it is known:** MEASURED 2026-12-22 on SQL Server 2025, pinned by `tests/test_sql_vector_sqlserver.py`.
+- **Requirement:** PRD-D25, PRD-D26, PRD-F50.
 
 ## SQLite
 
@@ -685,8 +922,9 @@ time and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the ru
 
 ## Oracle
 
-CI's `oracle` job runs `tests/test_sql.py`, `tests/test_sql_search.py` and `tests/test_reference_properties.py` on
-Oracle Database Free 23.26.4 through python-oracledb, sync and async (`oracle+oracledb` and `oracle+oracledb_async`).
+CI's `oracle` job runs `tests/test_sql.py`, `tests/test_sql_ranked.py`, `tests/test_sql_search.py`,
+`tests/test_reference_properties.py` and `tests/test_sql_vector_oracle.py` on Oracle Database Free 23.26.4 through python-oracledb in its thin mode, sync and
+async (`oracle+oracledb` and `oracle+oracledb_async`), on the locked SQLAlchemy and on the lowest supported, 2.0.31.
 The measurements below are of that release with python-oracledb 26.2.0 and SQLAlchemy 2.1.9, MEASURED 2026-12-16
 unless an entry says otherwise.
 
@@ -719,6 +957,16 @@ unless an entry says otherwise.
   pinned by `test_a_number_as_the_table_shows_it_finds_its_row` and the date searches of `tests/test_sql.py` in the
   `oracle` job.
 - **Requirement:** PRD-F23.
+
+### Under SQLAlchemy 2.0 a `Boolean` column is a number
+
+- **What you see:** SQLAlchemy 2.0's Oracle dialect creates a `Boolean` column as a `SMALLINT`, which its reflection
+  gives as an `INTEGER`: a reflected table's column is searched as a number (`1`, `0`) until it is declared
+  `type='boolean'`, as a MySQL `TINYINT(1)` is. SQLAlchemy 2.1 creates Oracle 23's own `BOOLEAN`, reflected as a
+  boolean. A column the app declares `Boolean` in its own table is boolean on both.
+- **How it is known:** MEASURED 2026-12-22 on Oracle Database Free 23.26.4 with SQLAlchemy 2.0.31 and 2.1.10; pinned by
+  `test_a_reflected_boolean_column_is_typed_by_what_the_database_reports` on both legs of the `oracle` job.
+- **Requirement:** PRD-D8.
 
 ### A number an Oracle `NUMBER` cannot hold is refused
 
@@ -783,6 +1031,89 @@ unless an entry says otherwise.
   through `TO_CHAR(..., 'TZH:TZM')`); the UTC-day tests run on the zoned column in the `oracle` job, among them
   SPEC-F42.2's test, with a value stored at -05:00.
 - **Requirement:** PRD-F21, PRD-F42.
+
+### A search by meaning reads a dense `VECTOR` of FLOAT32 values, with the query vector bound natively
+
+- **What you see:** `vector_search` runs on a `VECTOR(n, FLOAT32)` column, and on a flexible one (`VECTOR(*, *)`,
+  `VECTOR(n, *)`, `VECTOR(*, FLOAT32)`) that holds FLOAT32 vectors of `n` dimensions. The distance is Oracle's
+  `VECTOR_DISTANCE` under `COSINE`, `EUCLIDEAN` or `DOT`; Oracle's `DOT` is the inner product negated, as pgvector's
+  `<#>`. The query vector is bound as one `array('f')`, which python-oracledb sends as a VECTOR, through a type that
+  passes it on untouched, so the column's SQLAlchemy type is never read: a `LargeBinary`, the `NullType` SQLAlchemy
+  2.0 reflects a VECTOR as, and 2.1's `oracle.VECTOR` answer alike. A vector's text bound as a `VARCHAR2` or a `CLOB`
+  would fail above 32,767 bytes with `ORA-01460`, which a vector of 3,072 dimensions passes as JSON (63,329 bytes). A
+  zero vector under cosine has a NaN distance, which Oracle sorts after every number and before NULL; the library
+  leaves those rows out, as it does a NULL vector. A stored value of another format or length, or a sparse column, fails
+  every request whose filters keep its row with Oracle's own error, unwrapped, which `check_vector_search` reports
+  (reading the column's type in `ALL_TAB_COLUMNS`, and counting a flexible column's values with
+  `VECTOR_DIMENSION_COUNT(embedding) <> n OR VECTOR_DIMENSION_FORMAT(embedding) <> 'FLOAT32'`):
+
+  | Stored value | Oracle's error |
+  |---|---|
+  | a FLOAT64 or INT8 vector | `ORA-51812: The vector SQL function VECTOR_DISTANCE() requires all input vectors to have the same dimension format` |
+  | a vector of another length | `ORA-51808: VECTOR_DISTANCE() or COSINE_DISTANCE() requires all vectors to have the same dimension count` |
+  | a sparse vector | `ORA-51834: Distance computation between sparse and dense vector is not supported.` |
+
+  SQLAlchemy's cx_Oracle dialect is refused with `SchemaError` naming python-oracledb, before any statement: the draw
+  needs the native bind.
+- **Example:** `VectorSearch('embedding', 3072)` over `embedding VECTOR(3072, FLOAT32)` answers through `fetch` and
+  `fetch_sync`, with the column declared `LargeBinary`, `NullType` or reflected.
+- **How it is known:** MEASURED 2026-12-21 (the 32,767-byte bound of a text bind, through SQLAlchemy 2.0.31 and
+  2.1.10, sync and async; [decision 035](decisions/035-search-by-meaning-on-oracle.md)) and 2026-12-22 (the errors, by
+  hand); pinned by `tests/test_sql_vector_oracle.py`, in thin mode, the only mode CI runs. That cx_Oracle binds no
+  VECTOR is INFERRED from its last release, 8.3, which came before Oracle's VECTOR type.
+- **Requirement:** PRD-D25, PRD-F49.
+
+### Every statement ordered by a distance asks for `FETCH EXACT`, as a plain `FETCH FIRST` takes a vector index
+
+- **What you see:** Oracle serves `ORDER BY VECTOR_DISTANCE(...) FETCH FIRST n ROWS ONLY` from an HNSW or IVF index on
+  the column, approximate, though the query asks for no approximation: at 20,000 rows of 768 dimensions under an HNSW
+  index, it found 72 of the exact 100 nearest. The library's draws, its own column's and the child vectors', end in
+  `FETCH EXACT FIRST n ROWS ONLY`, which no index serves, so every answer is exact with any index on the column and
+  `max_exact_rows` has no effect. The draw orders the distances of a subquery: Oracle's SQLAlchemy dialect writes a
+  labelled distance again in an `ORDER BY` of the same query, and Oracle computes it twice, 500 ms against 340 ms at
+  200,000 rows of 768 dimensions. A query whose metric differs from the index's (an index under `COSINE`, a query under
+  `EUCLIDEAN` or `DOT`) runs a full scan, exact, even under `FETCH APPROX`. The draw reads every row the filters
+  leave: 935 ms warm at 1,000,000 rows of 768 dimensions, 26 ms under a filter that keeps 1 row in 50 through an index
+  on its column.
+- **Example:** with `CREATE VECTOR INDEX ... ORGANIZATION INMEMORY NEIGHBOR GRAPH DISTANCE COSINE` on the column, the
+  top 100 of a request are the exact top 100.
+- **How it is known:** MEASURED 2026-12-21 on Oracle Database Free 23.26.4 in a container with 2 CPUs, its data files
+  on tmpfs (the plans, the recall and the times; decisions [035](decisions/035-search-by-meaning-on-oracle.md) and
+  [036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)), and 2026-12-22 (the repeated distance); pinned by
+  `test_every_distance_ordered_statement_is_exact_with_an_approximate_index_on_the_column`, under an HNSW and an IVF
+  index.
+- **Requirement:** PRD-C21.
+
+### The page binds its keys in a list padded to the next power of two
+
+- **What you see:** Oracle takes no array of keys in one bind, so the page reads a draw's keys through an `IN` list of
+  bound keys, one each. A list as long as the draw is a new statement for each number of keys, which Oracle parses
+  again; the library pads the list to the next power of two, at most 1,000 (Oracle's most in one list), with the last
+  key repeated, which matches its row once, so eleven lengths serve every draw. The row fields' statement (#602), the
+  panes' counts under a query vector, and a query text alone, which 2.4.0 bound unpadded, bind their keys alike.
+- **Example:** a draw of 100 keys binds 128: the 100 and the 100th 28 more times.
+- **How it is known:** MEASURED 2026-12-21 on Oracle Database Free 23.26.4: 1,000 statements of 1 to 1,000 keys each
+  were hard-parsed about 1,050 times unpadded, in 8.4 to 9.1 s, and padded 19 times the first time and never again,
+  in 4.8 to 4.9 s, leaving 11 cursors ([decision 035](decisions/035-search-by-meaning-on-oracle.md)); pinned by
+  `test_the_page_binds_the_drawn_keys_in_a_list_padded_to_the_next_power_of_two_by_the_last_key` and
+  `test_a_query_text_alone_binds_its_kept_keys_in_a_list_padded_to_the_next_power_of_two`.
+- **Requirement:** PRD-F49.
+
+### A search by meaning needs Oracle Database 23.4 or later
+
+- **What you see:** Oracle's `VECTOR` type and `VECTOR_DISTANCE` came with release 23.4 (Oracle Database 23ai). On an
+  older release no `VECTOR` column can be created (`ORA-00902: invalid datatype`), so there is nothing to search.
+- **How it is known:** READ in Oracle's documentation of the `VECTOR` type; not run on an older release. CI runs
+  23.26.4.
+- **Requirement:** PRD-D25.
+
+### Oracle Text was not tested; see #694
+
+- **What you see:** a query text's half runs the app's `FullTextSearch` callable, as on every database, and the tests
+  prove it on Oracle with `INSTR` and `REGEXP_INSTR`. Oracle Text (`CONTAINS`, `SCORE`) was not tested: CI's slim image
+  has none ([#694](https://github.com/hniedner/datatables-backend/issues/694)).
+- **How it is known:** MEASURED 2026-12-21: the image has no `CTXSYS` user.
+- **Requirement:** PRD-F50.
 
 ## Every SQL database
 
@@ -1015,8 +1346,9 @@ values, and it sees nothing else.
   them, and logs that `distance` is not checked. An older index may set the space as
   `index.knn.space_type`, which the field mapping does not show either. A field a trained model maps (`model_id`)
   shows no dimension, and the check logs that `dimensions` is not checked.
-- **What to do:** index the vector field with `lucene` (recall 0.98 to 1.0 under every filter measured) or `faiss`
-  (0.84 at `k` 1,000 unfiltered and at `k` 100 under a 10% filter, the lowest cells), map its space, and declare
+- **What to do:** index the vector field with `lucene` or `faiss` (decision 029 measured 0.98 to 1.0 of the true
+  nearest with `lucene` and 0.84 at the lowest with `faiss`; under a filter far from the query both can return far fewer, [the entry
+  below](#under-a-filter-far-from-the-query-opensearch-and-elasticsearch-can-fill-the-page-with-wrong-documents)), map its space, and declare
   `distance` as that space; run `check_vector_search` at start-up.
 - **How it is known:** MEASURED in decision 029's spike on 100,000 documents
   ([the section](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)): the recall by engine, the
@@ -1060,6 +1392,56 @@ values, and it sees nothing else.
   PR #2990, "Join filter clauses of nested k-NN queries to root-parent scope", merged 2026-01-14
   (https://github.com/opensearch-project/k-NN/pull/2990, READ 2026-12-20), not backported to 2.19. CI's OpenSearch
   legs run the nested draw under cosine and `l2`, a filter inside it (a strict xfail on 2.19.7) and the check on
+  `dtb-test-docs-nested` (`tests/test_opensearch_live.py`).
+- **Requirement:** PRD-D25, PRD-D26.
+
+### The row fields of a search by meaning need inline scripts
+
+- **What you see:** on a table that declares `distance_column` or `NestedVectors` columns (#681), a request with a
+  query vector sends, after the page's search, one `script_score` search of the page's documents with an inline
+  Painless script: `cosineSimilarity`, `l2Squared` (OpenSearch) or `l2norm` (Elasticsearch), `innerProduct`
+  (OpenSearch) or `dotProduct` (Elasticsearch), on `doc['field']` on OpenSearch and on the field's name on
+  Elasticsearch. A cluster that does not allow inline scripts fails that search with a 400
+  `search_phase_execution_exception`, whose
+  root cause is a `query_shard_exception` "failed to create query: cannot execute [inline] scripts", raised to the
+  application as the client's error, on OpenSearch and Elasticsearch alike. Amazon OpenSearch Serverless' Classic
+  vector collections support no inline scripts (READ:
+  https://docs.aws.amazon.com/opensearch-service/latest/developerguide/serverless-vector-search.html, 2026-12-21), so
+  a table there cannot declare row fields. A table without them sends no script. The script reads the stored vector
+  itself, so the distance does not depend on the index's quantization or on the similarity the mapping names (an
+  Elasticsearch `dot_product` or `max_inner_product` field answers one inner product). A score is at least 0, as Lucene
+  requires, and never NaN, which fails the whole search with a 400 ("script_score script returned an invalid score
+  [NaN]"): the cosine clamped to [-1, 1] plus 2, and 0 for a stored vector of no length, whose cosine is NaN (an l2 or
+  inner-product field takes one; its row shows `None`); 1/(1 + the L2 distance); the inner product as
+  `max_inner_product` scores it, 0 where it is no finite number. The clamp keeps the cosine's score at most 3 and
+  1/(1 + x) is at most 1, so no cosine or L2 distance reads back below 0. Elasticsearch keeps a cosine field's vector whose squared length is within 0.001 of 1 as it is and
+  takes it for a unit vector: its `cosineSimilarity` of a stored `[1, 0.01, 0]` and `[1, 0, 0]` is exactly 1, and the
+  field's `magnitude` reads 1 (MEASURED on 8.19.26 and 9.5.7), so on Elasticsearch the script divides `dotProduct` with
+  the query vector scaled to unit length by the stored vector's own length, `l2norm` from the zero vector: the true
+  cosine distance (5e-05 there). Its own ranking of such a vector is not corrected (INFERRED), so the draw's order can
+  differ from the distances shown by up to about 0.0005. The largest error of a distance shown, against one computed
+  in Python in double precision from the same single-precision vectors, at 768 dimensions over 101 stored vectors of
+  unit length, 40 of them within 1e-1 to 1e-5 of the query's direction and one equal to it (MEASURED 2026-12-22 on
+  OpenSearch 2.19.7 and 3.10.0 and Elasticsearch 8.19.26 and 9.5.7, the same on each to one digit):
+
+  | Query length / stored length | cosine | l2 | inner product |
+  |---|---|---|---|
+  | 1 | 2.6e-07 | 2.2e-07 | 1.4e-07 |
+  | 10 | 2.3e-07 | 1.1e-06 | 1.3e-06 |
+  | 100 | 2.4e-07 | 1.2e-05 | 1.2e-05 |
+
+  The cosine's error does not grow with the query's length; the L2 distance's and the inner product's grow with the
+  distance itself, about 1 part in 10 million of it (2e-05 relative for an inner product near 0). A distance below
+  the error shows as 0.0. The nested columns come from one inner hit's `_source` of a `nested` query scored by the best nested vector; the
+  inner hits cost most of the search (see the cost in [the differences](differences.md)), and a table without nested
+  columns asks for none.
+- **What to do:** allow inline scripts on the cluster, or declare no row fields there.
+- **How it is known:** MEASURED 2026-12-21 on OpenSearch 2.19.7 and 3.10.0 and Elasticsearch 8.19.26 and 9.5.7, by
+  hand on a local server (no run id): each script against the distance computed in Python from the stored vectors at 3
+  and 768 dimensions, under `lucene`, `faiss`, `on_disk` and Elasticsearch's `hnsw`, `int8_hnsw` and `bbq_hnsw`, and
+  the refusal on a server started with inline scripts disabled; Elasticsearch's unit-length shortcut, the NaN of a
+  vector of no length and the error table MEASURED 2026-12-22 on all four, by hand. CI's OpenSearch and Elasticsearch
+  legs run the row fields on `dtb-test-docs-vector`, `dtb-test-docs-vector-twin`, `dtb-test-docs-vector-edge` and
   `dtb-test-docs-nested` (`tests/test_opensearch_live.py`).
 - **Requirement:** PRD-D25, PRD-D26.
 
@@ -1657,6 +2039,44 @@ with Elasticsearch's answers.
   rule, the defaults, `bfloat16` and the privilege are READ 2026-12-20 from Elasticsearch's `dense_vector` page and
   the get field mapping API reference; that `bfloat16` takes a query vector of floats is INFERRED, not run.
 - **Requirement:** PRD-D25, PRD-F49, PRD-C21.
+
+### Under a filter far from the query, OpenSearch and Elasticsearch can fill the page with wrong documents
+
+- **What you see:** when the documents a request's filters keep lie far from the query vector, the engine's filtered
+  `knn` search can return a full page that holds few of the true nearest documents. Nothing is logged:
+  `recordsFiltered` is `top_k`. It is the defect the PostgreSQL entry
+  [describes](#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows), and `max_exact_rows`, its remedy there,
+  is refused here, as the library has no exact side on the engines yet.
+- **Example:** 100,000 documents of 768 dimensions, one shard, the harder of two data sets, a filter keeping the share of
+  the documents farthest from the query: the share of the true nearest 10 on the page, beside a request without a
+  filter. Each page was full.
+
+| engine, mapping | no filter | the farthest 30% | the farthest 70% | the farthest 95% |
+|---|---|---|---|---|
+| OpenSearch 3.10.0, `lucene`, one segment | 93% | 100% | 28% | 47% |
+| the same, 14 segments | 99% | 100% | 65% | 80% |
+| OpenSearch 2.19.7, `lucene`, one segment | 49% | 100% | 8% | 16% |
+| the same, as indexed | 74% | 100% | 32% | 47% |
+| Elasticsearch 8.19.26, `int8_hnsw`, one segment | 80% | 96% | 32% | 48% |
+| the same, as indexed | 88 to 90% | 93 to 95% | 65 to 68% | 78% |
+| Elasticsearch 9.5.7, `bbq_hnsw` (its default), one segment | 48% | 49% | 47% | 47% |
+| Elasticsearch 9.5.7, `hnsw`, one segment | 88% | 100% | 100% | 93% |
+
+  The defect is what a filter takes beside the first column; 9.5.7's default loses as much without one, to its
+  quantization. Lucene searches a filter that keeps 30% exactly (INFERRED from the times), and one that keeps more by
+  its graph. `faiss` on 3.10.0 found all under the 30% at its defaults, and 55% with `ef_search` 1,000 in the mapping (18
+  segments). In a `nested` field, before a merge, the 30% cost Lucene (88%) and 9.5.7's `hnsw` (85%, one query with
+  none).
+- **What to do:** on Elasticsearch 9 the mapping `index_options: {"type": "hnsw"}` lost least, though not nothing. On
+  OpenSearch 3.10.0 with `faiss`, the index setting `index.knn.advanced.filtered_exact_search_threshold` at 100,000, above
+  the documents the filter kept, returned all the true nearest under the 70% and the 95% (the easier data set, 28
+  segments). On Elasticsearch 8.19.26 `hnsw` lost as much as `int8_hnsw` (37% under the 70%). A larger candidate list
+  mended it in the query, which the library does not send yet: `ef_search` 10,000 on OpenSearch 3.10.0 with `lucene`
+  gave 100% in 14 to 16 ms, `num_candidates` 10,000 on 8.19.26 95%; on `faiss` it made it worse. The fix is
+  [#704](https://github.com/hniedner/datatables-backend/issues/704).
+- **How it is known:** MEASURED 2026-12-22 through `fetch_sync` on synthetic clusters, 30 queries: how often real
+  embeddings do this is not known, and the figures are being checked on real ones.
+- **Requirement:** PRD-D25, PRD-C21.
 
 ### A nested vector field is searched by its path, and 8.19's `int8` default keeps less of the nearest
 
