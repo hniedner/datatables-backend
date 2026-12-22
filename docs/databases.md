@@ -403,12 +403,16 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   form runs on every driver CI runs: PyMySQL and mysqlclient (sync), aiomysql (`fetch`); the vector's float32 bytes
   bound as they are fail on aiomysql (`TypeError: 'str' object is not callable`). PyMySQL and mysqlclient
   write the bound values into the statement on the client, so the server parses each request as a new text and keeps
-  no plan per vector. MariaDB Connector/Python (`mariadb+mariadbconnector://`) and asyncmy were not tested.
+  no plan per vector. MariaDB Connector/Python (`mariadb+mariadbconnector://`) and asyncmy were not tested. An app
+  that writes its own vectors as float32 bytes through mysqlclient connects with
+  `connect_args={'binary_prefix': True}`: without it mysqlclient sends bytes as a plain string, which MariaDB refuses
+  for a `VECTOR` column (`1292, Incorrect vector value`); PyMySQL marks bytes `_binary` itself.
 - **Example:** a vector of 16,000 dimensions, the most `VectorSearch` takes (MariaDB's `VECTOR` holds up to 16,383),
   is one bound value.
 - **How it is known:** MEASURED 2026-12-22 on MariaDB 12.3.3 through PyMySQL and aiomysql, at 768 and 16,000
   dimensions, and the bytes by hand ([decision 037](decisions/037-search-by-meaning-on-mariadb.md)); mysqlclient by
-  CI's `mariadb-mysqlclient` job; that PyMySQL and mysqlclient write the values in on the client READ in their
+  CI's `mariadb-mysqlclient` job, which also showed its bytes refused without `binary_prefix` (the tests' own rows);
+  that PyMySQL and mysqlclient write the values in on the client READ in their
   `Cursor.execute`; pinned by
   `test_the_query_vector_is_bound_as_one_json_text_at_every_size`, which CI runs through PyMySQL, mysqlclient and
   aiomysql.
