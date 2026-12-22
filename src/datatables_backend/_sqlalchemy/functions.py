@@ -196,6 +196,11 @@ def _cast_text_default(element: cast_text, compiler: SQLCompiler, **kw: object) 
 #: The significant digits Oracle's text of a BINARY_DOUBLE and of a BINARY_FLOAT keeps (``_oracle_text``)
 _ORACLE_FLOAT_DIGITS = {BINARY_DOUBLE: 15, BINARY_FLOAT: 7}
 
+#: The type Oracle casts a value to text as: its ``CAST`` needs a length (ORA-00906 without one). SQLAlchemy 2.1 gives a
+#: lengthless ``String`` 4000, the most a ``VARCHAR2`` holds by default; 2.0 writes a bare ``VARCHAR2`` (#698). So the
+#: length is given here, and both write ``VARCHAR2(4000 CHAR)``
+_ORACLE_TEXT = String(4000)
+
 
 @compiles(number_text, 'oracle')
 @compiles(cast_text, 'oracle')
@@ -215,7 +220,7 @@ def _oracle_text(element: number_text | cast_text, compiler: SQLCompiler, **kw: 
     if isinstance(stored, Date):
         return f"TO_CHAR({value}, 'YYYY-MM-DD')"
     if not isinstance(stored, Numeric | Float):  # a Float is no Numeric in SQLAlchemy 2.1
-        return compiler.process(sql_cast(column, String), **kw)
+        return compiler.process(sql_cast(column, _ORACLE_TEXT), **kw)
     return _oracle_number_text(value, cast('TypeEngine[object]', stored))
 
 
