@@ -1009,6 +1009,9 @@ def operators_on_keys(mss: Mss, statement: str, parameters: Sequence[object]) ->
                 plan = str(fetched[0][0])
             if not cursor.nextset():
                 break
+        # the ODBC driver manager may hand a closed connection on with the setting on, under which an INSERT that is
+        # committed before its plan is read stores nothing (CI runs 51100048561 and 51106418661)
+        cursor.execute('SET STATISTICS XML OFF')
     finally:
         connection.invalidate()
     precondition(plan is not None, 'SQL Server sent no plan')
@@ -1068,6 +1071,7 @@ async def test_the_page_seeks_the_keys_index(
     `NVARCHAR`, or keys bound one each as pyodbc sends a `str`): a scan of the whole table for every page."""
     mss.run(CREATE_KEYS.format(key='VARCHAR(10) COLLATE SQL_Latin1_General_CP1_CI_AS'))
     mss.run(SEEK_ROWS.format(key="CONCAT('k', value)"))
+    precondition(mss.found('SELECT COUNT(*) FROM dtb_test_vec_keys') == [100_000], 'the rows were not stored')
     keys = json.dumps([f'k{key}' for key in range(1, 1001)])
     seeking = operators_on_keys(mss, OPENJSON_PAGE.format(type='VARCHAR(8000)'), [keys])
     scanning = operators_on_keys(mss, OPENJSON_PAGE.format(type='NVARCHAR(4000)'), [keys])
