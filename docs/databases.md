@@ -450,7 +450,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   MariaDB Enterprise Server 11.4.5-3. On an older server no `VECTOR` column can be created, and a request with a query
   vector fails with the server's own error naming `VEC_FromText` or the distance function, unwrapped.
 - **How it is known:** the releases READ in MariaDB's documentation of the vector type
-  (https://mariadb.com/kb/en/vector); what an older server answers INFERRED, not run. CI runs 12.3.3.
+  (https://mariadb.com/kb/en/vector); what an older server answers INFERRED, not run. MEASURED
+  2026-12-22 on MariaDB 11.7.2: `tests/test_sql_vector_mariadb.py` passes whole there, as on the 12.3.3 CI runs.
 - **Requirement:** PRD-D25.
 
 ## SQL Server

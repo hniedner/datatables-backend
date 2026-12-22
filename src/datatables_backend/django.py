@@ -235,7 +235,7 @@ class DjangoTable:
             SchemaError: the table cannot serve ``queryset``: another model's, a sliced or combined one, one of
                 ``values()``, or one that joins over a many-valued relation without ``distinct()`` or an aggregate; or
                 Django's database is not one the table answers (SQLite, PostgreSQL, MySQL, MariaDB); or
-                ``query_vector`` is given on another database than PostgreSQL, as ``SQLTable.fetch`` says.
+                ``query_vector`` is given on another database than PostgreSQL.
         """
         namespace = check_cache_namespace(cache_namespace)
         declared = self._full_text is not None
@@ -244,7 +244,7 @@ class DjangoTable:
         table = self._table(queryset, vector=vector, text=text)
         if vector:
             # the app's mistakes with the vector itself first, as SQLTable finds them before a database's refusal
-            # (PRD-D25); a unique key of several columns is SQLTable's to refuse, after SQLite's refusal here
+            # (PRD-D25); a unique key of several columns is SQLTable's to refuse, after the database's refusal here
             _ = checked_query_vector(query_vector, self._vector_search, ranked=ranked is not None)
             _check_vector_database(queryset.db)
         with django_engine(queryset.db).connect() as connection:
@@ -406,13 +406,13 @@ class DjangoTable:
 
 
 def _check_vector_database(alias: str) -> None:
-    """Raises ``SchemaError`` for a search by meaning on a SQLite database of Django's (PRD-D25): Django has no vector
-    field for it, and sqlite-vec's BLOB column is answered by ``SQLTable``. Another database than PostgreSQL is
-    ``SQLTable``'s to refuse."""
-    if connections[alias].vendor == 'sqlite':
+    """Raises ``SchemaError`` for a search by meaning on another database of Django's than PostgreSQL (PRD-D25), whether
+    or not ``SQLTable`` runs one there: pgvector's is the one vector field ``DjangoTable`` is tested with."""
+    vendor = connections[alias].vendor
+    if vendor != 'postgresql':
         raise SchemaError(
-            'DjangoTable runs a search by meaning on PostgreSQL with pgvector, and this database is SQLite, for which '
-            'Django has no vector field: answer a SQLite table with sqlite-vec through SQLTable over SQLAlchemy.'
+            f'DjangoTable runs a search by meaning on PostgreSQL with pgvector alone, and the vendor of this database '
+            f'is {vendor!r}: answer the table through SQLTable over SQLAlchemy, which runs one on other databases too.'
         )
 
 

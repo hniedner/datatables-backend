@@ -941,6 +941,13 @@ def visible() -> Any:
     return Q(hidden=False)
 
 
+def filtered(**conditions: object) -> Any:
+    """A `Q` of ``conditions``: Django's `Q` is imported when a test runs."""
+    from django.db.models import Q
+
+    return Q(**conditions)
+
+
 LEAF_LABEL = Column('leaf_label', field='leaves__label')
 
 
@@ -1127,6 +1134,25 @@ CHILD_COLUMN_MISTAKES = [
         SchemaError,
         ('DurationField',),
         id='a DurationField',
+    ),
+    # a filter whose value its field or lookup refuses, each with another exception of Django's or Python's: the first
+    # four when the QuerySet is filtered, the others only when its SQL is compiled
+    *(
+        pytest.param(
+            lambda condition=condition: leaves_shown(nearest_child_filter=filtered(**condition)),
+            SchemaError,
+            ('nearest_child_filter', 'Leaf'),
+            id=f'a filter whose value is refused: {name}',
+        )
+        for name, condition in {
+            'no boolean': {'hidden': 'nope'},
+            'no number': {'id': 'nope'},
+            'no list': {'id__in': 5},
+            'infinity for an integer': {'id': math.inf},
+            'isnull of a text': {'hidden__isnull': 'x'},
+            # Django hands PostgreSQL's driver these two as they are, so there the server or driver refuses them
+            **({} if DJANGO_ON_POSTGRESQL else {'no duration': {'took': 'nope'}, 'a set for JSON': {'meta': {1, 2}}}),
+        }.items()
     ),
     # a tie between two nearest children needs a key of one column
     pytest.param(
