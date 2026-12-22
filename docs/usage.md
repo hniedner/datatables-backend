@@ -562,10 +562,19 @@ How many rows, and how exact:
 - **`max_exact_rows`** (10,000 by default, at least `top_k`) decides how the nearest rows are found. When at most that
   many rows with a vector match the request's filters, every one of them is measured and sorted: the answer is exact,
   and needs no vector index (PRD-C21). Above it, the database answers with its vector index, which is fast and may
-  miss some of the true nearest rows, most under a filter that selects a region of the vectors. Raise the bound when
+  miss some of the true nearest rows. Raise the bound when
   exact answers matter more than the cost of sorting that many distances, and lower it when that sort is too slow
   (with an index serving the filters, under about 40 ms up to 10,000 matching rows,
   [decision 029](decisions/029-search-by-meaning.md)).
+
+  **Under a filter whose rows lie far from the query, the index can return a full page of wrong rows, and nothing is
+  logged** ([#704](https://github.com/hniedner/datatables-backend/issues/704)): a user filters by a category about
+  another subject than the words they search for, and the index, which walks the rows nearest the query, finds hardly
+  any that the filter keeps. Measured at 100,000 rows of 768 dimensions, a filter keeping the 30% farthest from the
+  query: 1 to 6% of the true nearest 10 rows came back, on a full page. If your users filter a search by meaning,
+  declare a bound above the rows a filter can leave, `VectorSearch('embedding', 1536, max_exact_rows=40_000)`: every
+  answer under it is exact, in 85 to 90 ms at 30,000 matching rows of 768 dimensions, a time that grows with the
+  matching rows ([the entry](databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows)).
 - **The index.** Above `max_exact_rows`, create the index for the declared distance, or each request reads and sorts
   every matching row: `CREATE INDEX ON documents USING hnsw (embedding vector_cosine_ops);` (`vector_l2_ops` for `'l2'`,
   `vector_ip_ops` for `'inner_product'`). An index holds at most 2,000 dimensions

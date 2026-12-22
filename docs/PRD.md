@@ -2165,8 +2165,8 @@ found are kept, `recordsFiltered` is their number, and the WARNING `datatables_n
 vector field and the `max_exact_rows` in effect, with `cause` `short` (PRD-D26 gives the other cause). With one setting on and the other off, a short answer is kept, as
 the library cannot tell which index answered. A short answer is never run again exactly, and gets no error code. The
 rule holds for every nearest-rows query of a request, the `searchPanesLast` pane's of PRD-R8 included. Above the
-bound, any full answer can miss some of the true nearest rows, most under a filter that selects a region of the
-vectors (section 5).
+bound, any full answer can miss some of the true nearest rows, and under a filter whose rows lie far from the query it
+can miss nearly all of them, with nothing logged (section 5, #704).
 
 On SQLite, on DuckDB, on Oracle and on MariaDB the nearest rows are exact at every size, as none has an index the
 library uses for them (DuckDB's `vss` extension is experimental; on Oracle every statement ordered by a distance asks
@@ -3281,8 +3281,9 @@ decides. Each difference is stated here; every other answer is the same.
   - **Requirement:** PRD-C21
 - Above `max_exact_rows`, the nearest rows are the index's answer, as an exact answer's cost grows with the matching
   rows: any full answer can miss some of the true nearest
-  rows, most under a filter that selects a region of the vectors (a mean of 65 to 86% kept in decision 029's region
-  cells, and a single query kept as few as none), the rows can change when a filter takes the count across the bound
+  rows, most under a filter that selects a region of the vectors: under one that keeps the 30% of 100,000 rows farthest
+  from the query a full page of 10 held 1 to 6% of them, with nothing logged (#704; a mean of 65 to 86% in decision
+  029's region cells, on other data). A `max_exact_rows` above the rows such a filter leaves answers it exactly. The rows can change when a filter takes the count across the bound
   or when `top_k` changes, and an answer the index cut short keeps fewer rows. On pgvector 0.8.x with its iterative
   scan off, which managed services ship, an answer above the bound comes back short at the defaults (40 candidates
   for a `top_k` of 100, fewer under a filter), so such a request raises while one below the bound works: the library
