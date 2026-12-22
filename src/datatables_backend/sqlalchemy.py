@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import replace
 from functools import cached_property
+from functools import partial
 import logging
 from typing import TYPE_CHECKING
 from typing import SupportsFloat
@@ -908,11 +909,15 @@ class SQLTable:
         match, score = self._full_text
         key = self._drawn_key(dialect)
         if self._child_text is None:
-            matched = rows.with_only_columns(key.label('k')).where(match).order_by(score.desc().nulls_last(), key)
+            # best first, a NULL score last, written as each database takes it (MySQL and SQL Server have no NULLS LAST)
+            matched = rows.with_only_columns(key.label('k')).where(match).order_by(self._by(score, True, dialect), key)
             matched = matched.limit(nearest.top_k)
         else:
             scored = self._with_children(rows, self._child_text).with_only_columns(key.label('k'), score.label('s'))
-            matched = best_children(scored.where(match), nearest.top_k, unflattened=dialect.name == 'sqlite')
+            best_first = partial(self._by, descending=True, dialect=dialect)
+            matched = best_children(
+                scored.where(match), nearest.top_k, best_first, unflattened=dialect.name == 'sqlite'
+            )
         return replace(nearest, text=matched.params({QUERY_TEXT: text}))
 
     def _in_draw(self, dialect: Dialect) -> ColumnElement[bool]:

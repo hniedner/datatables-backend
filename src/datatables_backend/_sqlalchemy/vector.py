@@ -19,6 +19,8 @@ from sqlalchemy.sql.elements import ColumnElement
 from ..columns import VectorSearch
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from sqlalchemy.sql import Select
     from sqlalchemy.sql.expression import CTE
     from sqlalchemy.types import TypeEngine
@@ -129,15 +131,21 @@ def child_draws(
     return _nearest_rows(within, declaration.top_k), _nearest_rows(served, declaration.top_k).add_columns(taken)
 
 
-def best_children(scored: RowsSelect, top_k: int, *, unflattened: bool) -> Select[object]:
+def best_children(
+    scored: RowsSelect,
+    top_k: int,
+    best_first: Callable[[ColumnElement[object]], ColumnElement[object]],
+    *,
+    unflattened: bool,
+) -> Select[object]:
     """Under child text (PRD-F50, #643), the keys of the ``top_k`` rows whose best-matching child row in ``scored``
-    scores highest, a tie by the key, a NULL score last: ``scored`` holds a row's key ``k`` and score ``s`` for each of
-    its matching child rows, and is grouped after it is computed. ``unflattened`` keeps SQLite from folding the scores
-    into the grouping (``LIMIT -1``): FTS5 refuses ``bm25()`` inside an aggregate, so a folded statement raises
-    (decision 031); PostgreSQL needs no such barrier."""
+    scores highest, a tie by the key, a NULL score last as ``best_first`` writes it for the database: ``scored`` holds
+    a row's key ``k`` and score ``s`` for each of its matching child rows, and is grouped after it is computed.
+    ``unflattened`` keeps SQLite from folding the scores into the grouping (``LIMIT -1``): FTS5 refuses ``bm25()``
+    inside an aggregate, so a folded statement raises (decision 031); the other databases need no such barrier."""
     children = (scored.limit(-1) if unflattened else scored).subquery('dtb_matched')
     best = func.max(children.c.s)
-    return select(children.c.k).group_by(children.c.k).order_by(best.desc().nulls_last(), children.c.k).limit(top_k)
+    return select(children.c.k).group_by(children.c.k).order_by(best_first(best), children.c.k).limit(top_k)
 
 
 def _nearest_rows(drawn: CTE, top_k: int) -> Select[object]:
