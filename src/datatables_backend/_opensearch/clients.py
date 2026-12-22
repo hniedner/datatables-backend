@@ -23,8 +23,12 @@ class _Total(TypedDict):
 
 
 class Hit(TypedDict, total=False):
+    _index: str
     _id: str
+    _score: object
     _source: Mapping[str, object]
+    #: A nested query's inner hits by its name, the nested path unless named (the row fields' search, #681)
+    inner_hits: Mapping[str, object]
     #: The names of the named queries the hit matched: a list, or a mapping by name where the scores are asked for
     matched_queries: Sequence[str] | Mapping[str, object]
 

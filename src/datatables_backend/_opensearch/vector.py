@@ -49,6 +49,8 @@ class Nearest:
     #: The pane's key, its own draw and the filters it is drawn under (the request's without its selection); None when
     #: the request names no listed pane holding a value
     last: tuple[str, Draw, Query] | None
+    #: The query vector, which the page's row fields are read by (#681); None for a query text alone
+    vector: Vector | None = None
 
 
 #: What loses a nearest document between the draw and the page (``lost_rows``)
@@ -73,8 +75,7 @@ def engine_vector(vector_search: object, window: int) -> VectorSearch | None:
 
 def _engine_refusals(declaration: VectorSearch, window: int) -> list[str]:
     """What a search engine's table refuses in ``declaration``, each with its reason (PRD-D25): SQL's exact side and
-    pgvector's settings, the document id, the distance as a row field (#602, not yet on the engines), and a draw
-    larger than a search reads."""
+    pgvector's settings, the document id, and a draw larger than a search reads."""
     found = (
         (
             declaration.max_exact_rows is not None,
@@ -83,10 +84,6 @@ def _engine_refusals(declaration: VectorSearch, window: int) -> list[str]:
         (declaration.extension_schema is not None, "extension_schema is set, and it names pgvector's schema"),
         (declaration.vector_type != 'vector', f"vector_type is '{declaration.vector_type}', a type of pgvector's"),
         (declaration.field == DOCUMENT_ID, 'field is _id, the document id, which holds no vector'),
-        (
-            declaration.distance_column is not None,
-            'distance_column is set, and a search engine answers a score, not the distance SQL shows (#681)',
-        ),
         (
             declaration.top_k > window,
             f'top_k is {declaration.top_k}, above max_result_window, {window}, the most hits a search reads',
@@ -128,16 +125,20 @@ def _knn(vector: Vector, query: Query) -> Query:
 
 
 def check_nested(nested_vectors: object, vector_search: VectorSearch | None) -> str | None:
-    """``nested_vectors``, the nested field ``vector_search``'s field is under, or None (PRD-D26).
+    """``nested_vectors``, the nested field ``vector_search``'s field is under (a ``NestedVectors``' path), or None
+    (PRD-D26).
 
     Raises:
-        TypeError: it is no ``str``, or it is set without ``vector_search``.
+        TypeError: it is neither a ``str`` nor a ``NestedVectors``, or it is set without ``vector_search``.
         ValueError: it is empty, or the field is not under it.
     """
     if nested_vectors is None:
         return None
     if not isinstance(nested_vectors, str):
-        raise TypeError(f'nested_vectors must be a str, not {type(nested_vectors).__name__}: name the nested field.')
+        raise TypeError(
+            f'nested_vectors must be a str or a NestedVectors, not {type(nested_vectors).__name__}: name the nested '
+            'field.'
+        )
     if vector_search is None:
         raise TypeError(
             'nested_vectors names where the vectors of vector_search are, and vector_search is not set: pass '
