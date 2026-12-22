@@ -744,6 +744,13 @@ def words_search(query: Callable[[Any], Any], top_k: object = None) -> FullTextS
     return FullTextSearch(query, **declared)
 
 
+def by_child_text(relation: object) -> dict[str, Any]:
+    """The keyword of `DjangoTable` that names the many-valued relation whose rows' texts rank each row (#678), as
+    ``**by_child_text('chunks')``: through a mapping, since the tests also pass names the table refuses, and without
+    the keyword each test fails at this one call with Python's own "unexpected keyword argument 'child_text'"."""
+    return {'child_text': relation}
+
+
 def vector_text(vector: object) -> str | None:
     """A vector as pgvector reads it in text (`[1,2,3]`), None for NULL."""
     return None if vector is None else '[' + ','.join(str(each) for each in cast('list[object]', vector)) + ']'
