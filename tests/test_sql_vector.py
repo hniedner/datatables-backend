@@ -941,6 +941,13 @@ def visible() -> Any:
     return Q(hidden=False)
 
 
+def filtered(**conditions: object) -> Any:
+    """A `Q` of ``conditions``: Django's `Q` is imported when a test runs."""
+    from django.db.models import Q
+
+    return Q(**conditions)
+
+
 LEAF_LABEL = Column('leaf_label', field='leaves__label')
 
 
@@ -1127,6 +1134,25 @@ CHILD_COLUMN_MISTAKES = [
         SchemaError,
         ('DurationField',),
         id='a DurationField',
+    ),
+    # a filter whose value the related model's field refuses: Django's ValidationError, ValueError and TypeError
+    pytest.param(
+        lambda: leaves_shown(nearest_child_filter=filtered(hidden='nope')),
+        SchemaError,
+        ('nearest_child_filter', 'Leaf'),
+        id='a filter whose value is no boolean',
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_filter=filtered(id='nope')),
+        SchemaError,
+        ('nearest_child_filter', 'Leaf'),
+        id='a filter whose value is no number',
+    ),
+    pytest.param(
+        lambda: leaves_shown(nearest_child_filter=filtered(id__in=5)),
+        SchemaError,
+        ('nearest_child_filter', 'Leaf'),
+        id='a filter whose value is no list',
     ),
     # a tie between two nearest children needs a key of one column
     pytest.param(

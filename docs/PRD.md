@@ -698,7 +698,7 @@ naming PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB, Oracle and Mari
 tests find those on any database. On SQLite, where the dialect is known only at the request, `extension_schema`,
 `vector_type='halfvec'` and `distance='inner_product'` (sqlite-vec has no inner product) raise `SchemaError` there,
 before any query, naming what to change; child vectors (PRD-D26) and a query text (PRD-F50) run there as on
-PostgreSQL, and `DjangoTable` on SQLite raises, as Django has no vector field there, after the mistakes of the vector
+PostgreSQL, and `DjangoTable` on any database but PostgreSQL raises, before any query, after the mistakes of the vector
 itself (a unique key of several columns is refused only where a search by meaning runs). On DuckDB `extension_schema`
 and `vector_type='halfvec'` raise `SchemaError` in the same way; every distance runs there, and so do child vectors,
 a query text and the row fields. On Oracle the same two raise `SchemaError` in the same way, and so does a table on

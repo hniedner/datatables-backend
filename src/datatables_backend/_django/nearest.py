@@ -11,6 +11,7 @@ from typing import cast
 
 from django.core.exceptions import FieldDoesNotExist
 from django.core.exceptions import FieldError
+from django.core.exceptions import ValidationError
 from django.db.models import CompositePrimaryKey
 from django.db.models import F
 from django.db.models import Field
@@ -75,7 +76,7 @@ class NearestChild:
             return rows
         try:
             kept = rows.filter(self.only)
-        except FieldError as found:
+        except (FieldError, ValidationError, TypeError, ValueError) as found:  # an unknown field, or a value it refuses
             raise SchemaError(f'nearest_child_filter is no filter of {self.related.__name__}: {found}') from None
         if repeats_rows(cast('DjangoQuery', cast('object', kept.query))):
             raise SchemaError(

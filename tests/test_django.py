@@ -1186,6 +1186,42 @@ def test_a_plain_request_carries_the_distance_column_as_none_on_every_row(vec_ro
     ]
 
 
+@pytest.mark.skipif(DJANGO_ON_POSTGRESQL, reason='DjangoTable runs a search by meaning on PostgreSQL (PRD-D25)')
+@pytest.mark.parametrize(
+    'asks',
+    [
+        pytest.param(
+            lambda table, rows: table.fetch_sync(request('id'), rows, query_vector=[1, 0, 0]), id='fetch_sync'
+        ),
+        pytest.param(lambda table, rows: table.check_vector_search_sync(rows), id='check_vector_search_sync'),
+    ],
+)
+def test_a_search_by_meaning_on_another_database_than_postgresql_is_refused_before_any_statement(
+    vec_rows: None, asks: Callable[[Any, Any], object]
+):
+    """PRD-D25: on the leg's database, unless it is PostgreSQL, a request with a query vector and the declaration check
+    raise `SchemaError`, naming PostgreSQL and `SQLTable`, and send nothing. Catches a database that `SQLTable` searches
+    by meaning (MariaDB, #649) reached through DjangoTable, which has no test there and answered with the database's own
+    error for a column that is no vector."""
+    from datatables_backend import VectorSearch
+
+    item = app().VecItem
+    table = django_table(item, [Column('id')], vector_search=VectorSearch('v', 3))
+    sent: list[str] = []
+
+    def record(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        sent.append(statement)
+
+    event.listen(sa.Engine, 'before_cursor_execute', record)
+    try:
+        with pytest.raises(SchemaError) as refused:
+            asks(table, item.objects.all())
+    finally:
+        event.remove(sa.Engine, 'before_cursor_execute', record)
+    assert all(named in str(refused.value) for named in ('PostgreSQL', 'SQLTable')), str(refused.value)
+    assert sent == []
+
+
 def listed(row: dict[str, Any]) -> dict[str, Any]:
     """A `RowHooks` shape that answers the fields it is given, in their order."""
     return {'fields': list(row)}
