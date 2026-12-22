@@ -1779,11 +1779,11 @@ async def test_an_apps_mistake_with_a_query_text_raises_type_error_before_any_re
     ('keywords', 'code'),
     [
         pytest.param({**nearest(QUERY), **fused_text('ki\x07wi')}, 'invalid_character', id='a control character'),
-        pytest.param({**nearest(QUERY), **fused_text('k' * 256)}, 'value_too_long', id='256 code points'),
+        pytest.param({**nearest(QUERY), **fused_text('k' * 1001)}, 'value_too_long', id='1,001 code points'),
         pytest.param(fused_text(' \x1f '), 'invalid_character', id='blank, a control character, no vector'),
-        pytest.param(fused_text(' ' * 256), 'value_too_long', id='256 spaces, no vector'),
+        pytest.param(fused_text(' ' * 1001), 'value_too_long', id='1,001 spaces, no vector'),
         pytest.param(fused_text('ki\x07wi'), 'invalid_character', id='a control character, no vector'),
-        pytest.param(fused_text('k' * 256), 'value_too_long', id='256 code points, no vector'),
+        pytest.param(fused_text('k' * 1001), 'value_too_long', id='1,001 code points, no vector'),
     ],
 )
 async def test_a_users_mistake_in_a_query_text_is_answered_before_any_draw_and_never_given_to_the_apps_query(

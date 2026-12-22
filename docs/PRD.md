@@ -998,7 +998,7 @@ trimming and before a hook: a column search, each entry of a `multi_values` list
 filter (PRD-F16), after unescaping and not the raw pattern, and each value a SearchBuilder condition reads (PRD-F36), a
 number or a date as well. A value no condition reads, a surplus value or that of `null`, is not measured. The 16-word
 cap applies to text that is split into words, not to a list, a SearchBuilder value, or a value read as one number, date
-or boolean.
+or boolean. A query text is no value the client sends: its bound is PRD-F50's own, and neither bound here applies to it.
 
 - **Reason:** Each word adds a condition per searchable column. DataTables sets no bound on its search box (READ, 3.1.6
   dataTables.mjs:12071-12073), so the server sets one; 255 code points keeps the case-folding `regexp` of PRD-F9
@@ -1597,9 +1597,11 @@ of either half scores `1/(60 + place)` for each half it is in, its place counted
 kept are the `top_k` best. A row found by one half alone is kept, so a row without a usable vector can enter through the
 text half. It is a filter as a query vector is: `recordsTotal` and every cache key are unchanged, the shortcut of PRD-C8
 is not taken, `recordsFiltered` is the number of rows kept, and a bounded filtered count (PRD-C20) cuts it. The text is
-the user's: it is read as the search text is, so a control character (PRD-F15) is answered `invalid_character` and more
-than 255 code points `value_too_long` (PRD-F14), before anything is sent; any other text that is empty once trimmed is
-no text. The app's text mistakes are found before the query vector's dialect is (PRD-D25). The search text keeps its
+the user's: a control character (PRD-F15) is answered `invalid_character` and more than 1,000 code points
+`value_too_long`, with a message of its own that names the bound, before anything is sent; any other text that is
+empty once trimmed is no text. The bound is the same on every backend, the most a one-field `match` takes within the
+search engines' default limit of 1,024 clauses, and longer than the search box's (PRD-F14), as a query is often a
+sentence the app embeds whole (decision 032). The app's text mistakes are found before the query vector's dialect is (PRD-D25). The search text keeps its
 meaning (PRD-F1). The app's mistakes raise `TypeError` before anything is queried: a query text on a table without
 `full_text_search`, one beside `ranked`, or one that is no `str`. `MongoTable` has no `full_text_search` in this
 release: MongoDB ranks words by `$text`, which needs a text index the app creates on the collection, at most one per

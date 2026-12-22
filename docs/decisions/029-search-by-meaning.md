@@ -119,7 +119,9 @@ returned rows by (distance, key).
   request (vector half, text half by `ts_rank_cd`, fusion, page), for words in 100 / 10,000 / 257,000 of 1,000,000
   rows: at N 100 4.2 / 11 / 136 ms against 1.3 / 9.1 / 77 as one SQL statement, at N 1,000 21 / 29 / 152 against
   15 / 27 / 92: the Python path costs 1.1 to 3.2 times the statement, and the text half of a frequent word dominates
-  (80 ms as a literal under EXPLAIN ANALYZE, 132 ms through the driver; the cause was not verified). The two paths'
+  (80 ms as a literal under EXPLAIN ANALYZE, 132 ms through the driver; the cause was not verified). These figures
+  are of a one-word text through `websearch_to_tsquery` and predate decision 032, which found that recipe matches no
+  row for a sentence and that a prepared statement rebuilds its query for every row (INFERRED there to be this gap). The two paths'
   orders differed only where one kept the index's order; INFERRED that ranking both by distance and key makes them
   agree (not re-run).
 - MEASURED: OpenSearch's `hybrid` query was accepted without a search pipeline (status 200); whether it combined the

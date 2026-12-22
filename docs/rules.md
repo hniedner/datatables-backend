@@ -92,29 +92,28 @@ engine.
 - **The user's mistakes come back as a response, not an exception.** A mistake is answered with an `errorCode` and an
   `error` text that says what is wrong and what to do about it. The text never quotes the input, and names a column only
   by its declared name. The codes are `invalid_character` for a control character such as a tab, which the user cannot
-  see, `value_too_long` for a value of more than 255 characters (code points), `too_many_words` for search text of more
-  than 16 words, `request_too_large` for a request of more than 960 conditions (a search word counts once for each
-  column searched, a selected value and a range once each; 16 words over 60 columns reach it), `invalid_number` or
-  `invalid_date` for a value the column cannot read or hold, `page_out_of_range` for an OpenSearch page beyond the
-  result window or for all rows (`length` -1) when more match than `max_length`, and `invalid_filter` for any other (an
-  unknown column, a value that is not a boolean (or not a UUID on a SQL `Uuid` column), a condition the column's type
-  does not take, a regex search). A
-  `page_out_of_range` answer carries the real `recordsTotal` and `recordsFiltered`: the library runs the counts first
-  (one or two counts, never a page query), and a start at or past the last row answers an empty page with both counts
-  instead. When a request holds several, a control character, a
-  value that is too long, text of too many words and a structure over the bounds are answered first (the first the
-  request holds in reading order: the global search, then the column searches, then the SearchBuilder tree), and a
-  request of too many conditions after them, then a number or date mistake, then any other, and the page last. The list
-  of codes is closed: from 1.0.0 a code is added only in a major release, whose notes say so, and a client that reads a
-  code it does not know treats it as a refusal of the request and shows `error`. Every other failure raises, so the app
-  decides how to report it; `DTResponse.query_failed(draw)` gives the usual shape.
+  see, `value_too_long` for a value of more than 255 characters (code points), or a query text of more than 1,000,
+  `too_many_words` for search text of more than 16 words, `request_too_large` for a request of more than 960 conditions
+  (a search word counts once for each column searched, a selected value and a range once each; 16 words over 60 columns
+  reach it), `invalid_number` or `invalid_date` for a value the column cannot read or hold, `page_out_of_range` for an
+  OpenSearch page beyond the result window or for all rows (`length` -1) when more match than `max_length`, and
+  `invalid_filter` for any other (an unknown column, a value that is not a boolean (or not a UUID on a SQL `Uuid`
+  column), a condition the column's type does not take, a regex search). A `page_out_of_range` answer carries the real
+  `recordsTotal` and `recordsFiltered`: the library runs the counts first (one or two counts, never a page query), and a
+  start at or past the last row answers an empty page with both counts instead. When a request holds several, a control
+  character, a value that is too long, text of too many words and a structure over the bounds are answered first (the
+  first the request holds in reading order: the global search, then the column searches, then the SearchBuilder tree),
+  and a request of too many conditions after them, then a number or date mistake, then any other, and the page last. The
+  list of codes is closed: from 1.0.0 a code is added only in a major release, whose notes say so, and a client that
+  reads a code it does not know treats it as a refusal of the request and shows `error`. Every other failure raises, so
+  the app decides how to report it; `DTResponse.query_failed(draw)` gives the usual shape.
 
 The codes, in the order of precedence above:
 
 | Code | When | What the user does |
 | --- | --- | --- |
 | `invalid_character` | The search text holds a control character, such as a tab. | "Delete its text and type it again." |
-| `value_too_long` | A value the client sends holds more than 255 characters. | "Shorten it to at most 255." |
+| `value_too_long` | A value the client sends holds more than 255 characters, or a query text more than 1,000. | "Shorten it to at most 255." (1,000 for a query text) |
 | `too_many_words` | Search text holds more than 16 words. | "Search for at most 16 words." |
 | `request_too_large` | The request holds more than 960 conditions. | "Search for fewer words, search fewer columns, or select fewer values." |
 | `invalid_number` | A value a number column cannot read or hold. | "written like 42 or -3.5." |

@@ -19,9 +19,7 @@ import sys
 from typing import cast
 
 from ._plan import MAX_LIST_VALUES
-from ._plan import MAX_VALUE_LENGTH
 from ._plan import SEARCH_CONTROL_CHARACTER
-from ._plan import SEARCH_TOO_LONG
 from ._plan import has_control_character
 from ._plan import mistake
 from .columns import DEFAULT_TOP_K
@@ -213,21 +211,32 @@ def _not_beside_ranked(*, ranked: bool) -> None:
         )
 
 
+#: The most code points of a query text (PRD-F50, #645): a sentence or a paragraph the app embeds whole, longer than
+#: the search box's ``MAX_VALUE_LENGTH``; the most a one-field ``match`` takes within the engines' default clause limit
+#: of 1,024 (decision 032)
+MAX_QUERY_TEXT_LENGTH = 1_000
+QUERY_TEXT_TOO_LONG = (
+    f'The query text holds more than {MAX_QUERY_TEXT_LENGTH:,} characters. Shorten it to at most '
+    f'{MAX_QUERY_TEXT_LENGTH:,}.'
+)
+
+
 def refused_query_text(text: str) -> bool:
-    """Whether the user's text is refused as the search text is: a control character, or more than
-    ``MAX_VALUE_LENGTH`` code points (``check_query_text``), which wins over its being empty once trimmed."""
-    return has_control_character([text]) or len(text) > MAX_VALUE_LENGTH
+    """Whether the user's query text is refused: a control character, or more than ``MAX_QUERY_TEXT_LENGTH`` code
+    points (``check_query_text``), which wins over its being empty once trimmed."""
+    return has_control_character([text]) or len(text) > MAX_QUERY_TEXT_LENGTH
 
 
 def check_query_text(text: str | None) -> None:
-    """The user's mistakes in a query text, read as the search text is (PRD-F50, PRD-F14, PRD-F15): a control
-    character, or more than ``MAX_VALUE_LENGTH`` code points; none without a text. Raise inside ``Mistakes.part``."""
+    """The user's mistakes in a query text (PRD-F50, PRD-F15): a control character, as in the search text, or more
+    than ``MAX_QUERY_TEXT_LENGTH`` code points, with the code of a search text too long; none without a text. Raise
+    inside ``Mistakes.part``."""
     if text is None:
         return
     if has_control_character([text]):
         raise mistake('datatables_control_character', SEARCH_CONTROL_CHARACTER)
-    if len(text) > MAX_VALUE_LENGTH:
-        raise mistake('datatables_value_too_long', SEARCH_TOO_LONG)
+    if len(text) > MAX_QUERY_TEXT_LENGTH:
+        raise mistake('datatables_value_too_long', QUERY_TEXT_TOO_LONG)
 
 
 #: The constant of reciprocal rank fusion, as decision 029 measured it (PRD-F50)
