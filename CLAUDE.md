@@ -43,9 +43,13 @@ requirements and milestones. Notes about the application this was derived from l
   `postgresql+psycopg_async://...`) and `DTB_SQL_DIALECT` its dialect, and `TZ` naming a zone far from UTC on every
   database (CI uses `America/Adak`) and on PostgreSQL `PGTZ` too (CI uses `Pacific/Kiritimati`), or the timezone test
   fails; on Oracle the user is the database the name check reads (CI runs
-  `oracle+oracledb://dtb_test:...@127.0.0.1:1521/?service_name=FREEPDB1` and `oracle+oracledb_async://...`); DuckDB
+  `oracle+oracledb://dtb_test:...@127.0.0.1:1521/?service_name=FREEPDB1` and `oracle+oracledb_async://...`), and
+  `tests/test_sql_vector_oracle.py` runs there too, owning `dtb_test_vec_items` (and, quoted in lowercase,
+  `"dtb_test_vec_items"`), `dtb_test_vec_keys`, `dtb_test_vec_chunks` and `dtb_test_vec_passages` and the indexes on
+  them, its HNSW case after `vector_memory_size` is set and the instance restarted, as the `oracle` job's step does;
+  DuckDB
   needs no server: `uv sync --group duckdb`, `DTB_SQL_URL=duckdb:///<dir>/dtb_test.duckdb` alone (it has no async
-  driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; the search-by-meaning tests that need a database run on PostgreSQL only,
+  driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; the pgvector search-by-meaning tests that need a database run on PostgreSQL only,
   on a server with pgvector (CI uses `pgvector/pgvector:1.0.0-pg18`, and `0.8.7-pg18` for the vector tests alone) and `CREATE EXTENSION vector` run in the
   database; or
   `uv run pytest tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py` with
