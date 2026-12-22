@@ -5,6 +5,81 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-21
+
+This release takes search by meaning beyond PostgreSQL and beyond the vector. `SQLTable` on SQLite with the sqlite-vec
+extension answers a `query_vector` exactly at every size, with child vectors and a query text beside it, as on
+PostgreSQL. A query text ranks rows on its own, with no vector declared or sent, and over a child table of texts, a row
+by its best child. A query text may be 1,000 characters long. Each row can carry its distance to the query vector and the
+columns of its nearest child row. And the usage guide shows a table called from the app's own code, without a DataTables
+client.
+
+**Fix your full-text recipe:** the usage guide's PostgreSQL and `DjangoTable` full-text recipes of 2.2.0 to 2.3.1
+required every word of the text to match (`websearch_to_tsquery`), so a sentence matched no row, and beside a query
+vector the rows were ranked by the vector alone, with no error. Replace them with the guide's new recipes, which match
+any word, each word once, from the first 255 characters (decision 032 gives the cost).
+
+New are one declaration, `ChildText`, from `datatables_backend.sqlalchemy`; the `FullTextSearch` option `top_k`; the
+`VectorSearch` option `distance_column`; the `ChildVectors` options `columns` and `unique_key`; and the `SQLTable`
+option `child_text`. There is no new parameter or error code. Changed are PRD-D25, PRD-D26, PRD-F14, PRD-F49, PRD-F50,
+PRD-C6, PRD-C21 and section 5. Not in this release: the distance and a nested vector's fields on `SearchTable` (#681),
+a nearest child's columns and a ranking over child texts on `DjangoTable` (#682, #678), and the search by meaning on
+the other SQL databases (v2.5.0).
+
+**Upgrade impact:** nothing changes for a table that declares none of the new options and a request that sends what
+2.3.1 answered, except where 2.3.1 refused: a `query_text` without a `query_vector`, which raised `TypeError`, is now
+answered by the full-text ranking alone; a `full_text_search` without `vector_search`, which raised `TypeError` when the
+table was built, is now taken; a `query_text` of 256 to 1,000 code points, which was answered with `value_too_long`, is
+now ranked (above 1,000 `value_too_long` stays, with a message that names `query_text` and its bound); and on SQLite a
+`query_vector`, which raised `SchemaError`, is now answered where the app loads sqlite-vec on each connection, and
+raises naming the extension where it does not. A `FullTextSearch` with a `top_k` other than the table's
+`VectorSearch`'s raises `ValueError` when the table is built. On another SQL database the `SchemaError` of a query
+vector names PostgreSQL with pgvector and SQLite with sqlite-vec. The `SyncTable` and `AsyncTable` Protocols are
+unchanged.
+
+**Security:** none; this release fixes no known vulnerability. `SECURITY.md` takes reports through GitHub's private
+vulnerability reporting only.
+
+### Added
+
+- Search by meaning on SQLite through sqlite-vec (PRD-D25, PRD-C21, #640, decision 030): one exact draw at every size,
+  the query vector bound as float32 bytes, the vector column a BLOB of `dimensions` float32 values, and the draw's keys
+  read back as one JSON array; `max_exact_rows` has no effect there. `extension_schema`, `vector_type='halfvec'` and
+  `distance='inner_product'` raise `SchemaError` before any query on SQLite. `check_vector_search` reports an extension
+  that is not loaded and counts the malformed stored vectors. `DjangoTable` on SQLite still raises, as Django has no
+  vector field there.
+- Child vectors and a query text beside the vector on SQLite (PRD-D26, PRD-F50, #642, decision 031): each child row's
+  distance once, then the least per row, at every size; 1.3 s unfiltered at 1,000,000 child rows of 768 dimensions
+  without an index, 52 ms under a filter that leaves 3% with one. The usage guide gives an FTS5 recipe, run as printed
+  by a test.
+- A full-text ranking over a child table (PRD-F50, #643): `child_text=ChildText(source, parent_key)` beside
+  `full_text_search` on `SQLTable` scores a row by its best-matching child row; the fusion stays by row. On SQLite the
+  scores are computed in a subquery FTS5 accepts (`bm25()` is refused inside an aggregate).
+- Rows ranked by a query text alone (PRD-F50, #603): `query_text` without `query_vector` on any `SQLTable`,
+  `DjangoTable` or `SearchTable` with `full_text_search`, with or without `vector_search`: the `top_k` rows the query
+  ranks best under every filter, best first, a tie by the key. `FullTextSearch(query, top_k=None)` sets the number:
+  `None` takes `VectorSearch`'s `top_k`, else 100.
+- The distance and the nearest child's columns as row fields (PRD-D25, PRD-D26, #602, decision 033):
+  `VectorSearch(..., distance_column='distance')` gives every row of every answer its distance to the query vector,
+  and `ChildVectors(source, parent_key, columns=[Column('chunk_text', field='text')], unique_key=...)` the columns of
+  its nearest child row with a usable vector, a tie by the lower `unique_key`; `None` without a query vector, a usable
+  vector or a finite distance. They are read by one more statement for the page's rows, are shown, never searched or
+  ordered by, and a client lists them as columns that only render. `DjangoTable` takes `distance_column`;
+  `SearchTable` refuses it with `ValueError` (#681).
+- The usage guide: a table called from the app's own code, without a DataTables client (#644), its block run as
+  printed by a test.
+
+### Changed
+
+- A `query_text` holds up to 1,000 code points, the search box's text 255 as before (PRD-F14, PRD-F50, #645): a fixed
+  bound, as an option would let an app choose a cost of seconds (decision 032 gives each backend's).
+- On SQLite, a fused `Uuid` key found by both halves is one row (#642): the text half reads the key as the draw does.
+
+### Fixed
+
+- The usage guide's PostgreSQL and `DjangoTable` full-text recipes matched no row for a sentence (#645): see "Fix your
+  full-text recipe" above.
+
 ## [2.3.1] - 2026-12-21
 
 This release makes a request cheaper and changes no answer. On SQL a request whose total and option lists come from
