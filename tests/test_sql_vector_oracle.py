@@ -31,7 +31,7 @@ so. The IVF case needs none (MEASURED: it builds at `vector_memory_size` 0).
 
 The tests of docs/databases.md's Oracle Text recipe (#694) run the recipe as printed over a `CTXSYS.CONTEXT` index on
 a table's text, and need a server with Oracle Text (gvenzl's regular image; its slim one has none): without it they
-skip, saying so (`NO_ORACLE_TEXT`).
+skip, saying so (`NO_ORACLE_TEXT`), unless DTB_REQUIRE_ORACLE_TEXT=1 (CI's `oracle` job), which makes it a failure.
 """
 
 import array
@@ -45,6 +45,7 @@ from datetime import datetime
 from functools import partial
 import logging
 import math
+import os
 from pathlib import Path
 import random
 import re
@@ -1784,8 +1785,11 @@ def oracle_text_recipe(column: Any) -> Callable[[Any], Any]:
 
 @pytest.fixture
 def oracle_text(ora: Ora) -> Ora:
-    """`ora` on a server with Oracle Text; on one without it the test skips, saying so (`NO_ORACLE_TEXT`)."""
+    """`ora` on a server with Oracle Text; on one without it the test skips, saying so (`NO_ORACLE_TEXT`), unless
+    DTB_REQUIRE_ORACLE_TEXT=1."""
     if ora.found("SELECT COUNT(*) FROM all_users WHERE username = 'CTXSYS'") != [1]:
+        if os.environ.get('DTB_REQUIRE_ORACLE_TEXT') == '1':
+            pytest.fail(f'DTB_REQUIRE_ORACLE_TEXT is set, and {NO_ORACLE_TEXT}')
         pytest.skip(NO_ORACLE_TEXT)
     return ora
 
@@ -1860,12 +1864,13 @@ async def test_the_oracle_text_recipe_as_printed_finds_a_sentence_by_any_one_of_
 
 
 async def test_the_oracle_text_recipe_as_printed_counts_a_repeated_word_once(oracle_text: Ora):
-    """PRD-F50 (#694): a text that repeats a word ranks as the text that says it once: `fig kiwi` and
-    `kiwi kiwi kiwi fig` both answer the label that says `fig` three times before the label `kiwi`, through
-    `fetch_sync` and `fetch`. Catches a recipe that passes each repeat to ACCUM, which counts it as another word
-    matched and ranks the rows of the word typed most often first."""
+    """PRD-F50 (#694): a text that repeats a word ranks as the text that says it once: `fig kiwi`,
+    `kiwi kiwi kiwi fig`, the same in three cases and the same with punctuation around the words all answer the label
+    that says `fig` three times before the label `kiwi`, through `fetch_sync` and `fetch`. Catches a recipe that passes
+    each repeat to ACCUM, which counts it as another word matched and ranks the rows of the word typed most often first,
+    and one that takes `Kiwi`, `kiwi` and `kiwi,`, one word to the index, for different words."""
     table = labelled(oracle_text, ['kiwi', 'fig fig fig'])
-    for words in ('fig kiwi', 'kiwi kiwi kiwi fig'):
+    for words in ('fig kiwi', 'kiwi kiwi kiwi fig', 'Kiwi kiwi KIWI fig', 'kiwi, kiwi. "kiwi" fig!'):
         for found in await found_by(table, oracle_text, words):
             assert found == [2, 1], words
 

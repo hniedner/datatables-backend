@@ -144,3 +144,11 @@ def test_every_tests_leg_requires_the_search_by_meaning_on_sqlite() -> None:
     loadable extensions would skip them all, and CI would pass with SQLite's vector search untested (decision 030)."""
     job = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']['tests']
     assert job.get('env', {}).get('DTB_REQUIRE_SQLITE_VEC') == '1'
+
+
+def test_the_oracle_job_requires_oracle_text() -> None:
+    """The tests of docs/databases.md's Oracle Text recipe skip on a server without Oracle Text, unless
+    DTB_REQUIRE_ORACLE_TEXT is 1 (tests/test_sql_vector_oracle.py): without it, an image that has none, as gvenzl's slim
+    ones, would skip them all, and CI would pass with the recipe untested (#694)."""
+    job = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']['oracle']
+    assert job.get('env', {}).get('DTB_REQUIRE_ORACLE_TEXT') == '1'

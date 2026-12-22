@@ -844,7 +844,8 @@ jobs:
   # Oracle Database Free, the free edition of Oracle's current release, from gvenzl/oracle-free, a community build of
   # it. Its faststart tag holds a database already created, so the job does not wait for one to be made, and APP_USER
   # creates the user dtb_test, whose schema holds the tables (tests/conftest.py checks the user's name). The digest is
-  # the multi-architecture index of 23.26.4-slim-faststart. The `minimum` leg runs the same tests on the lowest supported
+  # the multi-architecture index of 23.26.4-faststart: the regular image, as the slim one has no Oracle Text, which the
+  # recipe of docs/databases.md needs (#694). The `minimum` leg runs the same tests on the lowest supported
   # SQLAlchemy and Pydantic (on Python 3.14), installed over the locked environment as the elasticsearch 8 leg installs
   # its client: SQLAlchemy 2.0's Oracle dialect writes SQL of its own (#698), which the SQLite-only minimum-versions job
   # does not reach.
@@ -862,7 +863,7 @@ jobs:
             pins: sqlalchemy==2.0.31 pydantic==2.12.0
     services:
       oracle:
-        image: gvenzl/oracle-free:23.26.4-slim-faststart@sha256:cebd977833411a42170777d8e9ccf616a028a2bb137ae96498354ab6c7510268
+        image: gvenzl/oracle-free:23.26.4-faststart@sha256:fbcb151fb81c13e6182ccaaa86443da3a623c0998a70c45ca043a75817cd18ef
         env:
           ORACLE_PASSWORD: Dtb-test-only-1
           APP_USER: dtb_test
@@ -875,6 +876,7 @@ jobs:
       DTB_SQL_URL: oracle+oracledb://dtb_test:Dtb-test-only-1@127.0.0.1:1521/?service_name=FREEPDB1
       DTB_SQL_ASYNC_URL: oracle+oracledb_async://dtb_test:Dtb-test-only-1@127.0.0.1:1521/?service_name=FREEPDB1
       DTB_SQL_DIALECT: oracle
+      DTB_REQUIRE_ORACLE_TEXT: '1'  # without Oracle Text on the server its recipe's tests fail instead of skipping
       # Python's local zone, which python-oracledb gives the session, far from UTC, as on the mysql leg.
       TZ: America/Adak
       PINS: ${{ matrix.pins }}
