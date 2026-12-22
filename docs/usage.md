@@ -617,9 +617,9 @@ async with engine.connect() as connection:  # check_vector_search_sync on a sync
 
 On PostgreSQL it reads only the catalogue and the settings; on SQLite and DuckDB it reads every row of the table
 ([below](#on-sqlite-with-sqlite-vec)), so at start-up it costs a full scan there, and on Oracle the catalogue and,
-for a flexible column, every row ([below](#on-oracle)), and on MariaDB the catalogue ([below](#on-mariadb)). One
-`SchemaError` lists everything by which a request can raise: a database other than PostgreSQL, SQLite, DuckDB, Oracle
-or MariaDB, no pgvector or one before 0.8.0,
+for a flexible column, every row ([below](#on-oracle)), and on MariaDB and SQL Server the catalogue
+([below](#on-mariadb), [below](#on-sql-server)). One `SchemaError` lists everything by which a request can raise: a
+database other than PostgreSQL, SQLite, DuckDB, Oracle, MariaDB or SQL Server 2025, no pgvector or one before 0.8.0,
 the extension in another schema than `extension_schema` (or, with none declared, in one the search_path does not
 reach), a vector column that is missing, of other dimensions or of a type neither `vector_type` takes, and both iterative scans off, with the statements above. The last is reported
 whatever the table's size and index, so on 0.8.x it fails while a small table's requests still work: they raise only
@@ -752,7 +752,8 @@ PostgreSQL ([the limits](differences.md#search-by-meaning)):
 - **Every answer is exact**, and `max_exact_rows` has no effect: about 0.39 s warm at 100,000 rows of 768 dimensions,
   0.008 s under a filter that keeps 1 row in 50 through an index on its column, and several seconds at a million
   ([decision 037](decisions/037-search-by-meaning-on-mariadb.md)). MariaDB's vector index serves no request of the
-  library's; its draw is [#692](https://github.com/hniedner/datatables-backend/issues/692).
+  library's; it can fill a filtered page with wrong rows
+  ([#692](https://github.com/hniedner/datatables-backend/issues/692)).
 - **Cosine and l2** run, and child vectors, a query text and the row fields run as on PostgreSQL;
   `distance='inner_product'` (MariaDB has no function for it), `extension_schema` and `vector_type='halfvec'` raise
   `SchemaError`.
@@ -761,6 +762,33 @@ PostgreSQL ([the limits](differences.md#search-by-meaning)):
   value cannot be malformed, as MariaDB refuses NaN, infinity and another length when it stores one.
 - **A query text** is ranked by the app's `FullTextSearch` callable over MariaDB's SQL (`INSTR`, `REGEXP_INSTR`);
   MariaDB's own `MATCH ... AGAINST` was not tested.
+
+### On SQL Server
+
+The same declaration runs on SQL Server 2025 or later, with no extension: SQL Server computes every distance with
+`VECTOR_DISTANCE` (`'inner_product'` as its `dot`, the inner product negated). The vector column is a `VECTOR(n)` of
+float32 values (`embedding VECTOR(768)`), which SQLAlchemy reflects as `VARBINARY`; its declared or reflected type is
+never read, so declare it in any type (`LargeBinary` serves) or reflect the table. The library binds the query vector
+as the text of one JSON array, cast to `NVARCHAR(MAX)` and then to `VECTOR(n)`, so a vector of any length is one bound
+value ([the entry](databases.md#the-query-vector-is-bound-as-json-text-cast-through-nvarcharmax)). CI runs pyodbc and
+aioodbc (`fetch`) with ODBC Driver 18. What differs from PostgreSQL ([the limits](differences.md#search-by-meaning)):
+
+- **Every answer is exact**, and `max_exact_rows` has no effect: about 71 ms warm at 100,000 rows of 768
+  dimensions, 0.73 s cold, and 10 ms under a filter that keeps 1 row in 50 through an index on its column
+  ([decision 038](decisions/038-search-by-meaning-on-sql-server.md)). SQL Server's vector index filters after its
+  search, so the library writes no statement for it ([decision 036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)).
+- **Every distance** runs, and child vectors, a query text and the row fields run as on PostgreSQL. More than 1,998
+  `dimensions` (the most a `VECTOR` holds), `extension_schema` and `vector_type='halfvec'` raise `SchemaError`
+  before any statement; a float16 column (a preview) is reported by `check_vector_search`.
+- **A server without vectors** (SQL Server 2022 or earlier) raises `SchemaError` naming SQL Server 2025, before any
+  statement reads the table; Azure SQL and SQL database in Fabric are not refused, and not tested
+  ([the entry](databases.md#a-search-by-meaning-needs-sql-server-2025-and-sql-server-2022-is-refused)).
+- **The page's keys** are bound as one JSON array that `OPENJSON` reads in the key column's type, so a draw of 1,000
+  keys is one statement, whose text is the same for any number of keys, and which seeks the key's index, in any
+  collation. A query
+  text alone reads its keys back through an `IN` list, as before.
+- **A query text** is ranked by the app's `FullTextSearch` callable over SQL Server's SQL (`CHARINDEX`); SQL Server's
+  own full text (`CONTAINS`, `FREETEXTTABLE`) was not tested, and there is no recipe for it.
 
 ### Over a child table of chunks
 
@@ -1154,7 +1182,8 @@ each half, are one row of the fusion (section 5 of the PRD).
 The limits, plainly ([differences.md](differences.md#search-by-meaning) gives each reason):
 
 - Only `SQLTable` on PostgreSQL with pgvector 0.8.0 or later, on SQLite with sqlite-vec, on DuckDB 1.1 or later and
-  on Oracle 23.4 or later through python-oracledb and on MariaDB 11.7 or later, `DjangoTable` over PostgreSQL, and `SearchTable` on OpenSearch and Elasticsearch. On another database a request with a query vector
+  on Oracle 23.4 or later through python-oracledb, on MariaDB 11.7 or later and on SQL Server 2025 or later,
+  `DjangoTable` over PostgreSQL, and `SearchTable` on OpenSearch and Elasticsearch. On another database a request with a query vector
   raises `SchemaError` before any query, after the app's own mistakes above, so the app's tests on any database find
   those. `query_vector` is not in the `SyncTable` and
   `AsyncTable` Protocols.

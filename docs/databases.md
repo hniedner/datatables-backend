@@ -517,7 +517,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   fail on SQL Server. A query text alone (PRD-F50) reads its kept rows back by one bound key each, up to `top_k`
   (1,000 at most), beside the budget: at `top_k` 1,000 a request at the budget leaves about 140 parameters for the
   `base_filter`, the `scope` and expression columns (INFERRED from the compiled page; a request at the budget with a
-  text alone was not run on SQL Server).
+  text alone was not run on SQL Server). A query vector's keys are one bound JSON array (the entry on `OPENJSON`
+  below), beside the budget too.
 - **Example:** the global search `ann` over 2,098 columns binds 2,098 parameters in the filtered count and is refused;
   over 2,097 columns the count is answered and its page, which binds two more, is refused.
 - **How it is known:** MEASURED 2026-11-22 on SQL Server 2022 with ODBC Driver 18 (CI runs 45083578654 and
@@ -555,9 +556,11 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 - **What you see:** CI runs SQL Server 2025 on a database at compatibility level 170 and SQL Server 2022 at 160, the
   level a new database gets from each server (the workflow sets none), and a database at a lower level is not run.
-  The SQL the library writes only for SQL Server is three functions: `SWITCHOFFSET(..., '+00:00')` to give a
-  time-zone-aware column's UTC time, `CONVERT(VARCHAR(10), ..., 23)` for its day text and `FORMAT(..., 'R', 'en-US')`
-  for a float's search text. None is tied to a level that Microsoft's pages name (`FORMAT`'s page was not opened). The
+  The SQL the library writes only for SQL Server, beside a search by meaning, is three functions:
+  `SWITCHOFFSET(..., '+00:00')` to give a time-zone-aware column's UTC time, `CONVERT(VARCHAR(10), ..., 23)` for its
+  day text and `FORMAT(..., 'R', 'en-US')` for a float's search text. None is tied to a level that Microsoft's pages
+  name (`FORMAT`'s page was not opened). A search by meaning reads a draw's keys by `OPENJSON`, which needs level 130
+  (the entry on `OPENJSON` below). The
   SQL that SQLAlchemy's SQL Server dialect writes (the page's offset and limit, for one) is SQLAlchemy's, and its needs
   are not checked here: unknown.
 - **Example:** a database set to `COMPATIBILITY_LEVEL = 120` is the case no run of this project covers.
@@ -571,6 +574,126 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   2026-11-23) name no compatibility level for `SWITCHOFFSET` or for style 23. The second names levels only for the
   default style of `time` and `datetime2` (110).
 - **Requirement:** PRD-F21, PRD-F42, PRD-F23.
+
+### A search by meaning reads a `VECTOR(n)` column of float32 values, which SQLAlchemy reflects as `VARBINARY`
+
+- **What you see:** `vector_search` runs on a `VECTOR(n)` column of float32 values (the default base type), under
+  cosine, l2 (`euclidean`) and the inner product (`dot`, the inner product negated, as pgvector's `<#>`), each by
+  `VECTOR_DISTANCE`. The column's SQLAlchemy type is never read: SQLAlchemy has no type for it and reflects a
+  `VECTOR(3)` as `VARBINARY(20)`, and a declared `LargeBinary`, `NullType` or `String` answers alike. A `VECTOR` holds at
+  most 1,998 float32 values (error 2717 past it), so a declaration of more `dimensions` raises `SchemaError` before any
+  statement. SQL Server refuses NaN, infinity, a number float32 cannot hold and another length when it stores a value,
+  so no stored value is malformed; `check_vector_search` reads the column's type, its dimensions and its base type in
+  `sys.columns` and reports a column of another type, of other dimensions, or of float16, a preview feature
+  (`PREVIEW_FEATURES = ON`) whose distance to the float32 query vector SQL Server refuses (error 42243). A table of
+  another database (`schema='otherdb.dbo'`, or a synonym) is read in that database's `sys.columns`; one of a linked
+  server is not checked: one WARNING, and False. Under l2 and the inner product a distance past what float32 holds
+  (elements near 3e38) fails each request that keeps the row with SQL Server's own error 8115, unwrapped.
+- **Example:** `VectorSearch('embedding', 1998)` over `embedding VECTOR(1998)` answers through `fetch` and
+  `fetch_sync`, with the column declared `LargeBinary`, `NullType`, `String` or reflected.
+- **How it is known:** MEASURED 2026-12-22 on SQL Server 2025 RTM-CU11-GDR (17.0.5075.4) in CI
+  ([decision 038](decisions/038-search-by-meaning-on-sql-server.md)); pinned by `tests/test_sql_vector_sqlserver.py`,
+  which CI's `sqlserver` job runs.
+- **Requirement:** PRD-D25.
+
+### The query vector is bound as JSON text cast through `NVARCHAR(MAX)`
+
+- **What you see:** the library binds the query vector as one text, its JSON array, and the statement reads it as
+  `CAST(CAST(? AS NVARCHAR(MAX)) AS VECTOR(n))`; it is never written into the SQL. Without the first cast a text of more
+  than 2,000 characters, which a vector of about 100 dimensions passes, fails: pyodbc sends a text whose type it is not
+  given as `ntext`, which converts to no `VECTOR` (error 529, `Explicit conversion from data type ntext to vector is
+  not allowed`). The draw's keys go the same way (below). CI runs pyodbc and aioodbc with Microsoft's ODBC Driver 18;
+  mssql-python and pymssql were not run. An app that stores its own vectors binds them the same way.
+- **Example:** a vector of 1,998 dimensions, about 40,000 characters of JSON, is one bound value.
+- **How it is known:** MEASURED 2026-12-22 on SQL Server 2025 through pyodbc 5.5.0: 2,000 characters answer, 2,001
+  fail ([decision 038](decisions/038-search-by-meaning-on-sql-server.md)); pinned by
+  `test_the_query_vector_is_bound_as_the_json_text_of_its_numbers_at_every_size`, through pyodbc and aioodbc.
+- **Requirement:** PRD-F49.
+
+### NULL sorts first, so a draw leaves out the rows without a vector
+
+- **What you see:** SQL Server sorts NULL before every number and has no `NULLS LAST`, so a plain
+  `ORDER BY distance` would take a row without a vector first. Every statement the library computes a distance in
+  (the draw, the child rows' draw, the row fields' statement, a pane's draw) leaves those rows out by its `WHERE`, and
+  no other distance is NULL. A `CASE` in the `ORDER BY` would write the distance again, and SQL Server then computes it
+  again (17 s against 0.05 s at 100,000 rows of 768 dimensions). Child vectors take each parent's least distance by
+  `MIN` in a derived table: SQL Server refuses an aggregate over an expression that mixes an outer reference with a
+  column (error 8124).
+- **How it is known:** MEASURED 2026-12-22 on SQL Server 2025 in CI, NULL distances looked for with elements from 1e-45
+  to 3e38 ([decision 038](decisions/038-search-by-meaning-on-sql-server.md)); that a row without a vector takes no part
+  is pinned by
+  `test_a_row_without_a_vector_or_a_usable_distance_takes_no_part_and_the_top_k_fills_from_the_usable_rows`.
+- **Requirement:** PRD-F49, PRD-D26.
+
+### A zero vector's cosine distance is 1.0, so the library leaves it out by its norm
+
+- **What you see:** under cosine SQL Server gives a zero vector's distance as 1.0, a number, where it has no direction
+  to compare, so it would rank among the rows at 1.0 and before every row farther. It squares lengths in float32, so a
+  vector shorter than about 1e-19 is at 1.0 from its own direction too, and one longer than about 1.8e19 can be at 0.0
+  from its opposite. Under cosine every statement the library computes a distance in (the draw, the child rows' draw,
+  the row fields' statement, a pane's draw) keeps only the rows whose vector is not NULL and whose
+  `VECTOR_NORM(v, 'norm2')` is between about 1.3e-19 and 7.9e18: any other row takes no part, as a NULL vector takes
+  none, a parent whose only child vectors are such takes none, and a row only a query text found shows no distance. The
+  test costs 17 ms of a draw of 71 ms at 100,000 rows of 768 dimensions, and under 1 ms under a filter that keeps 1 row
+  in 50; written as a `CASE` around the distance it would cast the query vector once a row (56 s). Under l2 and the
+  inner product a zero vector has a distance, as everywhere. The query vector's own length is not tested beyond zero:
+  one outside those bounds ranks by a wrong angle.
+- **Example:** rows of `[0, 0, 0]`, `[1, 0, 0]` and `[0, 1, 0]`, a query of `[1, 0, 0]` under cosine: `VECTOR_DISTANCE`
+  gives 1.0, 0.0 and 1.0, and the library answers the second and the third.
+- **How it is known:** MEASURED 2026-12-22 on SQL Server 2025 in CI runs 51086666718, 51100048561 and 51101712079
+  ([decision 038](decisions/038-search-by-meaning-on-sql-server.md)); pinned by `UNDISTANCED_CASES`,
+  `test_a_stored_zero_vector_under_cosine_is_never_nearest_and_its_row_shows_no_distance` and
+  `test_a_vector_whose_length_sql_server_measures_no_angle_by_takes_no_part_under_cosine` in
+  `tests/test_sql_vector_sqlserver.py`.
+- **Requirement:** PRD-F49, PRD-D26.
+
+### The page reads a draw's keys by `OPENJSON`, in the key column's type
+
+- **What you see:** under a query vector, the page, the row fields' statement and the panes' counts bind a draw's keys
+  as one JSON array of texts, read by `OPENJSON`, so the statement's text is the same for 3 keys as for 1,000 and SQL
+  Server's limit of 2,100 parameters is never near. `ISNULL(<the key column of no row>, value)` gives each text the key
+  column's own type, length and collation, as SQL Server has them, not as SQLAlchemy declares them: the comparison
+  follows the column's collation (`a` is not `A` in a case-sensitive one) and seeks its index, and a `VARCHAR` key in
+  another code page than the database's, Cyrillic or UTF-8, keeps its characters. Whole-number, text and UUID keys are
+  read back, a UUID stored as `UNIQUEIDENTIFIER` or as 32 hexadecimal digits (`native_uuid=False`). A query text alone
+  reads its kept keys back through an `IN` list of one bound key each, as it did before (the entry on 2,097 parameters
+  above). `OPENJSON` needs a database at compatibility level 130 or later (READ,
+  https://learn.microsoft.com/en-us/sql/t-sql/functions/openjson-transact-sql), so a search by meaning does too.
+- **Example:** over 100,000 rows keyed by a `VARCHAR(10)`, the page of a draw of 1,000 keys reads the table by an
+  index seek alone.
+- **How it is known:** MEASURED 2026-12-22 on SQL Server 2025 in CI (the plans' operators); pinned by
+  `test_the_page_seeks_the_keys_index`, `test_a_key_of_another_collation_than_the_databases_is_read_back` and
+  `test_the_page_reads_up_to_1000_drawn_keys_in_one_statement_whose_text_is_the_same_for_any_number`.
+- **Requirement:** PRD-F49.
+
+### A search by meaning needs SQL Server 2025, and SQL Server 2022 is refused
+
+- **What you see:** the `VECTOR` type and `VECTOR_DISTANCE` came with SQL Server 2025 (release 17). On SQL Server 2022
+  a request with a query vector raises `SchemaError` naming SQL Server 2025, before any statement reads the table,
+  and `check_vector_search` raises the same, where `sys.columns` has no `vector_dimensions` column (error 207). The
+  library knows the server by what it is: a release of 17 or later, which the first connection tells, needs no
+  statement, and any other server is asked `SERVERPROPERTY('EngineEdition')` once for each engine: SQL Server itself (1
+  to 4) of an older release is refused, and any other answers for itself. Azure SQL Database (5), Azure SQL Managed
+  Instance (8) and SQL database in Fabric (12) have the `VECTOR` type whatever release they report, Managed Instance
+  under its always-up-to-date update policy; CI runs none of them.
+- **How it is known:** MEASURED 2026-12-22 on SQL Server 2022 CU27-GDR2 in CI; the editions READ in
+  https://learn.microsoft.com/en-us/sql/t-sql/functions/serverproperty-transact-sql and the services' vectors in
+  https://learn.microsoft.com/en-us/sql/t-sql/data-types/vector-data-type; pinned by
+  `test_a_server_without_the_vector_type_refuses_a_query_vector_and_the_check_naming_sql_server_2025` and
+  `test_a_service_that_is_no_sql_server_of_an_older_release_is_asked_and_answers_for_itself` on the 2022 leg, and by
+  `test_a_new_engine_asks_a_server_with_vectors_nothing_about_itself` on the 2025 one.
+- **Requirement:** PRD-D25.
+
+### What a search by meaning runs on SQL Server
+
+- **What you see:** every shape runs, exact: a table's own vector column, child vectors (a parent's distance is its
+  nearest child's), the distance and the nearest child's columns as row fields (#602), a query text fused with the
+  nearest rows, and a query text over child texts, each through the app's `FullTextSearch` callable over SQL Server's
+  SQL (`CHARINDEX`, `STRING_SPLIT`). SQL Server's own full text (`CONTAINS`, `FREETEXTTABLE` over a full-text index)
+  was not tested, and there is no recipe for it. No vector index is used: `VECTOR_SEARCH` over a DiskANN index filters
+  after its search ([decision 036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)).
+- **How it is known:** MEASURED 2026-12-22 on SQL Server 2025, pinned by `tests/test_sql_vector_sqlserver.py`.
+- **Requirement:** PRD-D25, PRD-D26, PRD-F50.
 
 ## SQLite
 

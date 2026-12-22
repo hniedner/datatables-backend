@@ -51,6 +51,11 @@ requirements and milestones. Notes about the application this was derived from l
   (and, where `lower_case_table_names` is 0, `Dtb_Test_Vec_Items`), `dtb_test_vec_keys`, `dtb_test_vec_chunks` and
   `dtb_test_vec_passages`, and the database `dtb_test_vec_other`, which it creates when it is missing (so the user must
   be allowed to create it), with its `dtb_test_vec_items`;
+  on SQL Server `tests/test_sql_vector_sqlserver.py` runs there too (on 2025 every test, on 2022 the refusals),
+  owning `dtb_test_vec_items`, `dtb_test_vec_keys`, `dtb_test_vec_chunks` and `dtb_test_vec_passages` in the default
+  schema, the synonym `dtb_test_vec_alias` and the database `dtb_test_vec_other`, which it creates when it is missing (so
+  the user must be allowed to create it), with its `dtb_test_vec_items`, and turning the database's `PREVIEW_FEATURES` on for one float16 test and off again, so the user must be
+  allowed to alter the database's scoped configuration;
   DuckDB
   needs no server: `uv sync --group duckdb`, `DTB_SQL_URL=duckdb:///<dir>/dtb_test.duckdb` alone (it has no async
   driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; the pgvector search-by-meaning tests that need a database run on PostgreSQL only,

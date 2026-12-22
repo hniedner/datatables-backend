@@ -92,9 +92,11 @@ DEFAULT_MAX_EXACT_ROWS = 10_000
 class VectorSearch:
     """The table's vector column, which a query vector passed to ``fetch`` is compared with (PRD-D25, PRD-F49).
 
-    On SQLite with sqlite-vec and on DuckDB every answer is exact, at every size, so ``max_exact_rows`` has no effect
-    there; ``extension_schema`` and ``vector_type='halfvec'`` raise ``SchemaError`` at the first request with a query
-    vector there, and on SQLite ``distance='inner_product'`` too (sqlite-vec has none).
+    On every SQL database but PostgreSQL with pgvector every answer is exact, at every size, so ``max_exact_rows`` has
+    no effect there; what a database cannot answer of the declaration (pgvector's ``extension_schema`` and
+    ``vector_type='halfvec'`` everywhere else, and a distance or a size a database lacks) raises ``SchemaError`` at the
+    first request with a query vector, before any statement. PRD-D25 names the databases, and docs/databases.md gives
+    each one's rules.
 
     Args:
         field: The source's name for the vector column, as ``Column.field`` names a column's. It is never shown.
@@ -107,7 +109,7 @@ class VectorSearch:
             the database's answer under the index, which under a filter whose rows lie far from the query can be a full
             page of wrong rows, with nothing logged: declare more rows with a vector (child rows under child vectors)
             than such a filter leaves (#704). ``None`` means 10,000; any other value is a whole number of at least
-            ``top_k``. No effect on SQLite, DuckDB, Oracle and MariaDB, which answer exact.
+            ``top_k``. No effect where every answer is exact (above).
         extension_schema: The schema pgvector is installed in, which then qualifies the distance operator and the
             vector type in every statement; ``None`` lets the search_path find it.
         vector_type: pgvector's type the distance is computed in: ``'vector'``, or ``'halfvec'`` for a ``halfvec``

@@ -14,7 +14,7 @@ past 9999).
 ## Search by meaning
 
 - Only `SQLTable` on PostgreSQL with pgvector, `DjangoTable` over it, `SQLTable` on SQLite with the sqlite-vec
-  extension, on DuckDB, on Oracle and on MariaDB, and `SearchTable` on OpenSearch and Elasticsearch run a search by meaning (`query_vector`), which is not in
+  extension, on DuckDB, on Oracle, on MariaDB and on SQL Server 2025, and `SearchTable` on OpenSearch and Elasticsearch run a search by meaning (`query_vector`), which is not in
   the `SyncTable` and `AsyncTable` Protocols. MongoDB has none: its `$vectorSearch` needs a separate search process and
   an index that names every filter field, and takes no text-contains filter. MySQL Community stores vectors but has no
   distance function, so MySQL stays refused, under the dialect name MariaDB shares
@@ -58,12 +58,21 @@ past 9999).
   0.39 s warm at 100,000 rows of 768 dimensions on the default 128 MB buffer pool, 0.008 s under a filter that keeps 1
   row in 50 through an index on its column, and several seconds at a million (INFERRED)
   ([decision 037](decisions/037-search-by-meaning-on-mariadb.md)). That is no advice to answer a large table exact:
-  the draw MariaDB's index serves is [#692](https://github.com/hniedner/datatables-backend/issues/692), and until then
-  such a table belongs on PostgreSQL with pgvector. There is no inner product, as MariaDB has no function for it:
+  under a filter MariaDB's index can fill the page with wrong rows, and nothing tells
+  ([#692](https://github.com/hniedner/datatables-backend/issues/692)), so the library does not use it. There is no inner product, as MariaDB has no function for it:
   `distance='inner_product'` raises, as do `extension_schema` and `vector_type='halfvec'`. It needs MariaDB 11.7 or
   later ([the entry][databases-mariadb-version]), and SQLAlchemy cannot reflect a `VECTOR` column
   ([the entry][databases-mariadb-vector]). A zero vector under cosine comes back from MariaDB as 0.0, the nearest
   distance; the library leaves its row out, as everywhere ([the entry][databases-mariadb-nan]).
+- On SQL Server every answer is exact too: its vector index filters after its search, which cannot keep `top_k` rows
+  under a filter ([decision 036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)), so the library writes no
+  statement for it, and `max_exact_rows` has no effect. A request reads every row the filters leave: 71 ms warm and
+  734 ms cold at 100,000 rows of 768 dimensions, 10 ms under a filter that keeps 1 row in 50 through an index on its
+  column ([decision 038](decisions/038-search-by-meaning-on-sql-server.md)). A `VECTOR` holds at most 1,998 float32
+  values, so a larger embedding (3,072 dimensions) raises, as do `extension_schema` and `vector_type='halfvec'`; a
+  float16 column, a preview feature, is not supported (`check_vector_search` reports it). It needs SQL Server 2025
+  ([the entry][databases-sqlserver-2022]); Azure SQL and SQL database in Fabric have vectors and are not
+  refused, but CI does not run them.
 - On the search engines the nearest documents are the engine's answer at every size: the library has no exact side there, so
   `max_exact_rows` raises when the table is built. An answer of fewer than `top_k` documents is kept as found, with no
   error and no WARNING: without a count of the matching documents, which a nearest-documents search does not give
@@ -241,3 +250,4 @@ past 9999).
 [databases-mariadb-version]: databases.md#a-search-by-meaning-needs-mariadb-117-or-later
 [databases-mariadb-vector]: databases.md#a-search-by-meaning-reads-a-vectorn-column-which-sqlalchemy-cannot-reflect
 [databases-mariadb-nan]: databases.md#a-zero-vectors-cosine-distance-is-a-nan-that-mariadb-sends-as-00
+[databases-sqlserver-2022]: databases.md#a-search-by-meaning-needs-sql-server-2025-and-sql-server-2022-is-refused
