@@ -10,7 +10,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - PostgreSQL: the WARNING `datatables_nearest_rows_approximate` no longer says that an index answered where the column may
   have none and the rows are exact (PRD-C21, #724).
 - PostgreSQL: `check_vector_search` logs a WARNING, and returns False, for an index that serves no filtered request between
-  10,001 and 500,000 matching rows, while `max_exact_rows` is unset: the database does not hold the key unique, or
+  10,001 and 500,000 matching rows, while `max_exact_rows` is unset and `top_k` is at most 100: the database does not hold the key unique, or
   other tables inherit from the table (PRD-D25, #724).
 
 ## [2.6.0] - 2026-12-23

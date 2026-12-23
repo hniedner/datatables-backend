@@ -3969,18 +3969,25 @@ SLOWER_FINDINGS = [
 
 
 @ON_PGVECTOR
-@pytest.mark.parametrize('options', [{'max_exact_rows': 10_000}, {'top_k': 101}], ids=['max_exact_rows', 'top_k'])
+@pytest.mark.parametrize(
+    ('unique_key', 'options'),
+    [('id', {'max_exact_rows': 10_000}), ('id', {'top_k': 101}), (('id', 'team'), {})],
+    ids=['max_exact_rows', 'top_k', 'a key of two columns'],
+)
 def test_a_key_not_held_unique_is_no_finding_where_a_unique_one_would_change_nothing(
-    session: Session, caplog: pytest.LogCaptureFixture, options: dict[str, Any]
+    session: Session, caplog: pytest.LogCaptureFixture, unique_key: str | tuple[str, ...], options: dict[str, Any]
 ):
     """PRD-D25, PRD-C21 (#724): with `max_exact_rows` set the index answers every request above it, whatever the key, and
-    above a `top_k` of 100 no request reads the 1,000 nearest rows: the key is no finding and the check returns True.
+    above a `top_k` of 100 no request reads the 1,000 nearest rows, and one with a key of several columns is refused: the key is no finding and the check returns True.
     Catches a start-up check that fails for the way out its own WARNING names, and advice that changes nothing."""
     created(session, 'vector(3)', COSINE_HNSW)
     set_locally(session, BOTH_ON)
     for statement in KEY_NOT_UNIQUE:
         session.execute(text(statement))
-    checked = checked_sync(checking(**options), session, caplog)
+    table = SQLTable(
+        declared, ITEM_COLUMNS, unique_key=unique_key, vector_search=VectorSearch('embedding', 3, **options)
+    )
+    checked = checked_sync(table, session, caplog)
     assert (checked.returned, checked.error, checked.warnings) == (True, None, ()), checked
 
 

@@ -410,7 +410,7 @@ async def _index_warnings(
     and the key's columns."""
     column = cast('ColumnClause[object]', read[0]).name
     indexes = (await waits.execute(VECTOR_INDEXES.params(relation=name, column=column), beside=True)).all()
-    asked = _serving(declaration, indexes) and _is_probed(declaration, read[1])
+    asked = not _METHODS.isdisjoint(_serving(declaration, indexes)) and _is_probed(declaration, read[1])
     unprobed = await _unprobed(waits, name, declaration, read) if asked else []
     return [*index_findings(column, declaration, indexes, settings), *unprobed]
 
