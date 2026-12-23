@@ -38,6 +38,7 @@ from pymongo import monitoring
 import pytest
 
 from datatables_backend import Column
+from datatables_backend import DTParams
 from datatables_backend import DTResponse
 from datatables_backend.mongodb import MongoTable
 
@@ -837,3 +838,57 @@ async def test_the_default_key_ranks_its_rows_though_no_column_reads_it(database
         {'label': 'a'},
         {'label': 'd'},
     ]
+
+
+# -- a table linked to a graph view (docs/usage.md, PRD-F31, PRD-P13, #734) ---
+
+
+async def both(table: MongoTable, params: DTParams, db: Any, scope: dict[str, Any] | None = None) -> list[DTResponse]:
+    """The answers of `fetch_sync` and of `fetch`, through a client of the test's own for `fetch`."""
+    async_client: AsyncMongoClient[dict[str, Any]] = AsyncMongoClient(MONGODB_URL)
+    try:
+        other = await table.fetch(params, async_client[MONGODB_DATABASE], scope=scope)
+    finally:
+        await async_client.close()
+    return [table.fetch_sync(params, db, scope=scope), other]
+
+
+#: 5,000 documents keyed by `_id`, an odd one labelled `open` and an even one `closed`
+NODES = [{'_id': number, 'label': 'open' if number % 2 else 'closed'} for number in range(1, 5_001)]
+GRAPHED = MongoTable(COLLECTION, [Column('node', field='_id', type='number'), Column('label')])
+
+
+async def test_a_scope_of_one_in_keeps_the_documents_of_257_and_of_4000_keys(database: Any):
+    """PRD-F31 on the server: a scope of one `$in`, the form docs/usage.md gives above 256 keys, makes the selected
+    documents the table: `recordsTotal` is their number, a search shrinks only `recordsFiltered`, and the rows come in
+    the key's order though the keys are listed in the reverse one. Catches a server that refuses that many keys in the
+    page or in a count, and a scope left out of either."""
+    db = holding(database, *NODES)
+    everything, searched = request('node', 'label'), request('node', 'label', search={'value': 'open'})
+    for count in (257, 4_000):
+        keys = list(range(5_001 - count, 5_001))
+        opened = [key for key in keys if key % 2]
+        for params, rows in ((everything, keys), (searched, opened)):
+            for response in await both(GRAPHED, params, db, {'_id': {'$in': keys[::-1]}}):
+                assert [row['node'] for row in response.data] == rows[:10], response.error
+                assert (response.recordsTotal, response.recordsFiltered) == (count, len(rows))
+
+
+async def test_a_copy_of_the_tables_request_with_a_cap_answers_the_first_documents_and_counts_every_match(
+    database: Any,
+):
+    """PRD-P13, PRD-C2 on the server: a request read under the default maximum of 1,000 and copied with `start` 0 and a
+    cap of 1,500 as `length` answers the first 1,500 of the 2,500 matches in its order, with both counts whole; all rows (`length`
+    -1) under that maximum are refused with the same counts. Catches a page cut or refused at the maximum, and
+    `recordsFiltered` cut at the cap."""
+    db = holding(database, *NODES)
+    order = [{'column': 0, 'dir': 'desc'}]
+    page = request('node', 'label', start=20, search={'value': 'open'}, order=order)
+    capped = page.model_copy(update={'start': 0, 'length': 1_500})
+    for response in await both(GRAPHED, capped, db):
+        assert [row['node'] for row in response.data] == list(range(4_999, 0, -2))[:1_500], response.error
+        assert (response.recordsTotal, response.recordsFiltered) == (5_000, 2_500)
+    every = page.model_copy(update={'start': 0, 'length': -1})
+    for response in await both(GRAPHED, every, db):
+        assert (response.errorCode, response.data) == ('page_out_of_range', [])
+        assert (response.recordsTotal, response.recordsFiltered) == (5_000, 2_500)

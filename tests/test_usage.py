@@ -243,6 +243,164 @@ def test_the_ranked_route_embeds_no_text_without_a_word_or_past_the_bound(ranked
     assert calls == []
 
 
+GRAPH_SECTION = USAGE.split('## A table linked to a graph view\n', 1)[1].split('\n## ', 1)[0]
+GRAPH_BLOCKS = re.findall(r'```python\n(.*?)```', GRAPH_SECTION, re.DOTALL)
+#: The documents of tenant 1, by their ids, and those of tenant 2 after them
+OWN, OTHERS = range(1, 1_301), range(1_301, 1_311)
+#: Two titles that a SearchBuilder value tells apart only while its HTML escapes are read back once
+TITLES = {2: 'even &lt;', 4: 'even <'}
+#: Whether the routes' `current_tenant` refuses the user, which a test sets for its own length
+TENANT = {'refused': False}
+
+
+def known_tenant() -> int:
+    """The routes' `current_tenant`: tenant 1, or a 401 while `TENANT` says so."""
+    from fastapi import HTTPException
+
+    if TENANT['refused']:
+        raise HTTPException(401)
+    return 1
+
+
+def linked_rows() -> list[dict[str, Any]]:
+    """The documents of both tenants, titled `odd` or `even` by their id but for `TITLES`."""
+    return [
+        {'id': key, 'tenant_id': 1 if key in OWN else 2, 'title': TITLES.get(key, 'odd' if key % 2 else 'even')}
+        for key in (*OWN, *OTHERS)
+    ]
+
+
+@pytest.fixture
+def linked() -> Iterator[Any]:
+    """docs/usage.md's three routes of a table linked to a graph view as written, behind FastAPI on an aiosqlite table,
+    for tenant 1: a call posts a body to a route and gives its status and its answer."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import StaticPool
+
+    metadata = sa.MetaData()
+    documents_table = sa.Table(
+        'documents',
+        metadata,
+        sa.Column('id', sa.Integer, primary_key=True),
+        sa.Column('tenant_id', sa.Integer),
+        sa.Column('title', sa.String),
+    )
+    engine = create_async_engine('sqlite+aiosqlite://', poolclass=StaticPool)
+
+    async def get_session() -> Any:
+        async with AsyncSession(engine) as session:
+            yield session
+
+    scope: dict[str, Any] = {
+        '__name__': 'routes',
+        'app': FastAPI(),
+        'metadata': metadata,
+        'get_session': get_session,
+        'current_tenant': known_tenant,
+        'documents_table': documents_table,
+        'documents': SQLTable(documents_table, [Column('id'), Column('title')]),
+    }
+    for block in GRAPH_BLOCKS:
+        exec(compile(block, 'docs/usage.md', 'exec'), scope)  # noqa: S102
+
+    async def create() -> None:
+        async with engine.begin() as connection:
+            await connection.run_sync(metadata.create_all)
+            await connection.execute(sa.insert(documents_table), linked_rows())
+
+    asyncio.run(create())
+
+    def post(path: str, body: Any) -> tuple[int, Any]:
+        content = body if isinstance(body, str) else json.dumps(body)
+        answer = client.post(path, content=content, headers={'Content-Type': 'application/json'})
+        return answer.status_code, answer.json()
+
+    with TestClient(scope['app']) as client:
+        yield post
+    asyncio.run(engine.dispose())
+
+
+def shown(answered: tuple[int, Any]) -> tuple[list[int], int, int]:
+    """The ids of the rows a table's route answered, and its two counts."""
+    status, answer = answered
+    assert (status, answer.get('error')) == (200, None), answer
+    return [row['id'] for row in answer['data']], answer['recordsTotal'], answer['recordsFiltered']
+
+
+def test_the_linked_table_shows_the_picked_nodes_of_the_tenant_as_a_list_or_as_a_stored_selection(linked: Any):
+    """The recipe of docs/usage.md: a few picked nodes come in their own order and leave `recordsTotal` whole; a stored
+    selection of 300 is the whole table, in the key's order; another tenant's keys show nothing either way, an empty
+    list and an empty selection show no row, and no key at all shows the table as it is. Catches a recipe that drops
+    the tenant's scope when nodes are picked, reads an empty list as none, or stores a selection it does not read."""
+    assert shown(linked('/documents/table', ranked_body(nodes=[7, 1_301, 3]))) == ([7, 3], 1_300, 2)
+    assert shown(linked('/documents/table', ranked_body(nodes=[])))[0] == []
+    assert shown(linked('/documents/table', ranked_body())) == (list(range(1, 11)), 1_300, 1_300)
+    keys = [*reversed(OTHERS), *range(1_300, 1_010, -1)]
+    _, stored = linked('/documents/selection', {'nodes': keys})
+    assert shown(linked('/documents/table', ranked_body(**stored))) == (list(range(1_011, 1_021)), 290, 290)
+    _, empty = linked('/documents/selection', {'nodes': []})
+    assert shown(linked('/documents/table', ranked_body(**empty))) == ([], 0, 0)
+
+
+@pytest.mark.parametrize(
+    ('path', 'picked'),
+    [
+        ('/documents/table', {'nodes': list(range(257))}),
+        ('/documents/table', {'nodes': ['7']}),
+        ('/documents/table', {'nodes': [True]}),
+        ('/documents/table', {'nodes': [2**31]}),
+        ('/documents/table', {'selection': 'x' * 32}),
+        ('/documents/selection', {'nodes': list(range(10_001))}),
+        ('/documents/selection', {'nodes': [2**31]}),
+    ],
+    ids=['257 nodes', 'text', 'a boolean', 'out of range', 'no selection id', '10,001 nodes', 'out of range, stored'],
+)
+def test_the_linked_routes_refuse_a_picked_node_the_app_must_not_trust(linked: Any, path: str, picked: dict[str, Any]):
+    """The recipe's checks of what the browser sent: each wrong selection is a 422, where `ranked` would raise and the
+    route answer 500, or the database would be handed an unbounded list. Catches a recipe that leaves a check out."""
+    assert linked(path, ranked_body(**picked) if path.endswith('table') else picked) == (
+        422,
+        {'detail': 'nodes or selection is not valid'},
+    )
+
+
+def test_the_selection_route_reads_no_body_before_the_user_is_known_and_none_past_its_limit(
+    linked: Any, monkeypatch: pytest.MonkeyPatch
+):
+    """The recipe's route that stores a selection: a body past 256 KiB is a 413, and an unknown user's is refused by
+    `current_tenant` though it is no JSON. Catches a body read whole before its size is checked, and a body parameter,
+    which FastAPI reads and decodes before the user is known: it answers 422 to a stranger."""
+    assert linked('/documents/selection', {'nodes': [], 'more': 'x' * 300_000})[0] == 413
+    monkeypatch.setitem(TENANT, 'refused', True)
+    assert linked('/documents/selection', '{')[0] == 401
+
+
+def test_the_graph_gets_the_first_keys_of_the_tables_matches_up_to_the_cap_and_their_number(linked: Any):
+    """The recipe's request for the graph, sent the parameters of the table's third page, with picked nodes among them:
+    the first 1,000 of the tenant's 1,300 in the table's order and the number that match, 1,300; under a search the
+    650 it matches. The picked nodes do not narrow it; a filter's mistake gives no node and an error;
+    and a SearchBuilder value finds the table's rows, its escapes read back once. Catches a recipe
+    that keeps the page's `start` or `length`, takes the graph's nodes from the selection, drops the filters, or
+    parses the request a second time (`&lt;` then finds the title that holds `<`)."""
+    order = [{'column': 0, 'dir': 'desc'}]
+    page = ranked_body(start=20, order=order, nodes=[7])
+    assert linked('/documents/graph', page) == (
+        200,
+        {'nodes': list(range(1_300, 300, -1)), 'matched': 1_300, 'error': None},
+    )
+    _, searched = linked('/documents/graph', {**page, 'search': {'value': 'odd'}})
+    assert (searched['nodes'], searched['matched']) == (list(range(1_299, 0, -2)), 650)
+    _, mistaken = linked('/documents/graph', {**page, 'search': {'value': 'x' * 256}})
+    assert (mistaken['nodes'], mistaken['error'] is None) == ([], False)
+    escaped = {'condition': 'contains', 'origData': 'title', 'type': 'string', 'value': ['&amp;lt;']}
+    built = {**ranked_body(), 'searchBuilder': {'logic': 'AND', 'criteria': [escaped]}}
+    assert shown(linked('/documents/table', built))[0] == [2]
+    assert linked('/documents/graph', built)[1]['nodes'] == [2]
+
+
 @pytest.mark.usefixtures('sqlite_vec')
 async def test_the_sqlite_vec_block_loads_the_extension_on_each_connection_of_both_its_engines(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
