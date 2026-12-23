@@ -104,6 +104,7 @@ from ._opensearch.vector import Nearest
 from ._opensearch.vector import Vector
 from ._opensearch.vector import check_nested
 from ._opensearch.vector import draw_of
+from ._opensearch.vector import elastic_refusal
 from ._opensearch.vector import engine_full_text
 from ._opensearch.vector import engine_vector
 from ._opensearch.vector import text_query
@@ -150,6 +151,7 @@ from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import InvalidFilterError
 from .protocol import PartialResultError
+from .protocol import SchemaError
 from .rows import RowHooks
 from .rows import check_row_hooks
 
@@ -722,7 +724,10 @@ class SearchTable:
         if vector is None:
             return None
         declaration, floats = query_vector(vector, self._vector_search, ranked=ranked is not None)
-        return Vector(declaration, floats, elastic=is_elastic(client), nested=self._nested)
+        elastic = is_elastic(client)
+        if elastic and (refusal := elastic_refusal(declaration)) is not None:
+            raise SchemaError(refusal)
+        return Vector(declaration, floats, elastic=elastic, nested=self._nested)
 
     # -- the start-up check -----------------------------------------------------------------------------------------
 

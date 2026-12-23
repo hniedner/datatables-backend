@@ -21,6 +21,7 @@ from .clients import is_elastic
 from .mapping import ELASTIC_FIELD_CAPS_PRIVILEGE
 from .mapping import FIELD_CAPS_PRIVILEGE
 from .mapping import unfit
+from .vector import elastic_refusal
 
 if TYPE_CHECKING:
     from ..columns import Distance
@@ -265,6 +266,7 @@ def vector_fits(check: VectorCheck, read: VectorRead) -> bool:
             'a pattern that matches one.'
         )
     unchecked = unreported_by_index(check.engine, field, mappings)
+    _tell_rescored(check, mappings)
     path_errors, warnings = _path_warned(check, mappings, read)
     if errors := [*_vector_errors(check, mappings), *path_errors]:
         raise unfit(check.index, 'vector_search', errors)
@@ -289,7 +291,42 @@ def _vector_errors(check: VectorCheck, mappings: Mapping[str, Mapping[str, objec
     """Every finding against the declaration in the vector field's ``mappings``, by index, and one for a field
     mapped two ways across them."""
     found = (vector_mismatch(check.engine, check.declaration, index, mapping) for index, mapping in mappings.items())
-    return [*(problem for problems in found for problem in problems), *_two_ways(check, mappings)]
+    return [*_refused(check), *(problem for problems in found for problem in problems), *_two_ways(check, mappings)]
+
+
+def _refused(check: VectorCheck) -> list[str]:
+    """What Elasticsearch does not take of the declaration (``elastic_refusal``); none on OpenSearch."""
+    refusal = elastic_refusal(check.declaration) if check.engine is ELASTICSEARCH else None
+    return [] if refusal is None else [refusal]
+
+
+#: The compression levels at which OpenSearch keeps the neighbours it finds compressed and scores them again from the
+#: full vectors, and those at which ``mode: on_disk`` does not (READ in k-NN's ``CompressionLevel``, 3.10.0)
+_RESCORED_LEVELS = frozenset({'4x', '8x', '16x', '32x', '64x'})
+_PLAIN_LEVELS = frozenset({'1x', '2x'})
+
+
+def _rescored(mapping: Mapping[str, object] | None) -> bool:
+    """Whether OpenSearch reads full vectors again for the neighbours it finds in a field of ``mapping`` (#722)."""
+    if mapping is None:
+        return False
+    level = mapping.get('compression_level')
+    return level in _RESCORED_LEVELS or (mapping.get('mode') == 'on_disk' and level not in _PLAIN_LEVELS)
+
+
+def _tell_rescored(check: VectorCheck, mappings: Mapping[str, Mapping[str, object] | None]) -> None:
+    """Log at INFO each index of OpenSearch that keeps the field's vectors compressed, where the declaration leaves
+    ``candidates`` to the library: no finding, as every request answers, but slower than it may have to (#722)."""
+    chosen = check.engine is ELASTICSEARCH or check.declaration.candidates is not None
+    for index in () if chosen else filter(lambda name: _rescored(mappings[name]), mappings):
+        log.info(
+            'datatables_vector_search_check: "%s" in "%s" is disk-based or compressed, so OpenSearch reads full '
+            'vectors again for up to 10,000 neighbours of a search by meaning, which can take long on a large index: '
+            'set candidates to ask for fewer.',
+            check.declaration.field,
+            index,
+            extra={'vector_field': check.declaration.field, 'index': index},
+        )
 
 
 def _two_ways(check: VectorCheck, mappings: Mapping[str, Mapping[str, object] | None]) -> list[str]:

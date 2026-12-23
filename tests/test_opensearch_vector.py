@@ -106,18 +106,25 @@ BY_SCORE_THEN_KEY = [{'_score': {'order': 'desc'}}, {'id': {'order': 'asc', 'mis
 SECRET = [0.123456789, 0.987654321, 1.0]
 
 
+def candidates_keyword(candidates: int | None) -> dict[str, Any]:
+    """`VectorSearch`'s keyword of ``candidates`` (#722), none for None."""
+    return {} if candidates is None else {'candidates': candidates}
+
+
 def vector_table(
     *,
     unique_key: str | tuple[str, ...] = 'id',
     vector: Mapping[str, Any] | None = None,
     index: str = 'docs',
     field: str = FIELD,
+    candidates: int | None = None,
     **options: Any,
 ) -> SearchTable:
     """`COLUMNS` on ``index`` declaring the vector field ``field`` (`embedding`) of 3 dimensions, `top_k` 4 unless
-    ``vector`` says otherwise, under PUBLISHED unless ``options`` give another base filter."""
+    ``vector`` says otherwise, with ``candidates`` when it is set, under PUBLISHED unless ``options`` give another base
+    filter."""
     options.setdefault('base_filter', PUBLISHED)
-    declared: dict[str, Any] = {'top_k': 4, **(vector or {})}
+    declared: dict[str, Any] = {'top_k': 4, **(vector or {}), **candidates_keyword(candidates)}
     return SearchTable(
         index, COLUMNS, unique_key=unique_key, vector_search=VectorSearch(field, 3, **declared), **options
     )
@@ -824,25 +831,28 @@ def test_a_draw_under_no_filter_at_all_carries_none():
 
 
 @pytest.mark.parametrize(
-    ('top_k', 'neighbours'),
+    ('top_k', 'candidates', 'neighbours'),
     [
-        pytest.param(1, 500, id='at-least-500'),
-        pytest.param(250, 500, id='the-largest-top_k-on-the-floor'),
-        pytest.param(251, 502, id='twice-top_k-just-past-the-floor'),
-        pytest.param(1000, 2000, id='the-largest-top_k'),
+        pytest.param(1, None, 500, id='at-least-500'),
+        pytest.param(250, None, 500, id='the-largest-top_k-on-the-floor'),
+        pytest.param(251, None, 502, id='twice-top_k-just-past-the-floor'),
+        pytest.param(1000, None, 2000, id='the-largest-top_k'),
+        pytest.param(250, 250, 250, id='candidates-at-top_k'),
+        pytest.param(1, 10_000, 10_000, id='candidates-at-10,000'),
     ],
 )
-def test_on_opensearch_a_draw_without_a_filter_asks_for_twice_top_k_neighbours_and_at_least_500(
-    top_k: int, neighbours: int
+def test_on_opensearch_a_draw_without_a_filter_asks_for_twice_top_k_neighbours_and_at_least_500_or_for_candidates(
+    top_k: int, candidates: int | None, neighbours: int
 ):
     """PRD-F49, #704: under no filter at all OpenSearch is asked for `max(500, 2 * top_k)` neighbours, `size` stays
     `top_k` and the whole body is pinned, so that the rows and `recordsFiltered` are at most `top_k` though the engine
     finds more (one of the 7 documents with a vector at `top_k` 1). Catches `k` left at `top_k`, whose answer can miss
     every one of the nearest documents, the floor or the factor off, the filtered draw's 10,000 asked for without a
     filter, and `size` raised with `k`. At the largest `top_k` the declaration takes `k` is 2,000, so the engine's
-    bound of 10,000 is never reached."""
+    bound of 10,000 is never reached. `candidates` (#722) is taken at both of its bounds, `top_k` and 10,000, and is
+    the `k` as declared: catches a bound off by one, and a `k` raised to the floor of 500."""
     client = Cluster()
-    searched = vector_table(vector={'top_k': top_k}, base_filter=None)
+    searched = vector_table(vector={'top_k': top_k}, candidates=candidates, base_filter=None)
     response = searched.fetch_sync(request(*NAMES), client, **nearest(QUERY))
     [draw] = draws(client)
     assert draw == {
@@ -1395,6 +1405,60 @@ def test_every_finding_is_listed_in_one_schema_error():
     assert ['4' in message, "distance='l2'" in message, 'nmslib' in message] == [True, True, True], message
 
 
+def by_mode(**keys: str) -> dict[str, Any]:
+    """A `knn_vector` field's mapping without a method, its space and ``keys`` (`mode`, `compression_level`) at the top
+    level, as OpenSearch takes them."""
+    return {'type': 'knn_vector', 'dimension': 3, 'space_type': 'cosinesimil', **keys}
+
+
+@pytest.mark.parametrize(
+    ('candidates', 'by_index', 'named'),
+    [
+        pytest.param(None, {'docs-1': by_mode(mode='on_disk')}, ['docs-1'], id='on_disk'),
+        *(
+            pytest.param(None, {'docs-1': by_mode(compression_level=level)}, ['docs-1'], id=level)
+            for level in ('4x', '8x', '16x', '32x', '64x')
+        ),
+        pytest.param(
+            None,
+            {'docs-1': by_mode(mode='on_disk', compression_level='32x'), 'docs-2': by_mode(mode='on_disk')},
+            ['docs-1', 'docs-2'],
+            id='one-for-each-index-under-both-keys-too',
+        ),
+        pytest.param(
+            None, {'docs-1': by_mode(), 'docs-2': by_mode(compression_level='16x')}, ['docs-2'], id='the-second-alone'
+        ),
+        pytest.param(None, {'docs-1': by_mode(compression_level='1x')}, [], id='1x'),
+        pytest.param(None, {'docs-1': by_mode(compression_level='2x')}, [], id='2x'),
+        pytest.param(500, {'docs-1': by_mode(mode='on_disk', compression_level='32x')}, [], id='candidates-set'),
+        pytest.param(None, {'docs-1': by_mode(mode='on_disk', compression_level='2x')}, [], id='on-disk-at-2x'),
+    ],
+)
+async def test_the_check_names_candidates_once_for_each_index_that_keeps_the_vectors_compressed(
+    candidates: int | None, by_index: dict[str, Any], named: list[str], caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25, #722: for a field an index maps `mode: on_disk` or with a `compression_level` of 4x to 64x, each check
+    logs one INFO `datatables_vector_search_check` for that index, naming the field, the index and `candidates`, and
+    still returns True; it logs nothing at 1x or 2x, nor where `candidates` is set. A mapping without either key, and
+    Elasticsearch's quantized `dense_vector`, stay silent in the tests of a fitting mapping. Catches a level or the
+    mode left out, a record per key instead of per index, only the first index read, the finding raised, logged as a
+    WARNING or turned into False (which would read as a declaration that is not checked), an index compressed unlike
+    another taken for a field mapped two ways, and an adopter who has set `candidates` told to set it."""
+    searched = vector_table(candidates=candidates)
+    answer = mappings(by_index)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    assert searched.check_vector_search_sync(cast('Any', Mapped(answer))) is True
+    synced = list(caplog.records)
+    caplog.clear()
+    assert await searched.check_vector_search(cast('Any', AsyncMapped(answer))) is True
+    for records in (synced, caplog.records):
+        assert [(record.name, record.levelname) for record in records] == [('datatables_backend', 'INFO')] * len(named)
+        for index, record in zip(named, records, strict=True):
+            message = record.getMessage()
+            assert message.startswith('datatables_vector_search_check:'), message
+            assert [name for name in (FIELD, index, 'candidates') if name not in message] == [], message
+
+
 #: opensearch-py's 403, whose reason holds the user's name
 REFUSAL = AuthorizationException(
     403,
@@ -1531,6 +1595,30 @@ class AsyncElasticCluster(ElasticCluster):
         return ElasticCluster.count(self, index=index, body=body)
 
 
+async def elastic_answered(
+    searched: SearchTable, params: DTParams, recorded: ElasticCluster, **keywords: Any
+) -> DTResponse:
+    """The answer of `fetch`, for an `AsyncElasticCluster`, or `fetch_sync` with elasticsearch-py's client of that kind,
+    whose `search` and `count` ``recorded`` answers."""
+    if not isinstance(recorded, AsyncElasticCluster):
+        client = Elasticsearch(UNREACHABLE)
+        vars(client).update(search=recorded.search, count=recorded.count)
+        try:
+            return searched.fetch_sync(params, client, **keywords)
+        finally:
+            client.close()
+    async_client = AsyncElasticsearch(UNREACHABLE)
+    vars(async_client).update(search=recorded.search, count=recorded.count)
+    try:
+        return await searched.fetch(params, async_client, **keywords)
+    finally:
+        await async_client.close()
+
+
+def elastic_cluster(through: str, documents: Sequence[Stored] = DOCUMENTS) -> ElasticCluster:
+    return (AsyncElasticCluster if through == 'async' else ElasticCluster)(documents)
+
+
 async def elastic_fetched(
     searched: SearchTable,
     params: DTParams,
@@ -1540,25 +1628,11 @@ async def elastic_fetched(
     vector_field: str = FIELD,
     **keywords: Any,
 ) -> tuple[DTResponse, ElasticCluster]:
-    """The answer of `fetch_sync` (``through`` 'sync') or `fetch` with elasticsearch-py's client of that kind, whose
-    `search` and `count` an `ElasticCluster` of ``documents`` and ``vector_field`` answers, and that stand-in."""
-    if through == 'sync':
-        recorded = ElasticCluster(documents)
-        recorded.vector_field = vector_field
-        client = Elasticsearch(UNREACHABLE)
-        vars(client).update(search=recorded.search, count=recorded.count)
-        try:
-            return searched.fetch_sync(params, client, **keywords), recorded
-        finally:
-            client.close()
-    async_recorded = AsyncElasticCluster(documents)
-    async_recorded.vector_field = vector_field
-    async_client = AsyncElasticsearch(UNREACHABLE)
-    vars(async_client).update(search=async_recorded.search, count=async_recorded.count)
-    try:
-        return await searched.fetch(params, async_client, **keywords), async_recorded
-    finally:
-        await async_client.close()
+    """`elastic_answered` through `fetch_sync` (``through`` 'sync') or `fetch` by an `ElasticCluster` of ``documents``
+    and ``vector_field``, and that stand-in."""
+    recorded = elastic_cluster(through, documents)
+    recorded.vector_field = vector_field
+    return await elastic_answered(searched, params, recorded, **keywords), recorded
 
 
 def elastic_draws(client: Cluster) -> list[Mapping[str, Any]]:
@@ -1623,6 +1697,40 @@ def test_on_elasticsearch_num_candidates_is_twice_top_k_and_at_least_100(top_k: 
     [draw] = elastic_draws(client)
     assert dict(draw['knn']) == {'field': FIELD, 'query_vector': QUERY_FLOATS, 'k': top_k, 'num_candidates': candidates}
     assert draw['size'] == top_k
+
+
+@THROUGH
+async def test_on_elasticsearch_candidates_is_refused_with_a_query_vector_before_any_request(through: str):
+    """PRD-D25, #722: `candidates` is OpenSearch's `k`, and which engine a table serves is known from the client alone,
+    so a query vector with elasticsearch-py's client raises `SchemaError`, through `fetch_sync` and `fetch`, before
+    anything is sent, naming `candidates` and saying to remove it. Catches the setting ignored on Elasticsearch (a page
+    drawn from `num_candidates` 100 for an app that asked for 500), sent as its `k`, or refused after the draw."""
+    client = elastic_cluster(through)
+    searched = vector_table(candidates=500)
+    with pytest.raises(SchemaError) as raised:
+        await elastic_answered(searched, request(*NAMES), client, **nearest(QUERY))
+    message = str(raised.value)
+    assert ['candidates' in message, 'remove' in message.lower()] == [True, True], message
+    assert (client.searches, client.counts) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ('words', 'rows'),
+    [
+        pytest.param(None, ['k1', 'k2', 'k3', 'k4', 'k5', 'k6'], id='a-plain-request'),
+        pytest.param('kiwi', ['k1', 'k5', 'k2'], id='a-query-text-alone'),
+    ],
+)
+async def test_on_elasticsearch_a_table_with_candidates_still_answers_without_a_query_vector(
+    words: str | None, rows: list[str]
+):
+    """PRD-D25, #722: the other side of the refusal above: a request without a query vector asks for no neighbours, so
+    a table that declares `candidates` answers it on Elasticsearch, a plain one and one of a query text alone. Catches
+    the refusal of every request of such a table, and of a text half that sends no knn search."""
+    response, _ = await elastic_fetched(
+        fusing(candidates=500), request(*NAMES), 'sync', FUSION_DOCUMENTS, scope=SCOPE, query_text=words
+    )
+    assert row_keys(response) == rows
 
 
 #: Where a draw's one filter comes from: the options of the table, the request, the keywords of `fetch`, and how many
@@ -1887,6 +1995,29 @@ async def test_on_elasticsearch_each_dense_vector_finding_is_a_schema_error_nami
         assert [name for name in named if name.lower() not in message.lower()] == [], message
 
 
+@pytest.mark.parametrize(
+    ('dims', 'named'),
+    [
+        pytest.param(3, (), id='the-only-finding'),
+        pytest.param(4, ('dimensions=4',), id='beside-another'),
+    ],
+)
+async def test_on_elasticsearch_the_check_lists_candidates_among_its_findings(dims: int, named: tuple[str, ...]):
+    """PRD-D25, #722: with elasticsearch-py's client both checks raise `SchemaError` for a table that declares
+    `candidates`, naming it and saying to remove it, on a mapping that fits otherwise and in the same error as another
+    finding. Catches a check that passes a table whose every query vector is then refused, and one that stops at
+    `candidates`, so that the adopter fixes the declaration twice."""
+    searched = vector_table(candidates=500)
+    answer = mappings({'docs-1': dense_mapping(dims)})
+    with pytest.raises(SchemaError) as raised:
+        elastic_check_sync(searched, answer)
+    with pytest.raises(SchemaError) as async_raised:
+        await elastic_check(searched, answer)
+    for each in (raised, async_raised):
+        message = str(each.value)
+        assert [name for name in ('candidates', 'remove', *named) if name not in message.lower()] == [], message
+
+
 def test_on_elasticsearch_a_mapping_that_reports_no_similarity_returns_false_and_warns_that_distance_is_not_checked(
     caplog: pytest.LogCaptureFixture,
 ):
@@ -1965,15 +2096,17 @@ class Recorded:
         return self.query(text)
 
 
-def fusing(query: Callable[[str], Any] = by_label, *, field: str = FIELD, **options: Any) -> SearchTable:
-    """`COLUMNS` on `docs` declaring ``field`` (`embedding`) with `top_k` 3 and the full-text query ``query``, under
-    PUBLISHED unless ``options`` give another base filter."""
+def fusing(
+    query: Callable[[str], Any] = by_label, *, field: str = FIELD, candidates: int | None = None, **options: Any
+) -> SearchTable:
+    """`COLUMNS` on `docs` declaring ``field`` (`embedding`) with `top_k` 3, ``candidates`` when it is set, and the
+    full-text query ``query``, under PUBLISHED unless ``options`` give another base filter."""
     options.setdefault('base_filter', PUBLISHED)
     return SearchTable(
         'docs',
         COLUMNS,
         unique_key='id',
-        vector_search=VectorSearch(field, 3, top_k=3),
+        vector_search=VectorSearch(field, 3, top_k=3, **candidates_keyword(candidates)),
         full_text_search=FullTextSearch(query),
         **options,
     )
@@ -2561,6 +2694,46 @@ async def test_on_elasticsearch_nested_vectors_change_only_the_knn_field_to_its_
         {**body, 'knn': {**body['knn'], 'field': NESTED_FIELD}} if 'knn' in body else body for body in flat.searches
     ]
     assert nested.counts == flat.counts
+
+
+def with_k(body: Mapping[str, Any], k: int) -> Mapping[str, Any]:
+    """A search with the `k` of its knn clause, flat or nested, replaced by ``k``; another search as it is."""
+    if not is_draw(body):
+        return body
+    query = body['query']
+    if 'nested' in query:
+        inner = with_k({'query': query['nested']['query']}, k)['query']
+        return {**body, 'query': {'nested': {**query['nested'], 'query': inner}}}
+    [(name, spec)] = query['knn'].items()
+    return {**body, 'query': {'knn': {name: {**spec, 'k': k}}}}
+
+
+@pytest.mark.parametrize('nested', [False, True], ids=['flat', 'nested'])
+@pytest.mark.parametrize(('table', 'documents', 'params', 'keywords'), AS_FLAT)
+def test_on_opensearch_candidates_is_the_k_of_every_draw_and_changes_nothing_else(
+    table: Callable[..., SearchTable],
+    documents: Sequence[Stored],
+    params: DTParams,
+    keywords: dict[str, Any],
+    nested: bool,
+):
+    """PRD-D25, PRD-F49, PRD-F50, PRD-R8, PRD-D26, #722: a table that declares `candidates` 77 sends what the same
+    table without it sends, with `k` 77 in each knn clause: under filters and under none, in the last pane's own draw
+    beside the request's, in the nearest half beside a query text, and inside the `nested` query of nested vectors;
+    `size`, the filters, the text half, the page and the counts stay. The table's `max_result_window` is 50, which
+    bounds the hits a search returns and not `k`. Catches a draw left at the library's own `k` (each kind is a case),
+    `size` raised to `candidates`, the text half sized by it, and `candidates` cut at the window or refused above
+    it."""
+    options: dict[str, Any] = {'max_result_window': 50}
+    if nested:
+        options |= {'field': NESTED_FIELD, 'nested_vectors': NESTED}
+    make = nested_cluster if nested else cluster
+    unset, client = make('sync', documents), make('sync', documents)
+    expected = table(**options).fetch_sync(params, unset, **keywords)
+    assert row_keys(expected) != []
+    assert table(candidates=77, **options).fetch_sync(params, client, **keywords) == expected
+    assert client.searches == [with_k(body, 77) for body in unset.searches]
+    assert client.counts == unset.counts
 
 
 def nested_declared(field: str = NESTED_FIELD, *, vector: bool = True, **options: Any) -> SearchTable:

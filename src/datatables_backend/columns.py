@@ -82,6 +82,8 @@ VECTOR_TYPES: tuple[VectorType, ...] = ('vector', 'halfvec')
 MAX_DIMENSIONS = 16_000
 #: The most rows one request ranks (decision 029)
 MAX_TOP_K = 1_000
+#: The most neighbours OpenSearch takes, as its ``k`` (#722)
+MOST_CANDIDATES = 10_000
 #: The most rows a search by meaning or a query text ranks when no ``top_k`` is declared (PRD-D25, PRD-F50)
 DEFAULT_TOP_K = 100
 #: What ``max_exact_rows=None`` means (PRD-D25, PRD-C21)
@@ -126,11 +128,16 @@ class VectorSearch:
             row without a usable vector, or a distance that is no finite number. The field is shown, never searched
             or ordered by, and named like no declared column. ``None``, the default, adds no field. Taken by
             ``SQLTable``, ``DjangoTable`` and ``SearchTable``.
+        candidates: On OpenSearch, how many neighbours each search of the nearest documents asks for, of which it keeps
+            ``top_k``: a whole number from ``top_k`` to 10,000. ``None``, the default, asks for 10,000 under a filter
+            and else for twice ``top_k`` and at least 500, which serves a field held in memory. A field mapped
+            ``mode: on_disk`` reads vectors from disk for each neighbour, and is faster with fewer; fewer can miss
+            some of the nearest documents. Refused everywhere else, Elasticsearch included.
 
     Raises:
         TypeError: an argument of the wrong type (a bool is no whole number).
         ValueError: an argument outside its range, an empty ``field`` or ``extension_schema``, or a
-            ``max_exact_rows`` below ``top_k``.
+            ``max_exact_rows`` or ``candidates`` below ``top_k``.
     """
 
     field: str
@@ -142,6 +149,7 @@ class VectorSearch:
     extension_schema: str | None = None
     vector_type: VectorType = 'vector'
     distance_column: str | None = None
+    candidates: int | None = None
 
     def __post_init__(self) -> None:
         _check_name('field', self.field, 'the name of the vector column in the source')
@@ -164,6 +172,18 @@ class VectorSearch:
         _check_optional_name(
             'distance_column', self.distance_column, 'the name of the row field the distance is shown as, or None'
         )
+        self._check_candidates()
+
+    def _check_candidates(self) -> None:
+        """``TypeError`` or ``ValueError`` unless ``candidates`` is None or a whole number OpenSearch takes."""
+        if self.candidates is None:
+            return
+        _check_whole('candidates', self.candidates, MOST_CANDIDATES, 'the neighbours OpenSearch is asked for, or None')
+        if self.candidates < self.top_k:
+            raise ValueError(
+                f'candidates is {self.candidates}, below top_k, {self.top_k}: pass a candidates of at least top_k, or '
+                'None to let the library choose.'
+            )
 
     @property
     def exact_up_to(self) -> int:

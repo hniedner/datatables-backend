@@ -119,7 +119,7 @@ def _knn(vector: Vector, query: Query) -> Query:
     (decision 029)."""
     declaration = vector.declaration
     filtered = query != all_of(())
-    knn: Query = {'k': declaration.top_k if vector.elastic else _neighbours(declaration.top_k, filtered=filtered)}
+    knn: Query = {'k': declaration.top_k if vector.elastic else _neighbours(declaration, filtered=filtered)}
     if filtered:
         knn['filter'] = query
     if vector.elastic:
@@ -132,10 +132,22 @@ def _knn(vector: Vector, query: Query) -> Query:
     return {'query': {'nested': {'path': vector.nested, 'score_mode': 'max', 'query': clause}}}
 
 
-def _neighbours(top_k: int, *, filtered: bool) -> int:
-    """OpenSearch's ``k`` for a draw of ``top_k``: ``MOST_NEIGHBOURS`` under a filter, else twice ``top_k`` and at least
-    ``LEAST_NEIGHBOURS`` (decision 042)."""
-    return MOST_NEIGHBOURS if filtered else max(2 * top_k, LEAST_NEIGHBOURS)
+def _neighbours(declaration: VectorSearch, *, filtered: bool) -> int:
+    """OpenSearch's ``k`` for a draw: the declaration's ``candidates``, or where it sets none ``MOST_NEIGHBOURS`` under
+    a filter, else twice ``top_k`` and at least ``LEAST_NEIGHBOURS`` (decision 042)."""
+    if declaration.candidates is not None:
+        return declaration.candidates
+    return MOST_NEIGHBOURS if filtered else max(2 * declaration.top_k, LEAST_NEIGHBOURS)
+
+
+def elastic_refusal(declaration: VectorSearch) -> str | None:
+    """Why Elasticsearch does not take ``declaration``, with the fix, or None: it sets ``candidates``, OpenSearch's."""
+    if declaration.candidates is None:
+        return None
+    return (
+        f'vector_search sets candidates to {declaration.candidates}, the neighbours OpenSearch is asked for, which '
+        'Elasticsearch does not take: remove candidates.'
+    )
 
 
 def check_nested(nested_vectors: object, vector_search: VectorSearch | None) -> str | None:
