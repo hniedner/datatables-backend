@@ -897,7 +897,8 @@ jobs:
           uv run --no-sync python -c 'import sqlalchemy, pydantic; print(sqlalchemy.__version__, pydantic.VERSION)'
       # The HNSW case of tests/test_sql_vector_oracle.py needs vector memory, which Oracle Database Free leaves at 0.
       # The setting is read when the instance starts, so it goes into the server parameter file and the instance is
-      # restarted; the step then waits for the image's own health check.
+      # restarted; the step then waits for the image's own health check. It also creates the second user of the test that
+      # another schema's table of the same name decides nothing.
       - name: The instance has vector memory for an HNSW index
         env:
           ORACLE_CONTAINER: ${{ job.services.oracle.id }}
@@ -908,6 +909,9 @@ jobs:
           SHUTDOWN IMMEDIATE
           STARTUP
           ALTER PLUGGABLE DATABASE ALL OPEN;
+          ALTER SESSION SET CONTAINER=FREEPDB1;
+          CREATE USER dtb_test_other IDENTIFIED BY "Dtb-test-only-1" QUOTA UNLIMITED ON users;
+          GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW TO dtb_test_other;
           EXIT
           SQL
           for _ in $(seq 60); do

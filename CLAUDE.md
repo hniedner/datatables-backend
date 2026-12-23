@@ -46,7 +46,10 @@ requirements and milestones. Notes about the application this was derived from l
   `oracle+oracledb://dtb_test:...@127.0.0.1:1521/?service_name=FREEPDB1` and `oracle+oracledb_async://...`), and
   `tests/test_sql_vector_oracle.py` runs there too, owning `dtb_test_vec_items` (and, quoted in lowercase,
   `"dtb_test_vec_items"`), the view `dtb_test_vec_view`, `dtb_test_vec_keys`, `dtb_test_vec_chunks` and `dtb_test_vec_passages` and the indexes on
-  them, its HNSW case after `vector_memory_size` is set and the instance restarted, as the `oracle` job's step does, its
+  them, and the private synonyms `dtb_test_vec_items` and `dtb_test_vec_s1` to `dtb_test_vec_s8`; one test needs a second user, `dtb_test_other`, with the same
+  password and the grants to connect and create tables and views, created as the `oracle` job's step does, in whose
+  schema it owns `dtb_test_vec_items` and `dtb_test_vec_view`;
+  its HNSW case after `vector_memory_size` is set and the instance restarted, as the `oracle` job's step does, its
   Oracle Text tests on gvenzl's regular image only (the slim one has no Oracle Text; `DTB_REQUIRE_ORACLE_TEXT=1`, as
   in CI, fails them there instead of skipping);
   on MariaDB, through `mariadb+` URLs, `tests/test_sql_vector_mariadb.py` runs there too, owning `dtb_test_vec_items`
