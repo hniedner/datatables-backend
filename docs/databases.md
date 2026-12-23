@@ -2164,6 +2164,26 @@ both. OpenSearch before 2.19 is not tested. The suite also passed once on each o
   3.10.0 and 2.19.7.
 - **Requirement:** PRD-F11.
 
+### The first scores of a fresh OpenSearch 3.10 node can differ in the seventh decimal
+
+- **What you see:** nothing on a page. After a node starts, the score of a document in a search by meaning can differ from the one the same request gives later, by at
+  most 1.3e-7 where it was seen: at 64 dimensions under Lucene's `hnsw`, for the first of 400 repeats of one of 30 queries. No page, no order and no
+  `distance_column` value changed, over any query.
+- **What to do:** nothing. An application that compares raw scores of its own searches rounds them.
+- **How it is known:** MEASURED 2026-12-23 on 3.10.0, freshly started three times: 4,000 documents, 30 queries, with and without a filter, 400 repeats in the first run,
+  each answer compared with the first as text. At 768 dimensions, under `faiss`, and on 2.19.7 every score repeated. Other sizes and 3.x releases were not run.
+- **Requirement:** PRD-F49, PRD-O10.
+
+### Amazon OpenSearch Service: the version it reports and its replicas
+
+- **What you see:** nothing is known to answer wrongly. A domain in compatibility mode reports version 7.10, so `check_vector_search` with `nested_vectors` logs its WARNING of a server
+  before 3.5.0 whatever the domain runs. On instances of the OR1, OR2 and OM2 families a replica copies segments from the primary and can be behind it, so two
+  requests can see different documents just after a write.
+- **What to do:** turn compatibility mode off once no client needs it. On those instances allow for the delay between a write and a
+  request that must show it.
+- **How it is known:** READ 2026-12-23 in Amazon's documentation; no managed service was run.
+- **Requirement:** PRD-D26.
+
 ## Elasticsearch
 
 The OpenSearch backend answers Elasticsearch through elasticsearch-py, with the same `SearchTable` and `IndexColumn`
@@ -2565,14 +2585,21 @@ in CI) unless an entry says otherwise.
   |---|---|---|---|
   | SQLite 3.53.1 | 45 ms (63) | 49 ms (81) | 138 ms (208) |
   | DuckDB 2.0.1 | 7 ms (15) | 28 ms (56) | 118 ms (147) |
+  | PostgreSQL 18.7 | 23 ms (24) | 24 ms (39) | 58 ms (73) |
+  | MySQL 8.4.13 | 16 ms (17) | 20 ms (21) | 66 ms (68) |
+  | MariaDB 12.3.3 | 19 ms (20) | 22 ms (25) | 69 ms (72) |
+  | Oracle 23.26.4 | 11 ms (12) | 16 ms (18) | 74 ms (90) |
+  | OpenSearch 3.10.0 | 5 ms (5) | 16 ms (17) | 123 ms (129) |
+  | Elasticsearch 9.5.7 | 5 ms (5) | 16 ms (17) | 127 ms (130) |
+  | MongoDB 9.0.9 | 29 ms (29) | 37 ms (37) | 109 ms (114) |
 
-  With the same filter as a `scope`, 10,000 rows took 116 ms on SQLite and 112 ms on DuckDB; a table that declares the
-  key alone took 69 and 39 ms. Send the graph the keys, not the rows: 10,000 whole rows are 5.3 MB of JSON, and
+  With the same filter as a `scope`, 10,000 rows took 116 ms on SQLite and 112 ms on DuckDB, and a table that declares the
+  key alone 69 and 39 ms; on the others, in the table's order, 68, 67, 66, 78, 122, 126 and 96 ms, and 47, 33, 32, 58, 89, 88 and 34 ms. Send the graph the keys, not the rows: 10,000 whole rows are 5.3 MB of JSON, and
   writing them took about 100 ms more.
 - **How it is known:** MEASURED 2026-12-23 on a laptop (macOS, Python 3.14.7, SQLAlchemy 2.1.10) with database files on its disk,
   warm, while it ran much other work (a load average of 36 to 39), so the times are upper bounds. Each
-  request was a page of that length out of the 41,059 matches, not one for all rows. The other databases,
-  OpenSearch, Elasticsearch and MongoDB are not measured.
+  request was a page of that length out of the 41,059 matches, not one for all rows. The other servers ran the same day in containers on the same machine, at a load
+  average of 6 to 7, so their figures are not to be compared with those of SQLite and DuckDB. SQL Server is not measured.
 - **Requirement:** PRD-C6, PRD-P13.
 
 ### A scope over a stored selection costs less than the same keys as literals
@@ -2586,11 +2613,21 @@ in CI) unless an entry says otherwise.
   | SQLite 3.53.1 | the keys as literals | 2 ms | 17 ms | 39 ms |
   | DuckDB 2.0.1 | a subquery on a selection table | 24 ms | 23 ms | 22 ms |
   | DuckDB 2.0.1 | the keys as literals | 47 ms | 133 ms | 323 ms |
+  | PostgreSQL 18.7 | a subquery on a selection table | 2 ms | 5 ms | 9 ms |
+  | PostgreSQL 18.7 | the keys as literals | 3 ms | 28 ms | 61 ms |
+  | MySQL 8.4.13 | a subquery on a selection table | 2 ms | 9 ms | 18 ms |
+  | MySQL 8.4.13 | the keys as literals | 2 ms | 12 ms | 30 ms |
+  | MariaDB 12.3.3 | a subquery on a selection table | 2 ms | 4 ms | 7 ms |
+  | MariaDB 12.3.3 | the keys as literals | 2 ms | 12 ms | 29 ms |
+  | Oracle 23.26.4 | a subquery on a selection table | 2 ms | 2 ms | 2 ms |
+  | OpenSearch 3.10.0 | the keys in one `terms` query | 5 ms | 5 ms | 7 ms |
+  | Elasticsearch 9.5.7 | the keys in one `terms` query | 4 ms | 4 ms | 6 ms |
+  | MongoDB 9.0.9 | the keys in one `$in` | 2 ms | 5 ms | 10 ms |
 
   The subquery binds one value however many keys there are, where each literal is a parameter, of which SQL Server
   refuses more than 2,097 ([the entry](#a-statement-of-more-than-2097-parameters-is-refused)).
-- **How it is known:** MEASURED 2026-12-23 in the run of the entry above; the time to store the selection is not in it. The
-  other databases are not measured. That the subquery keeps the rows of 257 and of 4,000 keys is pinned by
+- **How it is known:** MEASURED 2026-12-23 in the run of the entry above; the time to store the selection is not in it. SQL Server
+  is not measured, nor are literals on Oracle. That the subquery keeps the rows of 257 and of 4,000 keys is pinned by
   `test_a_scope_over_a_selection_table_keeps_the_rows_of_257_and_of_4000_keys` (`tests/test_sql_ranked.py`), which
   CI runs on every SQL database.
 - **Requirement:** PRD-F31, PRD-C17.
