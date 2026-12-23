@@ -306,8 +306,9 @@ def key_digest(key: str) -> str:
 KEY_FORMAT = 'datatables-backend cache key 2'
 #: A token of each pool or client that names no namespace, by the object's identity (``id``) for as long as it lives:
 #: not by its ``==``, which PyMongo's clients answer by their hosts alone, so two users' clients of one cluster were
-#: one. Each entry keeps a weak reference to its owner: an entry whose owner is another object is stale, as when a
-#: finalizer no longer runs at shutdown and a new object takes the address
+#: one. Each entry keeps a weak reference to its owner: an entry whose owner has ended is stale. Its finalizer normally
+#: removes it, but one that fails leaves it (Python only reports the error, such as the ``RecursionError`` of a client
+#: that ends near the recursion limit), and a new object may take the address
 _TOKENS: dict[int, tuple[weakref.ReferenceType[object], str]] = {}
 _TOKENS_LOCK = threading.RLock()  # re-entered by ``_forget`` when a collection runs inside
 

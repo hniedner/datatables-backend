@@ -1,6 +1,8 @@
 """Reading a DataTables request: both encodings DataTables sends, and every way a request is refused."""
 
 from collections.abc import Callable
+from collections.abc import Iterator
+from enum import StrEnum
 import json
 import logging
 import tracemalloc
@@ -8,6 +10,7 @@ from typing import Any
 from typing import NamedTuple
 
 from pydantic import BaseModel
+from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import ValidationError
 from pydantic import computed_field
@@ -622,6 +625,31 @@ def test_what_a_request_leaves_out_adds_nothing():
     modes = params.searchPanes_options
     assert modes is not None
     assert (modes.cascade, modes.viewCount, modes.viewTotal) == (False, True, False)
+
+
+def test_an_apps_strict_base_does_not_make_a_request_refuse_unknown_keys():
+    """PRD-P3, PRD-P4: an app may add fields to `DTParams` on a base of its own that forbids unknown keys. DataTables'
+    cache-buster `_` is still ignored; refused, every request of the table would be."""
+
+    class Strict(BaseModel):
+        model_config = ConfigDict(extra='forbid')
+
+    class AppParams(Strict, DTParams):
+        tenant: str = ''
+
+    assert AppParams.model_validate({'draw': 1, 'tenant': 'a', '_': '1763550000000'}).draw == 1
+
+
+def test_a_json_body_keyed_by_an_enum_is_read_as_one_keyed_by_text():
+    """PRD-P1: an app that builds the body in Python may key it by a `StrEnum`, whose members are text. Taken for flat
+    keys, its columns, a list of objects, would be refused as JSON mixed with a form."""
+
+    class Key(StrEnum):
+        DRAW = 'draw'
+        COLUMNS = 'columns'
+
+    body: dict[str, Any] = {Key.DRAW: 1, Key.COLUMNS: [{'data': 'a'}]}
+    assert parse_request(body) == parse_request({'draw': 1, 'columns': [{'data': 'a'}]})
 
 
 def test_unknown_fields_of_a_protocol_object_are_ignored():
@@ -1515,6 +1543,16 @@ def test_every_dump_of_an_answer_leaves_out_what_to_dict_leaves_out_and_validate
     assert DTResponse.model_validate(answer.model_dump()) == answer
 
 
+def test_an_answer_of_the_apps_own_keeps_its_unset_fields():
+    """PRD-R5: only the answer's own optional fields are left out when unset. A field an app adds in a subclass is the
+    app's, and its `None` reaches the client as null."""
+
+    class Answer(DTResponse):
+        note: str | None = None
+
+    assert Answer(draw=1).to_dict() == {'draw': 1, 'recordsTotal': 0, 'recordsFiltered': 0, 'data': [], 'note': None}
+
+
 def test_to_dict_holds_the_json_model_dump_json_writes_and_data_keeps_the_rows_values():
     """PRD-R5, PRD-R1: a row of Python values JSON holds in another form (`PYTHON_ROW`: dates, a time, a duration, a
     Decimal, a UUID, an enum member, a set, NaN and infinity, an integer past 2**64, -0.0, a mapping with keys that are
@@ -1927,10 +1965,8 @@ def test_a_flat_request_is_counted_by_the_segments_of_its_keys(form: str):
         parse_request(body)
 
 
-def test_a_form_of_1024_columns_as_datatables_sends_it_is_read_as_its_json_is():
-    """SPEC-P22.3: the keys of one column share their first segments (`columns`, the index), which are built once, so a
-    key is counted by the segments it does not share with the key before it. Counted whole, the form of 1,024 columns
-    with ColumnControl's search was refused while its JSON was read."""
+def widest_form() -> list[tuple[str, str]]:
+    """The form DataTables sends for 1,024 columns with ColumnControl's search and a list, ordered by each."""
     pairs: list[tuple[str, str]] = [('draw', '1')]
     for index in range(1024):
         column = datatables_column(index)
@@ -1949,7 +1985,38 @@ def test_a_form_of_1024_columns_as_datatables_sends_it_is_read_as_its_json_is():
         for index in range(1024)
         for key, value in (('column', str(index)), ('dir', 'asc'))
     ]
-    assert len(parse_request(pairs).columns) == 1024
+    return pairs
+
+
+def test_a_form_of_1024_columns_as_datatables_sends_it_is_read_as_its_json_is():
+    """SPEC-P22.3: the keys of one column share their first segments (`columns`, the index), which are built once, so a
+    key is counted by the segments it does not share with the key before it. Counted whole, the form of 1,024 columns
+    with ColumnControl's search was refused while its JSON was read."""
+    assert len(parse_request(widest_form()).columns) == 1024
+
+
+def test_a_multi_dict_is_read_in_the_order_its_lists_have():
+    """SPEC-P1.1, SPEC-P22.3: Flask's `request.values` iterates its keys in no order, while its `lists()` keeps the
+    form's. Read key by key, the keys of a column are no longer together, so each counts whole and the widest form is
+    refused as too large."""
+
+    class Unordered:
+        """A multi-dict that iterates by the end of its keys, and has them as sent in ``lists()``."""
+
+        def __init__(self, pairs: list[tuple[str, str]]) -> None:
+            self.fields = {key: [value] for key, value in pairs}
+
+        def __iter__(self) -> Iterator[str]:
+            return iter(sorted(self.fields, key=lambda key: key[::-1]))
+
+        def getlist(self, key: str) -> list[str]:
+            return self.fields[key]
+
+        def lists(self) -> list[tuple[str, list[str]]]:
+            return list(self.fields.items())
+
+    sent: Any = Unordered(widest_form())
+    assert parse_request(sent) == parse_request(widest_form())
 
 
 #: Pairs of a flat request that count much and build little, so that only the count of its pairs (PRD-P22) decides: the

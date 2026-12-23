@@ -21,6 +21,7 @@ import json
 import logging
 import math
 import re
+import sys
 import time
 import tracemalloc
 from types import SimpleNamespace
@@ -2687,10 +2688,39 @@ def test_a_client_that_ended_hands_its_total_to_no_later_one():
     assert [cached.fetch_sync(params, Client(count=count)).recordsTotal for count in range(50)] == list(range(50))
 
 
+def test_a_client_whose_end_could_not_be_noted_hands_its_total_to_no_later_one(monkeypatch: pytest.MonkeyPatch):
+    """PRD-C15: a client whose last reference goes near the recursion limit leaves its key behind, since what would
+    drop the key needs a call of its own, and Python only reports the `RecursionError`. A later client at the same
+    address, with other documents, is still counted for itself."""
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(ttl=60))
+    params = request(*NAMES, search={'value': 'x'})
+    ignored: list[Any] = []
+    # What Python calls for an error it ignores: a method of `list`, which runs at any depth
+    monkeypatch.setattr(sys, 'unraisablehook', ignored.append)
+    held = [Client(count=40)]
+    address = id(held[0])
+    assert cached.fetch_sync(params, held[0]).recordsTotal == 40
+
+    def end_at_the_limit() -> None:
+        try:
+            end_at_the_limit()
+        except RecursionError:
+            held.clear()
+
+    end_at_the_limit()
+    assert [error.exc_type for error in ignored] == [RecursionError]  # the premise: the key was not dropped
+    ignored.clear()
+    others: list[Client] = []  # kept, so that each new one takes another address
+    while len(others) < 10_000 and (not others or id(others[-1]) != address):
+        others.append(Client(count=50))
+    if id(others[-1]) != address:
+        pytest.skip('this Python gave none of 10,000 new clients the address of the ended one')
+    assert cached.fetch_sync(params, others[-1]).recordsTotal == 50
+
+
 def test_clients_that_ended_leave_nothing_behind():
     """PRD-C15: what the library keeps of a client ends with it. An app that opens many clients in its life would grow
-    by each one's key otherwise. 2,000 that live at once and then end leave about 150 KB, the emptied table of keys, and 590 KB if
-    the keys are kept; the cache itself keeps one total."""
+    by each one's key otherwise. The first 2,000 leave the emptied table of keys, which the next 2,000 use again."""
     cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(ttl=60, max_entries=1))
     params = request(*NAMES, search={'value': 'x'})
     cached.fetch_sync(params, Client())  # what the first request of a process keeps is not a client's
@@ -2699,14 +2729,16 @@ def test_clients_that_ended_leave_nothing_behind():
         clients = [Client() for _ in range(2_000)]
         assert {cached.fetch_sync(params, client).recordsTotal for client in clients} == {40}
 
+    left: list[int] = []
     tracemalloc.start()
     try:
-        many_clients()
-        gc.collect()
-        left = tracemalloc.get_traced_memory()[0]
+        for _ in range(2):
+            many_clients()
+            gc.collect()
+            left.append(tracemalloc.get_traced_memory()[0])
     finally:
         tracemalloc.stop()
-    assert left < 350_000
+    assert left[1] - left[0] < 50_000
 
 
 class Unreferenced:
