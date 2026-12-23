@@ -2257,7 +2257,7 @@ On the search engines the nearest rows are the engine's answer at every size: on
 filters inside it, sorted by the score and then the unique key, whose first `top_k` hits are the rows kept. OpenSearch is
 asked for more neighbours than that, as an engine asked for `top_k` can fill the page with others than the nearest: a `k`
 of the declaration's `candidates`, or where it sets none of 10,000 with a filter, else twice `top_k` and at least 500 (decision 042). Elasticsearch is asked for a `k` and
-`num_candidates` of the declaration's `candidates`, or of three times `top_k` and at least 2,000, with `rescore_vector` at an `oversample` of 1.0, which
+`num_candidates` of the declaration's `candidates`, or of six times `top_k` and at least 2,000, with `rescore_vector` at an `oversample` of 1.0, which
 scores as many again from the stored floats and can still miss some of the nearest (decision 042). An answer of
 fewer than `top_k` hits is not told from fewer matching documents, so it raises nothing and logs nothing. Two copies of
 a shard can answer an approximate query differently (the engine's tool is `preference`), and Faiss's recall is lower

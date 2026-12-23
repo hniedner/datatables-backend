@@ -1443,8 +1443,14 @@ def by_encoder(encoder: dict[str, Any]) -> dict[str, Any]:
         pytest.param(
             None, {'docs-1': by_mode(mode='in_memory', compression_level='8x')}, ['docs-1'], id='in-memory-at-8x'
         ),
-        pytest.param(
-            None, {'docs-1': by_encoder({'name': 'sq', 'parameters': {'bits': 1}})}, ['docs-1'], id='sq-1-bit'
+        *(
+            pytest.param(
+                None,
+                {'docs-1': by_encoder({'name': 'sq', 'parameters': {'bits': bits}})},
+                ['docs-1'],
+                id=f'sq-{bits}-bit',
+            )
+            for bits in (1, 2, 4)
         ),
         pytest.param(None, {'docs-1': by_encoder({'name': 'sq', 'parameters': {'bits': 16}})}, [], id='sq-16-bits'),
         pytest.param(None, {'docs-1': by_encoder({'name': 'flat'})}, [], id='an-encoder-without-bits'),
@@ -1461,7 +1467,7 @@ async def test_the_check_names_candidates_once_for_each_index_that_keeps_the_vec
     WARNING or turned into False (which would read as a declaration that is not checked), an index compressed unlike
     another taken for a field mapped two ways, and an adopter who has set `candidates` told to set it."""
     searched = vector_table(candidates=candidates)
-    answer = mappings(by_index)
+    answer = json.loads(json.dumps(mappings(by_index)))  # as a client reads it: no string is the source's own
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     assert searched.check_vector_search_sync(cast('Any', Mapped(answer))) is True
     synced = list(caplog.records)
@@ -1473,6 +1479,8 @@ async def test_the_check_names_candidates_once_for_each_index_that_keeps_the_vec
             message = record.getMessage()
             assert message.startswith('datatables_vector_search_candidates:'), message
             assert [name for name in (FIELD, index, 'candidates') if name not in message] == [], message
+            told = vars(record)
+            assert (told['vector_field'], told['index']) == (FIELD, index)
 
 
 #: opensearch-py's 403, whose reason holds the user's name
@@ -1683,9 +1691,8 @@ def knn_filters(spec: Mapping[str, Any]) -> list[str]:
 @THROUGH
 async def test_on_elasticsearch_the_draw_is_one_top_level_knn_search_and_records_filtered_its_hits(through: str):
     """PRD-D25, PRD-F49, PRD-C21, decision 029: with elasticsearch-py's client the draw takes Elasticsearch's form:
-    one search whose top-level `knn` names the field, the app's numbers as floats in `query_vector`, a `k` of 2,000,
-    2,000
-    `num_candidates` and as `filter` exactly the clauses the request's query holds without a vector (the base
+    one search whose top-level `knn` names the field, the app's numbers as floats in `query_vector`, a `k` and
+    `num_candidates` of 2,000 and as `filter` exactly the clauses the request's query holds without a vector (the base
     filter, the scope, the search for `red`), beside `size` `top_k`, the score then the key as the sort, no `_source`
     and no total; the page finds the 3 hits again by `_id` under the same filters, and `recordsFiltered` is those 3
     hits, not the `k` Elasticsearch reports as `hits.total`. Catches OpenSearch's query-level knn sent to
@@ -1714,17 +1721,17 @@ async def test_on_elasticsearch_the_draw_is_one_top_level_knn_search_and_records
     ('top_k', 'candidates', 'searched'),
     [
         pytest.param(1, None, 2_000, id='at-least-2,000'),
-        pytest.param(666, None, 2_000, id='three-times-top_k-just-below-the-floor'),
-        pytest.param(667, None, 2_001, id='three-times-top_k-just-past-it'),
-        pytest.param(1_000, None, 3_000, id='the-largest-top_k'),
+        pytest.param(333, None, 2_000, id='six-times-top_k-just-below-the-floor'),
+        pytest.param(334, None, 2_004, id='six-times-top_k-just-past-it'),
+        pytest.param(1_000, None, 6_000, id='the-largest-top_k'),
         pytest.param(20, 20, 20, id='candidates-at-top_k'),
         pytest.param(20, 10_000, 10_000, id='candidates-at-10,000'),
     ],
 )
-def test_on_elasticsearch_a_draw_searches_and_scores_again_three_times_top_k_and_at_least_2000_or_candidates(
+def test_on_elasticsearch_a_draw_searches_and_scores_again_six_times_top_k_and_at_least_2000_or_candidates(
     top_k: int, candidates: int | None, searched: int
 ):
-    """PRD-C21, #721: `k` and `num_candidates` are one number, three times `top_k` and at least 2,000, or the
+    """PRD-C21, #721: `k` and `num_candidates` are one number, six times `top_k` and at least 2,000, or the
     declaration's `candidates` (#722), and `rescore_vector` with an `oversample` of 1.0 has that many vectors scored
     again from the stored floats, on the versions that count them by `num_candidates` (8.19 to 9.2) and by `k` (9.3
     on) alike; `size` stays `top_k`. Under no filter the knn clause holds nothing else. Catches the floor or the factor

@@ -321,8 +321,9 @@ def _compressed(mapping: Mapping[str, object]) -> bool:
 def _tell_rescored(check: VectorCheck, mappings: Mapping[str, Mapping[str, object] | None]) -> None:
     """Log at INFO each index of OpenSearch that keeps the field's vectors compressed, where the declaration leaves
     ``candidates`` to the library: no finding, as every request answers, but slower than it may have to (#722)."""
-    chosen = check.engine is ELASTICSEARCH or check.declaration.candidates is not None
-    for index in () if chosen else filter(lambda name: _rescored(mappings[name]), mappings):
+    if check.declaration.candidates is not None:
+        return
+    for index in filter(lambda name: _rescored(mappings[name]), mappings):
         log.info(
             'datatables_vector_search_candidates: "%s" in "%s" is disk-based or compressed, so OpenSearch may read '
             'full vectors again for up to 10,000 neighbours of a search by meaning, which can take long on a large '

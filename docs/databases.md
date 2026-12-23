@@ -2253,7 +2253,7 @@ with Elasticsearch's answers.
 
 - **What you see:** the time, and under a filter whose documents lie far from the query a full page that misses many of the true
   nearest, with nothing logged. Elasticsearch's default mappings search rounded vectors, so a draw's `k` and `num_candidates` are
-  three times `top_k` and at least 2,000 (or `candidates`), and `rescore_vector` has as many scored again from the stored floats.
+  six times `top_k` and at least 2,000 (or `candidates`), and `rescore_vector` has as many scored again from the stored floats.
 - **Example:** 140,416 abstracts of 768 dimensions, one shard, merged into one segment: the share of the true nearest `top_k`
   on the page, on the mean and at worst, and the median time, up to 2.6.0 and since 2.7.0.
 
@@ -2268,34 +2268,35 @@ with Elasticsearch's answers.
 
 | the documents kept | 9.5.7, 2.6.0 | since 2.7.0 | `candidates=10_000` | 8.19.26, 2.6.0 | since 2.7.0 | `candidates=10_000` |
 |---|---|---|---|---|---|---|
-| the farthest 95% | 3%, 0% | 51%, 20% | 94%, 60% | 8%, 0% | 91%, 70% | 99%, 90% |
-| the farthest 70% | 0%, 0% | 23%, 0% | 66%, 30% | 3%, 0% | 68%, 40% | 92%, 80% |
+| the farthest 95% | 3%, 0% | 52%, 30% | 94%, 60% | 11%, 0% | 90%, 70% | 99%, 90% |
+| the farthest 70% | 0%, 0% | 23%, 0% | 66%, 30% | 4%, 0% | 67%, 50% | 92%, 80% |
 
   It is open as [#727](https://github.com/hniedner/datatables-backend/issues/727).
 - **What it costs** where memory does not hold the vectors: over 1,000,000 documents on 8.19.26 in 8 GB, 42 to 85 ms at a
   `top_k` of 10, 35 to 53 ms more than the request of 2.6.0, and 72 to 90 ms at 100, 47 to 62 ms more; `candidates` asks for fewer
   ([what each number gives](usage.md#how-many-neighbours-to-ask-for)).
 - **What to do:** nothing for ordinary filters. Under a far one raise `candidates`, up to 10,000, which took 14 to 58 ms on these abstracts,
-  or, where memory allows it, map the field `index_options: {"type": "hnsw"}`, which rounds nothing: with the library's own number
-  it kept 98% on the mean and 90% at worst (the farthest 95%) and 99% and 90% (the farthest 70%) on 8.19.26, and 74% and 40%, and all, on 9.5.7.
+  or, where memory allows it, map the field `index_options: {"type": "hnsw"}`, which rounds nothing. With the library's own number it
+  kept, of the nearest 10 on the mean and at worst: on 8.19.26 98% and 90% (the farthest 95%) and 99% and 90% (the farthest 70%); on 9.5.7,
+  as indexed, in several segments, 83% and 60%, and 82% and 20%, and merged into one 74% and 40%, and all.
 - **How it is known:** MEASURED 2026-12-23 ([decision 042](decisions/042-the-neighbours-a-search-engine-is-asked-for.md)); pinned by
   `tests/test_opensearch_live.py` on `dtb-test-docs-vector-far` and `dtb-test-docs-vector-quantized`, where the request of 2.6.0
   finds none of the 10 nearest. Elasticsearch 9.0 to 9.4 were not run.
 - **Requirement:** PRD-D25, PRD-C21.
 
-### A nested vector field is searched by its path, and 8.19's `int8` default keeps less of the nearest
+### A nested vector field is searched by its path
 
 - **What you see:** a document's vectors in a `nested` field are searched by the top-level `knn` on the field's path
   (`chunks.embedding`), which ranks each document by its nearest vector and takes the filters on the document's own
   fields inside it; `nested_vectors` changes no request there, and `check_vector_search` logs a WARNING when it
   contradicts the mapping (PRD-D26). `k` counts documents, each once, and a draw holds `top_k` of them whenever that
-  many match. On 8.19.26 the default `int8_hnsw` of a 32-dimension field kept 0.81 to 0.91 of the true nearest
-  documents, and more `num_candidates` did not help; `hnsw` (unquantized) kept 0.96 to 1.0, and 9.5.7's `int8_hnsw`
-  0.9 to 0.99.
+  many match. With three chunks of 768 dimensions a document a draw kept 98.9% or more of the
+  true nearest 10 and 100 on the mean, and 95% at worst, on both versions.
 - **What to do:** declare `nested_vectors` for a nested vector field, so the declaration fits the mapping on either
-  engine; on 8.19 map the field `index_options: {"type": "hnsw"}` where recall matters more than memory.
+  engine.
 - **How it is known:** MEASURED on 9.5.7 and 8.19.26 with the data set of the OpenSearch entry above, 2026-12-20
-  (#601); that the 8.19 loss comes from `int8` at a small dimension is INFERRED, not measured at 768. CI's
+  (#601), the shares on 2026-12-23 over 46,757 documents (decision 042). At 32 dimensions, before the draw scored its neighbours again,
+  8.19.26's `int8_hnsw` kept 0.81 to 0.91; that size was not run again. CI's
   Elasticsearch legs run the nested draw and the check on `dtb-test-docs-nested`.
 - **Requirement:** PRD-D25, PRD-D26.
 

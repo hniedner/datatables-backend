@@ -3976,7 +3976,7 @@ SLOWER_FINDINGS = [
     ),
     pytest.param(
         SlowerFinding(
-            ('not checked',),
+            ("the table's source is no Table", 'not checked'),
             on=lambda: SQLTable(
                 select(declared).subquery('dtb_test_vec_select'),
                 ITEM_COLUMNS,
@@ -3984,6 +3984,18 @@ SLOWER_FINDINGS = [
             ),
         ),
         id='a select',
+    ),
+    pytest.param(
+        SlowerFinding(
+            ('the child table of child_vectors is no Table', 'not checked'),
+            on=lambda: SQLTable(
+                declared,
+                ITEM_COLUMNS,
+                vector_search=VectorSearch('embedding', 3),
+                child_vectors=child_vectors(select(chunks).subquery('dtb_test_vec_chunk_select')),
+            ),
+        ),
+        id='a select of the child table',
     ),
     pytest.param(
         SlowerFinding(

@@ -141,13 +141,13 @@ def _knn(vector: Vector, query: Query) -> Query:
 def _neighbours(vector: Vector, *, filtered: bool) -> int:
     """How many neighbours a draw asks each shard for: the declaration's ``candidates``, or where it sets none what its
     engine needs (decision 042): on OpenSearch ``MOST_NEIGHBOURS`` under a filter, else twice ``top_k`` and at least
-    ``LEAST_NEIGHBOURS``; on Elasticsearch three times ``top_k``, which its ``bbq`` mappings score again by default, and
-    at least ``LEAST_SCORED_AGAIN``."""
+    ``LEAST_NEIGHBOURS``; on Elasticsearch six times ``top_k``, as many as 8.19 to 9.2 scored again by themselves
+    under a ``bbq`` mapping when they were asked for twice ``top_k``, and at least ``LEAST_SCORED_AGAIN``."""
     declaration = vector.declaration
     if declaration.candidates is not None:
         return declaration.candidates
     if vector.elastic:
-        return max(3 * declaration.top_k, LEAST_SCORED_AGAIN)
+        return max(6 * declaration.top_k, LEAST_SCORED_AGAIN)
     return MOST_NEIGHBOURS if filtered else max(2 * declaration.top_k, LEAST_NEIGHBOURS)
 
 

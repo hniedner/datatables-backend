@@ -2872,7 +2872,7 @@ async def test_a_quantized_mapping_still_answers_the_nearest_documents_on_elasti
 ):
     """PRD-F49, #721 on Elasticsearch, through `fetch_sync` and `fetch`: on a field mapped `int8_hnsw`, the default of a
     short vector, at least 9 of the 10 rows are the 10 nearest, computed over all documents in Python from the stored
-    floats. Catches a draw ranked by the rounded vectors, as today's is: none of the 10 (MEASURED on 9.5.7 and
+    floats. Catches a draw ranked by the rounded vectors, as it was until 2.6.0: none of the 10 (MEASURED on 9.5.7 and
     8.19.26)."""
     query, documents = quantized_documents()
     expected = nearest_far([(f'{number:04}', vector) for number, (_, vector) in enumerate(documents)], query)

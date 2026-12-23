@@ -131,7 +131,7 @@ class VectorSearch:
         candidates: On ``SearchTable``, how many neighbours each search of the nearest documents asks each shard for, of
             which the page keeps ``top_k``: a whole number from ``top_k`` to 10,000. ``None``, the default, asks
             OpenSearch for 10,000 under a filter and else for twice ``top_k`` and at least 500, and Elasticsearch for
-            three times ``top_k`` and at least 2,000. A field mapped ``mode: on_disk`` on OpenSearch, and any rounded
+            six times ``top_k`` and at least 2,000. A field mapped ``mode: on_disk`` on OpenSearch, and any rounded
             one on Elasticsearch (its default), reads a full vector for each neighbour, and is faster with fewer where
             memory does not hold them; fewer can miss some of the nearest documents. A SQL table refuses it.
 
