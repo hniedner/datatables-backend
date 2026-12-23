@@ -309,10 +309,10 @@ class _Request:
     #: The pane ``searchPanesLast`` names, by key, the clause of its selection, which its own list's counts leave out,
     #: and the search's query without it; None when it names no pane holding a value
     last_pane: tuple[str, Query, Query] | None
-    #: The app's ranked list, each key once (PRD-F48): its search reads the window from the first row, and the page is
-    #: cut from it; None without one
+    #: The app's ranked list, each key once (PRD-F48); None without one
     ranked: tuple[object, ...] | None = None
-    #: The rows come in the list's order (PRD-O9)
+    #: The rows come in the list's order (PRD-O9): the search reads the window from the first row, and the page is cut
+    #: from it
     by_rank: bool = False
     #: The query vector's draw (PRD-F49); None without one
     nearest: Nearest | None = None
@@ -502,12 +502,11 @@ class SearchTable:
         share a cached total; those with different ones never do (PRD-C15).
 
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once; only a
-        page beyond the result window and a request for all rows (``length`` -1) send anything first, the counts of
-        PRD-C11, and then the search the filtered count sizes, a reversed one for a page near the end, none for a
-        refusal or the empty page. All rows are answered when they are at most the smaller of the ``max_length`` the
-        request was read with and ``max_result_window``, and otherwise refused with ``page_out_of_range`` and the
-        counts. Any other failure raises, a partial
-        answer as ``PartialResultError``.
+        page beyond the result window and a request for all rows (``length`` -1) send anything first (a ``ranked``
+        list's order aside, below): the counts of PRD-C11, and then the search the filtered count sizes, a reversed one
+        for a page near the end, none for a refusal or the empty page. All rows are answered when they are at most the
+        smaller of the ``max_length`` the request was read with and ``max_result_window``, and otherwise refused with
+        ``page_out_of_range`` and the counts. Any other failure raises, a partial answer as ``PartialResultError``.
 
         ``ranked`` is a list of row keys, best first, such as a semantic search or a k-NN query answers: the documents
         are those whose unique key it holds, together with every other filter, and with no applied order they come in

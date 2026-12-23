@@ -121,8 +121,8 @@ A row is read from `_source`, which holds the value as it was sent; the cluster 
     carry the warm-up. Named queries are run again on each hit (READ). Elasticsearch 8.13 to 8.15 has a known slowdown
     of named queries, worked around in 8.16 and fixed in 9.0 (READ, elasticsearch#108556); those releases are outside
     the supported release lines, 8.19 and 9 (README), and were not measured.
-- **The read size.** Every ranked request reads from the first row with the size of `max_result_window` and cuts the
-  page in Python. With the size of the list, more matches than keys (two spellings under a normalizer, a key that is not
+- **The read size.** Every request in the list's order reads from the first row with the size of `max_result_window` and cuts
+  the page in Python. With the size of the list, more matches than keys (two spellings under a normalizer, a key that is not
   unique) would be cut by the server while the count holds them; reading the window costs nothing measurable against 256
   rows (above). Not built: read the size of the list, and read again with the answer's exact total when it is larger;
   reopen when an adopter reports the cost. More matches than the window (a key that is not unique) were left unread

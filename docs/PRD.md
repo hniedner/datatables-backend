@@ -1990,7 +1990,8 @@ in the reverse of the order they come in.
 To decide PRD-C10, the filtered count, plus the total count when PRD-C8 does not reuse it, may run before the page
 query; with a query vector, so may the queries by which PRD-C21 finds the nearest rows (its counts, the rows nearest
 without the filter and the lookup of the indexes that takes, the nearest rows) and, for a short answer, the reading of the database's setting, and with a query text the text matches' query (PRD-F50);
-these are the only queries that may run before a refusal. With a query vector the filtered count is the number of
+in a ranked list's order on OpenSearch the search that reads the list's rows gives the count itself (PRD-F48), so it
+runs before a refusal and no list needs a second request; these are the only queries that may run before a refusal. With a query vector the filtered count is the number of
 rows kept (PRD-F49, PRD-F50), so `page_out_of_range` is decided by it. On every backend they also run first for a request
 for all rows (`length` `-1`, PRD-P13), which the filtered count decides and, on OpenSearch, sizes. The filtered count
 is a `_count` of the search's own query, so it is exact whatever a search's total says (PRD-C9).
@@ -2371,8 +2372,8 @@ A structural error raises `MalformedRequestError`, never `invalid_filter`. `Malf
 
 #### PRD-E7
 
-Every user mistake is found while parsing, planning or building the query, before the page is queried (the count of
-PRD-C11 may run first). That count runs first on every backend for a request for all rows (`length` `-1`), whose
+Every user mistake is found while parsing, planning or building the query, before the page is queried (the queries
+of PRD-C11 may run first). The filtered count runs first on every backend for a request for all rows (`length` `-1`), whose
 refusal it decides (PRD-C12).
 
 - **Reason:** A filter error is never a half-run query.

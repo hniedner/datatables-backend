@@ -96,10 +96,12 @@ engine.
   `too_many_words` for search text of more than 16 words, `request_too_large` for a request of more than 960 conditions
   (a search word counts once for each column searched, a selected value and a range once each; 16 words over 60 columns
   reach it), `invalid_number` or `invalid_date` for a value the column cannot read or hold, `page_out_of_range` for an
-  OpenSearch page beyond the result window or for all rows (`length` -1) when more match than `max_length`, and
+  OpenSearch page beyond the result window or in a ranked list's order over more matches than that window, or for all
+  rows (`length` -1) when more match than `max_length`, and
   `invalid_filter` for any other (an unknown column, a value that is not a boolean (or not a UUID on a SQL `Uuid`
   column), a condition the column's type does not take, a regex search). A `page_out_of_range` answer carries the real
-  `recordsTotal` and `recordsFiltered`: the library runs the counts first (one or two counts, never a page query), and a
+  `recordsTotal` and `recordsFiltered`: the library runs the counts first (one or two counts, never a page query; in a ranked
+  list's order the one search that reads the list's rows counts them), and a
   start at or past the last row answers an empty page with both counts instead. When a request holds several, a control
   character, a value that is too long, text of too many words and a structure over the bounds are answered first (the
   first the request holds in reading order: the global search, then the column searches, then the SearchBuilder tree),
