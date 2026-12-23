@@ -983,7 +983,7 @@ how many are asked for with `candidates` ([below](#how-many-neighbours-to-ask-fo
 
 Elasticsearch's default mappings search rounded vectors, so there the library asks for six times `top_k` and at least 2,000, with
 and without a filter, and has as many scored again from the stored floats. On the same abstracts that found 98 to 100% of the true
-nearest 10 and 100 on the mean and 89% or more at worst, in 7 to 34 ms. **Under a filter whose documents lie far from the query it can
+nearest 10 and 100 on the mean and 89% or more at worst, in 6 to 34 ms. **Under a filter whose documents lie far from the query it can
 still miss most of the nearest, with nothing logged** ([the entry](databases.md#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)).
 Each vector scored again is a read: where memory does not hold them, `candidates` asks for fewer. A `dot_product` field takes
 unit-length vectors only, and Elasticsearch refuses a query vector of another length with its own error: normalise the
@@ -1058,7 +1058,7 @@ vectors again for the same number ([its figures](databases.md#opensearch-is-aske
 | | unset: 2,000 | 99.9%, 98%, 50 ms | 99.7%, 94%, 57 ms | 99.9%, 98%, 54 ms |
 
 So 1,000 is a good number where the times matter, and with `bbq_hnsw`, the default of 9.x, below 1,000 more is lost. No value gives the request
-of 2.6.0 back, which scored nothing again under `int8_hnsw`; under `bbq_hnsw`, the default of 9.x, a number below 6 × `top_k` scores fewer again than
+of 2.6.0 back, which scored nothing again under `int8_hnsw`; under `bbq_hnsw`, the default of 9.x, a number below 6 × `top_k`, or below 300, scores fewer again than
 8.19 to 9.2 did by themselves, and below 3 × `top_k` than later versions did. The number also takes the place of an `oversample` the mapping sets. On a mapping that rounds nothing (`hnsw`) nothing is scored again.
 
 Measure it on your own index and filters.

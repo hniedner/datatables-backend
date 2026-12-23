@@ -2290,7 +2290,7 @@ with Elasticsearch's answers.
   (`chunks.embedding`), which ranks each document by its nearest vector and takes the filters on the document's own
   fields inside it; `nested_vectors` changes no request there, and `check_vector_search` logs a WARNING when it
   contradicts the mapping (PRD-D26). `k` counts documents, each once, and a draw holds `top_k` of them whenever that
-  many match. With three chunks of 768 dimensions a document a draw kept 98.9% or more of the
+  many match. With three chunks of 768 dimensions a document a draw kept 98.8% or more of the
   true nearest 10 and 100 on the mean, and 95% at worst, on both versions.
 - **What to do:** declare `nested_vectors` for a nested vector field, so the declaration fits the mapping on either
   engine.
