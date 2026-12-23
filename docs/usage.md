@@ -732,10 +732,35 @@ flexible one (`VECTOR(*, *)`) holding such vectors; its SQLAlchemy type does not
 python-oracledb sends as a VECTOR, so a vector of any length is one bound value. What differs from PostgreSQL
 ([the limits](differences.md#search-by-meaning)):
 
-- **Every answer is exact**, with any vector index on the column, and `max_exact_rows` has no effect: about 0.94 s warm
+- **Every answer is exact** while `max_exact_rows` is unset, with any vector index on the column: about 0.94 s warm
   at 1,000,000 rows of 768 dimensions, 0.026 s under a filter that keeps 1 row in 50 through an index on its column
-  ([decision 035](decisions/035-search-by-meaning-on-oracle.md)). An HNSW or IVF index on the column serves no request
-  of the library's ([the entry](databases.md#every-statement-ordered-by-a-distance-asks-for-fetch-exact-as-a-plain-fetch-first-takes-a-vector-index)).
+  ([decision 035](decisions/035-search-by-meaning-on-oracle.md)).
+- **`max_exact_rows` asks for the vector index.** Set it (`max_exact_rows=10_000`) on a table with an HNSW index, and
+  above that many matching rows a request without a filter takes the index's answer: 9 ms instead of about 0.5 s at
+  140,000 rows, with 99.8% of the true nearest 100 on the mean and 94% at worst. A request with a filter takes the 1,000
+  rows nearest without it and keeps those that pass, in about 40 ms; when they are fewer than `top_k`, `top_k` is above
+  100, or the column has no HNSW index, every matching row is measured, at every size. An IVF index is not recommended:
+  it answers only the requests without a filter, and misses more ([decision
+  036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)).
+- **What nothing tells you.** An HNSW index of another distance, or one that a restart left unloaded, raises no error:
+  the rows are right, but each request above `max_exact_rows` then measures the whole table, a filtered one of `top_k` up
+  to 100 before its filter applies, which can cost far more than its matching rows do. Run `check_vector_search`, which
+  warns where the column has no HNSW index, and read a draw's plan to see the rest
+  ([the entry](databases.md#every-statement-ordered-by-a-distance-asks-for-fetch-exact-as-a-plain-fetch-first-takes-a-vector-index)).
+  A `Table` that names a database view counts as unfiltered: above `max_exact_rows` its rows are the index's answer
+  under the view's condition, so declare that condition as `base_filter` instead. Of rows at one distance at the cut,
+  the index chooses, not the key.
+- **One declaration on both databases.** A `max_exact_rows` you set is not the same promise on PostgreSQL and on Oracle:
+
+  | Above a `max_exact_rows` you set | PostgreSQL | Oracle |
+  |---|---|---|
+  | no filter | the index's answer | the index's answer |
+  | a filter, `top_k` up to 100 | the index's answer, which can miss most of the nearest rows | the 1,000 nearest that pass, else exact |
+  | a filter, `top_k` above 100 | the index's answer, as above | exact |
+
+  Oracle's is the safer one, and slower where the 1,000 rows do not suffice: its exact answer has no upper limit of rows.
+  PostgreSQL's is what the option has meant there since 2.0. Left unset, PostgreSQL protects a filtered request up to
+  500,000 matching rows, and Oracle answers all exactly.
 - **All three distances** run (`'inner_product'` as Oracle's `DOT`, the inner product negated), and child vectors, a
   query text and the row fields run as on PostgreSQL; `extension_schema`, `vector_type='halfvec'` and a table on
   SQLAlchemy's cx_Oracle dialect raise `SchemaError`.

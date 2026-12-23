@@ -93,10 +93,10 @@ class VectorSearch:
     """The table's vector column, which a query vector passed to ``fetch`` is compared with (PRD-D25, PRD-F49).
 
     On every SQL database but PostgreSQL with pgvector every answer is exact, at every size, so ``max_exact_rows`` has
-    no effect there; what a database cannot answer of the declaration (pgvector's ``extension_schema`` and
-    ``vector_type='halfvec'`` everywhere else, and a distance or a size a database lacks) raises ``SchemaError`` at the
-    first request with a query vector, before any statement. PRD-D25 names the databases, and docs/databases.md gives
-    each one's rules.
+    no effect there, but on Oracle, where a number asks for the vector index; what a database cannot answer of the
+    declaration (pgvector's ``extension_schema`` and ``vector_type='halfvec'`` everywhere else, and a distance or a
+    size a database lacks) raises ``SchemaError`` at the first request with a query vector, before any statement.
+    PRD-D25 names the databases, and docs/databases.md gives each one's rules.
 
     Args:
         field: The source's name for the vector column, as ``Column.field`` names a column's. It is never shown.
@@ -111,7 +111,10 @@ class VectorSearch:
             without it (``top_k`` up to 100), else exactly up to 500,000 matching rows, else by the index, with the
             WARNING ``datatables_nearest_rows_approximate``. A number, a whole one of at least ``top_k``, is the only
             bound: above it the index answers every request, which under a filter whose rows lie far from the query can
-            be a full page of wrong rows, with nothing logged. No effect where every answer is exact (above).
+            be a full page of wrong rows, with nothing logged. On Oracle ``None`` is exact at every size, and above a
+            number a request without a filter gets the index's answer, one with a filter the rows that pass it among
+            the 1,000 nearest without it (``top_k`` up to 100), else an exact answer. No effect elsewhere, where every
+            answer is exact.
         extension_schema: The schema pgvector is installed in, which then qualifies the distance operator and the
             vector type in every statement; ``None`` lets the search_path find it.
         vector_type: pgvector's type the distance is computed in: ``'vector'``, or ``'halfvec'`` for a ``halfvec``

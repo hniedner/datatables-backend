@@ -45,7 +45,7 @@ requirements and milestones. Notes about the application this was derived from l
   fails; on Oracle the user is the database the name check reads (CI runs
   `oracle+oracledb://dtb_test:...@127.0.0.1:1521/?service_name=FREEPDB1` and `oracle+oracledb_async://...`), and
   `tests/test_sql_vector_oracle.py` runs there too, owning `dtb_test_vec_items` (and, quoted in lowercase,
-  `"dtb_test_vec_items"`), `dtb_test_vec_keys`, `dtb_test_vec_chunks` and `dtb_test_vec_passages` and the indexes on
+  `"dtb_test_vec_items"`), the view `dtb_test_vec_view`, `dtb_test_vec_keys`, `dtb_test_vec_chunks` and `dtb_test_vec_passages` and the indexes on
   them, its HNSW case after `vector_memory_size` is set and the instance restarted, as the `oracle` job's step does, its
   Oracle Text tests on gvenzl's regular image only (the slim one has no Oracle Text; `DTB_REQUIRE_ORACLE_TEXT=1`, as
   in CI, fails them there instead of skipping);

@@ -1,4 +1,5 @@
-"""Search by meaning on the databases that answer every request exact, with no index (PRD-D25, PRD-C21, decisions
+"""Search by meaning on the databases that answer every request exact, with no index unless the table asks for
+Oracle's (``IndexDraw``) (PRD-D25, PRD-C21, decisions
 030, 034, 035, 037 and 038): SQLite with sqlite-vec, DuckDB, Oracle, MariaDB and SQL Server 2025. Each is an
 ``ExactEngine``, what the draw, the page and the check read of it; which databases run a search by meaning, and what
 each refuses, is ``unanswered``'s, and what a server cannot run, ``incapable``'s.
@@ -15,6 +16,7 @@ from typing import cast
 from . import duckdb_vec
 from . import mariadb_vec
 from . import mssql_vec
+from . import oracle_index
 from . import oracle_vec
 from . import sqlite_vec
 from .vector import a_number
@@ -49,9 +51,23 @@ def _limited(drawn: RowsSelect, top_k: int) -> Select[object]:
 
 
 @dataclass(frozen=True)
+class IndexDraw:
+    """What a database that answers exact runs from its vector index above a ``max_exact_rows`` the table sets
+    (PRD-C21, #691): Oracle, whose own exact answer stands behind each."""
+
+    #: The rows nearest by the distance alone of a statement of keys and distances, their number given
+    nearest: Callable[[RowsSelect, int], RowsSelect]
+    #: Whether a probe can take an index and finds each of its rows again, the stored key and vector columns given
+    probe_serves: Callable[..., Awaitable[bool]]
+    #: ``check_vector_search``'s finding of a column without such an index
+    check: Callable[[Waits, VectorSearch, FromClause], Awaitable[bool]]
+
+
+@dataclass(frozen=True)
 class ExactEngine:
-    """A database whose every search by meaning is exact (PRD-C21): no count decides a side, ``max_exact_rows``
-    changes nothing, and a draw's rows whose distance is no number are dropped when read (``drawn_keys``)."""
+    """A database whose every search by meaning is exact (PRD-C21): no count decides a side and ``max_exact_rows``
+    changes nothing, but where it has an ``index`` draw and the table sets one; a draw's rows whose distance is no
+    number are dropped when read (``drawn_keys``)."""
 
     #: The database as a message names it
     name: str
@@ -91,6 +107,8 @@ class ExactEngine:
     #: (``mariadb_vec.kept``: MariaDB's hidden NaN; ``mssql_vec.kept``: all, SQL Server has no ``NULLS LAST``); None
     #: where an unusable distance sorts last and is dropped when read
     kept: Callable[[RowsSelect], RowsSelect] | None = None
+    #: The draw its vector index serves under a ``max_exact_rows`` the table sets (Oracle); None where none does
+    index: IndexDraw | None = None
 
 
 def _not_null(computed: ColumnElement[float]) -> ColumnElement[bool]:
@@ -136,6 +154,7 @@ EXACT: dict[str, ExactEngine] = {
         nearest_first=oracle_vec.nearest_first,
         bound_keys=oracle_vec.padded,
         refused_drivers=oracle_vec.REFUSED_DRIVERS,
+        index=IndexDraw(oracle_index.nearest_by_index, oracle_index.probe_serves, oracle_index.check_index),
     ),
     'mariadb': ExactEngine(
         name='MariaDB',
