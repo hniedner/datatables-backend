@@ -28,7 +28,7 @@ The leg: DTB_SQL_URL and DTB_SQL_ASYNC_URL naming an Oracle database (`oracle+or
 refusal of SQLAlchemy's cx_Oracle dialect, which runs on a stand-in in memory on every leg. The tests own the tables
 `dtb_test_vec_items` (and, quoted in lowercase, `"dtb_test_vec_items"`), `dtb_test_vec_keys`, `dtb_test_vec_chunks` and
 `dtb_test_vec_passages` in the user's schema, each dropped before each test, the indexes on them, and one test's
-private synonyms `dtb_test_vec_items` and `dtb_test_vec_s1` to `dtb_test_vec_s9` and two's view `dtb_test_vec_view`
+private synonyms `dtb_test_vec_items` and `dtb_test_vec_s1` to `dtb_test_vec_s8` and two's view `dtb_test_vec_view`
 (CREATE SYNONYM and CREATE VIEW, which the image's APP_USER holds). The test of another schema's table needs a second
 user, `dtb_test_other`, with the leg user's password (`OTHER_USER_NEEDED`), in whose schema it owns objects of the same
 names, dropped before and after it; without that user it fails its precondition, saying what to run. The tests on an HNSW
@@ -185,7 +185,7 @@ OWNED = (
 #: The private synonym one test creates, `dtb_test_vec_items` naming `dtb_test_vec_chunks`, dropped before each test
 SYNONYM = 'dtb_test_vec_items'
 #: A chain of private synonyms, one longer than the library follows, from `SYNONYM` to the table, dropped before each test
-CHAIN = [SYNONYM, *(f'dtb_test_vec_s{number}' for number in range(1, 10))]
+CHAIN = [SYNONYM, *(f'dtb_test_vec_s{number}' for number in range(1, 9))]
 #: The view two tests create over `dtb_test_vec_items`, dropped before each test
 VIEW = 'dtb_test_vec_view'
 #: The second user, whose schema holds tables of the same names; its name sorts after the leg user's
