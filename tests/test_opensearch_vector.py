@@ -4303,7 +4303,11 @@ async def test_on_elasticsearch_a_filtered_request_is_counted_and_each_match_sco
 @pytest.mark.parametrize('one_filter', ONE_FILTER)
 @pytest.mark.parametrize(
     ('matching', 'draw'),
-    [pytest.param(CEILING, 'script', id='at-the-ceiling'), pytest.param(CEILING + 1, 'knn', id='one-above-it')],
+    [
+        pytest.param(1, 'script', id='one-match'),
+        pytest.param(CEILING, 'script', id='at-the-ceiling'),
+        pytest.param(CEILING + 1, 'knn', id='one-above-it'),
+    ],
 )
 def test_on_elasticsearch_the_ceiling_decides_between_the_exact_draw_and_the_graphs_and_only_the_graphs_warns(
     matching: int,
@@ -4551,14 +4555,17 @@ async def test_a_cluster_that_refuses_the_script_is_answered_by_the_knn_draw_tol
     for table in (searched, searched, vector_table(vector=declared)):
         client = elastic_cluster(through)
         client.refusal = elastic_error(400, reason)
+        client.matching = lambda _found: declared.get('max_exact_rows', CEILING)  # not above it: no second WARNING
         response = await elastic_answered(table, request(*NAMES), client, scope=SCOPE, **nearest(QUERY))
         assert (row_keys(response), response.recordsFiltered) == (DRAWN, 4)
         kinds.append(sent(client))
         if table is searched:
             assert [level for level, _ in told(caplog)] == ['WARNING']
     assert kinds == [['count', 'script', 'knn', 'page'], ['knn', 'page'], ['count', 'script', 'knn', 'page']]
-    text = told(caplog)[0][1]
-    assert [name for name in (cause, 'candidates') if name not in text] == []
+    record, *_ = caplog.records
+    assert record.getMessage() == 'datatables_nearest_rows_approximate'
+    assert (vars(record)['cause'], vars(record)['vector_field']) == ('refused', FIELD)
+    assert [name for name in (cause, 'candidates') if name not in vars(record)['fix']] == []
 
 
 async def test_requests_under_way_at_once_on_a_cluster_that_refuses_the_script_log_one_warning(
@@ -4640,6 +4647,8 @@ async def test_a_count_or_an_exact_draw_that_does_not_cover_every_shard_raises_p
     )
     assert isinstance(error, PartialResultError), repr(error)
     assert sent(client)[-1] == kind
+    if kind == 'script' or shaped:
+        assert ('nearest documents' if kind == 'script' else 'nested vectors') in str(error)
     assert [number for number in ('0.123456789', '0.987654321') if number in str(error)] == []
 
 
@@ -4773,6 +4782,7 @@ async def test_on_elasticsearch_the_check_warns_where_the_cluster_refuses_the_sc
     checked = await both_checks(vector_table(), elastic_error(400, reason))
     assert [result for result, _ in checked] == [False, False]
     assert [level for level, _ in told(caplog)] == ['WARNING', 'WARNING']
+    assert [(vars(record)['vector_field'], vars(record)['index']) for record in caplog.records] == [(FIELD, 'docs')] * 2
     for _, text in told(caplog):
         assert [name for name in (cause, 'candidates') if name not in text] == []
 
@@ -4789,6 +4799,7 @@ async def test_on_elasticsearch_the_check_warns_where_only_some_shards_refuse_th
     assert [level for level, _ in told(caplog)] == ['WARNING', 'WARNING']
     for _, text in told(caplog):
         assert [name for name in ('candidates', 'PartialResultError') if name not in text] == []
+    assert [(vars(record)['vector_field'], vars(record)['index']) for record in caplog.records] == [(FIELD, 'docs')] * 2
 
 
 async def test_on_elasticsearch_the_check_treats_another_failure_of_the_script_search_as_of_its_other_calls(
@@ -4821,4 +4832,5 @@ async def test_on_elasticsearch_the_check_tells_that_candidates_makes_filtered_r
     checked = await both_checks(vector_table(candidates=500))
     assert [(result, indices.searches) for result, indices in checked] == [(True, []), (True, [])]
     assert [level for level, _ in told(caplog)] == ['INFO', 'INFO']
+    assert [(vars(record)['vector_field'], vars(record)['index']) for record in caplog.records] == [(FIELD, 'docs')] * 2
     assert [text for _, text in told(caplog) if 'candidates' not in text] == []
