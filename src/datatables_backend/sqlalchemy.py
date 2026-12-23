@@ -1516,11 +1516,13 @@ async def _probed_keys(waits: Waits, filtered: Filtered) -> Sequence[object]:
 
 async def _index_keys(waits: Waits, nearest: Nearest, index: Select[object]) -> Sequence[object]:
     """The keys the draw an index serves finds, under child vectors each beside the number of child rows drawn
-    (PRD-D26). A full answer under a filter logs the WARNING ``datatables_nearest_rows_approximate``; fewer than
-    ``top_k`` rows are the short answer's (``_short``)."""
-    found = (await waits.execute(index)).all()
-    keys = [row[0] for row in found]
-    drawn = None if nearest.capped_at is None else _children_drawn(found)
+    (PRD-D26), which one row without a key gives where none of them has a usable vector (#731). A full answer under a
+    filter logs the WARNING ``datatables_nearest_rows_approximate``; fewer than ``top_k`` rows are the short answer's
+    (``_short``)."""
+    found = cast('Sequence[Sequence[object]]', (await waits.execute(index)).all())
+    keys, drawn = [row[0] for row in found], None
+    if nearest.capped_at is not None:
+        keys, drawn = _children_drawn(found)
     if len(keys) < nearest.top_k:
         await _short(waits, nearest, len(keys), drawn)
     elif nearest.filtered is not None:
@@ -1528,9 +1530,9 @@ async def _index_keys(waits: Waits, nearest: Nearest, index: Select[object]) -> 
     return keys
 
 
-def _children_drawn(found: Sequence[Sequence[object]]) -> int:
-    """The number of child rows a draw took, which each of its rows gives last."""
-    return cast('int', found[0][1]) if found else 0
+def _children_drawn(found: Sequence[Sequence[object]]) -> tuple[list[object], int]:
+    """The keys a draw of child rows ranks, and the number of child rows it took, which each of its rows gives last."""
+    return [row[0] for row in found if row[0] is not None], cast('int', found[0][1])
 
 
 async def _short(waits: Waits, nearest: Nearest, found: int, drawn: int | None) -> None:

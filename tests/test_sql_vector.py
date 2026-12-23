@@ -4348,6 +4348,32 @@ async def test_a_child_draw_that_finds_no_row_says_none_was_drawn(
     assert [(each['cause'], each['drawn'], each['rows']) for each in told] == [('short', 0, 0)] * 2, told
 
 
+@ON_PGVECTOR
+async def test_a_child_draw_of_max_exact_rows_without_a_usable_vector_says_capped_and_how_many_it_drew(
+    session: Session, async_session: AsyncSession, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D26, PRD-C21, #731: above `max_exact_rows` (ten child rows over a bound of 3) on child rows that all hold
+    the zero vector and have no index, so the draw sorts the table and takes 3 child rows whose cosine distance is
+    NaN; with both iterative scans off, through `fetch_sync` and `fetch`, the answer is empty and one WARNING
+    `datatables_nearest_rows_short` each gives `cause` `capped`, `drawn` 3 and `rows` 0. Catches the child rows drawn
+    counted by the rows they rank, which reads this draw as an index scan that stopped early and raises over pgvector's
+    settings, which have no part in it."""
+    children_loaded(session, CAPPED_PARENTS, [chunk(key, key, [0, 0, 0]) for key in range(1, 11)])
+    table = by_children(top_k=3, max_exact_rows=3)
+    params = request(*ITEM_NAMES)
+    set_locally(session, BOTH_OFF)
+    await set_locally_async(async_session, BOTH_OFF)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    responses = [
+        table.fetch_sync(params, session, **nearest(FAMILY_QUERY)),
+        await table.fetch(params, async_session, **nearest(FAMILY_QUERY)),
+    ]
+    for response in responses:
+        assert (response.error, ids(response), response.recordsFiltered) == (None, [], 0)
+    told = short_answers(caplog)
+    assert [(each['cause'], each['drawn'], each['rows']) for each in told] == [('capped', 3, 0)] * 2, told
+
+
 # -- the distance and the nearest child's columns as row fields (#602) ------------------------------------------------
 
 #: `FAMILY_CHUNKS` with a text each, and two more: a zero vector of parent 3 (NaN under cosine) under a lower key than
