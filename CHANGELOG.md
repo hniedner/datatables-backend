@@ -7,6 +7,10 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Fixed
 
+- OpenSearch and Elasticsearch: a request with `ranked` that more than `max_result_window` documents match no longer leaves some out with nothing
+  said (PRD-F48, PRD-C12, #730). In the list's order it is answered with `page_out_of_range`, both counts and no rows, as the best-ranked document can be
+  one the search did not read; it answered a page that could lack it. Under an applied order every page the window reaches from either end is now full. Only
+  a key field that is not unique in the index can get there: 256 keys at most, each shared by many documents.
 - PostgreSQL: a search by meaning over child rows above `max_exact_rows` names the true cause when none of the child rows it drew has a
   usable vector (PRD-D26, #731): the WARNING `datatables_nearest_rows_short` of cause `capped`, with the number of child rows drawn. It took them
   for none, and so logged the cause `short` or, with pgvector's iterative scans off, raised `SchemaError` about settings that have no part in it.
