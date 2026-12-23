@@ -270,7 +270,7 @@ async def check_vector(
 ) -> bool:
     """``check_vector_search`` and its sync form, written once (PRD-D25): every finding is gathered, the WARNINGs
     logged, then the errors raised as one. ``vectors`` is where the vector column is, and the unique key's columns
-    there, none for the child table of child vectors, whose rows are grouped by it (PRD-D26)."""
+    there, none for the child table of child vectors, whose rows are grouped by it (``_of_children``)."""
     if declaration is None:
         raise TypeError(
             'check_vector_search checks a table built with vector_search: pass vector_search=VectorSearch(field, '
@@ -288,6 +288,11 @@ async def check_vector(
     return await _checked_postgresql(waits, dialect, declaration, vectors)
 
 
+def _of_children(keys: Sequence[Expr]) -> bool:
+    """Whether the vectors are a child table's (PRD-D26), which is checked with no key."""
+    return not keys
+
+
 async def _checked_exact(
     waits: Waits, engine: ExactEngine, declaration: VectorSearch, vectors: tuple[FromClause, Sequence[Expr]]
 ) -> bool:
@@ -295,7 +300,7 @@ async def _checked_exact(
     sets draws from (Oracle, ``IndexDraw``), which under child vectors serves no draw (PRD-D26)."""
     source, keys = vectors
     found = await engine.check(waits, declaration, source)
-    if engine.index is None or declaration.max_exact_rows is None or not keys:
+    if engine.index is None or declaration.max_exact_rows is None or _of_children(keys):
         return found
     return await engine.index.check(waits, declaration, source) and found
 
@@ -381,7 +386,7 @@ async def _check_column(
     source is one WARNING."""
     source, keys = vectors
     if not isinstance(source, Table):
-        named = 'the child table of child_vectors' if not keys else "the table's source"
+        named = 'the child table of child_vectors' if _of_children(keys) else "the table's source"
         return [], [
             f"{named} is no Table but a join, a select or an alias, so the vector column's type and its index "
             'are not checked.'
@@ -395,23 +400,24 @@ async def _check_column(
     if warning is not None:
         return [], [warning]
     read = cast('Expr', source.c[declaration.field]), keys
-    return [], await _index_warnings(waits, name, declaration, read, settings)
+    partitioned = cast('Row[str, str, int, str]', found)[3] == 'p'
+    return [], await _index_warnings(waits, (name, partitioned), declaration, read, settings)
 
 
 async def _index_warnings(
     waits: Waits,
-    name: str,
+    relation: tuple[str, bool],
     declaration: VectorSearch,
     read: tuple[Expr, Sequence[Expr]],
     settings: tuple[str | None, str | None],
 ) -> list[str]:
-    """The WARNINGs of the indexes on the vector column of the table ``name`` (``index_findings``), and where one
-    serves, of a key or a table a filtered draw cannot read it by (``_unprobed``). ``read`` is the vector column
-    and the key's columns."""
+    """The WARNINGs of the indexes on the vector column of a table (``index_findings``), and where one serves, of a key
+    or a table a filtered draw cannot read it by (``_unprobed``). ``relation`` is the table's name and whether it is
+    partitioned, ``read`` the vector column and the key's columns."""
     column = cast('ColumnClause[object]', read[0]).name
-    indexes = (await waits.execute(VECTOR_INDEXES.params(relation=name, column=column), beside=True)).all()
+    indexes = (await waits.execute(VECTOR_INDEXES.params(relation=relation[0], column=column), beside=True)).all()
     asked = not _METHODS.isdisjoint(_serving(declaration, indexes)) and _is_probed(declaration, read[1])
-    unprobed = await _unprobed(waits, name, declaration, read) if asked else []
+    unprobed = await _unprobed(waits, relation, declaration, read) if asked else []
     return [*index_findings(column, declaration, indexes, settings), *unprobed]
 
 
@@ -421,29 +427,47 @@ def _is_probed(declaration: VectorSearch, keys: Sequence[Expr]) -> bool:
     return declaration.max_exact_rows is None and probes(declaration.top_k) and len(keys) <= 1
 
 
-async def _unprobed(waits: Waits, name: str, declaration: VectorSearch, read: tuple[Expr, Sequence[Expr]]) -> list[str]:
-    """The WARNING of a table ``name`` whose index serves a draw but not a filtered one with ``max_exact_rows`` unset
-    (PRD-C21, ``probe_serves``): other tables inherit from it, else the database does not hold the key unique."""
+async def _unprobed(
+    waits: Waits, relation: tuple[str, bool], declaration: VectorSearch, read: tuple[Expr, Sequence[Expr]]
+) -> list[str]:
+    """The WARNING of a table (``relation``, ``_index_warnings``) whose index serves a draw but not a filtered one with
+    ``max_exact_rows`` unset (PRD-C21, ``probe_serves``): other tables inherit from it, else the database does not hold
+    the key unique."""
     vectors, keys = read
+    name = relation[0]
     if not await probe_serves(waits, declaration, vectors, None):
         why = (
             f'PostgreSQL marks {name} as a table others inherit from (INHERITS; after the last of them is dropped, '
             'until an ANALYZE of it)'
         )
-        return [_measured(why, 'Set', declaration)]
-    if not keys or await probe_serves(waits, declaration, vectors, keys[0]):
+        return [_measured(why, '', declaration)]
+    if _of_children(keys) or await probe_serves(waits, declaration, vectors, keys[0]):
         return []
     named = cast('ColumnClause[object]', keys[0]).name
-    fix = f'If its values are unique, add a unique constraint or index on {named} alone; else set'
-    return [_measured(f'the database does not hold the key {named} unique', fix, declaration)]
+    return [_measured(f'the database does not hold the key {named} unique', _key_fix(named, relation), declaration)]
+
+
+def _key_fix(key: str, relation: tuple[str, bool]) -> str:
+    """What to do about a ``key`` the database does not hold unique (``_measured``). PostgreSQL refuses a unique
+    index on a partitioned table that leaves out a partition column, as each partition's index knows its own rows alone
+    (docs/databases.md, #739)."""
+    name, partitioned = relation
+    if not partitioned:
+        return f'If its values are unique, add a unique constraint or index on {key} alone. '
+    return (
+        f'{name} is partitioned, and PostgreSQL takes a unique index there only over every partition column: add one '
+        f'on {key} alone if it is the only partition column and its values are unique. '
+    )
 
 
 def _measured(why: str, fix: str, declaration: VectorSearch) -> str:
-    """The WARNING of an index no probe can read (``_unprobed``), with its cause and what to do."""
+    """The WARNING of an index no probe can read (``_unprobed``), with its cause and, where there is one, the ``fix``
+    that lets a probe read it. ``max_exact_rows`` gives exact answers up, so it is named for their time alone (#739)."""
     return (
         f'{why}, so the index on the vector column is not read for a filter that leaves more than '
-        f'{declaration.exact_up_to:,} rows with a vector: the distance of each is computed, up to {EXACT_CEILING:,}. '
-        f'{fix} max_exact_rows, above which the index answers and can miss most of the nearest rows.'
+        f'{declaration.exact_up_to:,} rows with a vector. {fix}As it is, the distance of each is computed, up to '
+        f'{EXACT_CEILING:,}, and those answers are exact. Only where they take too long, set max_exact_rows, above '
+        'which the index answers and can miss most of the nearest rows.'
     )
 
 
