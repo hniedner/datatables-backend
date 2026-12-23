@@ -300,18 +300,18 @@ def _refused(check: VectorCheck) -> list[str]:
     return [] if refusal is None else [refusal]
 
 
-#: The compression levels at which OpenSearch keeps the neighbours it finds compressed and scores them again from the
-#: full vectors, and those at which ``mode: on_disk`` does not (READ in k-NN's ``CompressionLevel``, 3.10.0)
+#: The compression levels at which OpenSearch can score the neighbours it finds again from the full vectors, and those
+#: at which it does not under a ``mode`` (READ in k-NN, 3.10.0; 2.19 does so under ``on_disk`` alone, and not at 4x)
 _RESCORED_LEVELS = frozenset({'4x', '8x', '16x', '32x', '64x'})
-_PLAIN_LEVELS = frozenset({'1x', '2x'})
+_PLAIN_LEVELS = {'on_disk': frozenset({'1x', '2x'}), 'in_memory': frozenset({'4x'})}
 
 
 def _rescored(mapping: Mapping[str, object] | None) -> bool:
-    """Whether OpenSearch reads full vectors again for the neighbours it finds in a field of ``mapping`` (#722)."""
+    """Whether OpenSearch may read full vectors again for the neighbours it finds in a field of ``mapping`` (#722)."""
     if mapping is None:
         return False
-    level = mapping.get('compression_level')
-    return level in _RESCORED_LEVELS or (mapping.get('mode') == 'on_disk' and level not in _PLAIN_LEVELS)
+    level, mode = mapping.get('compression_level'), cast('str', mapping.get('mode'))
+    return (level in _RESCORED_LEVELS or mode == 'on_disk') and level not in _PLAIN_LEVELS.get(mode, ())
 
 
 def _tell_rescored(check: VectorCheck, mappings: Mapping[str, Mapping[str, object] | None]) -> None:
@@ -320,9 +320,9 @@ def _tell_rescored(check: VectorCheck, mappings: Mapping[str, Mapping[str, objec
     chosen = check.engine is ELASTICSEARCH or check.declaration.candidates is not None
     for index in () if chosen else filter(lambda name: _rescored(mappings[name]), mappings):
         log.info(
-            'datatables_vector_search_check: "%s" in "%s" is disk-based or compressed, so OpenSearch reads full '
-            'vectors again for up to 10,000 neighbours of a search by meaning, which can take long on a large index: '
-            'set candidates to ask for fewer.',
+            'datatables_vector_search_check: "%s" in "%s" is disk-based or compressed, so OpenSearch may read full '
+            'vectors again for up to 10,000 neighbours of a search by meaning, which can take long on a large index. '
+            'If it does, set candidates to ask for fewer, which can miss more of the nearest documents.',
             check.declaration.field,
             index,
             extra={'vector_field': check.declaration.field, 'index': index},

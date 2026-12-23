@@ -1555,14 +1555,14 @@ values, and it sees nothing else.
 | 2.19.7, `on_disk` | `candidates` | no filter | a category | a filter that keeps 70% |
 |---|---|---|---|---|
 | `top_k` 10 | 10, as in 2.5.0 | 98%, 70%, 7 ms | 82%, 20%, 14 ms | 96%, 40%, 6 ms |
-| | 100 | 100%, 100%, 9 ms | 93%, 30%, 15 ms | 100%, 90%, 8 ms |
+| | 100 | 100%, 100%, 9 ms | 93%, 30%, 15 ms | 99.7%, 90%, 8 ms |
 | | 300 | 100%, 100%, 13 ms | 99%, 80%, 73 ms | 100%, 100%, 11 ms |
 | | 1,000 | not run | 100%, 100%, 133 ms | 100%, 100%, 16 ms |
 | | unset | 100%, 100%, 15 ms | 100%, 100%, 144 ms | 100%, 100%, 333 ms |
 | `top_k` 100 | 100, as in 2.5.0 | 95%, 66%, 11 ms | 78%, 29%, 18 ms | 96%, 73%, 10 ms |
 | | 300 | 99%, 88%, 14 ms | 94%, 72%, 118 ms | 99%, 93%, 12 ms |
-| | 1,000 | not run | 99%, 96%, 24 ms | 100%, 96%, 17 ms |
-| | unset | 100%, 95%, 17 ms | 100%, 99%, 145 ms | 100%, 100%, 335 ms |
+| | 1,000 | not run | 99%, 96%, 24 ms | 99.8%, 96%, 17 ms |
+| | unset | 99.6%, 95%, 17 ms | 99.9%, 99%, 145 ms | 100%, 100%, 335 ms |
 
 - **How it is known:** MEASURED 2026-12-22 ([decision 042](decisions/042-the-neighbours-a-search-engine-is-asked-for.md)); pinned by
   `tests/test_opensearch_live.py` on `dtb-test-docs-vector-far`, where the request of 2.5.0 finds none of the 10 nearest under

@@ -549,6 +549,7 @@ class SearchTable:
                 ``max_result_window``; or the table's unique key has several columns; or ``query_vector`` holds a value
                 ``SQLTable.fetch`` refuses (another length than ``dimensions``, an element that is NaN, infinite or
                 too large, the zero vector under cosine).
+            SchemaError: ``query_vector`` is given to an Elasticsearch client, and the table declares ``candidates``.
         """
         text = self._query_text(query_text, ranked)
         vector = self._query_vector(query_vector, ranked, client)
@@ -780,7 +781,9 @@ class SearchTable:
         one ``field_caps`` call, when the client has it, reads the types of the object fields on its path against
         ``nested_vectors`` (PRD-D26); with ``nested_vectors`` on OpenSearch one ``info()`` call reads the server's
         version, as before 3.5.0 a nested search finds no row under a filter other than exact values. A WARNING is
-        logged for each finding that leaves something unchecked, before any raise.
+        logged for each finding that leaves something unchecked, before any raise, and an INFO record, which is no
+        finding, for each OpenSearch index whose mapping can have full vectors read again, while the declaration sets no
+        ``candidates``.
 
         Returns:
             False when it logged a WARNING (the server refused a call with a 403, a mapping reports no space or no
@@ -795,8 +798,8 @@ class SearchTable:
                 other dimensions, holds no floats, is indexed by ``nmslib`` (which refuses a filter inside the ``knn``
                 clause) or mapped ``index: false``, is ranked by another space or similarity than ``distance`` names,
                 or is mapped two ways across the indices; and on OpenSearch a nested field on the path that
-                ``nested_vectors`` does not name, or ``nested_vectors`` naming an object field, and on either engine a
-                nested field inside another.
+                ``nested_vectors`` does not name, or ``nested_vectors`` naming an object field, on Elasticsearch
+                ``candidates``, and on either engine a nested field inside another.
         """
         check = self._vector_check(client)
         try:

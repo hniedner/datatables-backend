@@ -80,7 +80,7 @@ past 9999).
 - On the search engines the nearest documents are the engine's answer at every size: the library has no exact side there, so
   `max_exact_rows` raises when the table is built. A draw asks OpenSearch for many more neighbours than the page
   holds, 10,000 under a filter, so that a full page holds the true nearest; it can still miss some, with nothing logged
-  ([the figures and the times][databases-far-filter-engines]). **On a disk-based field (`mode: on_disk`, or a `compression_level` of `4x`
+  ([the figures and the times][databases-far-filter-engines]). **On a disk-based field (`mode: on_disk`, or on 3.x a `compression_level` of `4x`
   or more) that can take many times longer**: set `candidates`
   ([the figures](usage.md#fewer-candidates-for-a-disk-based-opensearch-field)). **On Elasticsearch a full page can miss some of the true
   nearest, and most of them under a filter whose documents lie far from the query, with nothing logged**

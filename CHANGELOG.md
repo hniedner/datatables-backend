@@ -9,7 +9,8 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 - `VectorSearch(candidates=...)`: how many neighbours OpenSearch is asked for in each search of the nearest documents (PRD-D25,
   #722). Set it on a disk-based field, which 2.6.0 made slow: at a `top_k` of 10 over 1,000,000 documents, 300 found all of
-  the nearest 10 in 15 to 56 ms, where the default takes 22 to 307. Unset, no request changes. A SQL table and Elasticsearch refuse it.
+  the nearest 10 in 15 to 56 ms, without a filter, under a category and under one that keeps 70%, where the default takes 22 to 307. Under a
+  filter whose documents lie far from the query fewer neighbours lose more. Unset, no request changes. A SQL table and Elasticsearch refuse it.
 - `check_vector_search` names each disk-based or compressed OpenSearch index at `INFO` while `candidates` is unset; its result is unchanged.
 
 ### Fixed

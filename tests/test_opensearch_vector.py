@@ -1432,6 +1432,7 @@ def by_mode(**keys: str) -> dict[str, Any]:
         pytest.param(None, {'docs-1': by_mode(compression_level='2x')}, [], id='2x'),
         pytest.param(500, {'docs-1': by_mode(mode='on_disk', compression_level='32x')}, [], id='candidates-set'),
         pytest.param(None, {'docs-1': by_mode(mode='on_disk', compression_level='2x')}, [], id='on-disk-at-2x'),
+        pytest.param(None, {'docs-1': by_mode(mode='in_memory', compression_level='4x')}, [], id='in-memory-at-4x'),
     ],
 )
 async def test_the_check_names_candidates_once_for_each_index_that_keeps_the_vectors_compressed(
