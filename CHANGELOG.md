@@ -5,24 +5,56 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-23
+
+**A search by meaning on Elasticsearch finds what its default mappings lost (#721).** They search rounded vectors, so up to 2.6.0 a page could
+miss many of the true nearest documents, with nothing logged. On 140,416 arXiv abstracts, without a filter, under a category and under
+a filter that keeps 70%, a page of the nearest 10 or 100 now holds 98.5% of them or more on average, and 89% at worst; it held 83 to
+98%, and 50% at worst.
+
+**It takes longer.** Unless `candidates` says otherwise, each shard searches at least 2,000 vectors and, on a rounded mapping, scores them again. On 8.19 over
+1,000,000 documents, whose vectors 8 GB of memory did not hold, the slowest of the cases measured went from 43 to 90 ms (a category, `top_k` 100), and the
+largest increase was 62 ms (24 to 86, no filter, `top_k` 100). Over the 140,416 abstracts a request takes 6 to 34 ms in all, for 4 to 17 up to 2.6.0. Where that is
+too long, give the vectors memory or set the new `candidates`: at 1,000, a `top_k` of 10 kept 100% over the 1,000,000 documents in about 60 to 75% of the default's
+time ([what each number gives](docs/usage.md#how-many-neighbours-to-ask-for)).
+
+**Known limit on Elasticsearch (#727):** under a filter whose documents lie far from the query a full page can still miss most of the nearest, with nothing
+logged. Of the nearest 10, under filters made to be far, 21 to 99% came back on average, by version and state of the index, and at worst none; among 3,370
+synthetic documents in a field mapped `hnsw`, which rounds nothing, 8.19 found none of them. `candidates=10_000` finds more, and in that last case all ten
+([the entry](docs/databases.md#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)).
+
+**Disk-based OpenSearch fields get their speed back (#722)** with `VectorSearch(candidates=...)`: on OpenSearch 3.10 with 300, a page of the nearest 10 took 15 to 56 ms
+over 1,000,000 documents where 2.6.0 takes 22 to 307, and held all of them without a filter, under a category and under a filter that keeps 70%; under a filter
+whose documents lie far from the query it holds far fewer. Unset, OpenSearch is asked as in 2.6.0. `candidates` works on both engines, and a SQL table refuses it.
+
+**Upgrade impact:** no request changes that carries no `query_vector`. With one:
+
+- `SearchTable` on Elasticsearch: other documents and other times, as above. The library sends a `rescore_vector` with an `oversample` of 1.0, which replaces the one a mapping sets, a larger
+  one and a 0 included. No setting gives the request of 2.6.0 back.
+- `check_vector_search` on PostgreSQL can return False where it returned True, for an index that serves no filtered request between 10,001 and 500,000 matching rows (#724):
+  a start-up check that insists on True then fails. Where the key's values are unique, add a unique index on it. Otherwise, and for a table others inherit from, set
+  `max_exact_rows`; above it the index answers, and can miss most of the nearest rows.
+
+New are the parameter `candidates` and the log event `datatables_vector_search_candidates` at `INFO`; there is no new error code. The `SyncTable` and `AsyncTable`
+Protocols are unchanged. Changed are PRD-C21 and PRD-D25.
+
+**Security:** none; this release fixes no known vulnerability. `SECURITY.md` takes reports through GitHub's private
+vulnerability reporting only.
+
 ### Added
 
 - `VectorSearch(candidates=...)`: how many neighbours OpenSearch and Elasticsearch are asked for in each search of the nearest documents
-  (PRD-D25, #722). On a disk-based OpenSearch field, which 2.6.0 made slow, 300 found all of the nearest 10 in 15 to 56 ms over 1,000,000
-  documents, without a filter, under a category and under one that keeps 70%, where the default takes 22 to 307. Under a filter whose
+  (PRD-D25, #722). On a disk-based OpenSearch 3.10 field, which 2.6.0 made slow, 300 found all of the nearest 10 in 15 to 56 ms over 1,000,000
+  documents, without a filter, under a category and under a filter that keeps 70%, where the default takes 22 to 307. Under a filter whose
   documents lie far from the query fewer neighbours lose more. Unset, the library chooses. A SQL table refuses it.
 - `check_vector_search` names each disk-based or compressed OpenSearch index at `INFO` while `candidates` is unset, as
   `datatables_vector_search_candidates`, a new log event; its result is unchanged.
 
 ### Fixed
 
-- Elasticsearch: a search by meaning finds the documents its default, rounded mappings lost (PRD-C21, #721, decision 042). On 140,416 arXiv abstracts a
-  page of the nearest 10 held 83 to 98% of them on average, by filter and version, and 50% at worst (over other queries than 2.6.0's figures); it now
-  holds 98.7% or more, and 90% at worst. Each shard
-  searches and scores again six times `top_k` documents and at least 2,000: over 1,000,000 on 8.19, whose vectors memory did not hold,
-  35 to 62 ms more a request. Under a filter whose documents lie far from the query many are still missed (#727).
-  **Upgrade impact:** the request's number replaces an `oversample` the mapping sets, a larger one and a 0 included: set `candidates` to keep a
-  larger one's reads. A field mapped `hnsw` is searched as widely, 1 to 23 ms more a request on the same abstracts.
+- Elasticsearch: a search by meaning finds the documents its default, rounded mappings lost (PRD-C21, #721, decision 042); the shares and the times are at the top.
+  Each shard searches six times `top_k` documents and at least 2,000, and scores as many again on a rounded mapping. A field mapped `hnsw` is searched as
+  widely, 1 to 23 ms more a request on the 140,416 abstracts. Under a filter whose documents lie far from the query many are still missed (#727).
 - An app's own class derived from elasticsearch-py's client is taken for Elasticsearch's, and is no longer sent OpenSearch's form of
   a search by meaning, which Elasticsearch refuses.
 - PostgreSQL: the WARNING `datatables_nearest_rows_approximate` no longer says that an index answered where the column may
