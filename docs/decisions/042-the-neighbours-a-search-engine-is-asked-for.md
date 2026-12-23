@@ -100,7 +100,7 @@ that, from 100 to 10,000, and #721 looks for one that does both. What was learne
 - MEASURED on OpenSearch 3.10.0, `lucene`, 38 segments, the second of two passes: `top_k` 10 7.8 → 8.3, 100 7.4 → 8.7, where the
   mean kept rose from 0.974 to 0.995 and the worst from 0.76 to 0.92. With 20 requests at once 29 → 87 and 74 → 96, none
   failed; the machine ran other work at a load average of about 30, so these are upper bounds. OpenSearch 2.19 was not run at
-  this size.
+  this size, nor a filtered request in memory.
 
 ## Fields mapped `on_disk`
 
@@ -117,12 +117,25 @@ abstracts, 4 GB containers, the second of two passes, 2.5.0 → the request buil
 
 2.19.7 ran at a load average of 6.3. Its 95th percentile at `top_k` 10 rose from 31 to 280 ms without a filter and from 124 ms to 2.1 s
 under the random one. The rule stays one for both versions: a request knows neither the mode nor the version, and unlike
-Elasticsearch's rounding, which is its default, `on_disk` is chosen in the mapping. @@OD1M@@
+Elasticsearch's rounding, which is its default, `on_disk` is chosen in the mapping.
+
+At 1,000,000 documents on 3.10.0, 26 segments, 8 GB of memory (heap 4 GB, the page cache full at 3.5 GB), 60 query vectors a cell, the
+two requests in turn, the first of two passes:
+
+| `top_k` | no filter | a category | a filter that keeps 70% |
+|---|---|---|---|
+| 10 | 0.987, 0.70, 21 → 1.000, 1.00, 70 | 0.883, 0.10, 117 → 1.000, 1.00, 795 | 0.990, 0.70, 29 → 1.000, 1.00, 577 |
+| 100 | 0.924, 0.75, 46 → 0.997, 0.93, 91 | 0.797, 0.45, 269 → 1.000, 1.00, 680 | 0.920, 0.78, 54 → 1.000, 1.00, 586 |
+
+The second pass ran beside more other work and took 3 to 9 times as long, in both requests. The rule is kept all the same,
+as it serves the default, a field in memory, and `on_disk` is a stated limit. #722 looks for a request that costs it less: a
+smaller `k` under a filter was not measured on OpenSearch, and the query's own `rescore` cannot help, as its smallest factor is 1.0 (READ
+in `RescoreContext`).
 
 ## Child vectors and fusion
 
 - Child vectors in a `nested` field and the vector half of a fused search take the same request; the fusion still reads at most
-  `top_k` of its hits. @@NESTED@@
+  `top_k` of its hits. The request built was not measured on `nested` fields.
 
 ## What stays
 

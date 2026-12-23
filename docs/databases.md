@@ -1515,10 +1515,12 @@ values, and it sees nothing else.
   `k` is: on 100,000 synthetic documents it kept 94 to 95% of the true nearest 10 (at worst 60%), 88% of the nearest 100 (80%)
   and 68% of the nearest 1,000 (64%); in several segments 98 to 100%. Index the field with `lucene`. An `ef_search` of 10,000 on
   the query, which the library does not send, found 100% of each in 170 to 262 ms for 9 to 30.
-- **What to do:** nothing. Check the timeout of a filtered route on a large index: @@FILT1M@@ without a filter 3.10.0 took 8 ms
-  over 1,000,000 documents at `top_k` 10, as before, and 20 such requests at once 87 ms for 29.
-- **Fields mapped `mode: on_disk`**, a mode the app chooses, take longer, on 2.19.7 several times. The same abstracts, second of two
-  passes, the nearest 10, on the mean and at worst, the median and the 95th percentile:
+- **What to do:** nothing on a field in memory, the default. Check the timeout of a filtered route on a large index: over
+  1,000,000 documents only requests without a filter were measured there, 8 ms on 3.10.0 at `top_k` 10, as before, and 20 at
+  once 87 ms for 29.
+- **Fields mapped `mode: on_disk`**, a mode the app chooses, take longer, and on a large index many times longer: OpenSearch scores up
+  to 10,000 full vectors a shard again, read from disk where memory does not hold them ([#722](https://github.com/hniedner/datatables-backend/issues/722)).
+  The same abstracts, second of two passes, the nearest 10, on the mean and at worst, the median and the 95th percentile:
 
 | `on_disk` | filter | 2.5.0 | since 2.6.0 |
 |---|---|---|---|
@@ -1529,8 +1531,21 @@ values, and it sees nothing else.
 | | a random one | 97%, 70%, 88 ms, 124 ms | 100%, 100%, 286 ms, 2.1 s |
 
   So on 2.19.7 a request without a filter pays seven times the time for 2 points of the mean, and for its worst answers, 7 of
-  10 before. @@OD1M@@ `on_disk` on 2.19 was not measured over 1,000,000 documents. Where these times are too long, map the
-  field in memory or with the `lucene` engine, or use OpenSearch 3.
+  10 before. Over 1,000,000 documents on 3.10.0, 8 GB of memory that did not hold the full vectors, the
+  first of two passes, on the mean and at worst, and the median:
+
+| `on_disk`, 1,000,000 | `top_k` | 2.5.0 | since 2.6.0 |
+|---|---|---|---|
+| no filter | 10 | 99%, 70%, 21 ms | 100%, 100%, 70 ms |
+| | 100 | 92%, 75%, 46 ms | 100%, 93%, 91 ms |
+| a category | 10 | 88%, 10%, 117 ms | 100%, 100%, 795 ms |
+| | 100 | 80%, 45%, 269 ms | 100%, 100%, 680 ms |
+| a filter that keeps 70% | 10 | 99%, 70%, 29 ms | 100%, 100%, 577 ms |
+| | 100 | 92%, 78%, 54 ms | 100%, 100%, 586 ms |
+
+  `on_disk` on 2.19 was not measured at that size. Where these times are too long, map the field in memory (without `mode:
+  on_disk`) or with the `lucene` engine; where neither fits, stay on 2.5.0. READ in
+  k-NN 3.10.0, not run: some encoders that compress a field in memory have full vectors scored again too.
 - **How it is known:** MEASURED 2026-12-22 ([decision 042](decisions/042-the-neighbours-a-search-engine-is-asked-for.md)); pinned by
   `tests/test_opensearch_live.py` on `dtb-test-docs-vector-far`, where the request of 2.5.0 finds none of the 10 nearest under
   a filter, and on 2.19.7 none without one.
@@ -1550,7 +1565,7 @@ values, and it sees nothing else.
   query keeps fewer of the true nearest documents: recall 0.70 (0.34 over 3 shards) where `lucene` kept 0.98;
   `method_parameters.ef_search` 500 on the query gave 0.94 to 1.0, 100 or 200 did not help. On 2.19.7 `lucene` kept
   0.775 at `k` 10 unfiltered (0.96 at `k` 50). These are figures of the request of 2.5.0, a `k` of `top_k`; since 2.6.0 it is 500
-  or more ([the entry](#opensearch-is-asked-for-more-neighbours-than-the-page-holds)). @@NESTED@@ `nmslib` refuses a nested `knn` under a filter, and 3.10.0 refuses
+  or more ([the entry](#opensearch-is-asked-for-more-neighbours-than-the-page-holds)). The new request was not measured on nested vectors. `nmslib` refuses a nested `knn` under a filter, and 3.10.0 refuses
   to create an `nmslib` index. Before 3.5.0 the nested `knn` query finds no document under a filter on the
   document's fields other than exact values: `term`, `terms` and `match` answer, while `wildcard`, `prefix`, `range`,
   `regexp`, `exists` and those inside `bool` or `constant_score` find nothing, on `lucene` and `faiss` alike, so a
