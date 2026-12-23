@@ -1043,7 +1043,8 @@ vectors again for the same number ([its figures](databases.md#opensearch-is-aske
 
 **On Elasticsearch** as many vectors are searched and scored again from the stored floats, on any mapping that rounds them (the default). On
 8.19.26, `int8_hnsw`, 1,000,000 documents of 768 dimensions, one shard, in 8 GB of memory that did not hold all the vectors,
-40 requests a time:
+40 requests a time, in a run whose vectors were partly in memory (just after
+the machine's file cache was dropped a request took up to 1.7 times as long, [the figures](databases.md#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)):
 
 | `top_k` | `candidates` | no filter | a category | a filter that keeps 70% |
 |---|---|---|---|---|
@@ -1058,8 +1059,9 @@ vectors again for the same number ([its figures](databases.md#opensearch-is-aske
 | | unset: 2,000 | 99.9%, 98%, 50 ms | 99.7%, 94%, 57 ms | 99.9%, 98%, 54 ms |
 
 So 1,000 is a good number where the times matter, and with `bbq_hnsw`, the default of 9.x, below 1,000 more is lost. No value gives the request
-of 2.6.0 back, which scored nothing again under `int8_hnsw`; under `bbq_hnsw`, the default of 9.x, a number below 6 × `top_k`, or below 300, scores fewer again than
-8.19 to 9.2 did by themselves, and below 3 × `top_k` than later versions did. The number also takes the place of an `oversample` the mapping sets. On a mapping that rounds nothing (`hnsw`) nothing is scored again.
+of 2.6.0 back, which scored nothing again under `int8_hnsw`; under `bbq_hnsw`, the default of 9.x, a number below 6 × `top_k`, or 300 if that is more, scores fewer again than
+8.19 to 9.2 did by themselves, and below 3 × `top_k` than later versions did. On every mapping a number below 2 × `top_k`, or 100 if that is more,
+searches less widely than 2.6.0 did. The number also takes the place of an `oversample` the mapping sets. On a mapping that rounds nothing (`hnsw`) nothing is scored again.
 
 Measure it on your own index and filters.
 

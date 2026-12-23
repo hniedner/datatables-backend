@@ -17,9 +17,12 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 ### Fixed
 
 - Elasticsearch: a search by meaning finds the documents its default, rounded mappings lost (PRD-C21, #721, decision 042). On 140,416 arXiv abstracts a
-  page of the nearest 10 held 83 to 98% of them on average and 50% at worst; it now holds 98.7% or more, and 90% at worst. Each shard
+  page of the nearest 10 held 83 to 98% of them on average, by filter and version, and 50% at worst (over other queries than 2.6.0's figures); it now
+  holds 98.7% or more, and 90% at worst. Each shard
   searches and scores again six times `top_k` documents and at least 2,000: over 1,000,000 on 8.19, whose vectors memory did not hold,
   35 to 62 ms more a request. Under a filter whose documents lie far from the query many are still missed (#727).
+  **Upgrade impact:** the request's number replaces an `oversample` the mapping sets, a larger one and a 0 included: set `candidates` to keep a
+  larger one's reads. A field mapped `hnsw` is searched as widely, 1 to 23 ms more a request on the same abstracts.
 - An app's own class derived from elasticsearch-py's client is taken for Elasticsearch's, and is no longer sent OpenSearch's form of
   a search by meaning, which Elasticsearch refuses.
 - PostgreSQL: the WARNING `datatables_nearest_rows_approximate` no longer says that an index answered where the column may
@@ -35,7 +38,7 @@ the true nearest documents, with nothing logged. On its default mappings 87 to 9
 over 140,416 arXiv abstracts, and 30% at worst; under a filter whose documents lie far from the query it can be none. The request
 that finds them took 0.5 to 1 s on 8.19 over 1,000,000 documents that memory did not hold, so this release leaves the
 request as it was; 2.7.0 mends it but for a filter whose documents lie far from the query (#727). On 2.6.0, a field mapped `index_options: {"type": "hnsw"}` loses
-less, at the price of memory. [The entry](docs/databases.md#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)
+less, at the price of memory, but on 8.19 under such a filter it can lose as much. [The entry](docs/databases.md#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)
 has the figures of both releases on the default mappings.
 
 **Disk-based vector fields on OpenSearch get much slower (#722):** those mapped `mode: on_disk` or, as OpenSearch's documentation

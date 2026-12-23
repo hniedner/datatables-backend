@@ -2784,20 +2784,40 @@ def full_page(response: DTResponse, total: int) -> list[str]:
     return rows
 
 
+#: Elasticsearch 8.19.26 finds none of `far_documents`' nearest under their filter with the library's own number, 9.5.7
+#: all of them (MEASURED, #727)
+FAR_FILTER_FAILS = bool(URL) and ELASTIC and SEARCH_VERSION < (9, 0)
+
+
+@pytest.mark.parametrize(
+    'candidates',
+    [
+        pytest.param(
+            None,
+            marks=pytest.mark.xfail(
+                FAR_FILTER_FAILS,
+                reason='#727, PRD-C21: a filter far from the query on Elasticsearch',
+                strict=True,
+                raises=AssertionError,
+            ),
+            id='as-the-library-asks',
+        ),
+        pytest.param(10_000, id='candidates-at-10,000'),
+    ],
+)
 async def test_a_filter_whose_documents_lie_far_from_the_query_still_answers_the_nearest_of_them_on_the_cluster(
-    far_client: SearchClient, async_client: AsyncSearchClient
+    far_client: SearchClient, async_client: AsyncSearchClient, candidates: int | None
 ):
     """PRD-F49, #704 on the cluster, through `fetch_sync` and `fetch`: under a base filter that leaves out the documents
     beside the query, at least 9 of the 10 rows are the 10 nearest documents that pass it, computed over all of
-    `far_documents` in Python, and `recordsFiltered` is 10 though 3,320 pass: on OpenSearch as the library asks, on
-    Elasticsearch with `candidates` 10,000. Catches a filtered draw that asks OpenSearch for `top_k` neighbours, or
+    `far_documents` in Python, and `recordsFiltered` is 10 though 3,320 pass, as the library asks and with `candidates`
+    10,000. Catches a filtered draw that asks OpenSearch for `top_k` neighbours, or
     `candidates` that does not reach Elasticsearch: the page is full and none of its rows is among the nearest (0 of 10
     MEASURED on 3.10.0 and 2.19.7, and on Elasticsearch 8.19.26 at 100 and at 2,000), which no other answer tells; and a
     `k` the cluster refuses."""
     passing = [(f'{number:04}', vector) for number, (far, vector) in enumerate(far_documents()) if far]
     expected = nearest_far(passing, FAR_QUERY)
-    # the library's own 2,000 miss all of them on Elasticsearch 8.19.26, a stated limit (#721): the setting is the way out
-    searched = far_table(candidates=10_000 if ELASTIC else None, base_filter={'term': {'far': True}})
+    searched = far_table(candidates=candidates, base_filter={'term': {'far': True}})
     params = request('id', order=[])
     for response in (
         searched.fetch_sync(params, far_client, **nearest(FAR_QUERY)),
@@ -3333,7 +3353,7 @@ async def test_a_stored_vector_of_no_length_under_cosine_shows_none_and_the_page
         assert distances(response) == expected
 
 
-@pytest.mark.skipif(ELASTIC, reason="#722: `candidates` and `mode: on_disk` are OpenSearch's")
+@pytest.mark.skipif(ELASTIC, reason='#722: `mode: on_disk` is a mapping of OpenSearch')
 def test_a_disk_based_field_takes_candidates_and_the_check_names_the_setting_on_opensearch(
     caplog: pytest.LogCaptureFixture,
 ):

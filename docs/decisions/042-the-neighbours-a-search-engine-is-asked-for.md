@@ -108,7 +108,7 @@ filter and without. MEASURED 2026-12-23 (#721), 30 held-out queries for the shar
   worst for the category in a second run. Every other real cell of both versions kept 0.90 or more. On 8.19.26 at 1,000,000 documents 1,000
   kept 0.90 to 0.95 at worst at `top_k` 100, and 2,000 0.94 to 0.98, in one run; another had 0.89 at 1,000.
 - **Six times `top_k`** above it, which counts from a `top_k` of 334 on, because 8.19 to 9.2 scored that many again by themselves under a `bbq` mapping
-  (twice `top_k` as `num_candidates`, times its default `oversample` of 3.0, READ), and no request may find less than before. MEASURED at a `top_k` of 1,000 under a
+  (twice `top_k` as `num_candidates`, times its default `oversample` of 3.0, READ), and no request on a default mapping may find less than before. A mapping's own `oversample`, larger or 0, is replaced. MEASURED at a `top_k` of 1,000 under a
   category, merged, 2.6.0's request, three times and six times `top_k`: 8.19.26 with `bbq_hnsw` 0.997, 0.98, 32 → 0.975, 0.90, 27 → 0.997, 0.98, 34; 9.5.7
   0.947, 0.82, 18 → 0.947, 0.82, 18 → 0.997, 0.98, 22; 8.19.26 with `int8_hnsw` 0.880, 0.81, 31 → 0.999, 0.99, 29 → 1.000, 1.00, 39. At 300, where the number is 2,000, no
   request lost anything on the mean.

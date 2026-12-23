@@ -1936,8 +1936,9 @@ async def elastic_check(
         pytest.param('cosine', mappings({'docs-1': dense_mapping(), 'docs-2': dense_mapping()}), id='two-indices'),
     ],
 )
+@pytest.mark.parametrize('candidates', [None, 500])
 async def test_on_elasticsearch_a_fitting_dense_vector_returns_true_asked_with_its_defaults(
-    distance: str, answer: dict[str, Any], caplog: pytest.LogCaptureFixture
+    distance: str, answer: dict[str, Any], candidates: int | None, caplog: pytest.LogCaptureFixture
 ):
     """PRD-D25, PRD-F49: with elasticsearch-py's client the check reads the field with one `get_field_mapping` call,
     passing `include_defaults=True` (the keyword its signature declares); an indexed `dense_vector` of the declared
@@ -1946,9 +1947,9 @@ async def test_on_elasticsearch_a_fitting_dense_vector_returns_true_asked_with_i
     quantization, in every index, returns True through both checks and logs nothing: `dot_product`'s unit length is
     Elasticsearch's to refuse, so it is no warning. Catches a `dense_vector` judged as a `knn_vector` (no knn_vector,
     or `dims` read as no dimension), one of the two inner-product similarities refused, `bfloat16` taken for bytes,
-    a warning for `dot_product`, and the defaults not asked for (a similarity Elasticsearch sets by default is then
-    not reported)."""
-    searched = vector_table(vector={'distance': distance})
+    a warning for `dot_product`, `candidates` refused or told of, and the defaults not asked for (a similarity
+    Elasticsearch sets by default is then not reported)."""
+    searched = vector_table(vector={'distance': distance}, candidates=candidates)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     synced, indices = elastic_check_sync(searched, answer)
     asynced, async_indices = await elastic_check(searched, answer)
