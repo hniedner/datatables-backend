@@ -35,6 +35,7 @@ from .pgvector import scan_settings
 from .pgvector import scans_fix
 from .running import dialect_of
 from .running import translated_schema
+from .vector import EXACT_CEILING
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
@@ -263,10 +264,10 @@ def _serving(declaration: VectorSearch, indexes: Sequence[Row[str, str, str, int
     return [method for method, operator_class, _, *rest in indexes if (operator_class, *rest) == needed]
 
 
-async def check_vector(waits: Waits, declaration: VectorSearch | None, vectors: tuple[FromClause, bool]) -> bool:
+async def check_vector(waits: Waits, declaration: VectorSearch | None, vectors: tuple[FromClause, Expr | None]) -> bool:
     """``check_vector_search`` and its sync form, written once (PRD-D25): every finding is gathered, the WARNINGs
-    logged, then the errors raised as one. ``vectors`` is where the vector column is, and whether that is the child
-    table of child vectors (PRD-D26)."""
+    logged, then the errors raised as one. ``vectors`` is where the vector column is, and the unique key there, None for
+    the child table of child vectors, whose rows are grouped by it (PRD-D26)."""
     if declaration is None:
         raise TypeError(
             'check_vector_search checks a table built with vector_search: pass vector_search=VectorSearch(field, '
@@ -285,19 +286,19 @@ async def check_vector(waits: Waits, declaration: VectorSearch | None, vectors: 
 
 
 async def _checked_exact(
-    waits: Waits, engine: ExactEngine, declaration: VectorSearch, vectors: tuple[FromClause, bool]
+    waits: Waits, engine: ExactEngine, declaration: VectorSearch, vectors: tuple[FromClause, Expr | None]
 ) -> bool:
     """``check_vector`` on a database that answers exact: its own check, then the index a ``max_exact_rows`` the table
     sets draws from (Oracle, ``IndexDraw``), which under child vectors serves no draw (PRD-D26)."""
-    source, by_child = vectors
+    source, key = vectors
     found = await engine.check(waits, declaration, source)
-    if engine.index is None or declaration.max_exact_rows is None or by_child:
+    if engine.index is None or declaration.max_exact_rows is None or key is None:
         return found
     return await engine.index.check(waits, declaration, source) and found
 
 
 async def _checked_postgresql(
-    waits: Waits, dialect: Dialect, declaration: VectorSearch, vectors: tuple[FromClause, bool]
+    waits: Waits, dialect: Dialect, declaration: VectorSearch, vectors: tuple[FromClause, Expr | None]
 ) -> bool:
     """``check_vector`` on PostgreSQL: every finding gathered (``_findings``), the WARNINGs logged, then the errors
     raised as one."""
@@ -310,7 +311,7 @@ async def _checked_postgresql(
 
 
 async def _findings(
-    waits: Waits, dialect: Dialect, declaration: VectorSearch, vectors: tuple[FromClause, bool]
+    waits: Waits, dialect: Dialect, declaration: VectorSearch, vectors: tuple[FromClause, Expr | None]
 ) -> tuple[list[str], list[str]]:
     """The errors and the WARNINGs of ``check_vector_search``: the extension, then, with it installed, the settings,
     read beside a cast to its type in its own schema, and the column."""
@@ -367,7 +368,7 @@ async def _schema_error(waits: Waits, schema: str, declared: str | None) -> str 
 
 async def _check_column(
     waits: Waits,
-    vectors: tuple[FromClause, bool],
+    vectors: tuple[FromClause, Expr | None],
     declaration: VectorSearch,
     dialect: Dialect,
     settings: tuple[str | None, str | None],
@@ -375,9 +376,9 @@ async def _check_column(
     """The vector column's errors and WARNINGs (PRD-D25): that it exists and is of a type ``vector_type`` takes, of
     ``dimensions``, and the indexes on it, read from the catalogue where the vectors' source is a table; any other
     source is one WARNING."""
-    source, child = vectors
+    source, key = vectors
     if not isinstance(source, Table):
-        named = 'the child table of child_vectors' if child else "the table's source"
+        named = 'the child table of child_vectors' if key is None else "the table's source"
         return [], [
             f"{named} is no Table but a join, a select or an alias, so the vector column's type and its index "
             'are not checked.'
@@ -390,8 +391,40 @@ async def _check_column(
         return [error], []
     if warning is not None:
         return [], [warning]
+    read = cast('Expr', source.c[declaration.field]), key
+    return [], await _index_warnings(waits, name, declaration, read, settings)
+
+
+async def _index_warnings(
+    waits: Waits,
+    name: str,
+    declaration: VectorSearch,
+    read: tuple[Expr, Expr | None],
+    settings: tuple[str | None, str | None],
+) -> list[str]:
+    """The WARNINGs of the indexes on the vector column of the table ``name`` (``index_findings``), and where one
+    serves, of a key or a table a filtered draw cannot read it by (``_unprobed``). ``read`` is the vector column
+    and the key."""
+    column = cast('ColumnClause[object]', read[0]).name
     indexes = (await waits.execute(VECTOR_INDEXES.params(relation=name, column=column), beside=True)).all()
-    return [], index_findings(column, declaration, indexes, settings)
+    unprobed = await _unprobed(waits, name, declaration, read) if _serving(declaration, indexes) else []
+    return [*index_findings(column, declaration, indexes, settings), *unprobed]
+
+
+async def _unprobed(waits: Waits, name: str, declaration: VectorSearch, read: tuple[Expr, Expr | None]) -> list[str]:
+    """The WARNING of a table ``name`` whose index serves a draw but not a filtered one with ``max_exact_rows`` unset
+    (PRD-C21): the database does not hold the key unique, or other tables inherit from this one (``probe_serves``)."""
+    vectors, key = read
+    if declaration.max_exact_rows is not None or await probe_serves(waits, declaration, vectors, key):
+        return []
+    column, keyed = (cast('ColumnClause[object] | None', each) for each in (vectors, key))
+    not_unique = '' if keyed is None else f'the database does not hold the key {keyed.name} unique, or '
+    return [
+        f'{not_unique}other tables inherit from {name}, so the index on {cast("ColumnClause[object]", column).name} '
+        f'is not read for a filter that leaves more than {declaration.exact_up_to:,} rows with a vector: the distance '
+        f'of each is computed, up to {EXACT_CEILING:,}. Add a unique constraint or index on the key alone, or set '
+        'max_exact_rows, above which the index answers and can miss most of the nearest rows.'
+    ]
 
 
 def relation_name(
@@ -504,7 +537,8 @@ def _unserved(column: str, declaration: VectorSearch, indexes: Sequence[Row[str,
     return (
         f'the column {column} has an index under {_described(indexes)}, and the declared distance '
         f'{declaration.distance} needs {needed} (one with a WHERE clause serves only a request whose filters imply '
-        f'it): above max_exact_rows no index serves the nearest rows, which sort every row the filters leave; {fix}.'
+        f'it, and none with a filter while max_exact_rows is unset): above max_exact_rows no index serves the nearest '
+        f'rows, which sort every row the filters leave; {fix}.'
     )
 
 

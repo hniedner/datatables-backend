@@ -635,9 +635,9 @@ has the same check, which takes a QuerySet ([on Django](django.md)).
 While the app runs, three WARNINGs on the `datatables_backend` logger tell of a page that is not what it seems:
 
 - `datatables_nearest_rows_short`, an index answer above the bound with fewer than `top_k` rows (PRD-C21).
-- `datatables_nearest_rows_approximate`, on PostgreSQL a full index answer to a filtered request that more than 500,000
-  rows with a vector match, on a table that leaves `max_exact_rows` unset: under a filter far from the query most of its
-  rows can be wrong. Its `extra` holds `vector_field`, `max_exact_rows`, `top_k`, `rows`, `cause` (`filtered`), under
+- `datatables_nearest_rows_approximate`, on PostgreSQL a full answer to a filtered request that more than 500,000
+  rows with a vector match, on a table that leaves `max_exact_rows` unset: where an index on the column gave it, under a filter
+  far from the query most of its rows can be wrong; where none can, PostgreSQL sorted every row and it is exact. Its `extra` holds `vector_field`, `max_exact_rows`, `top_k`, `rows`, `cause` (`filtered`), under
   child vectors `drawn`, and `fix`, what to do: narrow the rows, or set `max_exact_rows` above the rows the filter
   leaves.
 - `datatables_nearest_rows_lost`, nearest rows the page could not find again by the key
@@ -759,7 +759,7 @@ python-oracledb sends as a VECTOR, so a vector of any length is one bound value.
   | a filter, `top_k` above 100 | the index's answer, as above | exact |
 
   Oracle's is the safer one, and slower where the 1,000 rows do not suffice: its exact answer has no upper limit of rows.
-  PostgreSQL's is what the option has meant there since 2.0. Left unset, PostgreSQL protects a filtered request up to
+  PostgreSQL's is what the option has meant there since 2.1. Left unset, PostgreSQL protects a filtered request up to
   500,000 matching rows, and Oracle answers all exactly.
 - **All three distances** run (`'inner_product'` as Oracle's `DOT`, the inner product negated), and child vectors, a
   query text and the row fields run as on PostgreSQL; `extension_schema`, `vector_type='halfvec'` and a table on
@@ -1242,7 +1242,7 @@ The limits, plainly ([differences.md](differences.md#search-by-meaning) gives ea
   searched or ordered by.
 - `ranked` and `query_vector` are not passed together (`TypeError`).
 - The check reports an index with a WHERE clause as serving no request, since it serves only one whose filters imply
-  that clause.
+  that clause, and with `max_exact_rows` unset only above 500,000 matching rows.
 - On SQL the unique key is one column of the kinds `ranked` takes (whole numbers, text, UUIDs): the rows are found
   again by it, and another key raises at `fetch` (PRD-F49). On the search engines the documents are found again by
   `_id`.

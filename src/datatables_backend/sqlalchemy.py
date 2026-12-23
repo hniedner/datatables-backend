@@ -594,9 +594,10 @@ class SQLTable:
         ``vector_search`` (PRD-D25): optional, at start-up, and nothing else depends on it. On PostgreSQL it reads only
         the catalogue and the settings; on SQLite and DuckDB it counts the stored values that are no vector of
         ``dimensions`` over the whole table (under child vectors, the child table), a read of every row; on Oracle it
-        reads the column's type in the catalogue, and counts them where the column is flexible; on MariaDB and SQL
-        Server it reads the column's type in the catalogue alone. A WARNING is logged for each finding that costs speed
-        or leaves something unchecked, before any raise.
+        reads the column's type in the catalogue, and counts them where the column is flexible, and with
+        ``max_exact_rows`` set looks for the column's HNSW index; on MariaDB and SQL Server it reads the column's type
+        in the catalogue alone. A WARNING is logged for each finding that costs speed or leaves something unchecked,
+        before any raise.
 
         Returns:
             False when it logged a WARNING, True when it found nothing.
@@ -612,7 +613,7 @@ class SQLTable:
                 vector of ``dimensions`` (their number and the condition that finds them; on SQLite also sqlite-vec
                 not loaded; on SQL Server a server without vectors).
         """
-        vectors = self._vectors, self._child is not None
+        vectors = self._vectors, None if self._child else self._tie_breakers[0]
         return await check_vector(AsyncSQL(source, self._source), self._vector_search, vectors)
 
     def check_vector_search_sync(self, source: SyncSource) -> bool:
@@ -625,7 +626,7 @@ class SQLTable:
             TypeError: as ``check_vector_search`` raises it.
             SchemaError: as ``check_vector_search`` raises it.
         """
-        vectors = self._vectors, self._child is not None
+        vectors = self._vectors, None if self._child else self._tie_breakers[0]
         return drive(check_vector(SyncSQL(source, self._source), self._vector_search, vectors))
 
     def _query_vector(self, vector: object, ranked: object, source: AsyncSource | SyncSource) -> Query | None:

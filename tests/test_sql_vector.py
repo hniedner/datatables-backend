@@ -3462,6 +3462,23 @@ VECTOR_USED = text("SELECT CAST('[0]' AS vector)")
 TEMPORARY_VIEW = 'CREATE TEMPORARY VIEW dtb_test_vec_view AS SELECT * FROM dtb_test_vec_items'
 
 
+def temporary_items(key: str) -> tuple[str, str]:
+    """A temporary table that hides `dtb_test_vec_items` from its own transaction, its `id` of the type and constraints
+    ``key``, with an HNSW index under cosine."""
+    return (
+        f'CREATE TEMPORARY TABLE dtb_test_vec_items (id {key}, label varchar(20), team varchar(10), '
+        'embedding vector(3)) ON COMMIT DROP',
+        f'CREATE INDEX ON pg_temp.dtb_test_vec_items {COSINE_HNSW}',
+    )
+
+
+KEY_NOT_UNIQUE = temporary_items('integer')
+INHERITED = (
+    *temporary_items('integer PRIMARY KEY'),
+    'CREATE TEMPORARY TABLE dtb_test_vec_heir () INHERITS (pg_temp.dtb_test_vec_items) ON COMMIT DROP',
+)
+
+
 def held(settings: Iterable[Any]) -> dict[str, str]:
     """`SETTINGS`' rows as a mapping of each setting's name to its value."""
     return dict(settings)
@@ -3940,7 +3957,30 @@ SLOWER_FINDINGS = [
         ),
         id='a view',
     ),
+    pytest.param(
+        SlowerFinding(('the key id unique', 'max_exact_rows'), local=KEY_NOT_UNIQUE),
+        id='an index that serves, and a key the database does not hold unique',
+    ),
+    pytest.param(
+        SlowerFinding(('inherit from', 'max_exact_rows'), local=INHERITED),
+        id='an index that serves, on a table another inherits from',
+    ),
 ]
+
+
+@ON_PGVECTOR
+def test_a_key_not_held_unique_is_no_finding_where_max_exact_rows_is_set(
+    session: Session, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25, PRD-C21 (#724): with `max_exact_rows` set the index answers every request above it, whatever the key, so
+    the finding of a key that is not unique is not logged and the check returns True. Catches a start-up check that
+    fails for the way out its own WARNING names."""
+    created(session, 'vector(3)', COSINE_HNSW)
+    set_locally(session, BOTH_ON)
+    for statement in KEY_NOT_UNIQUE:
+        session.execute(text(statement))
+    checked = checked_sync(checking(max_exact_rows=10_000), session, caplog)
+    assert (checked.returned, checked.error, checked.warnings) == (True, None, ()), checked
 
 
 @ON_PGVECTOR
@@ -3968,7 +4008,9 @@ async def test_each_finding_that_costs_speed_or_leaves_something_unchecked_logs_
     the other's setting, an index reported missing on a view or a select (advice no adopter can follow), an invalid or a
     partial index taken for one that serves, a WARNING repeated, an expression index reported as no index (the adopter
     builds a second one), an operator class matched by its distance alone, an expression's own type or dimensions
-    left unread, and an index on another expression of the column (`l2_normalize`) taken for one that serves (#704)."""
+    left unread, an index on another expression of the column (`l2_normalize`) taken for one that serves (#704), and, with
+    `max_exact_rows` unset, an index that serves no filtered request, whose key is not held unique or whose table
+    others inherit from, taken for one that does (#724)."""
     created(session, finding.vector_type, finding.index)
     if finding.invalid is not None:
         left_invalid(session, finding.invalid)
@@ -6306,11 +6348,10 @@ def lowered(
     `max_exact_rows=None` means, the rows a probe reads (1,000 where None) and the most matching rows answered exactly
     above the bound (the library's own where None)."""
     monkeypatch.setattr(columns_module, 'DEFAULT_MAX_EXACT_ROWS', bound)
-    # `raising=False`: before these constants exist, a test fails by what it asserts, not by the patch
     if ceiling is not None:
-        monkeypatch.setattr(vector_module, 'EXACT_CEILING', ceiling, raising=False)
+        monkeypatch.setattr(vector_module, 'EXACT_CEILING', ceiling)
     if probe_rows is not None:
-        monkeypatch.setattr(vector_module, 'PROBE_ROWS', probe_rows, raising=False)
+        monkeypatch.setattr(vector_module, 'PROBE_ROWS', probe_rows)
 
 
 def recorded(*binds: Any) -> list[tuple[str, Any]]:
@@ -6611,7 +6652,9 @@ async def test_above_the_ceiling_the_index_answers_and_one_warning_per_request_s
     told = approximate_answers(caplog)
     assert len(told) == 2 * warned, told
     fields = {'vector_field': 'v', 'max_exact_rows': 5, 'top_k': 3, 'rows': 3, 'cause': 'filtered'}
-    assert all(fields.items() <= each.items() and each.get('fix') for each in told), told
+    assert all(fields.items() <= each.items() for each in told), told
+    # no index, or none that can serve (a grouped source), ranks every row: the WARNING must not say otherwise
+    assert all('if there is one' in each['fix'] and 'without one the answer is exact' in each['fix'] for each in told)
     assert short_answers(caplog) == []
     assert 'crimson' not in logged_text(caplog)
 

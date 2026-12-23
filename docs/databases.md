@@ -180,9 +180,11 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   - a table that others inherit from (`INHERITS`) and a view do not count;
   - a key the database does not hold unique on its own does not count, one the `Table` declares primary included (a table without a
     key, or one row per document chosen from several revisions by a condition or `DISTINCT ON`): the key would find another
-    row's distance. Where its values are unique, add a unique index.
+    row's distance. Where its values are unique, add a unique index. `check_vector_search` warns of such a key, and of a table
+    others inherit from.
 - **What is left to the index**, whose page can then be wrong:
-  - more than 500,000 matching rows (child rows under child vectors): the WARNING `datatables_nearest_rows_approximate` says so for each full answer;
+  - more than 500,000 matching rows (child rows under child vectors): the WARNING `datatables_nearest_rows_approximate` is logged for each full answer, also where
+    the column has no index that serves and the answer is exact;
   - a table that sets `max_exact_rows`, above that number, with nothing logged;
   - a filter the library cannot see, inside a database view or a row-level security policy, in a request that has no
     other: nothing is logged. Declare the view's condition as `base_filter` over its table, or set `max_exact_rows` above
@@ -190,7 +192,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
     under the policy, so they can be wrong too.)
 - **What it costs:** the 1,000 nearest rows took 15 to 17 ms at 768 dimensions. A request they cannot serve then
   measures every matching row: 206 ms at 100,000 rows of 768 dimensions and 960 ms at 500,000, warm, with two parallel workers
-  (282 and 1,417 ms without), the count beside it 6 and 22 ms. The time grows with the matching rows and with the
+  (an earlier form of the query, on one core, took 282 and 1,417 ms), the count beside it 6 and 22 ms. The time grows with the matching rows and with the
   dimensions. PostgreSQL takes the workers from `max_parallel_workers_per_gather` (2 by default) and
   `max_parallel_workers`, so several such requests at once share them, and with none free one core does the work. A
   `top_k` above 100 is always answered this way, as 1,000 rows seldom hold enough.

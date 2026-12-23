@@ -103,8 +103,8 @@ class Nearest:
     key of the draw and cuts its own window. ``field`` is the vector column's name, which the WARNING of a short draw
     gives (PRD-C21), and ``vector_type`` pgvector's type as the statements name it (``pgvector_names``), which reading
     the settings after a short draw casts to. On a database that answers every request exact (``exact.EXACT``)
-    ``counted`` is None: the ``exact`` draw answers at every size,
-    each row its key and its distance (``exact.exact_draw``). For a query text alone (PRD-F50) ``exact`` and
+    ``counted`` is None: the ``exact`` draw answers, each row its key and its distance (``exact.exact_draw``), at every
+    size but where ``indexed`` is set and finds a full page first. For a query text alone (PRD-F50) ``exact`` and
     ``index`` are None: the draw is the text half's."""
 
     counted: Select[int] | None
@@ -176,13 +176,14 @@ def log_short(nearest: Nearest, found: int, *, cause: Literal['short', 'capped']
 
 
 def log_approximate(nearest: Nearest, found: int, *, drawn: int | None) -> None:
-    """The WARNING ``datatables_nearest_rows_approximate`` of a filtered draw above the ceiling that the index
-    answered in full (PRD-C21): nothing in the answer tells how many of its rows are the nearest. ``fix`` says what the
-    app can do."""
+    """The WARNING ``datatables_nearest_rows_approximate`` of a full answer to a filtered draw above the ceiling
+    (PRD-C21): from an index, if the column has one that serves, nothing in it tells how many of its rows are the
+    nearest; else it is exact, which the draw does not tell either. ``fix`` says what the app can do."""
     fix = (
-        f'More than {EXACT_CEILING:,} rows with a vector match, so the index answered under the filter, and the rows '
-        'can be far from the nearest. Narrow the rows with another filter or a scope, or set max_exact_rows above the '
-        'rows the filter leaves and accept the time.'
+        f'More than {EXACT_CEILING:,} rows with a vector match, too many to rank each, so an index on the vector '
+        'column answered under the filter if there is one, and the rows can then be far from the nearest; without one '
+        'the answer is exact. Narrow the rows with another filter or a scope, or set max_exact_rows above the rows the '
+        'filter leaves and accept the time.'
     )
     log.warning('datatables_nearest_rows_approximate', extra={**_told(nearest, found, 'filtered', drawn), 'fix': fix})
 
