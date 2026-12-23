@@ -17,11 +17,13 @@ from contextlib import contextmanager
 import logging
 import math
 import os
+import random
 import re
 import time
 from typing import Any
 from typing import cast
 
+from elasticsearch import Elasticsearch
 import pytest
 
 from datatables_backend import Column
@@ -2667,6 +2669,230 @@ async def test_a_query_text_is_fused_with_the_nearest_documents_by_reciprocal_ra
     for response in responses:
         assert ids(response) == ['b', 'a', 'g', 'e']
         assert (response.recordsTotal, response.recordsFiltered) == (len(VECTOR_DOCUMENTS), 4)
+
+
+# -- documents the index's graph hides from a search of few neighbours (PRD-F49, #704) ---
+
+FAR_INDEX = 'dtb-test-docs-vector-far'  # owned by this module too: deleted and recreated on every run
+FAR_DIMENSIONS = 8
+FAR_TOP_K = 10
+#: The far index's query vector, the first axis, and one that points at the 20 documents indexed last
+FAR_QUERY = [1.0, *[0.0] * (FAR_DIMENSIONS - 1)]
+HIDDEN_QUERY = [0.3, 0.95, *[0.0] * (FAR_DIMENSIONS - 2)]
+
+
+def far_documents() -> list[tuple[bool, list[float]]]:
+    """Whether each document passes the filter (`far`), and its vector of length 1, in the order they are indexed.
+
+    50 documents lie beside `FAR_QUERY` and don't pass. All others pass: 3,000 at a right angle to it (a cosine of about
+    0), then 300 behind it (about -0.5), then the 20 nearest of those that pass (about 0.3), indexed last. Those 20 lie
+    nearer the 300 than anything else, so the index's graph reaches them through the 300 alone; a search that starts
+    beside the query meets the 3,000 first and, asked for few neighbours, stops before it takes a step through the 300,
+    which are farther than what it holds."""
+    rng = random.Random(704)  # noqa: S311 - seeded synthetic vectors, no secret
+
+    def around(*centre: float) -> list[float]:
+        spread = [number + 0.02 * rng.gauss(0, 1) for number in (*centre, *[0.0] * (FAR_DIMENSIONS - len(centre)))]
+        length = math.hypot(*spread)
+        return [number / length for number in spread]
+
+    def aside() -> list[float]:
+        direction = [rng.gauss(0, 1) for _ in range(FAR_DIMENSIONS - 2)]
+        length = math.hypot(*direction)
+        return around(0.0, 0.0, *(number / length for number in direction))
+
+    first = [(False, around(1.0)) for _ in range(50)] + [(True, aside()) for _ in range(3_000)]
+    rng.shuffle(first)
+    behind = [(True, around(-0.5, 0.87)) for _ in range(300)]
+    return [*first, *behind, *((True, around(0.3, 0.95)) for _ in range(20))]
+
+
+@contextmanager
+def one_segment(
+    index: str, vector: dict[str, Any], documents: list[tuple[bool, list[float]]]
+) -> Iterator[SearchClient]:
+    """``index``, mapping `embedding` as ``vector`` and holding ``documents`` (`far` and the vector, the key their
+    place) in one segment: one bulk request with the index's own refreshes off, as the graph of a segment depends on
+    the documents beside each other in it. It is dropped at the end."""
+    client = search_client()
+    if client.indices.exists(index=index):  # left by an interrupted run
+        client.indices.delete(index=index)
+    settings: dict[str, Any] = {'number_of_replicas': 0, 'number_of_shards': 1, 'refresh_interval': '-1'}
+    mapping = {'properties': {'id': {'type': 'keyword'}, 'far': {'type': 'boolean'}, 'embedding': vector}}
+    client.indices.create(
+        index=index, body={'mappings': mapping, 'settings': settings | ({} if ELASTIC else {'knn': True})}
+    )
+    actions: list[dict[str, Any]] = []
+    for number, (far, embedding) in enumerate(documents):
+        actions += [{'index': {'_index': index}}, {'id': f'{number:04}', 'far': far, 'embedding': embedding}]
+    if isinstance(client, Elasticsearch):  # it has no `params`, and takes the actions as `operations`
+        answer = client.bulk(operations=actions, refresh=True)
+    else:
+        answer = client.bulk(body=actions, params={'refresh': 'true'})
+    if answer['errors']:
+        pytest.fail(f'the documents were not indexed: {answer}')  # `Failed`, which no xfail names
+    try:
+        yield client
+    finally:  # a failed assertion inside a `with` is raised at the `yield`
+        client.indices.delete(index=index)
+        client.close()
+
+
+def dense_vector(kind: str) -> dict[str, Any]:
+    """Elasticsearch's mapping of a vector of `FAR_DIMENSIONS` under cosine with the index options ``kind``."""
+    options = {'index': True, 'similarity': 'cosine', 'index_options': {'type': kind}}
+    return {'type': 'dense_vector', 'dims': FAR_DIMENSIONS, **options}
+
+
+@pytest.fixture
+def far_client() -> Iterator[SearchClient]:
+    """`FAR_INDEX`, holding `far_documents` under Lucene's HNSW on both engines, unquantized on Elasticsearch, whose
+    default rounds the vectors."""
+    lucene = {'name': 'hnsw', 'engine': 'lucene', 'space_type': 'cosinesimil'}
+    vector = dense_vector('hnsw') if ELASTIC else {'type': 'knn_vector', 'dimension': FAR_DIMENSIONS, 'method': lucene}
+    with one_segment(FAR_INDEX, vector, far_documents()) as client:
+        yield client
+
+
+def nearest_far(documents: list[tuple[str, list[float]]], query: list[float]) -> set[str]:
+    """The keys of the `FAR_TOP_K` of ``documents`` nearest to ``query``, computed over all of them in Python."""
+    ranked = sorted(documents, key=lambda each: (reckoned('cosine', each[1], query), each[0]))
+    return {key for key, _ in ranked[:FAR_TOP_K]}
+
+
+def far_table(index: str = FAR_INDEX, **options: Any) -> SearchTable:
+    """The table of ``index``, the far index or the quantized one, with `top_k` `FAR_TOP_K`."""
+    return SearchTable(
+        index,
+        [IndexColumn('id', text='keyword')],
+        unique_key='id',
+        vector_search=VectorSearch('embedding', FAR_DIMENSIONS, top_k=FAR_TOP_K),
+        **options,
+    )
+
+
+def full_page(response: DTResponse, total: int) -> list[str]:
+    """The keys of a page of `FAR_TOP_K` rows out of ``total`` documents; a page of another size is a `Failed`, which no
+    xfail names."""
+    if response.error is not None:
+        pytest.fail(response.error)  # before `ids`, whose assertion an xfail would take
+    rows = ids(response)
+    counted = (len(rows), response.recordsFiltered, response.recordsTotal)
+    if counted != (FAR_TOP_K, FAR_TOP_K, total):
+        pytest.fail(f'the rows, recordsFiltered and recordsTotal are {counted}')
+    return rows
+
+
+@pytest.mark.xfail(
+    ELASTIC,
+    reason='#721, PRD-C21: Elasticsearch fills the page with others than the nearest',
+    strict=True,
+    raises=AssertionError,
+)
+async def test_a_filter_whose_documents_lie_far_from_the_query_still_answers_the_nearest_of_them_on_the_cluster(
+    far_client: SearchClient, async_client: AsyncSearchClient
+):
+    """PRD-F49, #704 on the cluster, through `fetch_sync` and `fetch`: under a base filter that leaves out the documents
+    beside the query, at least 9 of the 10 rows are the 10 nearest documents that pass it, computed over all of
+    `far_documents` in Python, and `recordsFiltered` is 10 though 3,320 pass. Catches a filtered draw that asks
+    OpenSearch for `top_k` neighbours: the page is full and none of its rows is among the nearest (0 of 10 MEASURED on
+    3.10.0 and 2.19.7, and with the 100 candidates asked for today on Elasticsearch 9.5.7 and 8.19.26), which no other
+    answer tells; and a `k` the cluster refuses."""
+    passing = [(f'{number:04}', vector) for number, (far, vector) in enumerate(far_documents()) if far]
+    expected = nearest_far(passing, FAR_QUERY)
+    searched = far_table(base_filter={'term': {'far': True}})
+    params = request('id', order=[])
+    for response in (
+        searched.fetch_sync(params, far_client, **nearest(FAR_QUERY)),
+        await searched.fetch(params, async_client, **nearest(FAR_QUERY)),
+    ):
+        rows = full_page(response, len(passing))
+        assert len(expected & set(rows)) >= 9, f'{len(expected & set(rows))} of the 10 nearest: {rows}'
+
+
+async def test_without_a_filter_the_nearest_documents_are_found_where_few_neighbours_miss_them_on_the_cluster(
+    far_client: SearchClient, async_client: AsyncSearchClient
+):
+    """PRD-F49, #704 on the cluster, through `fetch_sync` and `fetch`: under no filter, for a query that points at the 20
+    documents indexed last, at least 9 of the 10 rows are the 10 nearest, computed over all of `far_documents` in
+    Python, and `recordsFiltered` is 10. Catches a draw that asks for `top_k` neighbours: on 2.19.7 the page is full and
+    holds none of the nearest (MEASURED: 0 of 10 at a `k` of 10 to 50, all 10 from 100 on). OpenSearch
+    3.10.0 at `top_k` neighbours and Elasticsearch 9.5.7 and 8.19.26 at 100 candidates find all 10 too, so there the
+    test catches only a request the server refuses."""
+    documents = [(f'{number:04}', vector) for number, (_, vector) in enumerate(far_documents())]
+    expected = nearest_far(documents, HIDDEN_QUERY)
+    params = request('id', order=[])
+    for response in (
+        far_table().fetch_sync(params, far_client, **nearest(HIDDEN_QUERY)),
+        await far_table().fetch(params, async_client, **nearest(HIDDEN_QUERY)),
+    ):
+        rows = full_page(response, len(documents))
+        assert len(expected & set(rows)) >= 9, f'{len(expected & set(rows))} of the 10 nearest: {rows}'
+
+
+@pytest.mark.parametrize('options', [{}, {'base_filter': {'term': {'far': True}}}], ids=['unfiltered', 'filtered'])
+def test_the_pages_of_a_draw_end_at_top_k_though_more_documents_match_on_the_cluster(
+    far_client: SearchClient, options: dict[str, Any]
+):
+    """PRD-F49, #704 on the cluster: 3,370 documents match without a filter and 3,320 with one, the draw asks for more
+    neighbours than `top_k` (500 or 10,000 on OpenSearch, 100 candidates on Elasticsearch), and the pages of 4 are those
+    of the 10 rows kept: the page from 8 holds the ninth and the tenth, the page after it is empty, and `recordsFiltered` is 10 on each. Catches the hits the cluster reports read as the
+    count (Elasticsearch's `hits.total` is `k`), which offers pages the search cannot fill, and a page cut from more
+    than `top_k` hits."""
+    searched = far_table(**options)
+    whole = ids(searched.fetch_sync(request('id', order=[]), far_client, **nearest(FAR_QUERY)))
+    for start, expected in ((0, whole[:4]), (8, whole[8:]), (12, [])):
+        params = request('id', order=[], start=start, length=4)
+        response = searched.fetch_sync(params, far_client, **nearest(FAR_QUERY))
+        assert (ids(response), response.recordsFiltered) == (expected, FAR_TOP_K)
+    assert len(whole) == FAR_TOP_K
+
+
+QUANTIZED_INDEX = 'dtb-test-docs-vector-quantized'  # owned by this module too: deleted and recreated on every run
+
+
+def quantized_documents() -> tuple[list[float], list[tuple[bool, list[float]]]]:
+    """A query vector and the documents: 400 so close to it that Elasticsearch's one-byte numbers cannot order them,
+    and 1,500 anywhere, over which the bytes are spread. None is `far`."""
+    rng = random.Random(8)  # noqa: S311 - seeded synthetic vectors, no secret
+
+    def of_length_1(vector: list[float]) -> list[float]:
+        length = math.hypot(*vector)
+        return [number / length for number in vector]
+
+    query = of_length_1([rng.gauss(0, 1) for _ in range(FAR_DIMENSIONS)])
+    beside = [of_length_1([number + 0.005 * rng.gauss(0, 1) for number in query]) for _ in range(400)]
+    anywhere = [of_length_1([rng.gauss(0, 1) for _ in range(FAR_DIMENSIONS)]) for _ in range(1_500)]
+    vectors = [*beside, *anywhere]
+    rng.shuffle(vectors)
+    return query, [(False, vector) for vector in vectors]
+
+
+@pytest.mark.skipif(not ELASTIC, reason='#721: `int8_hnsw` is a mapping of Elasticsearch')
+@pytest.mark.xfail(
+    ELASTIC,
+    reason='#721, PRD-C21: Elasticsearch fills the page with others than the nearest',
+    strict=True,
+    raises=AssertionError,
+)
+async def test_a_quantized_mapping_still_answers_the_nearest_documents_on_elasticsearch(
+    async_client: AsyncSearchClient,
+):
+    """PRD-F49, #721 on Elasticsearch, through `fetch_sync` and `fetch`: on a field mapped `int8_hnsw`, the default of a
+    short vector, at least 9 of the 10 rows are the 10 nearest, computed over all documents in Python from the stored
+    floats. Catches a draw ranked by the rounded vectors, as today's is: none of the 10 (MEASURED on 9.5.7 and
+    8.19.26)."""
+    query, documents = quantized_documents()
+    expected = nearest_far([(f'{number:04}', vector) for number, (_, vector) in enumerate(documents)], query)
+    params = request('id', order=[])
+    with one_segment(QUANTIZED_INDEX, dense_vector('int8_hnsw'), documents) as client:
+        searched = far_table(QUANTIZED_INDEX)
+        for response in (
+            searched.fetch_sync(params, client, **nearest(query)),
+            await searched.fetch(params, async_client, **nearest(query)),
+        ):
+            rows = full_page(response, len(documents))
+            assert len(expected & set(rows)) >= 9, f'{len(expected & set(rows))} of the 10 nearest: {rows}'
 
 
 # -- nested vectors: a document's vectors in a nested field (PRD-D26, PRD-D25, #601) ---

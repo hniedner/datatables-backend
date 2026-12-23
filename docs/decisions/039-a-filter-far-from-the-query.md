@@ -2,8 +2,8 @@
 
 This is the record of issue #704: what a filter does to the nearest rows an index finds, the designs weighed against it
 on PostgreSQL, and what was built. Nothing here is a requirement, a public name or a first sentence. A fact is MEASURED
-(2026-12-22, in a local container), READ (from a source, with where) or INFERRED. The search engines keep the defect and
-get a change of their own.
+(2026-12-22, in a local container), READ (from a source, with where) or INFERRED. The search engines'
+change is [decision 042](042-the-neighbours-a-search-engine-is-asked-for.md).
 
 ## Setup
 
