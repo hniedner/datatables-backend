@@ -31,8 +31,8 @@ into one checked query and returns the answer DataTables expects.
   from a search that runs elsewhere (passages in another table, a vector database, a k-NN query), the keys it found go
   to `fetch` as `ranked`, and the table shows those rows in that order ([the recipe][usage-ranked]). Under a
   filter whose rows lie far from the query, an index alone can miss most of them: on PostgreSQL the table then measures
-  the filter's rows itself, up to 500,000 ([the entry][databases-far-filter]); on OpenSearch and Elasticsearch it does not yet
-  ([#704](https://github.com/hniedner/datatables-backend/issues/704)).
+  the filter's rows itself, up to 500,000 ([the entry][databases-far-filter]), and it asks OpenSearch and Elasticsearch for
+  many more neighbours than the page holds.
 - **Any framework:** a FastAPI dependency is included; a Django view, a Flask route or a route in any other framework
   calls `parse_request` and `fetch` ([Django][django], [Flask][flask]).
 - **Typed:** Pydantic models for the request and the answer, and type hints throughout (`py.typed`).

@@ -2246,9 +2246,11 @@ filtered request are answered exactly, at every size, and nothing is logged. An 
 does not take, one of another distance or one not loaded, raises nothing: the rows are right, and each such request
 measures the whole table, a filtered one too (decision 041).
 
-On the search engines the nearest rows are the engine's answer at every size: one nearest-rows query of `top_k`, the
-request's filters inside it, sorted by the score and then the unique key, whose hits are the rows kept. On Elasticsearch
-it considers `min(max(2 × top_k, 100), 10,000)` candidates (`num_candidates`, measured in decision 029). An answer of
+On the search engines the nearest rows are the engine's answer at every size: one nearest-rows query, the request's
+filters inside it, sorted by the score and then the unique key, whose first `top_k` hits are the rows kept. It asks for
+more neighbours than that (`k`): 10,000 with a filter, else twice `top_k` and at least 500, as an engine asked for `top_k`
+can fill the page with others than the nearest. On Elasticsearch it considers twice as many candidates, at most 10,000
+(`num_candidates`), and scores the neighbours again from the stored vectors (`rescore_vector`; decision 042). An answer of
 fewer than `top_k` hits is not told from fewer matching documents, so it raises nothing and logs nothing. Two copies of
 a shard can answer an approximate query differently (the engine's tool is `preference`), and Faiss's recall is lower
 than Lucene's (decision 029).

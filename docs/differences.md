@@ -78,9 +78,9 @@ past 9999).
   ([the entry][databases-sqlserver-2022]); Azure SQL and SQL database in Fabric have vectors and are not
   refused, but CI does not run them.
 - On the search engines the nearest documents are the engine's answer at every size: the library has no exact side there, so
-  `max_exact_rows` raises when the table is built. **Under a filter whose documents lie far from the query a full page can
-  hold hardly any of the true nearest, with nothing logged** ([#704](https://github.com/hniedner/datatables-backend/issues/704),
-  [the entry][databases-far-filter-engines]). An answer of fewer than `top_k` documents is kept as found, with no
+  `max_exact_rows` raises when the table is built. A draw asks the engine for many more neighbours than the page holds, 10,000
+  under a filter, so that a full page holds the true nearest; it can still miss some, with nothing logged ([the figures and
+  the times][databases-far-filter-engines]). An answer of fewer than `top_k` documents is kept as found, with no
   error and no WARNING: without a count of the matching documents, which a nearest-documents search does not give
   ([decision 029](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)), a cut answer looks the same as
   fewer matches.
@@ -160,7 +160,7 @@ past 9999).
 
 [databases-nested]: databases.md#a-nested-vector-field-needs-nested_vectors-or-every-search-by-meaning-finds-nothing
 [databases-scripts]: databases.md#the-row-fields-of-a-search-by-meaning-need-inline-scripts
-[databases-far-filter-engines]: databases.md#under-a-filter-far-from-the-query-opensearch-and-elasticsearch-can-fill-the-page-with-wrong-documents
+[databases-far-filter-engines]: databases.md#a-draw-asks-for-more-neighbours-than-the-page-holds
 [databases-far-filter]: databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows
 [databases-iterative-scan]: databases.md#with-pgvector-08x-a-search-by-meaning-above-max_exact_rows-can-raise-until-an-iterative-scan-is-on
 

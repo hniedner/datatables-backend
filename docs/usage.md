@@ -971,16 +971,15 @@ whose `_id`s repeat, a document inside the scope can take a nearest one's place,
 the indices `index` names. Any `unique_key` serves, one of several columns too.
 
 The answer is the engine's at every size, so `max_exact_rows` raises when the table is built, as do
-`extension_schema`, `vector_type='halfvec'` and a `top_k` above `max_result_window`. **Under a filter
-whose documents lie far from the query, the page can be full of wrong documents, and nothing is logged**
-([#704](https://github.com/hniedner/datatables-backend/issues/704)): as little as 8 to 32% of the true nearest 10 came back on
-OpenSearch with Lucene and on Elasticsearch 8.19, where a request without a filter found 49 to 93%, on synthetic data,
-and the table has no setting against it yet
-([the entry](databases.md#under-a-filter-far-from-the-query-opensearch-and-elasticsearch-can-fill-the-page-with-wrong-documents)
-names what the engines offer). An answer of
+`extension_schema`, `vector_type='halfvec'` and a `top_k` above `max_result_window`. An engine asked for `top_k` neighbours
+can miss many of the nearest, most of all under a filter whose documents lie far from the query, so the library asks for more
+and keeps `top_k`: 10,000 with a filter, else twice `top_k` and at least 500, and on Elasticsearch it has them scored again
+from the stored vectors. On 140,416 abstracts that found 100% of the true nearest 10 on the mean, with and without a filter,
+at worst 90%, in 5 to 53 ms ([the entry](databases.md#a-draw-asks-for-more-neighbours-than-the-page-holds) has each engine's figures, and what `faiss` still
+misses). An answer of
 fewer than `top_k` documents is kept as found, with no error and no WARNING: it cannot be told from fewer matching
 documents. The `nmslib` engine refuses a filter inside the `knn` clause; index the field with `lucene` or `faiss`.
-On Elasticsearch the search considers `min(max(2 × top_k, 100), 10,000)` candidates per shard (`num_candidates`). A `dot_product` field takes unit-length vectors only, and Elasticsearch refuses a query
+A `dot_product` field takes unit-length vectors only, and Elasticsearch refuses a query
 vector of another length with its own error: normalise the vector, or map the field `max_inner_product`.
 
 Check the declaration once, at start-up, with the client:
