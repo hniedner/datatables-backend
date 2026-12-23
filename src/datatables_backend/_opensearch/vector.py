@@ -84,13 +84,9 @@ def engine_vector(vector_search: object, window: int) -> VectorSearch | None:
 
 
 def _engine_refusals(declaration: VectorSearch, window: int) -> list[str]:
-    """What a search engine's table refuses in ``declaration``, each with its reason (PRD-D25): SQL's exact side and
+    """What a search engine's table refuses in ``declaration``, each with its reason (PRD-D25):
     pgvector's settings, the document id, and a draw larger than a search reads."""
     found = (
-        (
-            declaration.max_exact_rows is not None,
-            'max_exact_rows is set, and the engine answers the nearest documents at every size, with no exact side',
-        ),
         (declaration.extension_schema is not None, "extension_schema is set, and it names pgvector's schema"),
         (declaration.vector_type != 'vector', f"vector_type is '{declaration.vector_type}', a type of pgvector's"),
         (declaration.field == DOCUMENT_ID, 'field is _id, the document id, which holds no vector'),

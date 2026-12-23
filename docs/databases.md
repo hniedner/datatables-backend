@@ -1637,7 +1637,8 @@ values, and it sees nothing else.
   application as the client's error, on OpenSearch and Elasticsearch alike. Amazon OpenSearch Serverless' Classic
   vector collections support no inline scripts (READ:
   https://docs.aws.amazon.com/opensearch-service/latest/developerguide/serverless-vector-search.html, 2026-12-21), so
-  a table there cannot declare row fields. A table without them sends no script. The script reads the stored vector
+  a table there cannot declare row fields. A table without them sends no script on OpenSearch; on Elasticsearch a request with a query vector and a filter sends one
+  (#727), and a cluster that refuses it is answered by the `knn` search, with one WARNING. The script reads the stored vector
   itself, so the distance does not depend on the index's quantization or on the similarity the mapping names (an
   Elasticsearch `dot_product` or `max_inner_product` field answers one inner product). A score is at least 0, as Lucene
   requires, and never NaN, which fails the whole search with a 400 ("script_score script returned an invalid score
@@ -2272,8 +2273,9 @@ with Elasticsearch's answers.
 
 ### Elasticsearch scores many neighbours again, and can miss the nearest under a far filter
 
-- **What you see:** the time, and under a filter whose documents lie far from the query a full page that misses many of the true
-  nearest, with nothing logged. Elasticsearch's default mappings search rounded vectors, so a draw's `k` and `num_candidates` are
+- **What you see:** the time, and under a filter that leaves more than `max_exact_rows` documents (10,000 by default), lying far from the query, a full page
+  that misses many of the true nearest, with the WARNING `datatables_nearest_rows_approximate` unless the table sets the number. At or below it a request with a
+  filter counts the documents with a vector and scores each by a script, so its nearest are exact. Elasticsearch's default mappings search rounded vectors, so a draw's `k` and `num_candidates` are
   six times `top_k` and at least 2,000 (or `candidates`), and `rescore_vector` has as many scored again from the stored floats.
 - **Example:** 140,416 abstracts of 768 dimensions, one shard, merged into one segment: the share of the true nearest `top_k`
   on the page, on the mean and at worst, and the median time, up to 2.6.0 and since 2.7.0.
@@ -2285,33 +2287,57 @@ with Elasticsearch's answers.
 | 8.19.26, `int8_hnsw` (its default) | 10 | 83%, 60%, 8 ms | 100%, 100%, 25 ms | 90%, 60%, 5 ms | 100%, 100%, 13 ms |
 | | 100 | 86%, 69%, 11 ms | 100%, 100%, 27 ms | 91%, 56%, 6 ms | 100%, 100%, 14 ms |
 
-- **What stays:** a filter that keeps the documents farthest from each query. Of the nearest 10, merged, on the mean and at worst:
+- **What stays above `max_exact_rows`:** a filter that keeps the documents farthest from each query. Of the nearest 10, merged, on the mean and at worst:
 
 | the documents kept | 9.5.7, 2.6.0 | since 2.7.0 | `candidates=10_000` | 8.19.26, 2.6.0 | since 2.7.0 | `candidates=10_000` |
 |---|---|---|---|---|---|---|
 | the farthest 95% | 3%, 0% | 52%, 30% | 94%, 60% | 11%, 0% | 90%, 70% | 99%, 90% |
 | the farthest 70% | 0%, 0% | 23%, 0% | 66%, 30% | 4%, 0% | 67%, 50% | 92%, 80% |
 
-  It is open as [#727](https://github.com/hniedner/datatables-backend/issues/727).
+  With `max_exact_rows` above what the filter leaves, each document is scored: 100% and 100% of the nearest 10 under the farthest 95%, and 99% and 90% under
+  the farthest 70%, on both versions; and 100% and 100% under the farthest 5% (7,021 documents, which the default covers), where the `knn` search found 56% and 30%
+  on 9.5.7 and 91% and 70% on 8.19.26.
+- **What an exact answer costs** depends on whether the server's memory holds the full vectors. Over these 140,416 documents (0.43 GB of vectors) it does:
+  133,395 of them took 54 ms on 8.19.26 and 35 ms on 9.5.7, beside 27 and 7 ms for the `knn` search. Over 1,000,000 documents (3.1 GB of vectors) on 8.19.26 in 8 GB,
+  4 GB of them Java's heap, it does not (INFERRED from the times), `top_k` 100, the median and the 95th percentile in ms:
+
+| Documents that match | `knn`, one request at a time | counted, each scored | `knn`, 20 at once | counted, each scored |
+|---|---|---|---|---|
+| 10,000 | 284, 493 | 261, 649 | 1,386, 2,821 | 780, 1,376 |
+| 50,000 | 189, 453 | 633, 955 | 1,464, 3,022 | 1,512, 2,132 |
+| 100,000 | 241, 429 | 753, 1,139 | 1,719, 3,846 | 2,129, 7,875 |
+| 200,000 | 194, 354 | 1,002, 1,193 | 900, 2,587 | 1,872, 13,891 |
+| 500,000 | 280, 436 | 1,130, 1,348 | 509, 4,881 | 4,778, **44,477** |
+
+  Just after the file cache was dropped, 500,000 took 4.8 to 5.7 s, and the `knn` search 0.1 s. So a large `max_exact_rows` on a server short of memory makes
+  every user wait. The one-at-a-time column adds the median and the 95th percentile of the count (3 and 3 to 12 ms) to the score's.
+- **Whether your vectors fit in memory:** a full vector is 4 bytes a dimension, so they take 4 × dimensions × documents on each copy, and Elasticsearch reads them
+  through the machine's file cache, which is what the heap and everything else leave free. Of the two sizes run, 0.43 GB fitted beside a heap of 4 GB in 8 GB and
+  3.1 GB did not; nothing between was run, and there is no rule here to go by. Time it instead: your own requests under your broadest usual filter,
+  as many at once as you expect, with `max_exact_rows` set and without, before you raise it in production.
 - **What it costs** where memory does not hold the vectors: over 1,000,000 documents on 8.19.26 in 8 GB, 42 to 85 ms at a
   `top_k` of 10, 35 to 53 ms more than the request of 2.6.0, and 72 to 90 ms at 100, 47 to 62 ms more; on an `hnsw` mapping over the 140,416 abstracts, where nothing is scored again, 2 to 23 ms more on 8.19.26 and 1 to 5 on 9.5.7. `candidates` asks for fewer
   ([what each number gives](usage.md#how-many-neighbours-to-ask-for)).
-- **What to do:** nothing for ordinary filters. Under a far one raise `candidates`, up to 10,000, which took 14 to 58 ms on these abstracts,
+- **What to do:** nothing for ordinary filters. Where a filter that lies far from the query leaves more than 10,000 documents, set `max_exact_rows` above their number if memory
+  holds the vectors. `max_exact_rows=10_000` accepts the approximate answers above it and ends the WARNING. Where memory does not hold them raise `candidates` (with `max_exact_rows=10_000` beside it, as
+  `candidates` alone also ends the exact answers below that number), up to 10,000, which took 14 to 58 ms on these abstracts,
   or, where memory allows it, map the field `index_options: {"type": "hnsw"}`, which rounds nothing. It is no cure either: over 3,370 synthetic
   documents so mapped, under a filter that left out the 50 beside the query, 8.19.26 found none of the nearest 10 at 2,000 and all at 10,000. On the abstracts, with the library's own number, it
   kept, of the nearest 10 on the mean and at worst: on 8.19.26 98% and 90% (the farthest 95%) and 99% and 90% (the farthest 70%); on 9.5.7,
   as indexed, in several segments, 83% and 60%, and 82% and 20%, and merged into one 74% and 40%, and all.
 - **How it is known:** MEASURED 2026-12-23 ([decision 042](decisions/042-the-neighbours-a-search-engine-is-asked-for.md)); pinned by
   `tests/test_opensearch_live.py` on `dtb-test-docs-vector-far` and `dtb-test-docs-vector-quantized`, where the request of 2.6.0
-  finds none of the 10 nearest. Elasticsearch 9.0 to 9.4 were not run.
+  finds none of the 10 nearest. Elasticsearch 9.0 to 9.4 were not run. The 1,000,000 documents were timed on a machine under other load (a load average of 7), 12 requests a
+  figure one at a time.
 - **Requirement:** PRD-D25, PRD-C21.
 
 ### A nested vector field is searched by its path
 
 - **What you see:** a document's vectors in a `nested` field are searched by the top-level `knn` on the field's path
   (`chunks.embedding`), which ranks each document by its nearest vector and takes the filters on the document's own
-  fields inside it; `nested_vectors` changes no request there, and `check_vector_search` logs a WARNING when it
-  contradicts the mapping (PRD-D26). `k` counts documents, each once, and a draw holds `top_k` of them whenever that
+  fields inside it. With `nested_vectors` a request with a filter counts the nested vectors, and at or below `max_exact_rows` of them scores each
+  ([the entry above](#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)); `check_vector_search` logs a WARNING when it
+  contradicts the mapping (PRD-D26), and such a table's requests are answered as without it. `k` counts documents, each once, and a draw holds `top_k` of them whenever that
   many match. With three chunks of 768 dimensions a document a draw kept 98.8% or more of the
   true nearest 10 and 100 on the mean, and 95% at worst, on both versions.
 - **What to do:** declare `nested_vectors` for a nested vector field, so the declaration fits the mapping on either

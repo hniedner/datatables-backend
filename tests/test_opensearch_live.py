@@ -2837,14 +2837,28 @@ def nearest_far(documents: list[tuple[str, list[float]]], query: list[float]) ->
     return {key for key, _ in ranked[:FAR_TOP_K]}
 
 
-def far_table(index: str = FAR_INDEX, *, candidates: int | None = None, **options: Any) -> SearchTable:
-    """The table of ``index``, the far index or the quantized one, with `top_k` `FAR_TOP_K` and
-    ``candidates``."""
+def far_table(
+    index: str = FAR_INDEX,
+    *,
+    candidates: int | None = None,
+    max_exact_rows: int | None = None,
+    distance_column: str | None = None,
+    **options: Any,
+) -> SearchTable:
+    """The table of ``index``, the far index or the quantized one, with `top_k` `FAR_TOP_K`, ``candidates``,
+    ``max_exact_rows`` and ``distance_column``."""
     return SearchTable(
         index,
         [IndexColumn('id', text='keyword')],
         unique_key='id',
-        vector_search=VectorSearch('embedding', FAR_DIMENSIONS, top_k=FAR_TOP_K, candidates=candidates),
+        vector_search=VectorSearch(
+            'embedding',
+            FAR_DIMENSIONS,
+            top_k=FAR_TOP_K,
+            candidates=candidates,
+            max_exact_rows=max_exact_rows,
+            distance_column=distance_column,
+        ),
         **options,
     )
 
@@ -3055,6 +3069,47 @@ async def test_a_filtered_page_on_elasticsearch_is_exactly_the_nearest_for_each_
                 assert response.error is None, response.error
                 assert [(row['id'], row[DISTANCE_FIELD]) for row in response.data] == rows
                 assert (response.recordsTotal, response.recordsFiltered) == (len(nearest_first), FAR_TOP_K)
+
+
+@ELASTIC_ONLY
+async def test_max_exact_rows_beside_candidates_is_exact_up_to_the_number_and_the_knn_draw_above_it_on_elasticsearch(
+    far_client: SearchClient, async_client: AsyncSearchClient, caplog: pytest.LogCaptureFixture
+):
+    """PRD-C21, PRD-D25, #727 on Elasticsearch, through `fetch_sync` and `fetch`: with `candidates` 100 and
+    `max_exact_rows` at the 3,320 documents the far filter leaves, the rows are the 10 nearest, in order, computed over
+    every document in Python; at 3,319 they are the rows of a table that sets `candidates` 100 alone, on 8.19 none of
+    the 10 nearest (MEASURED on 8.19.26); at `candidates` 10,000 and 3,319 at least 9 of the 10 nearest. On each side
+    `recordsFiltered` is 10, each row has its distance, and nothing is logged. Catches a bound off by one on the
+    server's count, `candidates` that turns the exact side off beside `max_exact_rows`, or that is lost above it."""
+    nearest_first = by_distance(far_documents(), 'cosine', FAR_QUERY)
+    gaps = {key: near(gap) for gap, key in nearest_first}
+    exact = [key for _, key in nearest_first[:FAR_TOP_K]]
+    params = request('id', order=[])
+    caplog.set_level(logging.INFO, logger='datatables_backend')
+
+    async def answered(candidates: int, max_exact_rows: int | None) -> list[str]:
+        searched = far_table(
+            candidates=candidates,
+            max_exact_rows=max_exact_rows,
+            distance_column=DISTANCE_FIELD,
+            base_filter={'term': {'far': True}},
+        )
+        synced = searched.fetch_sync(params, far_client, **nearest(FAR_QUERY))
+        asynced = await searched.fetch(params, async_client, **nearest(FAR_QUERY))
+        rows = full_page(synced, len(nearest_first))
+        assert full_page(asynced, len(nearest_first)) == rows
+        for response in (synced, asynced):
+            assert distances(response) == {key: gaps[key] for key in rows}
+        return rows
+
+    matching = len(nearest_first)
+    assert await answered(100, matching) == exact
+    above = await answered(100, matching - 1)
+    assert above == await answered(100, None)
+    if SEARCH_VERSION < (9, 0):
+        assert set(above) & set(exact) == set()
+    assert len(set(await answered(10_000, matching - 1)) & set(exact)) >= 9
+    assert [record.getMessage() for record in caplog.records if record.name.startswith('datatables_backend')] == []
 
 
 @contextmanager

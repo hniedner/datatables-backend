@@ -198,12 +198,35 @@ cluster; the filters are the largest category, a random 70%, and the 70% and 95%
   as indexed 0.978 or more on both. An `ef_search` of 10,000 on the query found 0.999 or more of each, in 170 to 262 ms for 9 to
   30, which is more than the library asks of every `faiss` request.
 - The far set, merged, at `top_k` 10: at worst 0.80 on OpenSearch 2.19.
-- **Elasticsearch**, a filter whose documents lie far from the query (#727; the figures are in `docs/databases.md`).
+- **Elasticsearch**, a filter that leaves more than `max_exact_rows` documents, lying far from the query (below).
+
+## A filter far from the query on Elasticsearch (#727)
+
+MEASURED 2026-12-23. The abstracts, 30 queries, filters that keep the documents farthest from each query, merged, `top_k` 10, the
+share on the mean and at worst:
+
+| Documents that match | 9.5.7, the `knn` search | counted, each scored | 8.19.26, the `knn` search | counted, each scored |
+|---|---|---|---|---|
+| 1,404 (1%) | 1.000, 1.00 | the same | 1.000, 1.00 | the same |
+| 7,021 (5%) | 0.560, 0.30 | 1.000, 1.00 | 0.907, 0.70 | 1.000, 1.00 |
+| 14,042 (10%) | 0.357, 0.00 | 1.000, 1.00 | 0.810, 0.40 | 1.000, 1.00 |
+| 98,291 (70%) | 0.230, 0.00 | 0.987, 0.90 | 0.683, 0.40 | 0.987, 0.90 |
+| 133,395 (95%) | 0.513, 0.10 | 1.000, 1.00 | 0.917, 0.70 | 1.000, 1.00 |
+
+- **Built: count, then score each document up to a bound.** At 1,404 documents the `knn` search, which asks for 2,000, already compares every one.
+- **The bound is the table's `max_exact_rows`, 10,000 by default**, as on PostgreSQL. What a larger one costs depends on whether memory holds the
+  full vectors, which the library cannot tell: 133,395 vectors took 54 ms on 8.19.26 and 35 ms on 9.5.7 in memory, and over an index of 1,000,000 in 8 GB, 500,000 took
+  1.1 s alone and, 20 requests at once, 4.8 s at the median and 44 s at the 95th percentile, where the `knn` search took 0.5 and 4.9 s
+  ([the table](../databases.md#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)).
+- **Not built: the nearest 2,000 or 10,000 without the filter, the filter applied after** (decision 039's probe). Where enough of them passed it was
+  taken for the answer, and under an ordinary category it held 0.30 of the nearest 10 at worst on 8.19.26, and under the farthest 95% none on 9.5.7.
+- **Not built: Elasticsearch 9.x's index settings** (`index.dense_vector.hnsw_filter_heuristic`, `index.dense_vector.hnsw_enable_early_termination`): the farthest 70% stayed at 0.23.
+- **A cluster that refuses scripts** keeps the `knn` search, with one WARNING: a default that raised there would break tables that answer today.
 
 ## The designs weighed
 
 - **The rows nearest without the filter, the filter applied after** (PostgreSQL's, decision 039): it answers a filter
   near the query as well, and needs a second search where it misses.
 - **An exact score of every matching document** (`script_score`): right at every size, about 1 s at 750,000 to 1,000,000
-  documents, and it fails on a cluster that refuses scripts.
+  documents, and it fails on a cluster that refuses scripts. Built for Elasticsearch under a filter, up to a bound (above).
 - **The same width with and without a filter:** on OpenSearch 10,000 without one costs 24 to 96 ms where 500 costs 7 to 33.

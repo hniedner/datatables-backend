@@ -5,6 +5,38 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+**A filtered search by meaning on Elasticsearch is exact up to 10,000 matching documents, and further where you allow it (#727).** Under a filter whose
+documents lie far from the query, Elasticsearch fills the page with others than the nearest. A request with a filter (the user's, the `base_filter` or a
+`scope`) now counts the documents it leaves and, up to `max_exact_rows` of them, 10,000 by default, scores each. Of the true nearest 10 of 140,416 abstracts under a
+filter that kept the 7,021 farthest from the query, the page held 56% on the mean on 9.5.7 and 91% on 8.19.26, and holds all of them now.
+
+**It is not fixed above that number.** By default a request whose filter leaves more documents answers as in 2.7.0, and now logs the WARNING
+`datatables_nearest_rows_approximate`. Setting `max_exact_rows` higher fixes it, **where the server's memory holds the full vectors**: there 133,395
+documents took 54 ms on 8.19.26 and 35 ms on 9.5.7. Where it does not, a large number does harm. 1,000,000 documents of 768 dimensions on 8.19.26 in 8 GB, median and 95th percentile:
+
+| Documents the filter leaves | one request at a time, 2.7.0 | each scored | 20 at once, 2.7.0 | each scored |
+|---|---|---|---|---|
+| 10,000 | 0.28 s, 0.49 s | 0.26 s, 0.65 s | 1.4 s, 2.8 s | 0.8 s, 1.4 s |
+| 100,000 | 0.24 s, 0.43 s | 0.75 s, 1.1 s | 1.7 s, 3.8 s | 2.1 s, 7.9 s |
+| 500,000 | 0.28 s, 0.44 s | 1.1 s, 1.3 s | 0.5 s, 4.9 s | 4.8 s, **44 s** |
+
+**What changes for an Elasticsearch table with `vector_search`:**
+
+- A filtered request sends one more search, the count, and at most `max_exact_rows` matches one with an inline script. A cluster that refuses scripts is answered as in 2.7.0, with one
+  WARNING for each table object; `check_vector_search` then logs a WARNING and returns False, so a start-up check that insists on True fails. Allow scripts, or set `candidates`.
+- The new WARNING comes on every filtered request above 10,000 matches. `max_exact_rows=10_000`, written out, keeps the answers and ends it.
+- A table that sets `candidates` answers as in 2.7.0. Remove it, or set `max_exact_rows` beside it, for the exact answers.
+- An exact answer is ranked by the declared `distance`: where the mapping ranks by another, which `check_vector_search` raises for, the order changes.
+- Several indices behind one table that map the field differently, one of them without scripts or without the vector: set `candidates` to keep 2.7.0's request.
+
+**On OpenSearch** a set `max_exact_rows` now raises `SchemaError` at the first request with a query vector and in `check_vector_search`; it raised `ValueError` when the table was
+built, which cannot know its engine. `SearchTable` takes it for Elasticsearch.
+
+### Added
+
+- Elasticsearch: `VectorSearch(max_exact_rows=...)` on `SearchTable`, the most documents (nested vectors under `nested_vectors`) a filtered request is answered exactly for
+  (PRD-D25, PRD-C21, #727, decision 042). With `candidates` beside it, `candidates` holds above that number.
+
 ### Fixed
 
 - OpenSearch and Elasticsearch: a request with `ranked` that more than `max_result_window` documents match no longer leaves some out with nothing
@@ -22,7 +54,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
   `compression_level`, whose neighbours OpenSearch does not score again, nor before it raises `SchemaError` (PRD-D25, #739). It now logs it for the
   `flat` method, which OpenSearch compresses unasked. The PRD names the `sq` encoder on `lucene`, which was logged already.
 - The PRD and `docs/differences.md` say that a request to Elasticsearch replaces a mapping's larger `oversample`, and how to bring its number back, and the PRD that
-  a page there can miss most of the nearest documents under a filter far from the query (PRD-C21, #727, #739).
+  a page there could miss most of the nearest documents under a filter far from the query (PRD-C21, #739).
 
 ## [2.7.0] - 2026-12-23
 

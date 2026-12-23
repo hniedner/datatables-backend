@@ -700,7 +700,6 @@ def row_keys(response: DTResponse) -> list[Any]:
 @pytest.mark.parametrize(
     ('declared', 'options', 'named'),
     [
-        pytest.param({'max_exact_rows': 100}, {}, ('max_exact_rows',), id='max_exact_rows'),
         pytest.param({'extension_schema': 'extensions'}, {}, ('extension_schema',), id='extension_schema'),
         pytest.param({'vector_type': 'halfvec'}, {}, ('halfvec',), id='halfvec'),
         pytest.param(
@@ -712,12 +711,12 @@ def row_keys(response: DTResponse) -> list[Any]:
 def test_a_vector_declaration_the_search_engine_cannot_answer_raises_value_error_when_the_table_is_built(
     declared: dict[str, Any], options: dict[str, Any], named: tuple[str, ...]
 ):
-    """PRD-D25: on `SearchTable` a set `max_exact_rows` or `extension_schema`, `vector_type='halfvec'`, a `top_k`
-    above the table's `max_result_window` and the `field` `_id` raise `ValueError` when the table is built, naming
-    what to change: the engines have no exact side, no extension and no half precision in this release, a draw past
-    the window fails on the cluster, and `_id` is no vector field. Catches a declaration taken and ignored (a
-    `max_exact_rows` that promises exact rows the engine does not give) and one left to fail at the first request.
-    A `distance_column` is taken (#681, the row fields' section)."""
+    """PRD-D25: on `SearchTable` a set `extension_schema`, `vector_type='halfvec'`, a `top_k` above the table's
+    `max_result_window` and the `field` `_id` raise `ValueError` when the table is built, naming what to change: the
+    engines have no extension and no half precision, a draw past the window fails on the cluster, and `_id` is no vector
+    field. Catches a declaration taken and ignored, and one left to fail at the first request. A `distance_column` is
+    taken (#681, the row fields' section), and `max_exact_rows`, which Elasticsearch answers by (#727): which engine a
+    table serves is known by its client alone."""
     vector = {'field': FIELD, 'dimensions': 3, **declared}
     declaration = VectorSearch(vector.pop('field'), vector.pop('dimensions'), **vector)
     with pytest.raises(ValueError) as raised:
@@ -1415,6 +1414,31 @@ def test_every_finding_is_listed_in_one_schema_error():
     assert ['4' in message, "distance='l2'" in message, 'nmslib' in message] == [True, True, True], message
 
 
+@pytest.mark.parametrize(
+    ('mapping', 'named'),
+    [
+        pytest.param(knn_mapping(), (), id='alone'),
+        pytest.param(knn_mapping(4), ('dimensions=4',), id='beside-other-dimensions'),
+    ],
+)
+async def test_on_opensearch_the_check_lists_a_set_max_exact_rows_among_its_findings(
+    mapping: dict[str, Any], named: tuple[str, ...]
+):
+    """PRD-D25, #727: with an OpenSearch client both checks of a table that sets `max_exact_rows` raise one
+    `SchemaError` that names the setting to leave unset, also where the mapping fits, and beside it what the mapping
+    contradicts. Catches a check that passes a table whose every request with a query vector raises, and one that tells of
+    the setting alone, so that the adopter meets the next finding only after fixing it."""
+    searched = vector_table(vector={'max_exact_rows': 100})
+    answer = mappings({'docs-1': mapping})
+    with pytest.raises(SchemaError) as raised:
+        searched.check_vector_search_sync(cast('Any', Mapped(answer)))
+    with pytest.raises(SchemaError) as async_raised:
+        await searched.check_vector_search(cast('Any', AsyncMapped(answer)))
+    for each in (raised, async_raised):
+        message = str(each.value)
+        assert [name for name in ('max_exact_rows', 'unset', *named) if name not in message] == [], message
+
+
 def by_mode(**keys: str) -> dict[str, Any]:
     """A `knn_vector` field's mapping without a method, its space and ``keys`` (`mode`, `compression_level`) at the top
     level, as OpenSearch takes them."""
@@ -1617,9 +1641,10 @@ def elastic_knn(body: Mapping[str, Any], vector_field: str = FIELD) -> Mapping[s
     return spec
 
 
-#: The most matching vectors Elasticsearch's filtered draw scores one by one (#727), the library's own number: a change
-#: of it changes this line
-CEILING = 200_000
+#: The most matching vectors Elasticsearch's filtered draw scores one by one where `max_exact_rows` is unset (#727)
+CEILING = 10_000
+#: The most hits Elasticsearch counts: a `track_total_hits` is a Java `int`, and a larger one is a 400
+MOST_COUNTED = 2**31 - 1
 #: The shards of an answer that one of two did not give
 PARTIAL = {'total': 2, 'successful': 1, 'failed': 1}
 
@@ -1708,6 +1733,7 @@ def read_count(body: Mapping[str, Any], vector_field: str) -> CountRead:
     if aggregations is None:
         filters = without_vector_clause(conjuncts(body['query']), vector_field)
         assert type(body['track_total_hits']) is int, body
+        assert body['track_total_hits'] <= MOST_COUNTED, f'Elasticsearch refuses this track_total_hits: {body}'
         return CountRead(filters, nested=False, limit=body['track_total_hits'])
     held_by = {'filter': {'exists': {'field': vector_field}}}
     assert aggregations == {'vectors': {'nested': {'path': NESTED}, 'aggs': {'held': held_by}}}, aggregations
@@ -2398,16 +2424,22 @@ class Recorded:
 
 
 def fusing(
-    query: Callable[[str], Any] = by_label, *, field: str = FIELD, candidates: int | None = None, **options: Any
+    query: Callable[[str], Any] = by_label,
+    *,
+    vector: Mapping[str, Any] | None = None,
+    field: str = FIELD,
+    candidates: int | None = None,
+    **options: Any,
 ) -> SearchTable:
-    """`COLUMNS` on `docs` declaring ``field`` (`embedding`) with `top_k` 3, ``candidates`` when it is set, and the
-    full-text query ``query``, under PUBLISHED unless ``options`` give another base filter."""
+    """`COLUMNS` on `docs` declaring ``field`` (`embedding`) with `top_k` 3, ``candidates`` when it is set and what
+    ``vector`` says, and the full-text query ``query``, under PUBLISHED unless ``options`` give another base filter."""
     options.setdefault('base_filter', PUBLISHED)
+    declared: dict[str, Any] = {'top_k': 3, **(vector or {}), **candidates_keyword(candidates)}
     return SearchTable(
         'docs',
         COLUMNS,
         unique_key='id',
-        vector_search=VectorSearch(field, 3, top_k=3, **candidates_keyword(candidates)),
+        vector_search=VectorSearch(field, 3, **declared),
         full_text_search=FullTextSearch(query),
         **options,
     )
@@ -4279,34 +4311,88 @@ def test_on_elasticsearch_the_ceiling_decides_between_the_exact_draw_and_the_gra
     shaped: dict[str, Any],
     caplog: pytest.LogCaptureFixture,
 ):
-    """PRD-C21, #727: under any one filter, the base filter, a scope or the request's own, as many matching vectors as
-    the ceiling are still scored one by one and nothing is logged; one more, and today's knn draw answers and one
-    WARNING `datatables_nearest_rows_approximate` tells of it with SQL's fields: the vector field, `top_k`, the rows
-    kept, the `cause` `filtered` and a `fix`, and no number of the query vector. Catches the bound off by one, a kind of
-    filter not taken for one (its requests stay approximate, unnoticed), a warning for an exact answer, and none where
-    rows can be missing."""
+    """PRD-C21, #727: with `max_exact_rows` unset, under any one filter, the base filter, a scope or the request's own,
+    as many matching vectors as 10,000 are still scored one by one and nothing is logged; one more, and today's knn draw
+    answers and one WARNING `datatables_nearest_rows_approximate` for each request tells of it with SQL's fields: the
+    vector field, the `max_exact_rows` in effect, `top_k`, the rows kept, the `cause` `filtered` and a `fix`, and no
+    number of the query vector. Catches the bound off by one, a kind of filter not taken for one (its requests stay
+    approximate, unnoticed), a warning for an exact answer, none where rows can be missing, one that tells of a table's
+    first request alone, and one that does not say which number was passed."""
     options, asked_for, keywords, passing = one_filter
     client = shaped_cluster('sync', shaped)
     client.matching = lambda _found: matching
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     searched = vector_table(vector={'top_k': 3}, **options, **shaped)
-    response = asyncio.run(
-        elastic_answered(searched, request(*NAMES, **asked_for), client, **keywords, **nearest(SECRET))
-    )
-    assert draws_sent(client) == ['count', draw]
-    assert (len(response.data), response.recordsFiltered) == (3, 3)
+    for _ in range(2):
+        response = asyncio.run(
+            elastic_answered(searched, request(*NAMES, **asked_for), client, **keywords, **nearest(SECRET))
+        )
+        assert (len(response.data), response.recordsFiltered) == (3, 3)
+    assert draws_sent(client) == ['count', draw] * 2
     assert passing > 3  # else the page would be full with less than top_k
     if draw == 'script':
         assert told(caplog) == []
         return
-    [record] = caplog.records
-    assert (record.levelname, record.getMessage()) == ('WARNING', 'datatables_nearest_rows_approximate')
-    extra = vars(record)
-    assert [extra.get(name) for name in ('vector_field', 'top_k', 'rows', 'cause')] == [
-        client.vector_field, 3, 3, 'filtered'
-    ]  # fmt: skip
-    assert isinstance(extra.get('fix'), str)
+    assert len(caplog.records) == 2
+    for record in caplog.records:
+        assert (record.levelname, record.getMessage()) == ('WARNING', 'datatables_nearest_rows_approximate')
+        extra = vars(record)
+        assert [extra.get(name) for name in ('vector_field', 'max_exact_rows', 'top_k', 'rows', 'cause')] == [
+            client.vector_field, CEILING, 3, 3, 'filtered'
+        ]  # fmt: skip
+        assert isinstance(extra.get('fix'), str)
     assert [number for number in ('0.123456789', '0.987654321') if number in logged_text(caplog)] == []
+
+
+@SHAPED
+@pytest.mark.parametrize(
+    ('declared', 'matching', 'draw'),
+    [
+        pytest.param({'max_exact_rows': 7}, 7, 'script', id='at-a-small-number'),
+        pytest.param({'max_exact_rows': 7}, 8, 'knn', id='one-above-a-small-number'),
+        pytest.param({'max_exact_rows': 20_000}, 20_000, 'script', id='at-a-number-above-the-default'),
+        pytest.param({'max_exact_rows': CEILING}, CEILING + 1, 'knn', id='one-above-the-default-written-out'),
+        pytest.param({'max_exact_rows': 7, 'candidates': 77}, 7, 'script', id='at-the-number-beside-candidates'),
+        pytest.param({'max_exact_rows': 7, 'candidates': 77}, 8, 'knn', id='one-above-the-number-beside-candidates'),
+    ],
+)
+def test_on_elasticsearch_a_set_max_exact_rows_is_the_ceiling_above_which_the_knn_draw_answers_and_nothing_is_logged(
+    declared: dict[str, Any], matching: int, draw: str, shaped: dict[str, Any], caplog: pytest.LogCaptureFixture
+):
+    """PRD-C21, PRD-D25, #727: a filtered request of a table that sets `max_exact_rows` is counted, up to one above that
+    number, and scored one by one at the number, below the default or above it; one more, and the knn draw answers, with
+    `candidates` neighbours where the table sets both, and nothing is logged: the app chose its bound, also where it
+    wrote the default out. Catches the number ignored or only able to lower the default, the bound off by one,
+    `candidates` that still turns the exact side off beside it or is lost above the number, and a WARNING on every
+    request of an app that has decided."""
+    client = shaped_cluster('sync', shaped)
+    client.matching = lambda _found: matching
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    searched = vector_table(vector={'top_k': 3, **declared}, **shaped)
+    response = asyncio.run(elastic_answered(searched, request(*NAMES), client, **nearest(QUERY)))
+    assert draws_sent(client) == ['count', draw]
+    assert (len(response.data), response.recordsFiltered) == (3, 3)
+    [counted] = [read_count(body, client.vector_field) for body in of_kind(client, 'count')]
+    assert counted.nested or counted.limit == declared['max_exact_rows'] + 1
+    neighbours = declared.get('candidates', 2_000)
+    assert [(body['knn']['k'], body['knn']['num_candidates']) for body in of_kind(client, 'knn')] == (
+        [(neighbours, neighbours)] if draw == 'knn' else []
+    )
+    assert told(caplog) == []
+
+
+@pytest.mark.parametrize('most', [MOST_COUNTED - 1, MOST_COUNTED, 10**12])
+def test_on_elasticsearch_a_huge_max_exact_rows_counts_as_far_as_the_engine_does_and_answers(most: int):
+    """PRD-C21, PRD-D25, #727: a `max_exact_rows` meant as "always exact" is counted up to 2,147,483,647 documents, the
+    most Elasticsearch takes, and answered exactly. Catches a count of one more than the number, which the server refuses
+    with a 400, so that every filtered request of such a table fails."""
+    client = elastic_cluster('sync')
+    searched = vector_table(vector={'max_exact_rows': most})
+    response = asyncio.run(elastic_answered(searched, request(*NAMES), client, scope=SCOPE, **nearest(QUERY)))
+    assert draws_sent(client) == ['count', 'script']
+    assert row_keys(response) == DRAWN
+    [count] = of_kind(client, 'count')
+    assert read_count(count, FIELD).limit == MOST_COUNTED
 
 
 def misled(key: str, vector: list[float], score: float, **fields: Any) -> Stored:
@@ -4427,37 +4513,39 @@ def test_on_elasticsearch_a_plain_object_on_the_vector_fields_path_is_drawn_exac
 
 
 def test_on_elasticsearch_nested_vectors_are_counted_and_not_their_documents():
-    """PRD-C21, PRD-D26, #727: the ceiling bounds the vectors the script reads: 4 documents of 2 chunks each hold 8,
-    which the stand-in answers as one above the ceiling, so the knn draw answers, where the same documents' 4 flat
-    vectors are scored one by one. Catches documents counted, so that many chunks each make a request read far more than the
-    ceiling."""
+    """PRD-C21, PRD-D26, #727: `max_exact_rows` bounds the vectors the script reads: 4 documents of 2 chunks each hold
+    8, so at 8 they are scored one by one and at 7 the knn draw answers, where the same documents' 4 flat vectors are
+    scored. Catches documents counted, so that many chunks each make a request read far more than the number says."""
 
-    def drawn(shaped: dict[str, Any]) -> list[str]:
+    def drawn(most: int, shaped: dict[str, Any]) -> list[str]:
         client = shaped_cluster('sync', shaped, MISLED_DOCUMENTS)
-        client.matching = lambda found: CEILING - 7 + found
-        params = request(*NAMES)
-        asyncio.run(elastic_answered(vector_table(**shaped), params, client, **nearest(QUERY)))
+        searched = vector_table(vector={'max_exact_rows': most}, **shaped)
+        asyncio.run(elastic_answered(searched, request(*NAMES), client, **nearest(QUERY)))
         return draws_sent(client)
 
-    assert drawn({}) == ['count', 'script']
-    assert drawn({'field': NESTED_FIELD, 'nested_vectors': NESTED}) == ['count', 'knn']
+    nested = {'field': NESTED_FIELD, 'nested_vectors': NESTED}
+    assert drawn(7, {}) == ['count', 'script']
+    assert drawn(7, nested) == ['count', 'knn']
+    assert drawn(8, nested) == ['count', 'script']
 
 
 @THROUGH
+@pytest.mark.parametrize('declared', [{}, {'max_exact_rows': 100}], ids=['unset', 'max_exact_rows-set'])
 @pytest.mark.parametrize(('reason', 'cause'), REFUSALS)
 async def test_a_cluster_that_refuses_the_script_is_answered_by_the_knn_draw_told_once_and_not_asked_again(
-    through: str, reason: str, cause: str, caplog: pytest.LogCaptureFixture
+    through: str, reason: str, cause: str, declared: dict[str, Any], caplog: pytest.LogCaptureFixture
 ):
     """PRD-C21, #727: on a cluster that refuses the script, as expensive queries or inline scripts are not allowed, a
     filtered request is answered by the knn draw, and one WARNING names the cause and `candidates`, the setting that asks
     for that draw alone; the table's next requests send the knn draw at once and log nothing. Another table asks for
     itself. Catches the refusal raised, where such a cluster answered every request without row fields before, a warning
     for each request, a count and a refused search before each draw, and a refusal kept for every table of the process,
-    whatever cluster each asks."""
-    searched = vector_table()
+    whatever cluster each asks. A table that sets `max_exact_rows` is told too: above its number it chose the knn draw,
+    below it the answer it asked for is not given."""
+    searched = vector_table(vector=declared)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     kinds: list[list[str]] = []
-    for table in (searched, searched, vector_table()):
+    for table in (searched, searched, vector_table(vector=declared)):
         client = elastic_cluster(through)
         client.refusal = elastic_error(400, reason)
         response = await elastic_answered(table, request(*NAMES), client, scope=SCOPE, **nearest(QUERY))
@@ -4536,6 +4624,12 @@ async def test_a_count_or_an_exact_draw_that_does_not_cover_every_shard_raises_p
     ('table', 'keywords', 'kinds'),
     [
         pytest.param(lambda: vector_table(base_filter=None), nearest(QUERY), ['knn', 'page'], id='no-filter'),
+        pytest.param(
+            lambda: vector_table(vector={'max_exact_rows': 100}, base_filter=None),
+            nearest(QUERY),
+            ['knn', 'page'],
+            id='no-filter-and-max_exact_rows-set',
+        ),
         pytest.param(lambda: vector_table(candidates=500), nearest(QUERY), ['knn', 'page'], id='candidates-set'),
         pytest.param(fusing, fused_text('b'), ['text', 'page'], id='a-query-text-alone'),
         pytest.param(vector_table, ranking(['k5', 'k2']), ['page'], id='a-ranked-list'),
@@ -4545,8 +4639,8 @@ async def test_a_count_or_an_exact_draw_that_does_not_cover_every_shard_raises_p
 def test_on_elasticsearch_every_other_request_is_sent_without_a_count_or_a_script(
     table: Callable[[], SearchTable], keywords: dict[str, Any], kinds: list[str]
 ):
-    """PRD-C21, #727: a query vector under no filter, a table that sets `candidates`, a query text alone, a ranked list
-    and a plain request send what they sent before. Catches a count or a script sent where nothing is to decide: a whole
+    """PRD-C21, #727: a query vector under no filter, whatever `max_exact_rows` is, a table that sets `candidates`
+    alone, a query text alone, a ranked list and a plain request send what they sent before. Catches a count or a script sent where nothing is to decide: a whole
     index scored for an unfiltered request, and `candidates` no longer the way to the knn draw alone."""
     client = elastic_cluster('sync')
     response = asyncio.run(elastic_answered(table(), request(*NAMES), client, **keywords))
@@ -4562,6 +4656,54 @@ def test_on_opensearch_a_filtered_request_is_drawn_by_the_knn_search_alone():
     assert (sent(client), row_keys(response)) == (['knn', 'page'], DRAWN)
 
 
+@THROUGH
+@pytest.mark.parametrize(
+    ('table', 'options', 'keywords'),
+    [
+        pytest.param(vector_table, {}, nearest(QUERY), id='filtered'),
+        pytest.param(vector_table, {'base_filter': None}, nearest(QUERY), id='no-filter'),
+        pytest.param(fusing, {}, {**nearest(QUERY), **fused_text('a')}, id='beside-a-query-text'),
+    ],
+)
+async def test_on_opensearch_a_query_vector_for_a_table_that_sets_max_exact_rows_is_a_schema_error_before_any_request(
+    through: str, table: Callable[..., SearchTable], options: dict[str, Any], keywords: dict[str, Any]
+):
+    """PRD-D25, PRD-C21, #727: with an OpenSearch client a request with a query vector for a table that sets
+    `max_exact_rows`, the default's 10,000 written out, raises `SchemaError` before anything is sent, under a filter,
+    under none and beside a query text; the message names OpenSearch and the setting to leave unset. Catches the setting
+    taken and ignored, which promises exact rows OpenSearch does not give, and the refusal met after a search ran."""
+    client = cluster(through)
+    searched = table(vector={'max_exact_rows': 10_000}, **options)
+    with pytest.raises(SchemaError) as raised:
+        await fetched(searched, request(*NAMES), client, **keywords)
+    message = str(raised.value)
+    assert [name for name in ('max_exact_rows', 'unset', 'OpenSearch') if name not in message] == [], message
+    assert (client.searches, client.counts) == ([], [])
+
+
+@THROUGH
+@pytest.mark.parametrize(
+    'keywords',
+    [
+        pytest.param({}, id='neither'),
+        pytest.param(fused_text('a'), id='a-query-text-alone'),
+        pytest.param(ranking(['k5', 'k2']), id='a-ranked-list'),
+    ],
+)
+async def test_on_opensearch_a_request_without_a_query_vector_answers_though_the_table_sets_max_exact_rows(
+    through: str, keywords: dict[str, Any]
+):
+    """PRD-D25, #727: the other side of the refusal: without a query vector a table that sets `max_exact_rows` sends an
+    OpenSearch client what the same table without it sends and answers the same rows. Catches the table refused whole,
+    when it is built or at every request."""
+    client, unset = cluster(through), cluster(through)
+    expected = await fetched(fusing(), request(*NAMES), unset, scope=SCOPE, **keywords)
+    assert row_keys(expected) != []
+    searched = fusing(vector={'max_exact_rows': 100})
+    assert await fetched(searched, request(*NAMES), client, scope=SCOPE, **keywords) == expected
+    assert (client.searches, client.counts) == (unset.searches, unset.counts)
+
+
 # -- the check of the exact side (PRD-D25, #727) ---
 
 
@@ -4575,14 +4717,24 @@ async def both_checks(searched: SearchTable, refusal: Exception | None = None) -
     ]
 
 
+@pytest.mark.parametrize(
+    'declared',
+    [
+        pytest.param({}, id='neither-set'),
+        pytest.param({'max_exact_rows': 100}, id='max_exact_rows-set'),
+        pytest.param({'max_exact_rows': 100, 'candidates': 500}, id='max_exact_rows-and-candidates-set'),
+    ],
+)
 async def test_on_elasticsearch_the_check_tries_the_script_with_one_search_of_no_hit(
-    caplog: pytest.LogCaptureFixture,
+    declared: dict[str, Any], caplog: pytest.LogCaptureFixture
 ):
-    """PRD-D25, #727: with `candidates` unset both checks send one `script_score` search of the table's index and of
-    `size` 0, and where it is answered return True and log nothing. Catches a cluster that refuses the script found
-    only by the first filtered request, and a check that reads documents."""
+    """PRD-D25, #727: unless `candidates` is set without `max_exact_rows`, both checks send one `script_score` search of
+    the table's index and of `size` 0, and where it is answered return True and log nothing: with Elasticsearch
+    `max_exact_rows` is no finding, and beside it `candidates` gives up no exact answer. Catches a cluster that refuses
+    the script found only by the first filtered request, a check that reads documents, OpenSearch's refusal of
+    `max_exact_rows` told to an Elasticsearch user, and the INFO of `candidates` where it is not true."""
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
-    for result, indices in await both_checks(vector_table()):
+    for result, indices in await both_checks(vector_table(vector=declared)):
         assert result is True
         assert [(is_scripted(body), body['size']) for body in indices.searches] == [(True, 0)]
     assert told(caplog) == []
@@ -4624,7 +4776,7 @@ async def test_on_elasticsearch_the_check_treats_another_failure_of_the_script_s
 async def test_on_elasticsearch_the_check_tells_that_candidates_makes_filtered_requests_approximate(
     caplog: pytest.LogCaptureFixture,
 ):
-    """PRD-D25, #727: with `candidates` set both checks return True, send no search, and log one INFO each naming
+    """PRD-D25, #727: with `candidates` set alone both checks return True, send no search, and log one INFO each naming
     `candidates`, whose removal brings the exact answers. Catches a setting left from an earlier release that keeps
     filtered requests approximate without a word, a WARNING or a False for a choice of the app's, and a script tried
     that no request will send."""

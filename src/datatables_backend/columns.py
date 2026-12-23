@@ -115,8 +115,12 @@ class VectorSearch:
             bound: above it the index answers every request, which under a filter whose rows lie far from the query can
             be a full page of wrong rows, with nothing logged. On Oracle ``None`` is exact at every size, and above a
             number a request without a filter gets the index's answer, one with a filter the rows that pass it among
-            the 1,000 nearest without it (``top_k`` up to 100), else an exact answer. No effect elsewhere, where every
-            answer is exact.
+            the 1,000 nearest without it (``top_k`` up to 100), else an exact answer. On Elasticsearch, the most
+            documents with a vector (nested vectors under ``nested_vectors``) a request with a filter may match for
+            each to be scored, which reads their full vectors: 10,000 with ``None``, and more only where the server's
+            memory holds them. Above it Elasticsearch's own filtered search answers, which can be a full page of wrong
+            documents, with the same WARNING where the number is not set. OpenSearch refuses it with ``SchemaError``.
+            No effect elsewhere, where every answer is exact.
         extension_schema: The schema pgvector is installed in, which then qualifies the distance operator and the
             vector type in every statement; ``None`` lets the search_path find it.
         vector_type: pgvector's type the distance is computed in: ``'vector'``, or ``'halfvec'`` for a ``halfvec``
@@ -133,7 +137,9 @@ class VectorSearch:
             OpenSearch for 10,000 under a filter and else for twice ``top_k`` and at least 500, and Elasticsearch for
             six times ``top_k`` and at least 2,000. A field mapped ``mode: on_disk`` on OpenSearch, and any rounded
             one on Elasticsearch (its default), reads a full vector for each neighbour, and is faster with fewer where
-            memory does not hold them; fewer can miss some of the nearest documents. A SQL table refuses it.
+            memory does not hold them; fewer can miss some of the nearest documents. On Elasticsearch
+            it also ends the exact answers to requests with a filter, unless ``max_exact_rows`` is set too, and then
+            holds above that number. A SQL table refuses it.
 
     Raises:
         TypeError: an argument of the wrong type (a bool is no whole number).

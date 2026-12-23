@@ -1,6 +1,6 @@
 """Search by meaning on Elasticsearch, the exact side (PRD-C21, #727, decision 042): under a filter its ``knn`` search
 can fill the page with documents that are not the nearest, so the documents the filters leave are counted and, up to
-``EXACT_DOCUMENTS`` of them, each is scored."""
+``max_exact_rows`` of them, each is scored."""
 
 from __future__ import annotations
 
@@ -16,12 +16,13 @@ from .query import Query
 from .query import all_of
 
 if TYPE_CHECKING:
+    from ..columns import VectorSearch
     from .query_vector import Vector
 
 log = logging.getLogger('datatables_backend')
 
-#: The most documents with a vector, or nested vectors, a filtered draw is answered exactly for (PRD-C21, decision 042)
-EXACT_DOCUMENTS = 200_000
+#: The most a search's ``track_total_hits`` can count to, less the one above the bound
+_LARGEST_COUNT = 2**31 - 2
 #: The names of the aggregation that counts nested vectors
 _VECTORS, _HELD = 'vectors', 'held'
 #: What a cluster's refusal of a script's score says (MEASURED on 8.19.26 and 9.5.7): the setting it names, or that no
@@ -31,18 +32,40 @@ _REFUSALS = ('search.allow_expensive_queries', 'cannot execute [inline] scripts'
 
 @dataclass(frozen=True)
 class Exact:
-    """The exact side of a draw: the count of the documents it would score, cut past ``EXACT_DOCUMENTS``, the search
-    that scores them, and the draw's vector, which a WARNING names."""
+    """The exact side of a draw: the count of the vectors it would score, cut past ``most``, the search that scores
+    them, and the draw's vector, which a WARNING names."""
 
     counted: Query
     search: Query
     vector: Vector
 
+    @property
+    def most(self) -> int:
+        """The most vectors it scores (``_most``)."""
+        return _most(self.vector.declaration)
+
+
+def answers_exactly(declaration: VectorSearch) -> bool:
+    """Whether Elasticsearch scores each document of a filtered request that few enough match: not where the app sets
+    ``candidates`` without ``max_exact_rows``, which asks for the ``knn`` search alone."""
+    return declaration.candidates is None or declaration.max_exact_rows is not None
+
+
+def exact_refusal(declaration: VectorSearch, *, elastic: bool) -> str | None:
+    """Why the engine cannot take ``declaration``'s ``max_exact_rows``, None where it can: OpenSearch's own search
+    under a filter is the only one the library sends there (PRD-D25). The table learns its engine from the client."""
+    if elastic or declaration.max_exact_rows is None:
+        return None
+    return (
+        'max_exact_rows is set on vector_search, and on OpenSearch the engine answers the nearest documents at every '
+        'size, with no exact side: leave max_exact_rows unset there.'
+    )
+
 
 def exact_draw(vector: Vector, query: Query, sizes: Mapping[str, object]) -> Exact | None:
     """The exact side of ``vector``'s draw under ``query``, whose size, sort and options are ``sizes``. None on
-    OpenSearch, without a filter, and where the declaration sets ``candidates``, which asks for the ``knn`` search."""
-    if not vector.elastic or vector.declaration.candidates is not None or query == all_of(()):
+    OpenSearch, without a filter, and where the declaration sets ``candidates`` alone (``answers_exactly``)."""
+    if not vector.elastic or not answers_exactly(vector.declaration) or query == all_of(()):
         return None
     has_vector: Query = {'exists': {'field': vector.declaration.field}}
     return Exact(_counted(vector, query, has_vector), {**sizes, 'query': _scored(vector, query, has_vector)}, vector)
@@ -60,16 +83,21 @@ def _scored(vector: Vector, query: Query, has_vector: Query) -> Query:
 
 def _counted(vector: Vector, query: Query, has_vector: Query) -> Query:
     """The search that counts the vectors an exact draw would score (``counted``): the documents with one, the count cut
-    past ``EXACT_DOCUMENTS``, and under nested vectors every nested object with one, by an aggregation, which finds none
+    past ``max_exact_rows``, and under nested vectors every nested object with one, by an aggregation, which finds none
     where the mapping has no such nested field, as a query for them fails there (MEASURED on 8.19.26 and 9.5.7)."""
     if vector.nested is None:
         return {
             'size': 0,
             'query': {'bool': {'filter': [query, has_vector]}},
-            'track_total_hits': EXACT_DOCUMENTS + 1,
+            'track_total_hits': _most(vector.declaration) + 1,
         }
     held = {_VECTORS: {'nested': {'path': vector.nested}, 'aggs': {_HELD: {'filter': has_vector}}}}
     return {'size': 0, 'query': {'bool': {'filter': [query]}}, 'track_total_hits': False, 'aggs': held}
+
+
+def _most(declaration: VectorSearch) -> int:
+    """The most vectors a request is answered exactly for: ``max_exact_rows`` in effect (PRD-C21)."""
+    return min(declaration.exact_up_to, _LARGEST_COUNT)
 
 
 def nested_count(answer: Mapping[str, object]) -> int:
@@ -88,7 +116,8 @@ def scripts_refused(error: Exception) -> bool:
 REFUSED = (
     'the cluster refuses scripts, so a filtered search by meaning cannot score each matching document and can miss '
     'most of the nearest under a filter whose documents lie far from the query. Allow inline scripts and set '
-    'search.allow_expensive_queries to true, or set candidates on VectorSearch to accept that and end this WARNING.'
+    'search.allow_expensive_queries to true, or set candidates on VectorSearch, without max_exact_rows, to accept that '
+    'and end this WARNING.'
 )
 
 
@@ -99,11 +128,15 @@ def log_refused(vector: Vector) -> None:
 
 def log_approximate(vector: Vector, found: int) -> None:
     """The WARNING ``datatables_nearest_rows_approximate`` of a filtered draw of ``found`` documents above
-    ``EXACT_DOCUMENTS``: nothing in the answer tells how many of them are the nearest."""
+    ``max_exact_rows``: nothing in the answer tells how many of them are the nearest. As on SQL, a number the app sets
+    is its own bound, and nothing is logged above it."""
+    if vector.declaration.max_exact_rows is not None:
+        return
     fix = (
-        f'More than {EXACT_DOCUMENTS:,} documents with a vector match, too many to score each, so the index answered '
-        'under the filter, and the documents can be far from the nearest. Narrow them with another filter or a scope, '
-        'or set candidates on VectorSearch to choose how many neighbours are asked for.'
+        f'More than {vector.declaration.exact_up_to:,} documents with a vector match, so the index answered under the '
+        'filter, and the documents can be far from the nearest. Narrow them with another filter or a scope, or, where '
+        "the server's memory holds the full vectors, set max_exact_rows on VectorSearch above the documents the filter "
+        'leaves; max_exact_rows=10_000 accepts these answers and ends this WARNING.'
     )
     log.warning(
         'datatables_nearest_rows_approximate', extra={**_told(vector), 'rows': found, 'cause': 'filtered', 'fix': fix}
@@ -111,4 +144,9 @@ def log_approximate(vector: Vector, found: int) -> None:
 
 
 def _told(vector: Vector) -> dict[str, object]:
-    return {'vector_field': vector.declaration.field, 'top_k': vector.declaration.top_k}
+    declaration = vector.declaration
+    return {
+        'vector_field': declaration.field,
+        'max_exact_rows': declaration.exact_up_to,
+        'top_k': declaration.top_k,
+    }

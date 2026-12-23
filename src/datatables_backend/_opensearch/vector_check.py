@@ -20,6 +20,8 @@ from .clients import ask_field_caps
 from .clients import forbidden
 from .clients import is_elastic
 from .exact import REFUSED
+from .exact import answers_exactly
+from .exact import exact_refusal
 from .exact import scripts_refused
 from .mapping import ELASTIC_FIELD_CAPS_PRIVILEGE
 from .mapping import FIELD_CAPS_PRIVILEGE
@@ -171,9 +173,9 @@ class VectorCheck:
 
     @property
     def asks_script(self) -> bool:
-        """Whether the check asks for a script's score: on Elasticsearch, where a filtered draw needs one (#727) unless
-        ``candidates`` is set."""
-        return self.engine is ELASTICSEARCH and self.declaration.candidates is None
+        """Whether the check asks for a script's score: on Elasticsearch, where a filtered draw needs one (#727)
+        (``answers_exactly``)."""
+        return self.engine is ELASTICSEARCH and answers_exactly(self.declaration)
 
     @property
     def asks_version(self) -> bool:
@@ -346,7 +348,12 @@ def _vector_errors(check: VectorCheck, mappings: Mapping[str, Mapping[str, objec
     """Every finding against the declaration in the vector field's ``mappings``, by index, and one for a field
     mapped two ways across them."""
     found = (vector_mismatch(check.engine, check.declaration, index, mapping) for index, mapping in mappings.items())
-    return [*(problem for problems in found for problem in problems), *_two_ways(check, mappings)]
+    refused = exact_refusal(check.declaration, elastic=check.engine is ELASTICSEARCH)
+    return [
+        *([] if refused is None else [refused]),
+        *(problem for problems in found for problem in problems),
+        *_two_ways(check, mappings),
+    ]
 
 
 #: The compression levels at which OpenSearch can score the neighbours it finds again from the full vectors, and those
@@ -400,11 +407,12 @@ def _tell_rescored(check: VectorCheck, mappings: Mapping[str, Mapping[str, objec
 
 def _tell_approximate(check: VectorCheck) -> None:
     """Log at INFO that ``candidates`` turns the exact answers under a filter off on Elasticsearch (#727)."""
-    if check.engine is ELASTICSEARCH:
+    if check.engine is ELASTICSEARCH and not answers_exactly(check.declaration):
         log.info(
-            'datatables_vector_search_candidates: candidates is set, so a filtered search by meaning on "%s" asks '
-            'Elasticsearch for that many neighbours and can miss most of the nearest under a filter whose documents '
-            'lie far from the query. Without candidates it is answered exactly where few enough documents match.',
+            'datatables_vector_search_candidates: candidates is set without max_exact_rows, so a filtered search by '
+            'meaning on "%s" asks Elasticsearch for that many neighbours and can miss most of the nearest under a '
+            'filter whose documents lie far from the query. Set max_exact_rows too, or remove candidates: a request '
+            'that few enough documents match is then answered exactly.',
             check.index,
             extra={'vector_field': check.declaration.field, 'index': check.index},
         )
