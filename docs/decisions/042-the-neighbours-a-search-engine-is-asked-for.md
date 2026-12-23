@@ -120,7 +120,9 @@ filter and without. MEASURED 2026-12-23 (#721), 30 held-out queries for the shar
 - **Every `oversample` from 1.0 to 100.0** is taken by both versions in a query, and by `hnsw`, `int8_hnsw`, `int4_hnsw`, `flat`, `int8_flat`, `byte`
   and, on 9.5.7, `bfloat16` fields.
 - **`candidates`** (#722) sets that one number, so it means the same on both engines: what each shard searches.
-@@NESTED@@
+- **In a `nested` field**, three chunks a document, 46,757 documents, as indexed, a category asked by other abstracts, the request of
+  2.6.0 → this one: 9.5.7 at `top_k` 10 0.861, 0.40, 5 → 1.000, 1.00, 8 and at 100 0.911, 0.66, 6 → 0.989, 0.95, 9; 8.19.26 0.927, 0.70, 6 → 1.000, 1.00, 12
+  and 0.942, 0.70, 15 → 1.000, 0.99, 20. Every draw held `top_k` documents. A query text is fused with at most `top_k` hits, as before.
 
 ## At a million documents
 

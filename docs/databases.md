@@ -2268,14 +2268,16 @@ with Elasticsearch's answers.
 
 | the documents kept | 9.5.7, 2.6.0 | since 2.7.0 | `candidates=10_000` | 8.19.26, 2.6.0 | since 2.7.0 | `candidates=10_000` |
 |---|---|---|---|---|---|---|
-| the farthest 95% | 3%, 0% | 51%, 20% | @@A@@ | 8%, 0% | 91%, 70% | @@B@@ |
-| the farthest 70% | 0%, 0% | 23%, 0% | @@C@@ | 3%, 0% | 68%, 40% | @@D@@ |
+| the farthest 95% | 3%, 0% | 51%, 20% | 94%, 60% | 8%, 0% | 91%, 70% | 99%, 90% |
+| the farthest 70% | 0%, 0% | 23%, 0% | 66%, 30% | 3%, 0% | 68%, 40% | 92%, 80% |
 
   It is open as [#727](https://github.com/hniedner/datatables-backend/issues/727).
 - **What it costs** where memory does not hold the vectors: over 1,000,000 documents on 8.19.26 in 8 GB, 42 to 85 ms at a
   `top_k` of 10, 35 to 53 ms more than the request of 2.6.0, and 72 to 90 ms at 100, 47 to 62 ms more; `candidates` asks for fewer
   ([what each number gives](usage.md#how-many-neighbours-to-ask-for)).
-- **What to do:** nothing for ordinary filters. Under a far one raise `candidates`. @@HNSW@@
+- **What to do:** nothing for ordinary filters. Under a far one raise `candidates`, up to 10,000, which took 14 to 58 ms on these abstracts,
+  or, where memory allows it, map the field `index_options: {"type": "hnsw"}`, which rounds nothing: with the library's own number
+  it kept 98% on the mean and 90% at worst (the farthest 95%) and 99% and 90% (the farthest 70%) on 8.19.26, and 74% and 40%, and all, on 9.5.7.
 - **How it is known:** MEASURED 2026-12-23 ([decision 042](decisions/042-the-neighbours-a-search-engine-is-asked-for.md)); pinned by
   `tests/test_opensearch_live.py` on `dtb-test-docs-vector-far` and `dtb-test-docs-vector-quantized`, where the request of 2.6.0
   finds none of the 10 nearest. Elasticsearch 9.0 to 9.4 were not run.
