@@ -1496,7 +1496,7 @@ values, and it sees nothing else.
 ### OpenSearch is asked for more neighbours than the page holds
 
 - **What you see:** the time. A draw's `knn` clause asks for a `k` of 10,000 with a filter (the scope and the `base_filter`
-  are filters too), else twice `top_k` and at least 500, and the page takes `top_k`. Asked for `k` = `top_k` neighbours, as
+  are filters too), else twice `top_k` and at least 500, unless `candidates` sets another number, and the page takes `top_k`. Asked for `k` = `top_k` neighbours, as
   the library did until 2.5.0, OpenSearch can return a full page that holds few of the true nearest documents, with nothing
   logged: under a filter whose documents lie far from the query it stops before it reaches them, and 2.19 also without a
   filter at a small `top_k`.
@@ -1548,7 +1548,9 @@ values, and it sees nothing else.
 | | 100 | 92%, 78%, 54 ms | 100%, 100%, 586 ms |
 
   `on_disk` on 2.19 was not measured at that size. 2.19 scores five times `k` again up to 1,000 dimensions, 2,500
-  without a filter, where 3.10 scores twice `k` at 768 (READ in k-NN). Where these times are too long, set `candidates`, or map
+  without a filter, where 3.10 scores twice `k` at 768 (READ in k-NN). These runs shared
+  the machine with others; a later one, alone, took 113 ms for the 795 and 307 for the 577, and it is the one the guide compares
+  `candidates` by. Where these times are too long, set `candidates`, or map
   the field without either setting where memory allows it. A `compression_level` without `on_disk` was not run. On 2.19.7, the same
   abstracts, as indexed, `candidates` gave (ten timed requests a cell, beside another server, so upper bounds):
 

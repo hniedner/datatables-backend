@@ -308,8 +308,19 @@ _PLAIN_LEVELS = {'on_disk': frozenset({'1x', '2x'}), 'in_memory': frozenset({'4x
 
 def _rescored(mapping: Mapping[str, object] | None) -> bool:
     """Whether OpenSearch may read full vectors again for the neighbours it finds in a field of ``mapping`` (#722)."""
-    if mapping is None:
-        return False
+    return mapping is not None and (_compressed(mapping) or _encoded(mapping))
+
+
+def _encoded(mapping: Mapping[str, object]) -> bool:
+    """Whether the mapping's own method encodes each number in 1, 2 or 4 bits by ``faiss``'s ``sq`` encoder, which
+    OpenSearch scores again without a ``mode`` or a ``compression_level`` (READ in k-NN, 3.10.0)."""
+    method = cast('Mapping[str, Mapping[str, Mapping[str, Mapping[str, object]]]]', mapping.get('method', {}))
+    encoder = method.get('parameters', {}).get('encoder', {})
+    return encoder.get('parameters', {}).get('bits') in (1, 2, 4)
+
+
+def _compressed(mapping: Mapping[str, object]) -> bool:
+    """Whether the mapping's ``mode`` and ``compression_level`` have the neighbours scored again."""
     level, mode = mapping.get('compression_level'), cast('str', mapping.get('mode'))
     return (level in _RESCORED_LEVELS or mode == 'on_disk') and level not in _PLAIN_LEVELS.get(mode, ())
 
@@ -320,9 +331,9 @@ def _tell_rescored(check: VectorCheck, mappings: Mapping[str, Mapping[str, objec
     chosen = check.engine is ELASTICSEARCH or check.declaration.candidates is not None
     for index in () if chosen else filter(lambda name: _rescored(mappings[name]), mappings):
         log.info(
-            'datatables_vector_search_check: "%s" in "%s" is disk-based or compressed, so OpenSearch may read full '
-            'vectors again for up to 10,000 neighbours of a search by meaning, which can take long on a large index. '
-            'If it does, set candidates to ask for fewer, which can miss more of the nearest documents.',
+            'datatables_vector_search_candidates: "%s" in "%s" is disk-based or compressed, so OpenSearch may read '
+            'full vectors again for up to 10,000 neighbours of a search by meaning, which can take long on a large '
+            'index. If it does, set candidates to ask for fewer, which can miss more of the nearest documents.',
             check.declaration.field,
             index,
             extra={'vector_field': check.declaration.field, 'index': index},

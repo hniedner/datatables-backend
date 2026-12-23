@@ -128,11 +128,11 @@ class VectorSearch:
             row without a usable vector, or a distance that is no finite number. The field is shown, never searched
             or ordered by, and named like no declared column. ``None``, the default, adds no field. Taken by
             ``SQLTable``, ``DjangoTable`` and ``SearchTable``.
-        candidates: On OpenSearch, how many neighbours each search of the nearest documents asks for, of which it keeps
-            ``top_k``: a whole number from ``top_k`` to 10,000. ``None``, the default, asks for 10,000 under a filter
-            and else for twice ``top_k`` and at least 500, which serves a field held in memory. A field mapped
-            ``mode: on_disk`` reads vectors from disk for each neighbour, and is faster with fewer; fewer can miss
-            some of the nearest documents. Refused everywhere else, Elasticsearch included.
+        candidates: On OpenSearch, how many neighbours each search of the nearest documents asks each shard for, of
+            which the page keeps ``top_k``: a whole number from ``top_k`` to 10,000. ``None``, the default, asks for
+            10,000 under a filter and else for twice ``top_k`` and at least 500, which serves a field held in memory. A
+            field mapped ``mode: on_disk`` reads vectors from disk for each neighbour, and is faster with fewer; fewer
+            can miss some of the nearest documents. Refused everywhere else, Elasticsearch included.
 
     Raises:
         TypeError: an argument of the wrong type (a bool is no whole number).
@@ -172,18 +172,7 @@ class VectorSearch:
         _check_optional_name(
             'distance_column', self.distance_column, 'the name of the row field the distance is shown as, or None'
         )
-        self._check_candidates()
-
-    def _check_candidates(self) -> None:
-        """``TypeError`` or ``ValueError`` unless ``candidates`` is None or a whole number OpenSearch takes."""
-        if self.candidates is None:
-            return
-        _check_whole('candidates', self.candidates, MOST_CANDIDATES, 'the neighbours OpenSearch is asked for, or None')
-        if self.candidates < self.top_k:
-            raise ValueError(
-                f'candidates is {self.candidates}, below top_k, {self.top_k}: pass a candidates of at least top_k, or '
-                'None to let the library choose.'
-            )
+        _check_candidates(self.candidates, self.top_k)
 
     @property
     def exact_up_to(self) -> int:
@@ -224,6 +213,21 @@ def _check_whole(name: str, value: object, highest: int, meaning: str) -> None:
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(fix)
     if not 1 <= value <= highest:
+        raise ValueError(fix)
+
+
+def _check_candidates(value: object, top_k: int) -> None:
+    """``TypeError`` or ``ValueError`` unless ``candidates`` is None or a whole number OpenSearch takes, at least
+    ``top_k``."""
+    fix = (
+        f'candidates must be a whole number from top_k, {top_k}, to {MOST_CANDIDATES}, not {value!r}: pass the '
+        'neighbours OpenSearch is asked for, or None to let the library choose.'
+    )
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(fix)
+    if not top_k <= value <= MOST_CANDIDATES:
         raise ValueError(fix)
 
 

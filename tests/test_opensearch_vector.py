@@ -1411,6 +1411,12 @@ def by_mode(**keys: str) -> dict[str, Any]:
     return {'type': 'knn_vector', 'dimension': 3, 'space_type': 'cosinesimil', **keys}
 
 
+def by_encoder(encoder: dict[str, Any]) -> dict[str, Any]:
+    """A `knn_vector` field's mapping whose own `faiss` method names ``encoder``."""
+    method = {'name': 'hnsw', 'engine': 'faiss', 'space_type': 'cosinesimil', 'parameters': {'encoder': encoder}}
+    return {'type': 'knn_vector', 'dimension': 3, 'method': method}
+
+
 @pytest.mark.parametrize(
     ('candidates', 'by_index', 'named'),
     [
@@ -1433,13 +1439,22 @@ def by_mode(**keys: str) -> dict[str, Any]:
         pytest.param(500, {'docs-1': by_mode(mode='on_disk', compression_level='32x')}, [], id='candidates-set'),
         pytest.param(None, {'docs-1': by_mode(mode='on_disk', compression_level='2x')}, [], id='on-disk-at-2x'),
         pytest.param(None, {'docs-1': by_mode(mode='in_memory', compression_level='4x')}, [], id='in-memory-at-4x'),
+        pytest.param(None, {'docs-1': by_mode(mode='on_disk', compression_level='1x')}, [], id='on-disk-at-1x'),
+        pytest.param(
+            None, {'docs-1': by_mode(mode='in_memory', compression_level='8x')}, ['docs-1'], id='in-memory-at-8x'
+        ),
+        pytest.param(
+            None, {'docs-1': by_encoder({'name': 'sq', 'parameters': {'bits': 1}})}, ['docs-1'], id='sq-1-bit'
+        ),
+        pytest.param(None, {'docs-1': by_encoder({'name': 'sq', 'parameters': {'bits': 16}})}, [], id='sq-16-bits'),
+        pytest.param(None, {'docs-1': by_encoder({'name': 'flat'})}, [], id='an-encoder-without-bits'),
     ],
 )
 async def test_the_check_names_candidates_once_for_each_index_that_keeps_the_vectors_compressed(
     candidates: int | None, by_index: dict[str, Any], named: list[str], caplog: pytest.LogCaptureFixture
 ):
     """PRD-D25, #722: for a field an index maps `mode: on_disk` or with a `compression_level` of 4x to 64x, each check
-    logs one INFO `datatables_vector_search_check` for that index, naming the field, the index and `candidates`, and
+    logs one INFO `datatables_vector_search_candidates` for that index, naming the field, the index and `candidates`, and
     still returns True; it logs nothing at 1x or 2x, nor at 4x under `mode: in_memory`, nor where `candidates` is set. A mapping without either key, and
     Elasticsearch's quantized `dense_vector`, stay silent in the tests of a fitting mapping. Catches a level or the
     mode left out, a record per key instead of per index, only the first index read, the finding raised, logged as a
@@ -1456,7 +1471,7 @@ async def test_the_check_names_candidates_once_for_each_index_that_keeps_the_vec
         assert [(record.name, record.levelname) for record in records] == [('datatables_backend', 'INFO')] * len(named)
         for index, record in zip(named, records, strict=True):
             message = record.getMessage()
-            assert message.startswith('datatables_vector_search_check:'), message
+            assert message.startswith('datatables_vector_search_candidates:'), message
             assert [name for name in (FIELD, index, 'candidates') if name not in message] == [], message
 
 

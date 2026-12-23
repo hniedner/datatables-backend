@@ -418,7 +418,8 @@ class SearchTable:
             search of the page's documents after the page's (#681), so the cluster must allow inline scripts; a name a
             declared column has raises ``SchemaError``. ``TypeError`` unless a ``VectorSearch`` or None;
             ``ValueError`` when it sets ``max_exact_rows`` or ``extension_schema``, sets ``vector_type='halfvec'``,
-            names ``_id``, or has a ``top_k`` above ``max_result_window``.
+            names ``_id``, or has a ``top_k`` above ``max_result_window``. Its ``candidates`` is for OpenSearch alone:
+            with an Elasticsearch client a ``query_vector`` then raises ``SchemaError``.
         full_text_search: The index's full-text ranking, a ``FullTextSearch``, which ranks a ``query_text`` passed to
             ``fetch`` alone, or fused with the nearest documents beside a query vector (PRD-F50). Its ``query`` takes
             the text and returns a query, which the text half puts in ``bool.must`` beside the request's filters in
@@ -704,6 +705,7 @@ class SearchTable:
             TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await, or as
                 ``fetch`` raises it.
             ValueError: as ``fetch`` raises it.
+            SchemaError: as ``fetch`` raises it.
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)

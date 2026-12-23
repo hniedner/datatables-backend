@@ -391,6 +391,7 @@ DECLARATION_MISTAKES = [
     pytest.param(
         ('v', 3), {'candidates': 99}, ValueError, ('candidates', '99', 'top_k'), id='candidates below the default top_k'
     ),
+    pytest.param(('v', 3), {'candidates': 0}, ValueError, ('candidates', '0', 'top_k 100'), id='candidates of 0'),
     pytest.param(
         ('v', 3), {'candidates': 10_001}, ValueError, ('candidates', '10001', '10000'), id='candidates above 10,000'
     ),

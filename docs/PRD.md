@@ -696,7 +696,7 @@ declared column has raises `SchemaError` when the table is built; `DjangoTable` 
 `SearchTable` as the paragraph on the engines below says.
 A declaration can set how many neighbours OpenSearch is asked for in a nearest-documents search; unset, the library
 chooses (PRD-C21). `candidates` is a whole number from `top_k` to 10,000, and `None` by default: it is the `k` of every such
-search, with a filter and without. `SQLTable` and `DjangoTable` raise `ValueError` for it when they are built, and on
+search, which each shard answers, with a filter and without. `SQLTable` and `DjangoTable` raise `ValueError` for it when they are built, and on
 Elasticsearch a request with a query vector raises `SchemaError` before any query, and the declaration check lists it.
 A declaration that breaks one of these rules, or names an empty `field` or `extension_schema`, raises `TypeError` or
 `ValueError` when it is built. A `fetch` with a query vector on another dialect raises `SchemaError` before any query,
@@ -839,7 +839,7 @@ supported and raises. With `nested_vectors` on OpenSearch the check reads the se
 `info()` and logs a WARNING before 3.5.0 (section 5), and one naming why when it cannot read it: a client without
 `info()`, a server that does not serve it, a refusal (naming `cluster:monitor/main`) or an answer without a version.
 On OpenSearch, while `candidates` is unset, an index whose mapping of the field can have full vectors read again (`mode: on_disk` but at `1x` or `2x`, or a
-`compression_level` of `4x` or more but `4x` under `mode: in_memory`) is named at `INFO`, which changes neither the result nor what is raised.
+`compression_level` of `4x` or more but `4x` under `mode: in_memory`, or `faiss`'s `sq` encoder at 1, 2 or 4 bits) is named at `INFO`, as `datatables_vector_search_candidates`, which changes neither the result nor what is raised.
 
 - **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters inside
   the neighbour search, where a list of keys from outside (PRD-F48) can leave a short page while more rows match further
