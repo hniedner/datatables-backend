@@ -22,12 +22,12 @@ if TYPE_CHECKING:
 #: A draw: the search of the nearest documents, and with a query text the search of its matches, whose ids are fused
 #: with the nearest ones (PRD-F50)
 type Draw = tuple[Query | None, Query | None]
-#: The neighbours a draw under a filter asks its engine for, the most either takes (#704, decision 039): the engine
+#: The neighbours a draw under a filter asks its engine for, the most either takes (#704, decision 042): the engine
 #: walks its graph from the query and keeps what passes the filter, so where the documents that pass lie far from the
 #: query it stops, asked for ``top_k``, before it has met the nearest of them, and fills the page with others
 FILTERED_NEIGHBOURS = 10_000
-#: The fewest neighbours a draw without a filter asks OpenSearch for: with Lucene ``k`` is also how widely the graph is
-#: searched, and at 10 OpenSearch 2.19 missed all of the 10 nearest for some queries (decision 039)
+#: The fewest neighbours a draw without a filter asks for: ``k`` is also how widely Lucene's graph is searched, and
+#: with 10 OpenSearch 2.19 missed all of the 10 nearest for some queries (decision 042)
 FEWEST_NEIGHBOURS = 500
 
 
@@ -116,8 +116,8 @@ def _draw_body(vector: Vector, query: Query, key: list[Query]) -> Query:
 
 def _knn(vector: Vector, query: Query) -> Query:
     """A draw's ``knn`` clause in its engine's form, with the filters inside it: OpenSearch's query-level ``knn``
-    {field: {vector, k, filter}}, Elasticsearch's top-level ``knn`` {field, query_vector, k, num_candidates, filter}
-    (decision 029)."""
+    {field: {vector, k, filter}}, Elasticsearch's top-level ``knn`` {field, query_vector, k, num_candidates,
+    rescore_vector, filter} (decision 029)."""
     declaration = vector.declaration
     filtered = query != all_of(())
     knn = _neighbours(vector, filtered=filtered)
@@ -133,14 +133,14 @@ def _knn(vector: Vector, query: Query) -> Query:
 
 
 def _neighbours(vector: Vector, *, filtered: bool) -> Query:
-    """How many neighbours a draw's ``knn`` clause asks for: ``FILTERED_NEIGHBOURS`` under a filter; without one twice
-    ``top_k`` on OpenSearch, at least ``FEWEST_NEIGHBOURS``, and ``top_k`` on Elasticsearch, whose clause also names the
-    candidates each shard considers, as many as the neighbours under a filter, else ``_candidates``'."""
-    top_k = vector.declaration.top_k
-    if vector.elastic:
-        k, candidates = (FILTERED_NEIGHBOURS, FILTERED_NEIGHBOURS) if filtered else (top_k, _candidates(top_k))
-        return {'k': k, 'num_candidates': candidates}
-    return {'k': FILTERED_NEIGHBOURS if filtered else max(2 * top_k, FEWEST_NEIGHBOURS)}
+    """How many neighbours a draw's ``knn`` clause asks for: ``FILTERED_NEIGHBOURS`` under a filter, else twice
+    ``top_k``, at least ``FEWEST_NEIGHBOURS``. On Elasticsearch also the candidates each shard considers, twice as many
+    up to the 10,000 it takes, and that the neighbours are scored again from the stored floats, as its default mappings
+    search rounded vectors; every mapping that takes the clause takes this too (decision 042)."""
+    k = FILTERED_NEIGHBOURS if filtered else max(2 * vector.declaration.top_k, FEWEST_NEIGHBOURS)
+    if not vector.elastic:
+        return {'k': k}
+    return {'k': k, 'num_candidates': min(2 * k, FILTERED_NEIGHBOURS), 'rescore_vector': {'oversample': 1.0}}
 
 
 def check_nested(nested_vectors: object, vector_search: VectorSearch | None) -> str | None:
@@ -249,13 +249,6 @@ def _text_body(matched: Query, query: Query, key: list[Query], top_k: int) -> Qu
         '_source': False,
         'track_total_hits': False,
     }
-
-
-def _candidates(top_k: int) -> int:
-    """Elasticsearch's ``num_candidates`` for a draw of ``top_k`` without a filter: twice it, at least 100 and at
-    most 10,000, as the spike measured (recall 0.96 to 1.0 there, decision 029), where Elasticsearch's own default is
-    1.5 times ``k``."""
-    return min(max(2 * top_k, 100), 10_000)
 
 
 def within_ids(ids: Sequence[str], query: Query) -> Query:
