@@ -14,6 +14,14 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - PostgreSQL: a search by meaning over child rows above `max_exact_rows` names the true cause when none of the child rows it drew has a
   usable vector (PRD-D26, #731): the WARNING `datatables_nearest_rows_short` of cause `capped`, with the number of child rows drawn. It took them
   for none, and so logged the cause `short` or, with pgvector's iterative scans off, raised `SchemaError` about settings that have no part in it.
+- PostgreSQL: `check_vector_search` no longer advises a unique index PostgreSQL refuses (PRD-D25, #739). On a partitioned table a key can be held unique only
+  together with every partition column, so where another column partitions the table the WARNING now says that filtered requests are answered exactly, up to
+  500,000 matching rows, and names `max_exact_rows` only for where that takes too long. The check still returns False there.
+- OpenSearch: `check_vector_search` no longer logs `datatables_vector_search_candidates` for a field under the `binary` encoder without a `mode` or a
+  `compression_level`, whose neighbours OpenSearch does not score again, nor before it raises `SchemaError` (PRD-D25, #739). The PRD now names the `sq`
+  encoder on `lucene`, which it logged already.
+- The PRD and `docs/differences.md` say that a request to Elasticsearch replaces a mapping's larger `oversample`, and how to bring its number back, and the PRD that
+  a page there can miss most of the nearest documents under a filter far from the query (PRD-C21, #727, #739).
 
 ## [2.7.0] - 2026-12-23
 

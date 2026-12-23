@@ -3517,6 +3517,23 @@ INHERITED = (
 )
 
 
+def temporary_partitions(by: str, constraint: str = '') -> tuple[str, ...]:
+    """`temporary_items` as a table partitioned by the column ``by``, with one partition for every row, ``constraint``
+    after its columns and the index on the table itself."""
+    table, index = temporary_items('integer NOT NULL')
+    return (
+        table.replace(') ON COMMIT', f'{constraint}) PARTITION BY LIST ({by}) ON COMMIT'),
+        'CREATE TEMPORARY TABLE dtb_test_vec_part PARTITION OF pg_temp.dtb_test_vec_items DEFAULT ON COMMIT DROP',
+        index,
+    )
+
+
+#: Partitioned by another column than the key, whose primary key PostgreSQL takes only with that column in it
+PARTITIONED_BY_TEAM = temporary_partitions('team', ', PRIMARY KEY (id, team)')
+#: A unique index of the key alone
+UNIQUE_ID = text('CREATE UNIQUE INDEX ON pg_temp.dtb_test_vec_items (id)')
+
+
 def held(settings: Iterable[Any]) -> dict[str, str]:
     """`SETTINGS`' rows as a mapping of each setting's name to its value."""
     return dict(settings)
@@ -4015,6 +4032,14 @@ SLOWER_FINDINGS = [
         SlowerFinding(('INHERITS', 'max_exact_rows'), local=INHERITED, unnamed=('unique',)),
         id='an index that serves, on a table another inherits from',
     ),
+    pytest.param(
+        SlowerFinding(
+            ('is partitioned', 'every partition column', 'exact', '500,000', 'max_exact_rows'),
+            local=PARTITIONED_BY_TEAM,
+            unnamed=('INHERITS',),
+        ),
+        id='an index that serves, on a table partitioned by another column than the key',
+    ),
 ]
 
 
@@ -4039,6 +4064,38 @@ def test_a_key_not_held_unique_is_no_finding_where_a_unique_one_would_change_not
     )
     checked = checked_sync(table, session, caplog)
     assert (checked.returned, checked.error, checked.warnings) == (True, None, ()), checked
+
+
+@ON_PGVECTOR
+def test_a_partitioned_table_takes_the_unique_index_the_check_names_only_where_the_key_partitions_it(
+    session: Session, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25, PRD-C21 (#739): the WARNING of a partitioned table names a unique index of the key alone for a table the
+    key partitions, and no other. Partitioned by `team`, PostgreSQL refuses that index (in a savepoint); partitioned by
+    `id` and without a primary key, the table gets the same WARNING, takes the index, and then the check returns True.
+    Catches advice PostgreSQL refuses, and a check that takes every partitioned table for one no index can help."""
+
+    def indexed() -> None:
+        with session.begin_nested():
+            session.execute(UNIQUE_ID)
+
+    created(session)
+    set_locally(session, BOTH_ON)
+    for statement in PARTITIONED_BY_TEAM:
+        session.execute(text(statement))
+    refused = raised(indexed)
+    assert isinstance(refused, DBAPIError), refused
+    assert 'partition' in str(refused.orig), refused
+    session.rollback()
+    set_locally(session, BOTH_ON)
+    for statement in temporary_partitions('id'):
+        session.execute(text(statement))
+    before = checked_sync(checking(), session, caplog)
+    assert (before.returned, before.error, len(before.warnings)) == (False, None, 1), before
+    assert 'the only partition column' in before.warnings[0]
+    indexed()
+    after = checked_sync(checking(), session, caplog)
+    assert (after.returned, after.error, after.warnings) == (True, None, ()), after
 
 
 @ON_PGVECTOR
@@ -4068,7 +4125,8 @@ async def test_each_finding_that_costs_speed_or_leaves_something_unchecked_logs_
     builds a second one), an operator class matched by its distance alone, an expression's own type or dimensions
     left unread, an index on another expression of the column (`l2_normalize`) taken for one that serves (#704), and, with
     `max_exact_rows` unset, an index that serves no filtered request, whose key is not held unique or whose table
-    others inherit from, taken for one that does (#724)."""
+    others inherit from, taken for one that does (#724), and a partitioned table's owner told to add a unique index
+    PostgreSQL refuses there (#739)."""
     created(session, finding.vector_type, finding.index)
     if finding.invalid is not None:
         left_invalid(session, finding.invalid)

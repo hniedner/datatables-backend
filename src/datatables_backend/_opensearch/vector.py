@@ -11,6 +11,7 @@ from typing import cast
 from .._meaning import full_text_declaration
 from .._meaning import text_top_k
 from .._meaning import vector_declaration
+from ..columns import MOST_CANDIDATES
 from .columns import DOCUMENT_ID
 from .query import Query
 from .query import all_of
@@ -25,7 +26,7 @@ type Draw = tuple[Query | None, Query | None]
 #: The neighbours a draw under a filter asks OpenSearch for, the most it takes (#704, decision 042): it walks its graph
 #: from the query and keeps what passes the filter, so where the documents that pass lie far from the query a search of
 #: few neighbours stops before it has met the nearest of them, and fills the page with others
-MOST_NEIGHBOURS = 10_000
+MOST_NEIGHBOURS = MOST_CANDIDATES
 #: The least it asks for without a filter: with 10, OpenSearch 2.19 missed all of the 10 nearest for some queries
 LEAST_NEIGHBOURS = 500
 #: The least a draw asks Elasticsearch for, with a filter or without: its default mappings search rounded vectors, so

@@ -256,7 +256,8 @@ def _path_refused(error: Exception, check: VectorCheck) -> object:
 def vector_fits(check: VectorCheck, read: VectorRead) -> bool:
     """Log each WARNING of the mapping's ``answer``, of a dotted field's path (``path_findings``) and under
     ``nested_vectors`` on OpenSearch of the server's ``version`` (``version_warning``), then raise ``SchemaError``
-    listing every finding against the declaration; True when there is neither and the path was read."""
+    listing every finding against the declaration, or tell of compressed vectors (``_tell_rescored``); True when there
+    is no finding and no WARNING and the path was read."""
     field = check.declaration.field
     mappings = vector_mappings(read.answer, field)
     if not mappings:
@@ -265,10 +266,10 @@ def vector_fits(check: VectorCheck, read: VectorRead) -> bool:
             'a pattern that matches one.'
         )
     unchecked = unreported_by_index(check.engine, field, mappings)
-    _tell_rescored(check, mappings)
     path_errors, warnings = _path_warned(check, mappings, read)
     if errors := [*_vector_errors(check, mappings), *path_errors]:
         raise unfit(check.index, 'vector_search', errors)
+    _tell_rescored(check, mappings)
     return not (unchecked or warnings or read.caps is UNCHECKED)
 
 
@@ -305,11 +306,13 @@ def _rescored(mapping: Mapping[str, object] | None) -> bool:
 
 
 def _encoded(mapping: Mapping[str, object]) -> bool:
-    """Whether the mapping's own method encodes each number in 1, 2 or 4 bits by ``faiss``'s ``sq`` encoder, which
-    OpenSearch scores again without a ``mode`` or a ``compression_level`` (READ in k-NN, 3.10.0)."""
-    method = cast('Mapping[str, Mapping[str, Mapping[str, Mapping[str, object]]]]', mapping.get('method', {}))
+    """Whether the mapping's own method encodes each number in 1, 2 or 4 bits by the ``sq`` encoder, which OpenSearch
+    scores again without a ``mode`` or a ``compression_level``, on ``faiss`` and on ``lucene`` (READ in k-NN, 3.10.0:
+    ``ResolvedIndexSpec.getRescoreContext``); the ``binary`` encoder's it does not (#739)."""
+    method = cast('Mapping[str, Mapping[str, Mapping[str, object]]]', mapping.get('method', {}))
     encoder = method.get('parameters', {}).get('encoder', {})
-    return encoder.get('parameters', {}).get('bits') in (1, 2, 4)
+    parameters = cast('Mapping[str, object]', encoder.get('parameters', {}))
+    return encoder.get('name') == 'sq' and parameters.get('bits') in (1, 2, 4)
 
 
 def _compressed(mapping: Mapping[str, object]) -> bool:

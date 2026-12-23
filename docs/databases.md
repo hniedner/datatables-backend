@@ -176,7 +176,11 @@ or an OpenSearch or Elasticsearch setting has an entry below.
     `(embedding::vector(768))`): give the column its dimensions, or index its cast to `halfvec(768)` and declare
     `vector_type='halfvec'`;
   - a partitioned table counts with an index on the table itself, which PostgreSQL marks valid once every partition has its
-    own (`CREATE INDEX ON ONLY ...` and one `ATTACH PARTITION` each); indexes on the partitions alone do not count;
+    own (`CREATE INDEX ON ONLY ...` and one `ATTACH PARTITION` each); indexes on the partitions alone do not count. PostgreSQL takes a
+    unique index there only over every partition column
+    ([its documentation](https://www.postgresql.org/docs/current/ddl-partitioning.html#DDL-PARTITIONING-DECLARATIVE-LIMITATIONS)), so the
+    database can hold the key unique on its own only where the key is the only partition column: any other partitioned table is
+    answered exactly, up to 500,000 matching rows, and `check_vector_search` says so;
   - a table that others inherit from (`INHERITS`) and a view do not count;
   - a key the database does not hold unique on its own does not count, one the `Table` declares primary included (a table without a
     key, or one row per document chosen from several revisions by a condition or `DISTINCT ON`): the key would find another

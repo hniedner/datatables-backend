@@ -84,7 +84,9 @@ past 9999).
   or more) that can take many times longer**: set `candidates`
   ([the figures](usage.md#how-many-neighbours-to-ask-for)). **On Elasticsearch a full page can miss many of the true
   nearest under a filter whose documents lie far from the query, with nothing logged**
-  ([#727](https://github.com/hniedner/datatables-backend/issues/727), [the entry][databases-elasticsearch-misses]). An answer of fewer than `top_k` documents is kept as found, with no
+  ([#727](https://github.com/hniedner/datatables-backend/issues/727), [the entry][databases-elasticsearch-misses]). The request replaces an
+  `oversample` the Elasticsearch mapping sets, a larger one included: where the mapping would have more vectors scored again, set
+  `candidates` to that number, up to 10,000. An answer of fewer than `top_k` documents is kept as found, with no
   error and no WARNING: without a count of the matching documents, which a nearest-documents search does not give
   ([decision 029](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)), a cut answer looks the same as
   fewer matches.
