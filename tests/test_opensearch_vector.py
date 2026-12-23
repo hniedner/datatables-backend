@@ -101,7 +101,7 @@ FILTERED_K = 10_000
 #: The least `k` of a draw without a filter (#704)
 UNFILTERED_K = 500
 #: The field of every Elasticsearch knn clause that has the `k` candidates scored again from the stored floats (#704)
-RESCORED = {'rescore_vector': {'oversample': 1.0}}
+RESCORED = {'rescore_vector': {'oversample': 3.0}}
 #: The sort of a draw on a table of the key `id`: the score, then the key (PRD-O10)
 BY_SCORE_THEN_KEY = [{'_score': {'order': 'desc'}}, {'id': {'order': 'asc', 'missing': '_first'}}]
 #: Numbers no log line may quote (PRD-F49: a message never quotes the vector)
