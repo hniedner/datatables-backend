@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator
 from collections.abc import Callable
 from collections.abc import Iterator
 from contextlib import contextmanager
+import itertools
 import logging
 import math
 import os
@@ -2813,10 +2814,11 @@ def one_segment(
         client.close()
 
 
-def dense_vector(kind: str) -> dict[str, Any]:
-    """Elasticsearch's mapping of a vector of `FAR_DIMENSIONS` under cosine with the index options ``kind``."""
-    options = {'index': True, 'similarity': 'cosine', 'index_options': {'type': kind}}
-    return {'type': 'dense_vector', 'dims': FAR_DIMENSIONS, **options}
+def dense_vector(kind: str, similarity: str = 'cosine', element_type: str = 'float') -> dict[str, Any]:
+    """Elasticsearch's mapping of a vector of `FAR_DIMENSIONS` numbers of ``element_type`` under ``similarity`` with the
+    index options ``kind``."""
+    options = {'index': True, 'similarity': similarity, 'index_options': {'type': kind}}
+    return {'type': 'dense_vector', 'dims': FAR_DIMENSIONS, 'element_type': element_type, **options}
 
 
 @pytest.fixture
@@ -2835,14 +2837,28 @@ def nearest_far(documents: list[tuple[str, list[float]]], query: list[float]) ->
     return {key for key, _ in ranked[:FAR_TOP_K]}
 
 
-def far_table(index: str = FAR_INDEX, *, candidates: int | None = None, **options: Any) -> SearchTable:
-    """The table of ``index``, the far index or the quantized one, with `top_k` `FAR_TOP_K` and
-    ``candidates``."""
+def far_table(
+    index: str = FAR_INDEX,
+    *,
+    candidates: int | None = None,
+    max_exact_rows: int | None = None,
+    distance_column: str | None = None,
+    **options: Any,
+) -> SearchTable:
+    """The table of ``index``, the far index or the quantized one, with `top_k` `FAR_TOP_K`, ``candidates``,
+    ``max_exact_rows`` and ``distance_column``."""
     return SearchTable(
         index,
         [IndexColumn('id', text='keyword')],
         unique_key='id',
-        vector_search=VectorSearch('embedding', FAR_DIMENSIONS, top_k=FAR_TOP_K, candidates=candidates),
+        vector_search=VectorSearch(
+            'embedding',
+            FAR_DIMENSIONS,
+            top_k=FAR_TOP_K,
+            candidates=candidates,
+            max_exact_rows=max_exact_rows,
+            distance_column=distance_column,
+        ),
         **options,
     )
 
@@ -2859,26 +2875,9 @@ def full_page(response: DTResponse, total: int) -> list[str]:
     return rows
 
 
-#: Elasticsearch 8.19.26 finds none of `far_documents`' nearest under their filter with the library's own number, 9.5.7
-#: all of them (MEASURED, #727)
-FAR_FILTER_FAILS = bool(URL) and ELASTIC and SEARCH_VERSION < (9, 0)
-
-
 @pytest.mark.parametrize(
     'candidates',
-    [
-        pytest.param(
-            None,
-            marks=pytest.mark.xfail(
-                FAR_FILTER_FAILS,
-                reason='#727, PRD-C21: a filter far from the query on Elasticsearch',
-                strict=True,
-                raises=AssertionError,
-            ),
-            id='as-the-library-asks',
-        ),
-        pytest.param(10_000, id='candidates-at-10,000'),
-    ],
+    [pytest.param(None, id='as-the-library-asks'), pytest.param(10_000, id='candidates-at-10,000')],
 )
 async def test_a_filter_whose_documents_lie_far_from_the_query_still_answers_the_nearest_of_them_on_the_cluster(
     far_client: SearchClient, async_client: AsyncSearchClient, candidates: int | None
@@ -2886,12 +2885,14 @@ async def test_a_filter_whose_documents_lie_far_from_the_query_still_answers_the
     """PRD-F49, #704 on the cluster, through `fetch_sync` and `fetch`: under a base filter that leaves out the documents
     beside the query, at least 9 of the 10 rows are the 10 nearest documents that pass it, computed over all of
     `far_documents` in Python, and `recordsFiltered` is 10 though 3,320 pass, as the library asks and with `candidates`
-    10,000. Catches a filtered draw that asks OpenSearch for `top_k` neighbours, or
-    `candidates` that does not reach Elasticsearch: the page is full and none of its rows is among the nearest (0 of 10
+    10,000. On Elasticsearch the library's own answer is exact (#727): all 10. Catches a filtered draw that asks
+    OpenSearch for `top_k` neighbours, one left to Elasticsearch's graph, or `candidates` that does not reach it: the
+    page is full and none of its rows is among the nearest (0 of 10
     MEASURED on 3.10.0 and 2.19.7, and on Elasticsearch 8.19.26 at 100 and at 2,000), which no other answer tells; and a
     `k` the cluster refuses."""
     passing = [(f'{number:04}', vector) for number, (far, vector) in enumerate(far_documents()) if far]
     expected = nearest_far(passing, FAR_QUERY)
+    least = FAR_TOP_K if ELASTIC and candidates is None else 9
     searched = far_table(candidates=candidates, base_filter={'term': {'far': True}})
     params = request('id', order=[])
     for response in (
@@ -2899,7 +2900,7 @@ async def test_a_filter_whose_documents_lie_far_from_the_query_still_answers_the
         await searched.fetch(params, async_client, **nearest(FAR_QUERY)),
     ):
         rows = full_page(response, len(passing))
-        assert len(expected & set(rows)) >= 9, f'{len(expected & set(rows))} of the 10 nearest: {rows}'
+        assert len(expected & set(rows)) >= least, f'{len(expected & set(rows))} of the 10 nearest: {rows}'
 
 
 async def test_without_a_filter_the_nearest_documents_are_found_where_few_neighbours_miss_them_on_the_cluster(
@@ -2982,9 +2983,200 @@ async def test_a_quantized_mapping_still_answers_the_nearest_documents_on_elasti
             assert len(expected & set(rows)) >= 9, f'{len(expected & set(rows))} of the 10 nearest: {rows}'
 
 
+# -- Elasticsearch's exact answer under a filter (PRD-C21, PRD-D25, #727) ---
+
+ELASTIC_ONLY = pytest.mark.skipif(not ELASTIC, reason='#727: the exact side is sent to Elasticsearch alone')
+#: The setting by which a cluster refuses a `script_score`
+EXPENSIVE = 'search.allow_expensive_queries'
+
+
+def gridded(vector: list[float]) -> list[float]:
+    """``vector`` in steps of 1/64, at most 127 of them: numbers every float type stores as they are, whose squares and
+    products add up exactly in single precision, so that the engine's distances tie where Python's do."""
+    return [max(-127, min(127, round(100 * number))) / 64 for number in vector]
+
+
+def by_distance(
+    documents: list[tuple[bool, list[float]]], distance: str, query: list[float]
+) -> list[tuple[float, str]]:
+    """The distance and the key of each of ``documents`` that passes the filter, the nearest first and a tie by the
+    key, computed over all of them in Python."""
+    return sorted(
+        (reckoned(distance, vector, query), f'{number:04}') for number, (far, vector) in enumerate(documents) if far
+    )
+
+
+@ELASTIC_ONLY
+@pytest.mark.parametrize(
+    ('similarity', 'distance', 'kind', 'element_type'),
+    [
+        pytest.param('cosine', 'cosine', 'hnsw', 'float', id='cosine-hnsw'),
+        pytest.param('cosine', 'cosine', 'int8_hnsw', 'float', id='cosine-int8_hnsw'),
+        pytest.param('dot_product', 'inner_product', 'int8_hnsw', 'float', id='dot_product-int8_hnsw'),
+        pytest.param('l2_norm', 'l2', 'hnsw', 'float', id='l2_norm-hnsw'),
+        pytest.param('l2_norm', 'l2', 'int4_hnsw', 'float', id='l2_norm-int4_hnsw'),
+        pytest.param('max_inner_product', 'inner_product', 'int8_hnsw', 'float', id='max_inner_product-int8_hnsw'),
+        pytest.param(
+            'l2_norm',
+            'l2',
+            'hnsw',
+            'bfloat16',
+            id='l2_norm-hnsw-bfloat16',
+            marks=pytest.mark.skipif(SEARCH_VERSION < (9, 3), reason='`bfloat16` came with Elasticsearch 9.3'),
+        ),
+    ],
+)
+async def test_a_filtered_page_on_elasticsearch_is_exactly_the_nearest_for_each_similarity_and_mapping(
+    async_client: AsyncSearchClient, similarity: str, distance: str, kind: str, element_type: str
+):
+    """PRD-C21, PRD-D25, PRD-O10, #727 on Elasticsearch, through `fetch_sync` and `fetch`: under a filter whose 3,320
+    documents lie far from the query, the 10 rows are the 10 nearest, in order, a tie by the key, each with its distance,
+    all computed over every document in Python; `recordsFiltered` is 10, the page from 8 holds the last 2 and the one
+    from 12 none. For each similarity a declaration fits, over vectors the mapping keeps as they are or rounds, and of
+    each type of float the declaration takes (`byte` and `bit` it does not). Catches the graph's answer, one ranked by
+    the rounded vectors, the script of another distance or one the server refuses for a similarity or a type, a score
+    whose order is not the distance's, and a count, a page or a distance taken from another search."""
+    unit = similarity in ('cosine', 'dot_product')  # `dot_product` takes vectors of length 1 alone
+    documents = [(far, vector if unit else gridded(vector)) for far, vector in far_documents()]
+    query = FAR_QUERY if unit else gridded(FAR_QUERY)
+    nearest_first = by_distance(documents, distance, query)
+    # as far apart as the engine's single-precision score tells, or equal, else the order is not the engine's to give
+    gaps = [after - before for (before, _), (after, _) in itertools.pairwise(nearest_first[: FAR_TOP_K + 1])]
+    assert [gap for gap in gaps if 0 < gap < 2e-6] == []
+    declared = VectorSearch(
+        'embedding',
+        FAR_DIMENSIONS,
+        distance=cast('Any', distance),
+        top_k=FAR_TOP_K,
+        distance_column=DISTANCE_FIELD,
+    )
+    searched = SearchTable(
+        FAR_INDEX,
+        [IndexColumn('id', text='keyword')],
+        unique_key='id',
+        base_filter={'term': {'far': True}},
+        vector_search=declared,
+    )
+    expected = [(key, near(gap)) for gap, key in nearest_first[:FAR_TOP_K]]
+    with one_segment(FAR_INDEX, dense_vector(kind, similarity, element_type), documents) as client:
+        assert searched.check_vector_search_sync(client) is True
+        for start, rows in ((0, expected), (8, expected[8:]), (12, [])):
+            params = request('id', order=[], start=start, length=10 if start == 0 else 4)
+            for response in (
+                searched.fetch_sync(params, client, **nearest(query)),
+                await searched.fetch(params, async_client, **nearest(query)),
+            ):
+                assert response.error is None, response.error
+                assert [(row['id'], row[DISTANCE_FIELD]) for row in response.data] == rows
+                assert (response.recordsTotal, response.recordsFiltered) == (len(nearest_first), FAR_TOP_K)
+
+
+@ELASTIC_ONLY
+async def test_max_exact_rows_beside_candidates_is_exact_up_to_the_number_and_the_knn_draw_above_it_on_elasticsearch(
+    far_client: SearchClient, async_client: AsyncSearchClient, caplog: pytest.LogCaptureFixture
+):
+    """PRD-C21, PRD-D25, #727 on Elasticsearch, through `fetch_sync` and `fetch`: with `candidates` 100 and
+    `max_exact_rows` at the 3,320 documents the far filter leaves, the rows are the 10 nearest, in order, computed over
+    every document in Python; at 3,319 they are the rows of a table that sets `candidates` 100 alone, on 8.19 none of
+    the 10 nearest (MEASURED on 8.19.26); at `candidates` 10,000 and 3,319 at least 9 of the 10 nearest. On each side
+    `recordsFiltered` is 10, each row has its distance, and nothing is logged. Catches a bound off by one on the
+    server's count, `candidates` that turns the exact side off beside `max_exact_rows`, or that is lost above it."""
+    nearest_first = by_distance(far_documents(), 'cosine', FAR_QUERY)
+    gaps = {key: near(gap) for gap, key in nearest_first}
+    exact = [key for _, key in nearest_first[:FAR_TOP_K]]
+    params = request('id', order=[])
+    caplog.set_level(logging.INFO, logger='datatables_backend')
+
+    async def answered(candidates: int, max_exact_rows: int | None) -> list[str]:
+        searched = far_table(
+            candidates=candidates,
+            max_exact_rows=max_exact_rows,
+            distance_column=DISTANCE_FIELD,
+            base_filter={'term': {'far': True}},
+        )
+        synced = searched.fetch_sync(params, far_client, **nearest(FAR_QUERY))
+        asynced = await searched.fetch(params, async_client, **nearest(FAR_QUERY))
+        rows = full_page(synced, len(nearest_first))
+        assert full_page(asynced, len(nearest_first)) == rows
+        for response in (synced, asynced):
+            assert distances(response) == {key: gaps[key] for key in rows}
+        return rows
+
+    matching = len(nearest_first)
+    assert await answered(100, matching) == exact
+    above = await answered(100, matching - 1)
+    assert above == await answered(100, None)
+    if SEARCH_VERSION < (9, 0):
+        assert set(above) & set(exact) == set()
+    assert len(set(await answered(10_000, matching - 1)) & set(exact)) >= 9
+    assert [record.getMessage() for record in caplog.records if record.name.startswith('datatables_backend')] == []
+
+
+@contextmanager
+def without_expensive_queries(client: SearchClient) -> Iterator[None]:
+    """The whole cluster with `search.allow_expensive_queries` false, a transient setting, which is taken back at the
+    end whatever happens inside."""
+    cluster = cast('Any', client).cluster
+    try:
+        cluster.put_settings(transient={EXPENSIVE: False})
+        yield
+    finally:
+        cluster.put_settings(transient={EXPENSIVE: None})
+
+
+@ELASTIC_ONLY
+async def test_a_cluster_without_expensive_queries_answers_a_filtered_request_and_tells_of_it_once_on_elasticsearch(
+    vector_client: SearchClient, async_client: AsyncSearchClient, caplog: pytest.LogCaptureFixture
+):
+    """PRD-C21, PRD-D25, #727 on Elasticsearch with `search.allow_expensive_queries` false, through `fetch_sync` and
+    `fetch`: a filtered request is answered, by the knn draw (the 3 blue documents with a vector, whose few the graph
+    finds all), and each table logs one WARNING that names the setting and `candidates` over two requests; both checks
+    return False with such a WARNING; once the setting is back, a new table answers the same rows with nothing logged
+    and its check returns True. Catches the server's refusal worded or shaped otherwise than the recording tests assume
+    (it then raises, and fails every filtered request of such a cluster), and a check that passes there."""
+
+    def blue() -> SearchTable:
+        return SearchTable(
+            VECTOR_INDEX,
+            VECTOR_COLUMNS,
+            unique_key='id',
+            base_filter={'term': {'team': 'blue'}},
+            vector_search=VectorSearch('embedding', 3, top_k=4),
+        )
+
+    def told() -> list[tuple[str, bool]]:
+        """Each record's level, and whether it names the setting and `candidates`; the records are then dropped."""
+        texts = [
+            (record.levelname, repr({**vars(record), 'message': record.getMessage()}))
+            for record in caplog.records
+            if record.name.startswith('datatables_backend')
+        ]
+        caplog.clear()
+        return [(level, EXPENSIVE in text and 'candidates' in text) for level, text in texts]
+
+    caplog.set_level(logging.INFO)
+    params = request('id', 'team', order=[])
+    with without_expensive_queries(vector_client):
+        synced, asynced = blue(), blue()
+        for _ in range(2):
+            assert ids(synced.fetch_sync(params, vector_client, **nearest(VECTOR_QUERY))) == ['b', 'c', 'f']
+        assert told() == [('WARNING', True)]
+        for _ in range(2):
+            assert ids(await asynced.fetch(params, async_client, **nearest(VECTOR_QUERY))) == ['b', 'c', 'f']
+        assert told() == [('WARNING', True)]
+        assert blue().check_vector_search_sync(vector_client) is False
+        assert await blue().check_vector_search(async_client) is False
+        assert told() == [('WARNING', True)] * 2
+    allowed = blue()
+    assert ids(allowed.fetch_sync(params, vector_client, **nearest(VECTOR_QUERY))) == ['b', 'c', 'f']
+    assert allowed.check_vector_search_sync(vector_client) is True
+    assert told() == []
+
+
 # -- nested vectors: a document's vectors in a nested field (PRD-D26, PRD-D25, #601) ---
 
 NESTED_INDEX = 'dtb-test-docs-nested'  # owned by this module too: deleted and recreated on every run
+PLAIN_INDEX = 'dtb-test-docs-nested-plain'  # and this one
 
 
 def nested_vector(similarity: str, space: str) -> dict[str, Any]:
@@ -3116,6 +3308,38 @@ async def test_nested_vectors_answer_the_documents_of_the_nearest_chunks_each_on
     for response in responses:
         assert ids(response) == expected
         assert (response.recordsTotal, response.recordsFiltered) == (len(NESTED_DOCUMENTS), len(expected))
+
+
+@pytest.mark.skipif(not ELASTIC, reason='on OpenSearch a nested query on a plain object fails, with or without #727')
+@pytest.mark.parametrize('declared', [{}, {'candidates': 100}], ids=['exact', 'candidates-set'])
+def test_a_table_over_a_nested_and_a_plain_object_index_raises_on_elasticsearch(
+    nested_client: SearchClient, declared: dict[str, Any]
+):
+    """PRD-D26, PRD-E9, #727 on Elasticsearch: of two indices behind one table with `nested_vectors`, one maps `chunks` as
+    a plain object, which fails its shards in the script draw and in the knn draw, as in 2.7.0: a request raises
+    `PartialResultError`, with a filter and without. Catches the plain index's documents missing from an answer with
+    nothing logged, as `ignore_unmapped` on the script draw's `nested` query would leave them."""
+    chunks = {'properties': {'embedding': nested_vector('cosine', 'cosinesimil')}}
+    keys = {'id': {'type': 'keyword'}, 'tenant': {'type': 'keyword'}}
+    if nested_client.indices.exists(index=PLAIN_INDEX):  # left by an interrupted run
+        nested_client.indices.delete(index=PLAIN_INDEX)
+    nested_client.indices.create(index=PLAIN_INDEX, body={'mappings': {'properties': {**keys, 'chunks': chunks}}})
+    try:
+        document = {'id': 'plain', 'tenant': 'a', 'chunks': {'embedding': VECTOR_QUERY}}
+        nested_client.index(index=PLAIN_INDEX, id='plain', body=document)
+        nested_client.indices.refresh(index=PLAIN_INDEX)
+        searched = SearchTable(
+            f'{NESTED_INDEX},{PLAIN_INDEX}',
+            [IndexColumn('id', text='keyword'), IndexColumn('tenant', text='keyword')],
+            unique_key='id',
+            vector_search=VectorSearch('chunks.embedding', 3, **{'top_k': 8, **declared}),
+            nested_vectors='chunks',
+        )
+        for scope in (None, {'term': {'tenant': 'a'}}):
+            with pytest.raises(PartialResultError):
+                searched.fetch_sync(request('id', order=[]), nested_client, scope=scope, **nearest(VECTOR_QUERY))
+    finally:
+        nested_client.indices.delete(index=PLAIN_INDEX)
 
 
 async def test_the_vector_check_reads_the_nested_mapping_on_the_cluster(
@@ -3343,6 +3567,75 @@ async def test_a_document_without_chunks_that_the_text_half_found_carries_none_o
     for response in responses:
         assert ids(response) == ['m', 'w', 'p']
         assert [(key, *chunk_rows(response)[key]) for key in ids(response)] == expected
+
+
+@ELASTIC_ONLY
+@pytest.mark.parametrize(
+    ('field', 'distance', 'expected'),
+    [('chunks.embedding', 'cosine', ['p', 'u']), ('chunks.embedding_l2', 'l2', ['s', 'u'])],
+)
+async def test_a_filtered_page_of_nested_vectors_holds_the_documents_of_the_nearest_chunks_on_elasticsearch(
+    nested_client: SearchClient, async_client: AsyncSearchClient, field: str, distance: str, expected: list[str]
+):
+    """PRD-C21, PRD-D26, #727 on Elasticsearch, through `fetch_sync` and `fetch`: under tenant `b` (p, s and u, of two
+    chunks each) with `top_k` 2, the rows are the 2 documents of the nearest chunks as `NESTED_DOCUMENTS` reckons them,
+    which differ by the distance, each with its nearest chunk's distance and columns, and `recordsFiltered` is 2. Catches
+    a count of nested vectors or a script inside a `nested` query the cluster refuses, a filter on the document's own
+    field put inside the `nested` query (no row), and a document ranked by its first chunk or by the chunks' mean."""
+    searched = chunk_fields_table(field, distance=distance, top_k=2)
+    params = request('id', 'tenant', order=[], column_search={'tenant': {'value': 'b'}})
+    for response in await vector_answers(searched, params, nested_client, async_client):
+        assert ids(response) == expected
+        assert chunk_rows(response) == {key: nearest_chunk(key, distance) for key in expected}
+        assert response.recordsFiltered == 2
+
+
+@ELASTIC_ONLY
+async def test_a_filtered_request_whose_table_leaves_out_the_nested_field_still_answers_on_elasticsearch(
+    nested_client: SearchClient, async_client: AsyncSearchClient
+):
+    """PRD-C21, PRD-D26, #727 on Elasticsearch, through `fetch_sync` and `fetch`: a table of `chunks.embedding` that does
+    not name the nested `chunks` answers a filtered request as the table that does: m, r and t under tenant `a`. Catches
+    the count, which sees no vector there, answered as an empty page."""
+    params = request('id', 'tenant', order=[], column_search={'tenant': {'value': 'a'}})
+    for response in await vector_answers(nested_table(nested=False), params, nested_client, async_client):
+        assert (ids(response), response.recordsFiltered) == (['m', 'r', 't'], 3)
+
+
+@ELASTIC_ONLY
+async def test_a_filtered_request_whose_nested_vectors_names_a_plain_object_still_answers_on_elasticsearch(
+    async_client: AsyncSearchClient,
+):
+    """PRD-C21, PRD-D26, #727 on Elasticsearch, through `fetch_sync` and `fetch`: where `nested_vectors` names `chunks`
+    and the mapping holds a plain object, a filtered request answers its 2 matching documents, nearest first, and the
+    check returns False without raising. Catches a `nested` query sent on that path, by a request or the check, which
+    Elasticsearch refuses with a 400."""
+    client = search_client()
+    if client.indices.exists(index=QUANTIZED_INDEX):  # left by an interrupted run
+        client.indices.delete(index=QUANTIZED_INDEX)
+    chunks = {'properties': {'embedding': nested_vector('cosine', 'cosinesimil')}}
+    keywords = {'id': {'type': 'keyword'}, 'tenant': {'type': 'keyword'}}
+    mapping = {'properties': {**keywords, 'chunks': chunks}}
+    client.indices.create(index=QUANTIZED_INDEX, body={'mappings': mapping, 'settings': {'number_of_replicas': 0}})
+    try:
+        for key, tenant, vector in (('x', 'a', [0, 1, 0]), ('y', 'a', [1, 1, 0]), ('z', 'b', [1, 0, 0])):
+            source = {'id': key, 'tenant': tenant, 'chunks': {'embedding': vector}}
+            client.index(index=QUANTIZED_INDEX, id=key, body=source)
+        client.indices.refresh(index=QUANTIZED_INDEX)
+        searched = SearchTable(
+            QUANTIZED_INDEX,
+            [IndexColumn('id', text='keyword'), IndexColumn('tenant', text='keyword')],
+            unique_key='id',
+            base_filter={'term': {'tenant': 'a'}},
+            vector_search=VectorSearch('chunks.embedding', 3, top_k=3),
+            nested_vectors='chunks',
+        )
+        for response in await vector_answers(searched, request('id', 'tenant', order=[]), client, async_client):
+            assert (ids(response), response.recordsFiltered) == (['y', 'x'], 2)
+        assert searched.check_vector_search_sync(client) is False
+    finally:
+        client.indices.delete(index=QUANTIZED_INDEX)
+        client.close()
 
 
 @pytest.mark.parametrize('nested_vectors', ['chunks', 'NestedVectors'])

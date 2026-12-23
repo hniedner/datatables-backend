@@ -642,7 +642,8 @@ While the app runs, three WARNINGs on the `datatables_backend` logger tell of a 
   rows with a vector match, on a table that leaves `max_exact_rows` unset: where an index on the column gave it, under a filter
   far from the query most of its rows can be wrong; where none can, PostgreSQL sorted every row and it is exact. Its `extra` holds `vector_field`, `max_exact_rows`, `top_k`, `rows`, `cause` (`filtered`), under
   child vectors `drawn`, and `fix`, what to do: narrow the rows, or set `max_exact_rows` above the rows the filter
-  leaves.
+  leaves. On Elasticsearch the same record tells of a filtered request that more than 10,000 documents match, and with the `cause` `refused`, and no `rows`, of one whose documents
+  Elasticsearch would not score, as on a cluster that refuses scripts; `error` then holds the engine's type of any other error ([below](#on-opensearch-and-elasticsearch)).
 - `datatables_nearest_rows_lost`, nearest rows the page could not find again by the key
   ([the entry](databases.md#a-nearest-row-the-page-cannot-find-again-is-logged-as-lost)).
 
@@ -878,8 +879,8 @@ chunks is never among the nearest rows, though a query text beside the vector ca
 OpenSearch before 3.5.0 such a table finds no row under any filter other than exact values: a search text, a range or
 a test for a value finds nothing, its `base_filter` and scope included, and `check_vector_search` says so; use 3.5.0 or
 later. On
-Elasticsearch `nested_vectors` changes no request; it tells `check_vector_search` what the mapping must hold, and the
-check raises on OpenSearch, where a nested field without it finds no row ([the
+Elasticsearch `nested_vectors` tells `check_vector_search` what the mapping must hold, and a request with a filter that at most `max_exact_rows` chunks match
+(10,000 by default) is then answered exactly; the check raises on OpenSearch, where a nested field without it finds no row ([the
 entry](databases.md#a-nested-vector-field-needs-nested_vectors-or-every-search-by-meaning-finds-nothing)).
 
 ### The distance and the nearest chunk in the rows
@@ -965,16 +966,16 @@ documents = SearchTable(
 )
 ```
 
-No request names the distance: the mapping's space ranks the documents, so a `distance` the mapping contradicts goes
-unnoticed without the check below, and the documents come ranked by the mapping's space. One search draws the `top_k`
+A `distance` the mapping contradicts goes unnoticed without the check below: the mapping's space ranks the documents, but for the exact answers of
+Elasticsearch (below), which the declared distance ranks. One search, but for those, draws the `top_k`
 nearest documents with every filter of the request, the `base_filter` and the `scope` inside its `knn` clause, sorted
 by the score and then the key; the page and the SearchPanes counts find them again by `_id` under the same filters,
 so a document outside the scope never comes back for one that shares its `_id` in another index. Over several indices
 whose `_id`s repeat, a document inside the scope can take a nearest one's place, unnoticed: keep `_id`s unique across
 the indices `index` names. Any `unique_key` serves, one of several columns too.
 
-The answer is the engine's at every size, so `max_exact_rows` raises when the table is built, as do
-`extension_schema`, `vector_type='halfvec'` and a `top_k` above `max_result_window`. An engine asked for `top_k` neighbours
+On OpenSearch the answer is the engine's at every size, so a set `max_exact_rows` raises `SchemaError` for a request with a query vector; on Elasticsearch it bounds
+the exact answers. `extension_schema`, `vector_type='halfvec'` and a `top_k` above `max_result_window` raise when the table is built. An engine asked for `top_k` neighbours
 can miss many of the nearest, most of all under a filter whose documents lie far from the query, so the library asks
 OpenSearch for more and keeps `top_k`: 10,000 with a filter, else twice `top_k` and at least 500, unless `candidates` sets another number. On 140,416 abstracts
 that found 100% of the true nearest 10 and of the nearest 100 on the mean, with and without a filter, at worst 90%, in 9 to
@@ -985,11 +986,21 @@ how many are asked for with `candidates` ([below](#how-many-neighbours-to-ask-fo
 
 Elasticsearch's default mappings search rounded vectors, so there the library asks for six times `top_k` and at least 2,000, with
 and without a filter, and has as many scored again from the stored floats. On the same abstracts that found 98 to 100% of the true
-nearest 10 and 100 on the mean and 89% or more at worst, in 6 to 34 ms. **Under a filter whose documents lie far from the query it can
-still miss most of the nearest, with nothing logged** ([the entry](databases.md#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)).
+nearest 10 and 100 on the mean and 89% or more at worst, in 6 to 34 ms. Under a filter whose documents lie far from the query it can still
+miss most of the nearest, so a request with a filter (the user's, the `base_filter` or a `scope`) is counted first, and where at most `max_exact_rows` documents match, 10,000 by default,
+each is scored and the nearest are exact. **Above that number a full page can still miss most of the nearest**, and the WARNING `datatables_nearest_rows_approximate`
+says so on each such request. Then:
+
+- Where the server's memory holds the full vectors, set `max_exact_rows` above what your filters leave: 133,395 documents took 36 to 58 ms.
+- Where it does not, leave it. Over 1,000,000 documents in 8 GB, a filter that left 500,000 took 1.1 s, and with 20 users at once 4.8 s at the median and 44 s for the
+  slowest 5% ([the figures, and how to tell](databases.md#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)).
+- `max_exact_rows=10_000` keeps the default bound and ends the WARNING, where ordinary filters are all your users have.
+
+The exact answer needs a cluster that allows scripts; one that refuses them answers as above that number, with one WARNING for each client (allow them, then restart the application, as it does not ask again), and so does a
+request whose documents Elasticsearch cannot score for another reason, with one each time.
 Each vector scored again is a read: where memory does not hold them, `candidates` asks for fewer. A `dot_product` field takes
-unit-length vectors only, and Elasticsearch refuses a query vector of another length with its own error: normalise the
-vector, or map the field `max_inner_product`.
+unit-length vectors only, and Elasticsearch refuses a query vector of another length with its own error, but not for an exact answer, so an app that does not normalise
+sees some requests answered and others raise: normalise the vector, or map the field `max_inner_product`.
 
 An answer of fewer than `top_k` documents is kept as found, with no error and no WARNING: it cannot be told from fewer matching
 documents. On OpenSearch the `nmslib` engine refuses a filter inside the `knn` clause; index the field with `lucene` or `faiss`.
@@ -1012,14 +1023,16 @@ call, which needs the privilege `indices:admin/mappings/fields/get` on OpenSearc
 Elasticsearch; for a dotted field also a client without `field_caps`, and a refusal of that call, which needs
 `indices:data/read/field_caps` on OpenSearch and `view_index_metadata` or `read` on Elasticsearch, as `check_mapping`
 does; and with `nested_vectors` on OpenSearch a server before 3.5.0 (below) or a version it could not read through
-`info()`, which needs `cluster:monitor/main`. It returns `False` exactly when it logged a WARNING (PRD-D25).
+`info()`, which needs `cluster:monitor/main`. On Elasticsearch one more search, of no hits, asks whether the cluster scores by a script, which the exact answers need, unless `candidates`
+is set without `max_exact_rows`; a cluster that refuses it is a WARNING too. It returns `False` exactly when it logged a WARNING (PRD-D25).
 
 ### How many neighbours to ask for
 
 `VectorSearch('embedding', 768, candidates=300)` asks each shard for 300 neighbours in every nearest-documents search, with and
 without a filter, and the page still takes `top_k`. It is a whole number from `top_k` to 10,000. More neighbours find
 more of the true nearest documents and mostly take longer. Leave it unset where memory holds the field: more costs
-little there, and fewer can miss documents. A SQL table refuses it when it is built.
+little there, and fewer can miss documents. A SQL table refuses it when it is built. On Elasticsearch `candidates` alone also ends the exact answers to requests with a
+filter; set `max_exact_rows` beside it to keep them, and `candidates` then holds above that number.
 
 **On OpenSearch** it matters for a disk-based field. What each number gave under `mode: on_disk`, OpenSearch 3.10.0, 1,000,000 documents of 768
 dimensions, one shard, in 8 GB of memory that did not hold the full vectors: the share of the true nearest documents on
@@ -2070,7 +2083,8 @@ table, set a limit where the query runs. Each engine's setting is listed in
 - **OpenSearch:** the client's `timeout` (opensearch-py waits 10 seconds by default) raises `ConnectionTimeout`. A
   search timeout on the cluster (`search.default_search_timeout`) gives an answer with `timed_out` set, which holds
   only part of the hits. `fetch` raises `PartialResultError` for it and logs `opensearch_answer_partial` (PRD-E9,
-  PRD-E14), so a partial page is never shown as complete.
+  PRD-E14), so a partial page is never shown as complete. A filtered search by meaning on Elasticsearch whose exact search or count is cut is answered by the engine's own search
+  instead ([above](#on-opensearch-and-elasticsearch)), and raises when that is partial too.
 
 On SQL, the search box is the slow part on a large table. It searches its searchable columns for each word of the
 term with `LIKE '%word%'` (`ILIKE` on PostgreSQL), and INFERRED, no ordinary index serves a pattern that starts with

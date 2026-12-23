@@ -77,16 +77,18 @@ past 9999).
   float16 column, a preview feature, is not supported (`check_vector_search` reports it). It needs SQL Server 2025
   ([the entry][databases-sqlserver-2022]); Azure SQL and SQL database in Fabric have vectors and are not
   refused, but CI does not run them.
-- On the search engines the nearest documents are the engine's answer at every size: the library has no exact side there, so
-  `max_exact_rows` raises when the table is built. A draw asks the engine for many more neighbours than the page
+- On the search engines the nearest documents are the engine's answer, but for a request with a filter on Elasticsearch that at most `max_exact_rows` documents
+  match (10,000 by default), whose nearest documents are exact. On OpenSearch the library has no exact side, so a set `max_exact_rows` raises `SchemaError` for a
+  request with a query vector. A draw asks the engine for many more neighbours than the page
   holds, OpenSearch for 10,000 under a filter and Elasticsearch for at least 2,000, so that a full page holds the true nearest; it can still miss some, with nothing logged
   ([the figures and the times][databases-far-filter-engines]). **On a disk-based field (`mode: on_disk`, or from OpenSearch 3.9 on a `compression_level` of `4x`
   or more) that can take many times longer**: set `candidates`
   ([the figures](usage.md#how-many-neighbours-to-ask-for)). **On Elasticsearch a full page can miss many of the true
-  nearest under a filter whose documents lie far from the query, with nothing logged**
-  ([#727](https://github.com/hniedner/datatables-backend/issues/727), [the entry][databases-elasticsearch-misses]). The request replaces an
+  nearest under a filter that leaves more documents than `max_exact_rows`, lying far from the query**, with the WARNING
+  `datatables_nearest_rows_approximate` unless you set the number: raise it where the server's memory holds the full vectors, and only there
+  ([the entry][databases-elasticsearch-misses]). The request replaces an
   `oversample` the Elasticsearch mapping sets, a larger one included: where the mapping would have more vectors scored again, set
-  `candidates` to that number, up to 10,000. An answer of fewer than `top_k` documents is kept as found, with no
+  `candidates` to that number, up to 10,000, and `max_exact_rows=10_000` beside it: `candidates` alone also ends the exact answers, at every size and with nothing logged. An answer of fewer than `top_k` documents is kept as found, with no
   error and no WARNING: without a count of the matching documents, which a nearest-documents search does not give
   ([decision 029](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)), a cut answer looks the same as
   fewer matches.
@@ -94,11 +96,11 @@ past 9999).
   whose `_id`s repeat, a document that shares a nearest one's `_id` and passes the request's filters can take its
   place on the page and in the counts, unnoticed (one outside the scope never does). Telling them apart needs the index
   in every query of the page, which this release does not send.
-- On the search engines the mapping's space or similarity ranks the documents, and no request names `distance`: a
+- On the search engines the mapping's space or similarity ranks the documents, but for Elasticsearch's exact answers, which the declared `distance` ranks: a
   `distance` the mapping contradicts goes unnoticed until `check_vector_search` runs, which raises for it.
 - On Elasticsearch a `dot_product` field takes unit-length vectors only, and Elasticsearch refuses a query vector of
   another length with its own error, the one mistake the library leaves to the engine: a request reads no mapping, so
-  the library cannot know the field's similarity per request.
+  the library cannot know the field's similarity per request. An exact answer does not refuse it, so the same vector can be answered under a filter and refused without one.
 - The search keeps the nearest rows, not the matching ones: a row without a vector (not yet embedded) or with a zero
   vector under cosine, and on SQLite one with an element that is NaN, is left out even when it matches every filter, as it has no distance to rank it by, and
   `recordsFiltered` is never more than `top_k`, the most rows one request ranks.

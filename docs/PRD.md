@@ -680,7 +680,7 @@ raises `SchemaError` when the table is built; `dimensions` is the vector's lengt
 declared, so nothing is read from the database per request. `distance` is `'cosine'`, `'l2'` or `'inner_product'`, the
 library's names for pgvector's `<=>`, `<->` and `<#>`. `top_k` is the most rows one request ranks, a whole number from 1
 to 1,000. `max_exact_rows` is the most rows a request may match for its nearest rows to be exact at once (PRD-C21); `None`, the
-default, means 10,000 and lets a filtered request above it be answered as PRD-C21 says; any other value is a whole number of at least `top_k` and on PostgreSQL the only bound. `extension_schema` is the schema pgvector
+default, means 10,000 and lets a filtered request above it be answered as PRD-C21 says; any other value is a whole number of at least `top_k` and on PostgreSQL the only bound. On Elasticsearch it is the most vectors a request with a filter is answered exactly for (PRD-C21). `extension_schema` is the schema pgvector
 is installed in; `None`, the default, lets the search_path find it, and a schema set qualifies the distance operator and
 the vector type in every statement. `vector_type` is pgvector's type the distance is computed in: `'vector'`, the
 default, or `'halfvec'` for a `halfvec` column or for a `vector` column under a `halfvec(dimensions)` expression index;
@@ -696,7 +696,8 @@ declared column has raises `SchemaError` when the table is built; `DjangoTable` 
 `SearchTable` as the paragraph on the engines below says.
 A declaration can set how many neighbours a search engine is asked for in a nearest-documents search; unset, the library
 chooses (PRD-C21). `candidates` is a whole number from `top_k` to 10,000, and `None` by default: each shard is asked for so many
-in every such search, with a filter and without: on OpenSearch it is the `k`, on Elasticsearch the `k` and the `num_candidates`. `SQLTable` and
+in every such search, with a filter and without: on OpenSearch it is the `k`, on Elasticsearch the `k` and the `num_candidates`, and there it also ends the exact
+answers to requests with a filter, unless `max_exact_rows` is set beside it (PRD-C21). `SQLTable` and
 `DjangoTable` raise `ValueError` for it when they are built.
 A declaration that breaks one of these rules, or names an empty `field` or `extension_schema`, raises `TypeError` or
 `ValueError` when it is built. A `fetch` with a query vector on another dialect raises `SchemaError` before any query,
@@ -734,10 +735,11 @@ sets no pgvector setting.
 On `SearchTable`, `field` is the mapping's name of a `knn_vector` field (OpenSearch) or a `dense_vector` field
 (Elasticsearch), and `dimensions` and `distance` are the mapping's: `'cosine'`, `'l2'` and `'inner_product'` are
 OpenSearch's spaces `cosinesimil`, `l2` and `innerproduct`, and Elasticsearch's similarities `cosine`, `l2_norm`, and
-`max_inner_product` or `dot_product`. No request names the distance, as the mapping's space ranks, so a `distance` the mapping contradicts goes unnoticed
-without the check: the rows come ranked by the mapping's space. A set `max_exact_rows` or `extension_schema`,
+`max_inner_product` or `dot_product`. A `distance` the mapping contradicts goes unnoticed without the check: the rows come ranked by the mapping's space, but
+for those Elasticsearch is asked to score exactly (PRD-C21), which come ranked by the declared distance. A set `extension_schema`,
 `vector_type='halfvec'`, a `top_k` above `max_result_window`, or `field` `_id` raises `ValueError` when the table is
-built: the engines have no exact side in this release (PRD-C21). The rows are found again by the hit's `_id`, so any
+built. `max_exact_rows` is Elasticsearch's: the table learns its engine from the client, so on OpenSearch, where the library has no exact side, a set one raises
+`SchemaError` for a request with a query vector, before anything is sent, and in the check. The rows are found again by the hit's `_id`, so any
 `unique_key` serves, one of several columns included. Which engine a client serves is told by its library
 (elasticsearch-py serves Elasticsearch alone), and the nearest-rows query is written in that engine's form.
 On `SearchTable` `distance_column` is read by one `script_score` search after the page's, of the page's documents
@@ -840,6 +842,9 @@ supported and raises. With `nested_vectors` on OpenSearch the check reads the se
 `info()`, a server that does not serve it, a refusal (naming `cluster:monitor/main`) or an answer without a version.
 On OpenSearch, while `candidates` is unset, an index whose mapping of the field can have full vectors read again (`mode: on_disk` but at `1x` or `2x`, or a
 `compression_level` of `4x` or more but `4x` under `mode: in_memory`, the `sq` encoder at 1, 2 or 4 bits, on `faiss` or `lucene`, or the `flat` method, which OpenSearch compresses unasked) is named at `INFO`, as `datatables_vector_search_candidates`, which does not change the result; a check that raises names none.
+On Elasticsearch the check sends one search of no hits with a script's score, which a request with a filter needs (PRD-C21): a cluster that refuses or fails it, or answers it in part, logs one WARNING that names the
+setting or the engine's type of the error, and so does a 403. A declaration that sets `candidates` without `max_exact_rows` sends no such search, and an `INFO` record of the same name says that it gives up the exact answers. On OpenSearch
+a set `max_exact_rows` is a finding that raises.
 
 - **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters inside
   the neighbour search, where a list of keys from outside (PRD-F48) can leave a short page while more rows match further
@@ -928,8 +933,8 @@ document by its nearest nested vector, with the request's filters inside it, on 
 OpenSearch a `nested` query, scored by the best of the document's vectors, around the `knn` query; on Elasticsearch the
 top-level `knn` on the field's path, which ranks so on its own. The engines count documents, not vectors, so a draw
 holds `top_k` documents whenever that many match, and none is capped; a document without a nested vector is never
-among them. On Elasticsearch `nested_vectors` changes no request and tells the check what the mapping must hold
-(PRD-D25). `nested_vectors=NestedVectors('chunks', columns=[Column('chunk_text', field='chunks.text')])` from
+among them. On Elasticsearch `nested_vectors` tells the check what the mapping must hold (PRD-D25), and a request with a filter counts and scores the nested
+vectors under it (PRD-C21); where the mapping has no such nested field, the count finds none and the request is answered as without the declaration. `nested_vectors=NestedVectors('chunks', columns=[Column('chunk_text', field='chunks.text')])` from
 `datatables_backend.opensearch` (and `datatables_backend.elasticsearch`) names the same field with child columns
 (#681): each `field` is the full path under it, as `vector_search`'s is (a `ChildVectors` column names the child's own
 column), and the fields search (PRD-D25) reads them from the `_source` of one inner hit of a `nested` query of the
@@ -1659,7 +1664,7 @@ which pgvector and the search engines store a vector (`docs/databases.md`), or u
 pgvector has rounded it to float4 and then to half precision, as it does); a vector that is the zero vector under cosine
 once rounded so; on SQL a unique key of several columns or of a kind PRD-F48 refuses. One mistake is the engine's to
 refuse, as a request reads no mapping: Elasticsearch's `dot_product` similarity takes unit-length vectors only, and
-refuses a query vector of another length with its own error (`docs/databases.md`).
+its nearest-rows query refuses a query vector of another length with its own error (`docs/databases.md`); an exact answer (PRD-C21) does not.
 
 - **Reason:** With a key list from outside (PRD-F48) the request's filters narrow only the keys the app found, so a
   narrow filter can leave a short or empty page while more relevant rows exist; inside the database the filters apply
@@ -2258,14 +2263,25 @@ filtered request are answered exactly, at every size, and nothing is logged. An 
 does not take, one of another distance or one not loaded, raises nothing: the rows are right, and each such request
 measures the whole table, a filtered one too (decision 041).
 
-On the search engines the nearest rows are the engine's answer at every size: one nearest-rows query, the request's
+On the search engines the nearest rows are the engine's answer, but for the exact ones of Elasticsearch below: one nearest-rows query, the request's
 filters inside it, sorted by the score and then the unique key, whose first `top_k` hits are the rows kept. OpenSearch is
 asked for more neighbours than that, as an engine asked for `top_k` can fill the page with others than the nearest: a `k`
 of the declaration's `candidates`, or where it sets none of 10,000 with a filter, else twice `top_k` and at least 500 (decision 042). Elasticsearch is asked for a `k` and
 `num_candidates` of the declaration's `candidates`, or of six times `top_k` and at least 2,000, with `rescore_vector` at an `oversample` of 1.0, which
 scores as many again from the stored floats (decision 042). That `oversample` takes the place of the mapping's own, a larger one included:
 where the mapping would have more scored again, `candidates` set to that number brings it back, up to 10,000. A page can still miss some of
-the nearest, and on Elasticsearch, under a filter whose documents lie far from the query, most of them, with nothing logged (#727, section 5). An answer of
+the nearest, and on Elasticsearch, under a filter whose documents lie far from the query, most of them (#727). So there a request with a filter (its own, the
+`base_filter` or a `scope`) first counts the documents with a vector its filters leave, under `nested_vectors` the nested vectors, and at or below `max_exact_rows`
+(10,000 when it is `None`) one `script_score` search scores each by the declared distance, with the script of `distance_column` (PRD-D25), and the nearest rows are exact.
+Above it the nearest-rows query above answers, and, while `max_exact_rows` is `None`, the WARNING
+`datatables_nearest_rows_approximate` says so, with the vector field, the `max_exact_rows` in effect, `top_k`, the rows found, the `cause` `filtered` and what to do; a number the
+table sets is its own bound, and nothing is logged above it, as on PostgreSQL. A table that sets `candidates` and not `max_exact_rows` has the nearest-rows query alone, and
+one that sets both has it above `max_exact_rows`. Where Elasticsearch answers the scoring search with a 400, or in part, the
+nearest-rows query answers instead, as it would alone, with one such WARNING of the `cause` `refused`, which holds no number of rows and, but for a cluster that refuses scripts, names
+the engine's type of the error, never its reason. A cluster that refuses scripts (`search.allow_expensive_queries` false, no inline scripts, or none in a score) is told of once for each
+client and from then on sent neither the count nor the script through it, until the application starts again; any other failure is met, and told of, again on each request. A count
+answered in part, or cut by a timeout, leaves the request to the nearest-rows query with nothing logged. Any other error of either raises. A count of none leaves the answer to the nearest-rows query. The rule holds for the vector half of a fused request (PRD-F50) and for the draw of the
+`searchPanesLast` pane (PRD-R8), each under its own filters. An answer of
 fewer than `top_k` hits is not told from fewer matching documents, so it raises nothing and logs nothing. Two copies of
 a shard can answer an approximate query differently (the engine's tool is `preference`), and Faiss's recall is lower
 than Lucene's (decision 029).
@@ -2398,7 +2414,8 @@ cross-cluster search in which a remote cluster gave no whole answer (`_clusters.
 `failed`, `partial` or `running`, above 0, or fewer clusters `successful` than its `total`), whose shards no count of
 `_shards` need hold. A total taken from a partial answer is never kept in the total cache. An answer with no shard at all, none failed
 and no cluster skipped (a pattern that matches no index) covers every shard there is: it is the empty table, with
-empty option lists, and each such answer logs the WARNING `opensearch_answer_no_shard` naming the index.
+empty option lists, and each such answer logs the WARNING `opensearch_answer_no_shard` naming the index. The count and the scoring search of PRD-C21 on Elasticsearch raise nothing
+and log no ERROR when they are partial, as the nearest-rows query then answers in their place, and raises when it is partial too.
 
 - **Reason:** A partial answer is never shown as complete. A table on a pattern answers before the pattern's first
   index exists, which OpenSearch answers with no shard and no aggregations (RUN on 3.10.0, #393); the warning keeps a
@@ -3387,11 +3404,12 @@ decides. Each difference is stated here; every other answer is the same.
   is inside a database view or a policy; and of rows at one distance at the cut, the index and not the key chooses.
   - **Between:** A request at or below `max_exact_rows`, and one above it
   - **Requirement:** PRD-C21
-- On Elasticsearch a full page of a search by meaning can miss most of the true nearest documents under a filter whose documents lie far
-  from the query, with nothing logged (#727): of 140,416 abstracts, in one segment, a filter that keeps the 95% farthest from the query left 52% of the
+- On Elasticsearch a full page of a search by meaning can miss most of the true nearest documents under a filter that leaves more than `max_exact_rows`
+  documents (10,000 by default) lying far from the query (#727), with the WARNING `datatables_nearest_rows_approximate` while the number is not set: of 140,416 abstracts, in one segment, a filter that keeps the 95% farthest from the query left 52% of the
   nearest 10 on the page on the mean and 30% at worst on 9.5.7, 90% and 70% on 8.19.26, and one that keeps the farthest 70% left 23%
   and none, and 67% and 50%. `candidates=10_000`, the most, raised them to 94% and 60%, 99% and 90%, 66% and 30%, and 92% and 80%. A mapping that
-  rounds nothing (`hnsw`) is no cure (`docs/databases.md`). The library has no exact side there to answer such a request from.
+  rounds nothing (`hnsw`) is no cure (`docs/databases.md`). A larger `max_exact_rows` is, where memory holds the full vectors; where it does not, scoring
+  many reads them from the disk and many requests at once wait for it, so no larger number is the default.
   - **Between:** Elasticsearch and OpenSearch
   - **Requirement:** PRD-C21, PRD-D25
 - On OpenSearch before 3.5.0 a search by meaning over `nested_vectors` finds no row under any filter other than exact

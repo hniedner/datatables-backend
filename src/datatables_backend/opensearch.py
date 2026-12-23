@@ -64,6 +64,7 @@ from ._opensearch.clients import is_partial
 from ._opensearch.clients import lower_bound
 from ._opensearch.clients import shard_counts
 from ._opensearch.clients import unread_parts
+from ._opensearch.clients import whole
 from ._opensearch.columns import DOCUMENT_ID
 from ._opensearch.columns import IndexColumn
 from ._opensearch.columns import NumberKind
@@ -76,6 +77,13 @@ from ._opensearch.declaration import check_orderable
 from ._opensearch.declaration import check_unused_kinds
 from ._opensearch.declaration import checked_key
 from ._opensearch.declaration import held_column
+from ._opensearch.exact import Exact
+from ._opensearch.exact import exact_refusal
+from ._opensearch.exact import log_approximate
+from ._opensearch.exact import log_failure
+from ._opensearch.exact import log_unscored
+from ._opensearch.exact import nested_count
+from ._opensearch.exact import refuses_scripts
 from ._opensearch.fields import Document
 from ._opensearch.fields import NestedVectors
 from ._opensearch.fields import RowFields
@@ -95,13 +103,13 @@ from ._opensearch.query import Query
 from ._opensearch.query import all_of
 from ._opensearch.query import compile_node
 from ._opensearch.query import sort_entries
+from ._opensearch.query_vector import Vector
 from ._opensearch.ranked import first_place
 from ._opensearch.ranked import ranked_clause
 from ._opensearch.ranked import ranked_key
 from ._opensearch.vector import LOST_DOCUMENTS
 from ._opensearch.vector import Draw
 from ._opensearch.vector import Nearest
-from ._opensearch.vector import Vector
 from ._opensearch.vector import check_nested
 from ._opensearch.vector import draw_of
 from ._opensearch.vector import engine_full_text
@@ -114,6 +122,8 @@ from ._opensearch.vector_check import VectorRead
 from ._opensearch.vector_check import engine_of
 from ._opensearch.vector_check import path_caps
 from ._opensearch.vector_check import path_caps_async
+from ._opensearch.vector_check import scripts_answered
+from ._opensearch.vector_check import scripts_answered_async
 from ._opensearch.vector_check import vector_fits
 from ._opensearch.vector_check import vector_not_checked
 from ._plan import Filter
@@ -150,6 +160,7 @@ from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import InvalidFilterError
 from .protocol import PartialResultError
+from .protocol import SchemaError
 from .rows import RowHooks
 from .rows import check_row_hooks
 
@@ -416,8 +427,9 @@ class SearchTable:
             names a row field holding each row's distance as ``distance`` defines it, read by one ``script_score``
             search of the page's documents after the page's (#681), so the cluster must allow inline scripts; a name a
             declared column has raises ``SchemaError``. ``TypeError`` unless a ``VectorSearch`` or None;
-            ``ValueError`` when it sets ``max_exact_rows`` or ``extension_schema``, sets ``vector_type='halfvec'``,
-            names ``_id``, or has a ``top_k`` above ``max_result_window``.
+            ``ValueError`` when it sets ``extension_schema``, sets ``vector_type='halfvec'``, names ``_id``, or has a
+            ``top_k`` above ``max_result_window``. ``max_exact_rows`` is Elasticsearch's alone: with a client of
+            OpenSearch a request with a ``query_vector`` raises ``SchemaError``, before anything is sent.
         full_text_search: The index's full-text ranking, a ``FullTextSearch``, which ranks a ``query_text`` passed to
             ``fetch`` alone, or fused with the nearest documents beside a query vector (PRD-F50). Its ``query`` takes
             the text and returns a query, which the text half puts in ``bool.must`` beside the request's filters in
@@ -427,7 +439,8 @@ class SearchTable:
         nested_vectors: The ``nested`` field that holds the documents' vectors, any number per document, whose path
             ``vector_search``'s ``field`` is under (``'chunks'`` for ``'chunks.embedding'``, PRD-D26): a document's
             distance is that of its nearest vector. On OpenSearch the draw is a ``nested`` query around the ``knn``
-            query; on Elasticsearch it changes no request and tells the check what the mapping must hold. A
+            query; on Elasticsearch a request with a filter counts and scores the nested vectors (PRD-C21), and the
+            check reads what the mapping must hold. A
             ``NestedVectors('chunks', columns=[...])`` names it with columns of the nearest nested object (#681), read
             by the same search as the distance; a column named as a declared column or a row field raises
             ``SchemaError``. Raises ``TypeError`` unless a ``str``, a ``NestedVectors`` or None, or beside no
@@ -525,10 +538,11 @@ class SearchTable:
         to it by the mapping's space, and with no applied order they come nearest first, a tie broken by the key
         (PRD-F49, PRD-O10, PRD-C21). It is a filter, so ``recordsTotal`` and the caches' keys do not change, and
         ``recordsFiltered`` is the number of hits kept. One search draws them, every filter inside its ``knn`` clause;
-        the page and the counts find them again by ``_id`` under the same filters. It is checked as ``SQLTable.fetch``
-        checks it, before any request; the draw takes the form of the engine the client serves. On a table that
-        declares row fields (``distance_column``, ``NestedVectors`` columns), one ``script_score`` search of the page's
-        documents after the page's fills them; every row of every other answer carries them as None (#681).
+        on Elasticsearch a request with a filter is counted first and, up to ``max_exact_rows`` matches, ranked by the
+        distance of each. The page and the counts find them again by ``_id`` under the same filters. It is checked as
+        ``SQLTable.fetch`` checks it, before any request; the draw takes the form of the engine the client serves. On a
+        table that declares row fields (``distance_column``, ``NestedVectors`` columns), one ``script_score`` search of
+        the page's documents after the page's fills them; every row of every other answer carries them as None (#681).
 
         ``query_text`` is the user's text, on a table built with ``full_text_search``: the documents are at most
         ``top_k``, the text's best matches alone, or beside a ``query_vector`` the best when the text's matches and the
@@ -548,6 +562,8 @@ class SearchTable:
                 ``max_result_window``; or the table's unique key has several columns; or ``query_vector`` holds a value
                 ``SQLTable.fetch`` refuses (another length than ``dimensions``, an element that is NaN, infinite or
                 too large, the zero vector under cosine).
+            SchemaError: ``query_vector`` is given with a client of OpenSearch, and ``vector_search`` sets
+                ``max_exact_rows``.
         """
         text = self._query_text(query_text, ranked)
         vector = self._query_vector(query_vector, ranked, client)
@@ -633,11 +649,55 @@ class SearchTable:
     async def _drawn(self, waits: _Waits, draw: Draw) -> list[str]:
         """The ids a draw keeps: its nearest documents' (``_hit_ids``), fused with its text half's matches when there
         is a query text (PRD-F50)."""
-        nearest, matched = draw
-        ids = [] if nearest is None else await self._hit_ids(waits, nearest, 'nearest documents')
-        if matched is None:
+        ids = await self._nearest_ids(waits, draw)
+        if draw.matched is None:
             return ids
-        return fused(ids, await self._hit_ids(waits, matched, 'text matches'), self._text_top_k)
+        return fused(ids, await self._hit_ids(waits, draw.matched, 'text matches'), self._text_top_k)
+
+    async def _nearest_ids(self, waits: _Waits, draw: Draw) -> list[str]:
+        """The ids of a draw's nearest documents, none for a query text alone: by its exact side where it has one and
+        the cluster takes scripts (``_exact_ids``), else by the ``knn`` search."""
+        if draw.nearest is None:
+            return []
+        if draw.exact is None or refuses_scripts(draw.exact.vector):
+            return await self._hit_ids(waits, draw.nearest, 'nearest documents')
+        return await self._exact_ids(waits, draw.nearest, draw.exact)
+
+    async def _exact_ids(self, waits: _Waits, nearest: Query, exact: Exact) -> list[str]:
+        """The ids of a filtered draw on Elasticsearch: by the score of each vector where few enough match (PRD-C21,
+        #727), else by the ``knn`` search (``nearest``), with a WARNING where too many do. A count of no vector is left
+        to it too: the table may not name the nested field that holds them."""
+        matching = await self._vectors_matching(waits, exact)
+        if 0 < matching <= exact.most:
+            scored = await self._scored(waits, exact)
+            if scored is not None:
+                return scored
+        ids = await self._hit_ids(waits, nearest, 'nearest documents')
+        if matching > exact.most:
+            log_approximate(exact.vector, len(ids))
+        return ids
+
+    async def _vectors_matching(self, waits: _Waits, exact: Exact) -> int:
+        """How many vectors ``exact`` would score; 0 where the count does not cover every shard or timed out, which the
+        ``knn`` search may."""
+        answer = await waits.search(index=self._index, body=exact.counted)
+        if not whole(answer):
+            return 0
+        return self._filtered(answer) if exact.vector.nested is None else nested_count(answer)
+
+    async def _scored(self, waits: _Waits, exact: Exact) -> list[str] | None:
+        """The ids of ``exact``'s search, a document without a distance, whose score is 0, left out; None, after a
+        WARNING, where the engine refused it (``log_failure``) or answered it in part: the ``knn`` search then answers
+        what it always did."""
+        try:
+            answer = await waits.search(index=self._index, body=exact.search)
+        except Exception as error:
+            log_failure(exact.vector, error)
+            return None
+        if not whole(answer):
+            log_unscored(exact.vector, 'partial answer')
+            return None
+        return [hit_id(hit) for hit in cast('SearchAnswer', answer)['hits']['hits'] if hit.get('_score')]
 
     async def _hit_ids(self, waits: _Waits, body: Query, what: str) -> list[str]:
         """The ids of a search's hits, in its order (PRD-F49): never its ``hits.total``, which counts about ``k`` per
@@ -716,11 +776,19 @@ class SearchTable:
 
     def _query_vector(self, vector: object, ranked: object, client: object) -> Vector | None:
         """The app's query vector as floats, with the table's declaration and whether the client serves
-        Elasticsearch, whose draw has its own form (PRD-F49, ``_knn``)."""
+        Elasticsearch, whose draw has its own form (PRD-F49, ``_knn``).
+
+        Raises:
+            SchemaError: the declaration sets what the client's engine has not (``exact_refusal``).
+        """
         if vector is None:
             return None
         declaration, floats = query_vector(vector, self._vector_search, ranked=ranked is not None)
-        return Vector(declaration, floats, elastic=is_elastic(client), nested=self._nested)
+        elastic = is_elastic(client)
+        if refused := exact_refusal(declaration, elastic=elastic):
+            raise SchemaError(refused)
+        cluster: object = getattr(client, 'transport', client)
+        return Vector(declaration, floats, elastic=elastic, nested=self._nested, cluster=cluster)
 
     # -- the start-up check -----------------------------------------------------------------------------------------
 
@@ -772,16 +840,20 @@ class SearchTable:
         ``indices.get_field_mapping`` call reads the vector field in every index ``index`` names; for a dotted field
         one ``field_caps`` call, when the client has it, reads the types of the object fields on its path against
         ``nested_vectors`` (PRD-D26); with ``nested_vectors`` on OpenSearch one ``info()`` call reads the server's
-        version, as before 3.5.0 a nested search finds no row under a filter other than exact values. A WARNING is
-        logged for each finding that leaves something unchecked, before any raise, and an INFO record, which is no
-        finding, for each OpenSearch index whose mapping can have full vectors read again, while the declaration sets no
-        ``candidates``.
+        version, as before 3.5.0 a nested search finds no row under a filter other than exact values; and on
+        Elasticsearch, unless the declaration sets ``candidates`` alone, one search of no hits asks whether the cluster
+        scores by a script, which a filtered request needs (PRD-C21). A WARNING is logged for each finding that leaves
+        something unchecked, before any raise (the script's search is sent only once the mapping fits), and an INFO
+        record, which is no finding, for each OpenSearch index whose mapping can have full vectors read again,
+        while the declaration sets no ``candidates``, and on Elasticsearch for a declaration that sets it without
+        ``max_exact_rows``, which gives up the exact answers under a filter.
 
         Returns:
             False when it logged a WARNING (the server refused a call with a 403, a mapping reports no space or no
             dimension, which is then not checked, the client has no ``field_caps`` for a dotted field's path, on
-            Elasticsearch the path contradicts ``nested_vectors``, or with ``nested_vectors`` on OpenSearch the
-            server runs a version before 3.5.0 or its version could not be read), True when it found nothing.
+            Elasticsearch the path contradicts ``nested_vectors``, or the cluster or some of its shards refuse scripts,
+            or with ``nested_vectors`` on OpenSearch the server runs a version before 3.5.0 or its version
+            could not be read), True when it found nothing.
 
         Raises:
             TypeError: the table has no ``vector_search``.
@@ -802,7 +874,8 @@ class SearchTable:
             return vector_not_checked(check)
         caps = await path_caps_async(client, check)
         version = await ask_info_async(client) if check.asks_version else NOT_ASKED
-        return vector_fits(check, VectorRead(answer, caps, version))
+        fits = vector_fits(check, VectorRead(answer, caps, version))
+        return await scripts_answered_async(cast('AsyncSearchClient', cast('object', client)), check) and fits
 
     def check_vector_search_sync(self, client: VectorMappingClient, /) -> bool:
         """``check_vector_search`` with a sync client (``OpenSearch``).
@@ -823,7 +896,8 @@ class SearchTable:
             return vector_not_checked(check)
         caps = path_caps(client, check)
         version = ask_info(client) if check.asks_version else NOT_ASKED
-        return vector_fits(check, VectorRead(answer, caps, version))
+        fits = vector_fits(check, VectorRead(answer, caps, version))
+        return scripts_answered(cast('SearchClient', cast('object', client)), check) and fits
 
     def _vector_check(self, client: object) -> VectorCheck:
         """The check of the table's ``vector_search`` with ``client``, whose engine it reads the mapping of."""
@@ -1054,7 +1128,7 @@ class SearchTable:
     ) -> dict[str, KeptList]:
         """The counts within a draw (PRD-R8): every column's within ``drawn``, the request's draw, but that of the pane
         ``searchPanesLast`` names, which takes its own draw without its selection, as on SQL."""
-        pane, draw, without = nearest.last or ('', ({}, None), {})
+        pane, draw, without = nearest.last or ('', Draw(None, None), {})
         own, others = pane_apart(counted, pane)
         counts = await self._counted_within(others, within_ids(drawn, nearest.within), waits)
         if own:
