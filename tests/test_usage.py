@@ -275,9 +275,10 @@ def linked_rows() -> list[dict[str, Any]]:
 
 
 @pytest.fixture
-def linked() -> Iterator[Any]:
+def linked(request: pytest.FixtureRequest) -> Iterator[Any]:
     """docs/usage.md's routes of a table linked to a graph view as written, behind FastAPI on an aiosqlite table,
-    for tenant 1: a call posts a body to a route and gives its status and its answer."""
+    for tenant 1: a call posts a body to a route and gives its status and its answer. A test's parameter is the table's
+    `max_filtered_count`."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -305,7 +306,9 @@ def linked() -> Iterator[Any]:
         'get_session': get_session,
         'current_tenant': known_tenant,
         'documents_table': documents_table,
-        'documents': SQLTable(documents_table, [Column('id'), Column('title')]),
+        'documents': SQLTable(
+            documents_table, [Column('id'), Column('title')], max_filtered_count=getattr(request, 'param', None)
+        ),
     }
     for block in GRAPH_BLOCKS:
         exec(compile(block, 'docs/usage.md', 'exec'), scope)  # noqa: S102
@@ -409,21 +412,37 @@ def test_the_graph_gets_every_key_that_matches_or_is_told_that_too_many_do(linke
     list. Catches a recipe that cuts the set, keeps the page's `start` or `length`, reads under the default maximum in
     place of the cap's, narrows by the selection, drops the filters, or answers a mistake as too many matches."""
     page = ranked_body(start=20, order=[{'column': 0, 'dir': 'desc'}], nodes=[7])
-    told = {'total': 1_300, 'too_many': False, 'error': None}
+    told = {'bounded': False, 'total': 1_300, 'too_many': False, 'error': None}
     assert linked('/documents/graph', {**page, **up_to(1_000)}) == (
         200,
         {'nodes': list(range(1, 1_001)), 'matched': 1_000, **told},
     )
     assert linked('/documents/graph', {**page, **up_to(1_001)}) == (
         200,
-        {'nodes': None, 'matched': 1_001, 'total': 1_300, 'too_many': True, 'error': None},
+        {'nodes': None, 'matched': 1_001, **told, 'too_many': True},
     )
     assert linked('/documents/graph', {**page, **up_to(0)}) == (200, {'nodes': [], 'matched': 0, **told})
     _, unfiltered = linked('/documents/graph', page)
     assert (unfiltered['too_many'], unfiltered['matched'], unfiltered['total']) == (True, 1_300, 1_300)
     _, mistaken = linked('/documents/graph', {**page, 'search': {'value': 'x' * 256}})
-    assert (mistaken['nodes'], mistaken['too_many']) == (None, False)
+    assert (mistaken['nodes'], mistaken['too_many'], mistaken['total']) == (None, False, 0)
     assert 'more than 255 characters' in mistaken['error']
+
+
+@pytest.mark.parametrize('linked', [500], indirect=True)
+def test_the_graph_is_told_that_a_bounded_count_is_not_the_number_of_matches(linked: Any):
+    """PRD-C20 in the recipe: on a table with `max_filtered_count` 500, a filter that matches 501 is `too_many` with the
+    bound as `matched` and `bounded` true, and with no filter the count is whole and equals the `total`. Catches an answer
+    that gives the bound as the number of matches."""
+    _, filtered = linked('/documents/graph', {**ranked_body(), **up_to(501)})
+    assert (filtered['too_many'], filtered['matched'], filtered['bounded'], filtered['total']) == (
+        True,
+        500,
+        True,
+        1_300,
+    )
+    _, unfiltered = linked('/documents/graph', ranked_body())
+    assert (unfiltered['matched'], unfiltered['bounded'], unfiltered['total']) == (1_300, False, 1_300)
 
 
 def test_the_graphs_request_reads_a_searchbuilder_value_as_the_tables_does(linked: Any):

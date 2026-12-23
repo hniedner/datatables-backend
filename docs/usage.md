@@ -1653,6 +1653,7 @@ async def graph_route(params: GraphParams, session: Session, tenant: Tenant) -> 
     return {
         'nodes': None if response.error else [row['id'] for row in response.data],
         'matched': response.recordsFiltered,
+        'bounded': bool(response.recordsFilteredBounded),  # more match than `matched`
         'total': response.recordsTotal,
         'too_many': too_many,
         'error': None if too_many else response.error,
@@ -1665,7 +1666,7 @@ async def graph_route(params: GraphParams, session: Session, tenant: Tenant) -> 
 | more match | null | their number | true | null |
 | a user's mistake in a filter | null | 0 | false | the message |
 
-`total` is the number of the user's rows before any filter.
+`total` is the number of the user's rows before any filter; beside a mistake it is 0, as nothing was counted.
 
 `GRAPH_CAP` and `MAX_SELECTION` are the app's own settings, not limits of the library. For a "show all" action add a
 second route whose parser has a larger maximum, such as `datatables_request_parser(max_length=20_000)`: the page then
@@ -1678,12 +1679,14 @@ picks a route, and the browser never names the number. The library's own bounds 
   time, so that the graph finds other rows than the table for a value such as `&lt;`.
 - The route ignores the picked nodes. If it did not, a click on one node would empty the graph around it.
 - A table that holds more rows than the cap answers `too_many` before the user has filtered anything, too. `matched` is
-  then the `total`, so the page shows its notice only when `matched` is below it.
+  then the `total`, so the page shows its notice only when the two differ. Do not test for a smaller `matched`: with a
+  [total cache](#a-shared-total-cache) the `total` of a filtered request can be older, and so the smaller of the two.
 - The request reads every declared column of each row, though the graph uses the key alone. What that costs is
   [measured](databases.md#a-request-for-the-keys-of-a-graph-reads-every-declared-column).
 - On OpenSearch and Elasticsearch the smaller of the cap and the table's `max_result_window` (10,000 by default) holds.
 - On a table with [`max_filtered_count`](#a-bounded-filtered-count), a filter that matches more rows than that bound is
-  `too_many` as well, also below the cap, and `matched` is then the bound, which is below the `total`.
+  `too_many` as well, also below the cap. `matched` is then the bound and `bounded` is true, so the page says "more
+  than". Such a count cannot tell a filter that keeps every row, so the notice then shows although no row is left out.
 
 ### The page
 
@@ -1729,7 +1732,7 @@ const filtersOf = ({ search, columns, searchBuilder, searchPanes }) =>
     search,
     columns.map(({ data, search, columnControl }) => [data, search, columnControl]),
     searchBuilder,
-    searchPanes,
+    Object.entries(searchPanes ?? {}).filter(([, values]) => Object.keys(values).length), // the panes with a choice
   ]);
 
 table.on('draw', async () => {
@@ -1747,8 +1750,9 @@ table.on('draw', async () => {
   }
   if (mine !== lastGraph || answer.error) return; // the graph stays as it is
   drawGraph(answer.nodes); // null when too many match: all its nodes, unrestricted
-  const narrowed = answer.matched < answer.total; // else no filter has left a row out: no notice
-  showNotice(answer.too_many && narrowed ? `Too many matches to show in the graph: ${answer.matched}` : '');
+  const filtered = answer.matched !== answer.total; // equal when nothing is filtered: no notice
+  const number = answer.bounded ? `more than ${answer.matched}` : answer.matched;
+  showNotice(answer.too_many && filtered ? `Too many matches to show in the graph: ${number}` : '');
 });
 ```
 
@@ -1762,10 +1766,10 @@ table.on('draw', async () => {
 - `drawGraph` and `showNotice` are your own: `drawGraph(null)` shows all the graph's nodes, `drawGraph(keys)` only
   those, and an empty list none.
 
-(MEASURED 2026-12-23: the script was run in Node 26 against stand-ins for DataTables and `fetch`, with a refused
-selection, a refused graph request, answers out of order, too many matches, a page turn, a sort and changed filters; not
-in a browser. READ from DataTables 3.1.8,
-`dataTables.js`: `ajax.data` at lines 5578-5590 and `ajax.params()` at line 9730.)
+(MEASURED 2026-12-23 in Node 26: the script was run with DataTables 3.1.8 in jsdom, against a stand-in for the routes:
+the first draw, a page turn, a sort, two searches, and picks sent as a list, stored and refused. A refused graph
+request, answers out of order, a bounded count, an older total and the filters other than the search were run against
+stand-ins for DataTables too. It was not run in a browser.)
 
 Source: PRD-F48 and PRD-O9 for `ranked`, PRD-F31 for the scope, PRD-C15 for the total cache, PRD-P13 and PRD-C12 for
 the page length; `tests/test_usage.py` runs the Python of this section as written.

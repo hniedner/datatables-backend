@@ -2557,9 +2557,9 @@ in CI) unless an entry says otherwise.
 - **What you see:** the request that gives a graph its nodes ([the
   recipe](usage.md#the-tables-filters-decide-what-the-graph-shows)) reads every declared column of each row, though the
   graph uses the key alone. The figures are the cost of reading that many rows, to choose a cap by: a filter that
-  matches as many rows as the cap is the dearest one answered with nodes, and above the cap no row is read. Over 100,000
-  rows of 12 columns, about 530 bytes a row as JSON, of which 41,059 matched one SearchBuilder criterion, `fetch_sync`
-  took (the median of 7 runs, the slowest in brackets):
+  matches as many rows as the cap is the dearest one answered with nodes, and above the cap no page is read, though the
+  counts still go over every match. Over 100,000 rows of 12 columns, about 530 bytes a row as JSON, of which 41,059
+  matched one SearchBuilder criterion, `fetch_sync` took (the median of 7 runs, the slowest in brackets):
 
   | Engine | 10 rows | 1,000 rows | 10,000 rows |
   |---|---|---|---|
