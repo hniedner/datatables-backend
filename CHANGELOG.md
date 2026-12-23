@@ -5,6 +5,14 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- PostgreSQL: the WARNING `datatables_nearest_rows_approximate` no longer says that an index answered where the column may
+  have none and the rows are exact (PRD-C21, #724).
+- PostgreSQL: `check_vector_search` logs a WARNING, and returns False, for an index that serves no filtered request between
+  10,001 and 500,000 matching rows, while `max_exact_rows` is unset and `top_k` is at most 100: the database does not hold the key unique, or
+  other tables inherit from the table (PRD-D25, #724).
+
 ## [2.6.0] - 2026-12-23
 
 **Known limit on Elasticsearch, as in every release (#721):** a search by meaning can return a full page that misses some of
@@ -70,9 +78,18 @@ and over child vectors it does so with the setting too.
   and more statements: a catalogue lookup and the probe for a `top_k` up to 100, and where these do not answer, a second
   count before the exact query. A request without a filter over a select or a join, with a `top_k` above
   100, is now measured row by row up to 500,000 rows. `max_exact_rows=10_000` restores 2.5.0's answers.
+- PostgreSQL, the same requests where the 1,000 nearest rows cannot be read: the column has only an index with a WHERE clause (2.5.0
+  could use it under a matching filter), the key and the vector come from two tables (on Django, a vector across a forward
+  path), the database does not hold the key unique, or other tables inherit from the table. Each measures every matching row, from 10,001 to 500,000. The same
+  setting brings the index back.
+- PostgreSQL with pgvector 0.8 and both iterative scans off: a filtered request above 10,000 rows, which raised
+  `SchemaError`, is now answered up to 500,000.
+- `check_vector_search` now returns False for an index on another expression of the vector column (PostgreSQL), and for a
+  `max_exact_rows` on a column without an HNSW index (Oracle): a start-up check that insists on True then fails.
 - **Oracle, a table that already sets `max_exact_rows`:** 2.5.0 ignored it and answered exactly at every size. Above it,
   a request without a filter now gets the vector index's answer where the column has one, 99.8% of the true nearest 100
-  on average and 94% at worst as measured. A request with a filter and a `top_k` up to 100 can get it too, where the 1,000
+  on average and 94% at worst as measured with an HNSW index; with an IVF one alone, which Oracle can take there too, 96.8% and
+  92% on other, synthetic data. A request with a filter and a `top_k` up to 100 can get it too, where the 1,000
   rows nearest without the filter hold a full page: 99.8% or more of the true nearest 100 on average and 96% at worst, and at a
   `top_k` of 10 at worst 70%. Remove the setting to keep every answer exact. Child vectors stay
   exact either way.

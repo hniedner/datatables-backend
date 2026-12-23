@@ -35,6 +35,8 @@ from .pgvector import scan_settings
 from .pgvector import scans_fix
 from .running import dialect_of
 from .running import translated_schema
+from .vector import EXACT_CEILING
+from .vector import probes
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
@@ -263,10 +265,12 @@ def _serving(declaration: VectorSearch, indexes: Sequence[Row[str, str, str, int
     return [method for method, operator_class, _, *rest in indexes if (operator_class, *rest) == needed]
 
 
-async def check_vector(waits: Waits, declaration: VectorSearch | None, vectors: tuple[FromClause, bool]) -> bool:
+async def check_vector(
+    waits: Waits, declaration: VectorSearch | None, vectors: tuple[FromClause, Sequence[Expr]]
+) -> bool:
     """``check_vector_search`` and its sync form, written once (PRD-D25): every finding is gathered, the WARNINGs
-    logged, then the errors raised as one. ``vectors`` is where the vector column is, and whether that is the child
-    table of child vectors (PRD-D26)."""
+    logged, then the errors raised as one. ``vectors`` is where the vector column is, and the unique key's columns
+    there, none for the child table of child vectors, whose rows are grouped by it (PRD-D26)."""
     if declaration is None:
         raise TypeError(
             'check_vector_search checks a table built with vector_search: pass vector_search=VectorSearch(field, '
@@ -285,19 +289,19 @@ async def check_vector(waits: Waits, declaration: VectorSearch | None, vectors: 
 
 
 async def _checked_exact(
-    waits: Waits, engine: ExactEngine, declaration: VectorSearch, vectors: tuple[FromClause, bool]
+    waits: Waits, engine: ExactEngine, declaration: VectorSearch, vectors: tuple[FromClause, Sequence[Expr]]
 ) -> bool:
     """``check_vector`` on a database that answers exact: its own check, then the index a ``max_exact_rows`` the table
     sets draws from (Oracle, ``IndexDraw``), which under child vectors serves no draw (PRD-D26)."""
-    source, by_child = vectors
+    source, keys = vectors
     found = await engine.check(waits, declaration, source)
-    if engine.index is None or declaration.max_exact_rows is None or by_child:
+    if engine.index is None or declaration.max_exact_rows is None or not keys:
         return found
     return await engine.index.check(waits, declaration, source) and found
 
 
 async def _checked_postgresql(
-    waits: Waits, dialect: Dialect, declaration: VectorSearch, vectors: tuple[FromClause, bool]
+    waits: Waits, dialect: Dialect, declaration: VectorSearch, vectors: tuple[FromClause, Sequence[Expr]]
 ) -> bool:
     """``check_vector`` on PostgreSQL: every finding gathered (``_findings``), the WARNINGs logged, then the errors
     raised as one."""
@@ -310,7 +314,7 @@ async def _checked_postgresql(
 
 
 async def _findings(
-    waits: Waits, dialect: Dialect, declaration: VectorSearch, vectors: tuple[FromClause, bool]
+    waits: Waits, dialect: Dialect, declaration: VectorSearch, vectors: tuple[FromClause, Sequence[Expr]]
 ) -> tuple[list[str], list[str]]:
     """The errors and the WARNINGs of ``check_vector_search``: the extension, then, with it installed, the settings,
     read beside a cast to its type in its own schema, and the column."""
@@ -367,7 +371,7 @@ async def _schema_error(waits: Waits, schema: str, declared: str | None) -> str 
 
 async def _check_column(
     waits: Waits,
-    vectors: tuple[FromClause, bool],
+    vectors: tuple[FromClause, Sequence[Expr]],
     declaration: VectorSearch,
     dialect: Dialect,
     settings: tuple[str | None, str | None],
@@ -375,9 +379,9 @@ async def _check_column(
     """The vector column's errors and WARNINGs (PRD-D25): that it exists and is of a type ``vector_type`` takes, of
     ``dimensions``, and the indexes on it, read from the catalogue where the vectors' source is a table; any other
     source is one WARNING."""
-    source, child = vectors
+    source, keys = vectors
     if not isinstance(source, Table):
-        named = 'the child table of child_vectors' if child else "the table's source"
+        named = 'the child table of child_vectors' if not keys else "the table's source"
         return [], [
             f"{named} is no Table but a join, a select or an alias, so the vector column's type and its index "
             'are not checked.'
@@ -390,8 +394,57 @@ async def _check_column(
         return [error], []
     if warning is not None:
         return [], [warning]
+    read = cast('Expr', source.c[declaration.field]), keys
+    return [], await _index_warnings(waits, name, declaration, read, settings)
+
+
+async def _index_warnings(
+    waits: Waits,
+    name: str,
+    declaration: VectorSearch,
+    read: tuple[Expr, Sequence[Expr]],
+    settings: tuple[str | None, str | None],
+) -> list[str]:
+    """The WARNINGs of the indexes on the vector column of the table ``name`` (``index_findings``), and where one
+    serves, of a key or a table a filtered draw cannot read it by (``_unprobed``). ``read`` is the vector column
+    and the key's columns."""
+    column = cast('ColumnClause[object]', read[0]).name
     indexes = (await waits.execute(VECTOR_INDEXES.params(relation=name, column=column), beside=True)).all()
-    return [], index_findings(column, declaration, indexes, settings)
+    asked = not _METHODS.isdisjoint(_serving(declaration, indexes)) and _is_probed(declaration, read[1])
+    unprobed = await _unprobed(waits, name, declaration, read) if asked else []
+    return [*index_findings(column, declaration, indexes, settings), *unprobed]
+
+
+def _is_probed(declaration: VectorSearch, keys: Sequence[Expr]) -> bool:
+    """Whether a filtered draw is one a probe answers (PRD-C21): with ``max_exact_rows`` unset, for a ``top_k`` that
+    ``probes``, and by a key of one column, as every request refuses another."""
+    return declaration.max_exact_rows is None and probes(declaration.top_k) and len(keys) <= 1
+
+
+async def _unprobed(waits: Waits, name: str, declaration: VectorSearch, read: tuple[Expr, Sequence[Expr]]) -> list[str]:
+    """The WARNING of a table ``name`` whose index serves a draw but not a filtered one with ``max_exact_rows`` unset
+    (PRD-C21, ``probe_serves``): other tables inherit from it, else the database does not hold the key unique."""
+    vectors, keys = read
+    if not await probe_serves(waits, declaration, vectors, None):
+        why = (
+            f'PostgreSQL marks {name} as a table others inherit from (INHERITS; after the last of them is dropped, '
+            'until an ANALYZE of it)'
+        )
+        return [_measured(why, 'Set', declaration)]
+    if not keys or await probe_serves(waits, declaration, vectors, keys[0]):
+        return []
+    named = cast('ColumnClause[object]', keys[0]).name
+    fix = f'If its values are unique, add a unique constraint or index on {named} alone; else set'
+    return [_measured(f'the database does not hold the key {named} unique', fix, declaration)]
+
+
+def _measured(why: str, fix: str, declaration: VectorSearch) -> str:
+    """The WARNING of an index no probe can read (``_unprobed``), with its cause and what to do."""
+    return (
+        f'{why}, so the index on the vector column is not read for a filter that leaves more than '
+        f'{declaration.exact_up_to:,} rows with a vector: the distance of each is computed, up to {EXACT_CEILING:,}. '
+        f'{fix} max_exact_rows, above which the index answers and can miss most of the nearest rows.'
+    )
 
 
 def relation_name(
@@ -504,7 +557,8 @@ def _unserved(column: str, declaration: VectorSearch, indexes: Sequence[Row[str,
     return (
         f'the column {column} has an index under {_described(indexes)}, and the declared distance '
         f'{declaration.distance} needs {needed} (one with a WHERE clause serves only a request whose filters imply '
-        f'it): above max_exact_rows no index serves the nearest rows, which sort every row the filters leave; {fix}.'
+        f'it, and with max_exact_rows unset only above {EXACT_CEILING:,} matching rows): above max_exact_rows no index '
+        f'serves the nearest rows, which sort every row the filters leave; {fix}.'
     )
 
 
