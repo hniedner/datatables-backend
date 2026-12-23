@@ -1679,6 +1679,9 @@ REFUSALS = [
         id='expensive-queries-not-allowed',
     ),
     pytest.param('failed to create query: cannot execute [inline] scripts', 'inline', id='no-inline-scripts'),
+    pytest.param(
+        'failed to create query: cannot execute scripts using [score] context', 'inline', id='no-scripts-in-a-score'
+    ),
 ]
 
 
@@ -1764,6 +1767,8 @@ def read_draw(body: Mapping[str, Any]) -> DrawRead:
         [clause] = listed(query['bool']['must'])
         assert (clause['nested']['path'], clause['nested']['score_mode']) == (NESTED, 'max'), clause
         assert 'inner_hits' not in clause['nested'], clause
+        # an index of several that lacks the nested field would fail its shards
+        assert clause['nested']['ignore_unmapped'] is True, clause
         spec, nested = clause['nested']['query']['script_score'], True
         clauses = [*conjuncts({'bool': {'filter': query['bool']['filter']}}), *conjuncts(spec['query'])]
     distance, name = scripted(spec['script'], elastic=True)
@@ -1809,6 +1814,7 @@ class ElasticCluster(Cluster):
         self.matching: Callable[[int], int] = lambda found: found
         self.refusal: Exception | None = None
         self.partial_kinds: set[str] = set()
+        self.client: Any = None
 
     def reached(self, *, nested: bool) -> bool:
         """Whether a clause finds the vector field: a flat one, or one inside a `nested` query or aggregation."""
@@ -1900,15 +1906,15 @@ async def elastic_answered(
     searched: SearchTable, params: DTParams, recorded: ElasticCluster, **keywords: Any
 ) -> DTResponse:
     """The answer of `fetch`, for an `AsyncElasticCluster`, or `fetch_sync` with elasticsearch-py's client of that kind,
-    whose `search` and `count` ``recorded`` answers."""
+    whose `search` and `count` ``recorded`` answers: one client a cluster, as an app keeps one."""
     if not isinstance(recorded, AsyncElasticCluster):
-        client = Elasticsearch(UNREACHABLE)
+        client = recorded.client = recorded.client or Elasticsearch(UNREACHABLE)
         vars(client).update(search=recorded.search, count=recorded.count)
         try:
             return searched.fetch_sync(params, client, **keywords)
         finally:
             client.close()
-    async_client = AsyncElasticsearch(UNREACHABLE)
+    async_client = recorded.client = recorded.client or AsyncElasticsearch(UNREACHABLE)
     vars(async_client).update(search=recorded.search, count=recorded.count)
     try:
         return await searched.fetch(params, async_client, **keywords)
@@ -4546,22 +4552,26 @@ async def test_a_cluster_that_refuses_the_script_is_answered_by_the_knn_draw_tol
     filtered request is answered by the knn draw, and one WARNING names the cause and `candidates`, the setting that asks
     for that draw alone; the table's next requests send the knn draw at once and log nothing. Another table asks for
     itself. Catches the refusal raised, where such a cluster answered every request without row fields before, a warning
-    for each request, a count and a refused search before each draw, and a refusal kept for every table of the process,
-    whatever cluster each asks. A table that sets `max_exact_rows` is told too: above its number it chose the knn draw,
+    for each request, a count and a refused search before each draw, and a refusal kept for every table of the process or
+    for another cluster the same table asks, which scores. A table that sets `max_exact_rows` is told too: above its number it chose the knn draw,
     below it the answer it asked for is not given."""
     searched = vector_table(vector=declared)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     kinds: list[list[str]] = []
+    refusing = elastic_cluster(through)
+    refusing.refusal = elastic_error(400, reason)
+    refusing.matching = lambda _found: declared.get('max_exact_rows', CEILING)  # not above it: no second WARNING
     for table in (searched, searched, vector_table(vector=declared)):
-        client = elastic_cluster(through)
-        client.refusal = elastic_error(400, reason)
-        client.matching = lambda _found: declared.get('max_exact_rows', CEILING)  # not above it: no second WARNING
-        response = await elastic_answered(table, request(*NAMES), client, scope=SCOPE, **nearest(QUERY))
+        refusing.searches.clear()
+        response = await elastic_answered(table, request(*NAMES), refusing, scope=SCOPE, **nearest(QUERY))
         assert (row_keys(response), response.recordsFiltered) == (DRAWN, 4)
-        kinds.append(sent(client))
+        kinds.append(sent(refusing))
         if table is searched:
             assert [level for level, _ in told(caplog)] == ['WARNING']
     assert kinds == [['count', 'script', 'knn', 'page'], ['knn', 'page'], ['count', 'script', 'knn', 'page']]
+    allowing = elastic_cluster(through)
+    await elastic_answered(searched, request(*NAMES), allowing, scope=SCOPE, **nearest(QUERY))
+    assert draws_sent(allowing) == ['count', 'script']
     record, *_ = caplog.records
     assert record.getMessage() == 'datatables_nearest_rows_approximate'
     assert (vars(record)['cause'], vars(record)['vector_field']) == ('refused', FIELD)
@@ -4602,21 +4612,72 @@ def test_a_refusal_met_by_the_requests_draw_holds_for_the_last_panes_own():
 
 
 @THROUGH
+@pytest.mark.parametrize('partial', [False, True], ids=['another-400', 'one-shard-of-two'])
+async def test_an_exact_draw_the_engine_fails_is_answered_by_the_knn_draw_and_told_on_each_request(
+    through: str, partial: bool, caplog: pytest.LogCaptureFixture
+):
+    """PRD-C21, #727: a 400 of the script draw for any other reason (a field of bytes) and an answer of it that lacks a
+    shard (one node refuses scripts) leave the request to the knn draw, as before there was a script draw; each request
+    logs one WARNING of the `cause` `refused` with the engine's type of the error and never its reason, which can quote
+    the query vector, and the next request asks again. Catches a request 2.7.0 answered that raises."""
+    searched, client = vector_table(), elastic_cluster(through)
+    if partial:
+        client.partial_kinds = {'script'}
+    else:
+        client.refusal = elastic_error(400, 'only supports integer values, not [0.123456789]', 'illegal_argument')
+    for _ in range(2):
+        response = await elastic_answered(searched, request(*NAMES), client, scope=SCOPE, **nearest(QUERY))
+        assert (row_keys(response), response.recordsFiltered) == (DRAWN, 4)
+    assert draws_sent(client) == ['count', 'script', 'knn'] * 2
+    warned = [vars(record) for record in caplog.records if record.levelname == 'WARNING']
+    kind = 'partial answer' if partial else 'illegal_argument'
+    assert [(each['msg'], each['cause'], each['error']) for each in warned] == [
+        ('datatables_nearest_rows_approximate', 'refused', kind)
+    ] * 2
+    assert [name for name in (kind, 'candidates') if name not in warned[0]['fix']] == []
+    assert '0.123456789' not in logged_text(caplog)
+
+
+def test_an_exact_draw_failed_by_an_error_without_a_cause_is_told_by_the_errors_class(
+    caplog: pytest.LogCaptureFixture,
+):
+    """PRD-C21, #727: a 400 a proxy answers in text has no cause to name, and the request is answered all the same.
+    Catches a failure to read the error that takes the place of the answer."""
+    searched, client = vector_table(), elastic_cluster('sync')
+    client.refusal = BadRequestError('bad request', elastic_error(400, '').meta, 'bad request')
+    response = asyncio.run(elastic_answered(searched, request(*NAMES), client, scope=SCOPE, **nearest(QUERY)))
+    assert row_keys(response) == DRAWN
+    assert [vars(record)['error'] for record in caplog.records] == ['BadRequestError']
+
+
+def test_a_refusal_holds_for_the_copies_elasticsearch_py_makes_of_a_client():
+    """PRD-C21, #727: `client.options(...)`, which an app may call for each request, makes a copy of the client on the same
+    transport: a refusal met through one copy is remembered for the next. Catches a count and a refused search before
+    every draw of such an app, and a WARNING each."""
+    searched, recorded = vector_table(), elastic_cluster('sync')
+    recorded.refusal = elastic_error(400, 'cannot execute [inline] scripts')
+    with Elasticsearch(UNREACHABLE) as client:
+        for _ in range(2):
+            copy = client.options(request_timeout=5)
+            vars(copy).update(search=recorded.search, count=recorded.count)
+            assert row_keys(searched.fetch_sync(request(*NAMES), copy, scope=SCOPE, **nearest(QUERY))) == DRAWN
+    assert draws_sent(recorded) == ['count', 'script', 'knn', 'knn']
+
+
+@THROUGH
 @pytest.mark.parametrize(
     ('status', 'reason'),
     [
-        pytest.param(400, 'The query vector has a different number of dimensions [3] than the document vectors [4].',
-                     id='another-400'),
         pytest.param(403, 'action [indices:data/read/search] is unauthorized', id='403'),
         pytest.param(500, 'the shard failed', id='500'),
     ],
-)  # fmt: skip
+)
 async def test_any_other_error_of_the_exact_draw_raises_and_is_not_taken_for_a_refusal(
     through: str, status: int, reason: str, caplog: pytest.LogCaptureFixture
 ):
-    """PRD-C21, #727: an error of the script draw that names neither refusal, a 400 among them, raises as it came, logs
-    no WARNING and is not remembered: the next request is counted and drawn by the script again. Catches a refusal told
-    by its status alone, which answers a wrong declaration's requests approximately for good and hides its cause."""
+    """PRD-C21, #727: an error of the script draw that is no 400 raises as it came, logs no WARNING and is not
+    remembered: the next request is counted and drawn by the script again. Catches a failing server's requests answered
+    approximately, by a second search it has to serve."""
     searched = vector_table()
     failure = elastic_error(status, reason)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
@@ -4633,22 +4694,20 @@ async def test_any_other_error_of_the_exact_draw_raises_and_is_not_taken_for_a_r
 
 @THROUGH
 @SHAPED
-@pytest.mark.parametrize('kind', ['count', 'script'])
-async def test_a_count_or_an_exact_draw_that_does_not_cover_every_shard_raises_partial_result_error(
-    through: str, shaped: dict[str, Any], kind: str
+async def test_a_count_that_does_not_cover_every_shard_raises_partial_result_error(
+    through: str, shaped: dict[str, Any]
 ):
-    """PRD-C21, PRD-F49, #727: a count or a script draw answered by one shard of two raises `PartialResultError`, as
-    every partial search does, and the message holds no number of the query vector. Catches a partial count taken for
-    few matches (a script over far more than the ceiling), and a page without the missing shard's nearest, unnoticed."""
+    """PRD-C21, PRD-F49, #727: a count answered by one shard of two raises `PartialResultError`, as every partial search
+    does, and the message holds no number of the query vector. Catches a partial count taken for few matches: a script
+    over far more than the ceiling."""
     client = shaped_cluster(through, shaped)
-    client.partial_kinds = {kind}
+    client.partial_kinds = {'count'}
     error = await raised_async(
         lambda: elastic_answered(vector_table(**shaped), request(*NAMES), client, **nearest(SECRET))
     )
     assert isinstance(error, PartialResultError), repr(error)
-    assert sent(client)[-1] == kind
-    if kind == 'script' or shaped:
-        assert ('nearest documents' if kind == 'script' else 'nested vectors') in str(error)
+    assert sent(client) == ['count']
+    assert not shaped or 'nested vectors' in str(error)
     assert [number for number in ('0.123456789', '0.987654321') if number in str(error)] == []
 
 
@@ -4787,27 +4846,32 @@ async def test_on_elasticsearch_the_check_warns_where_the_cluster_refuses_the_sc
         assert [name for name in (cause, 'candidates') if name not in text] == []
 
 
-async def test_on_elasticsearch_the_check_warns_where_only_some_shards_refuse_the_script(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    'lost',
+    [
+        pytest.param({'_shards': {'total': 2, 'successful': 1, 'skipped': 0, 'failed': 1}}, id='a-failed-shard'),
+        pytest.param({'_clusters': {'total': 2, 'successful': 1, 'skipped': 1}}, id='a-skipped-cluster'),
+    ],
+)
+async def test_on_elasticsearch_the_check_warns_where_only_some_shards_or_clusters_refuse_the_script(
+    lost: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ):
-    """PRD-D25, #727: a script refused by some shards alone (a remote cluster, a node) comes back as an answer with failed
-    shards, not as an error; both checks return False with one WARNING each that names `candidates` and the
-    `PartialResultError` a filtered request then raises. Catches such an answer passed as a fit."""
-    partial = {**answer([], 0), '_shards': {'total': 2, 'successful': 1, 'skipped': 0, 'failed': 1}}
+    """PRD-D25, #727: a script refused by some shards alone (a node, a remote cluster, which `skip_unavailable` counts in
+    no shard) comes back as an answer, not as an error; both checks return False with one WARNING each that names
+    `candidates`. Catches such an answer passed as a fit."""
+    partial = {**answer([], 0), **lost}
     monkeypatch.setattr(ElasticIndices, 'probed', lambda _self, *, index, body: elastic_answer(partial))
     assert [result for result, _ in await both_checks(vector_table())] == [False, False]
-    assert [level for level, _ in told(caplog)] == ['WARNING', 'WARNING']
-    for _, text in told(caplog):
-        assert [name for name in ('candidates', 'PartialResultError') if name not in text] == []
     assert [(vars(record)['vector_field'], vars(record)['index']) for record in caplog.records] == [(FIELD, 'docs')] * 2
+    assert [level for level, text in told(caplog) if 'candidates' in text] == ['WARNING', 'WARNING']
 
 
 async def test_on_elasticsearch_the_check_treats_another_failure_of_the_script_search_as_of_its_other_calls(
     caplog: pytest.LogCaptureFixture,
 ):
     """PRD-D25, #727: a 403 of the check's search (the user may read the mapping and not the documents) returns False
-    with one WARNING each, which never quotes the server's reason, as it holds the user's name; any other failure
-    raises as it came. Catches the check failing an app's start-up for a missing privilege, and a server's failure taken
+    with one WARNING each, which never quotes the server's reason, as it holds the user's name; so does another 400,
+    whose requests the knn draw answers, naming the engine's type of it; any other failure raises as it came. Catches the check failing an app's start-up for a missing privilege, and a server's failure taken
     for a refusal."""
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     forbidden = elastic_error(403, 'action [indices:data/read/search] is unauthorized for user [secret-user]')
@@ -4815,7 +4879,12 @@ async def test_on_elasticsearch_the_check_treats_another_failure_of_the_script_s
     assert [result for result, _ in checked] == [False, False]
     assert [level for level, _ in told(caplog)] == ['WARNING', 'WARNING']
     assert 'secret-user' not in logged_text(caplog)
-    failure = elastic_error(400, 'an unknown failure')
+    caplog.clear()
+    checked = await both_checks(vector_table(), elastic_error(400, 'an unknown failure', 'illegal_argument'))
+    assert [result for result, _ in checked] == [False, False]
+    assert ['illegal_argument' in text for _, text in told(caplog)] == [True, True]
+    assert 'an unknown failure' not in logged_text(caplog)
+    failure = elastic_error(500, 'an unknown failure')
     fitting = mappings({'docs-1': dense_mapping()})
     assert raised(lambda: elastic_check_sync(vector_table(), fitting, refusal=failure)) is failure
     assert await raised_async(lambda: elastic_check(vector_table(), fitting, refusal=failure)) is failure

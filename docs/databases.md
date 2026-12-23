@@ -1638,7 +1638,7 @@ values, and it sees nothing else.
   vector collections support no inline scripts (READ:
   https://docs.aws.amazon.com/opensearch-service/latest/developerguide/serverless-vector-search.html, 2026-12-21), so
   a table there cannot declare row fields. A table without them sends no script on OpenSearch; on Elasticsearch a request with a query vector and a filter sends one
-  (#727), and a cluster that refuses it is answered by the `knn` search, with one WARNING. The script reads the stored vector
+  (#727), and a cluster that refuses it (`search.allow_expensive_queries` false, or a `script.allowed_types` without `inline` or a `script.allowed_contexts` without `score`) is answered by the `knn` search, with one WARNING. The script reads the stored vector
   itself, so the distance does not depend on the index's quantization or on the similarity the mapping names (an
   Elasticsearch `dot_product` or `max_inner_product` field answers one inner product). A score is at least 0, as Lucene
   requires, and never NaN, which fails the whole search with a 400 ("script_score script returned an invalid score
@@ -2278,7 +2278,7 @@ with Elasticsearch's answers.
   `KnnSearchBuilder`). `hits.total` reports `k`, so the count is the hits' number, as on OpenSearch. A
   `dense_vector` under `dot_product` takes unit-length vectors only, indexed and queried: Elasticsearch refuses a query
   vector of another length with its own error, which the library does not check before, since a request reads no
-  mapping; `max_inner_product` has no such rule and ranks by the same product. `cosine` is the default similarity of a
+  mapping, and which an exact answer under a filter does not meet, as its script checks no length (READ in Elasticsearch 8.19.0, not run); `max_inner_product` has no such rule and ranks by the same product. `cosine` is the default similarity of a
   float field, and `index: true` its default. `bfloat16` (9.3) stores floats of less precision and is taken as
   `float`; `byte` and `bit` are findings of `check_vector_search`. Its 403 names `view_index_metadata`.
 - **What to do:** declare `distance='inner_product'` for `max_inner_product` or `dot_product`, and under `dot_product`
@@ -2349,7 +2349,8 @@ with Elasticsearch's answers.
 - **How it is known:** MEASURED 2026-12-23 ([decision 042](decisions/042-the-neighbours-a-search-engine-is-asked-for.md)); pinned by
   `tests/test_opensearch_live.py` on `dtb-test-docs-vector-far` and `dtb-test-docs-vector-quantized`, where the request of 2.6.0
   finds none of the 10 nearest. Elasticsearch 9.0 to 9.4 were not run. The 1,000,000 documents were timed on a machine under other load (a load average of 7), 12 requests a
-  figure one at a time.
+  figure one at a time, so a 95th percentile is about the slowest, and 60 at 20 at once. Those of `knn` are higher than in the 2.7.0 runs, for that load. The count of nested vectors,
+  which is an aggregation over every one the filter leaves and stops at no bound, was not timed.
 - **Requirement:** PRD-D25, PRD-C21.
 
 ### A nested vector field is searched by its path

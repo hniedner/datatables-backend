@@ -642,7 +642,8 @@ While the app runs, three WARNINGs on the `datatables_backend` logger tell of a 
   rows with a vector match, on a table that leaves `max_exact_rows` unset: where an index on the column gave it, under a filter
   far from the query most of its rows can be wrong; where none can, PostgreSQL sorted every row and it is exact. Its `extra` holds `vector_field`, `max_exact_rows`, `top_k`, `rows`, `cause` (`filtered`), under
   child vectors `drawn`, and `fix`, what to do: narrow the rows, or set `max_exact_rows` above the rows the filter
-  leaves.
+  leaves. On Elasticsearch the same record tells of a filtered request that more than 10,000 documents match, and with the `cause` `refused`, and no `rows`, of one whose documents
+  Elasticsearch would not score, as on a cluster that refuses scripts ([below](#on-opensearch-and-elasticsearch)).
 - `datatables_nearest_rows_lost`, nearest rows the page could not find again by the key
   ([the entry](databases.md#a-nearest-row-the-page-cannot-find-again-is-logged-as-lost)).
 
@@ -966,7 +967,7 @@ documents = SearchTable(
 ```
 
 A `distance` the mapping contradicts goes unnoticed without the check below: the mapping's space ranks the documents, but for the exact answers of
-Elasticsearch (below), which the declared distance ranks. One search draws the `top_k`
+Elasticsearch (below), which the declared distance ranks. One search, but for those, draws the `top_k`
 nearest documents with every filter of the request, the `base_filter` and the `scope` inside its `knn` clause, sorted
 by the score and then the key; the page and the SearchPanes counts find them again by `_id` under the same filters,
 so a document outside the scope never comes back for one that shares its `_id` in another index. Over several indices
@@ -995,10 +996,11 @@ says so on each such request. Then:
   slowest 5% ([the figures, and how to tell](databases.md#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)).
 - `max_exact_rows=10_000` keeps the default bound and ends the WARNING, where ordinary filters are all your users have.
 
-The exact answer needs a cluster that allows scripts; one that refuses them answers as above that number, with one WARNING.
+The exact answer needs a cluster that allows scripts; one that refuses them answers as above that number, with one WARNING, and so does a
+request whose documents Elasticsearch cannot score for another reason, with one each time.
 Each vector scored again is a read: where memory does not hold them, `candidates` asks for fewer. A `dot_product` field takes
-unit-length vectors only, and Elasticsearch refuses a query vector of another length with its own error: normalise the
-vector, or map the field `max_inner_product`.
+unit-length vectors only, and Elasticsearch refuses a query vector of another length with its own error, but not for an exact answer, so an app that does not normalise
+sees some requests answered and others raise: normalise the vector, or map the field `max_inner_product`.
 
 An answer of fewer than `top_k` documents is kept as found, with no error and no WARNING: it cannot be told from fewer matching
 documents. On OpenSearch the `nmslib` engine refuses a filter inside the `knn` clause; index the field with `lucene` or `faiss`.

@@ -23,6 +23,7 @@ from typing import Protocol
 from typing import SupportsFloat
 from typing import TypedDict
 from typing import cast
+from weakref import WeakSet
 
 from ._lists import MAX_OPTIONS
 from ._lists import Listing
@@ -57,6 +58,7 @@ from ._opensearch.clients import answer_body
 from ._opensearch.clients import ask_field_caps
 from ._opensearch.clients import ask_info
 from ._opensearch.clients import ask_info_async
+from ._opensearch.clients import bad_request
 from ._opensearch.clients import forbidden
 from ._opensearch.clients import hit_id
 from ._opensearch.clients import is_elastic
@@ -77,9 +79,11 @@ from ._opensearch.declaration import check_unused_kinds
 from ._opensearch.declaration import checked_key
 from ._opensearch.declaration import held_column
 from ._opensearch.exact import Exact
+from ._opensearch.exact import error_type
 from ._opensearch.exact import exact_refusal
 from ._opensearch.exact import log_approximate
 from ._opensearch.exact import log_refused
+from ._opensearch.exact import log_unscored
 from ._opensearch.exact import nested_count
 from ._opensearch.exact import scripts_refused
 from ._opensearch.fields import Document
@@ -488,8 +492,8 @@ class SearchTable:
         self._full_text: FullTextSearch[Mapping[str, object]] | None = engine_full_text(
             full_text_search, self._vector_search, self._max_result_window
         )
-        #: The cluster refused a script's score, so the exact side is not asked again (``_exact_ids``)
-        self._scripts_refused: bool = False
+        #: The clusters that refused a script's score, whose exact side is not asked again (``Vector.cluster``)
+        self._refusing: WeakSet[object] = WeakSet()
         #: The most rows a query text ranks (PRD-F50)
         self._text_top_k: int = text_top_k(cast('FullTextSearch[object] | None', self._full_text), self._vector_search)
 
@@ -538,10 +542,11 @@ class SearchTable:
         to it by the mapping's space, and with no applied order they come nearest first, a tie broken by the key
         (PRD-F49, PRD-O10, PRD-C21). It is a filter, so ``recordsTotal`` and the caches' keys do not change, and
         ``recordsFiltered`` is the number of hits kept. One search draws them, every filter inside its ``knn`` clause;
-        the page and the counts find them again by ``_id`` under the same filters. It is checked as ``SQLTable.fetch``
-        checks it, before any request; the draw takes the form of the engine the client serves. On a table that
-        declares row fields (``distance_column``, ``NestedVectors`` columns), one ``script_score`` search of the page's
-        documents after the page's fills them; every row of every other answer carries them as None (#681).
+        on Elasticsearch a request with a filter is counted first and, up to ``max_exact_rows`` matches, ranked by the
+        distance of each. The page and the counts find them again by ``_id`` under the same filters. It is checked as
+        ``SQLTable.fetch`` checks it, before any request; the draw takes the form of the engine the client serves. On a
+        table that declares row fields (``distance_column``, ``NestedVectors`` columns), one ``script_score`` search of
+        the page's documents after the page's fills them; every row of every other answer carries them as None (#681).
 
         ``query_text`` is the user's text, on a table built with ``full_text_search``: the documents are at most
         ``top_k``, the text's best matches alone, or beside a ``query_vector`` the best when the text's matches and the
@@ -561,6 +566,8 @@ class SearchTable:
                 ``max_result_window``; or the table's unique key has several columns; or ``query_vector`` holds a value
                 ``SQLTable.fetch`` refuses (another length than ``dimensions``, an element that is NaN, infinite or
                 too large, the zero vector under cosine).
+            SchemaError: ``query_vector`` is given with a client of OpenSearch, and ``vector_search`` sets
+                ``max_exact_rows``.
         """
         text = self._query_text(query_text, ranked)
         vector = self._query_vector(query_vector, ranked, client)
@@ -656,7 +663,7 @@ class SearchTable:
         the cluster takes scripts (``_exact_ids``), else by the ``knn`` search."""
         if draw.nearest is None:
             return []
-        if draw.exact is None or self._scripts_refused:
+        if draw.exact is None or draw.exact.vector.cluster in self._refusing:
             return await self._hit_ids(waits, draw.nearest, 'nearest documents')
         return await self._exact_ids(waits, draw.nearest, draw.exact)
 
@@ -684,21 +691,29 @@ class SearchTable:
 
     async def _scored(self, waits: _Waits, exact: Exact) -> list[str] | None:
         """The ids of ``exact``'s search, a document without a distance, whose score is 0, left out; None, after a
-        WARNING, where the cluster refuses scripts, which the table then remembers."""
+        WARNING, where the engine refused it (``_unscored``) or answered it in part: the ``knn`` search then answers
+        what it always did."""
         try:
-            hits = self._hits(await waits.search(index=self._index, body=exact.search), 'nearest documents')
+            answer = await waits.search(index=self._index, body=exact.search)
         except Exception as error:
-            if not scripts_refused(error):
-                raise
-            self._refuse_scripts(exact)
+            self._unscored(exact.vector, error)
             return None
-        return [hit_id(hit) for hit in hits if hit.get('_score')]
+        if partial_answer(answer, index=self._index):
+            log_unscored(exact.vector, 'partial answer')
+            return None
+        return [hit_id(hit) for hit in cast('SearchAnswer', answer)['hits']['hits'] if hit.get('_score')]
 
-    def _refuse_scripts(self, exact: Exact) -> None:
-        """Remember that the cluster refuses scripts, told once, though requests under way at once each meet it."""
-        if not self._scripts_refused:
-            log_refused(exact.vector)
-        self._scripts_refused = True
+    def _unscored(self, vector: Vector, error: Exception) -> None:
+        """Log why the engine refused an exact draw, and remember a cluster that refuses scripts, told once though
+        requests under way at once each meet it. The count ran under the same filters, so a 400 is the script's; any
+        other ``error`` is raised."""
+        if not bad_request(error):
+            raise error
+        if not scripts_refused(error):
+            log_unscored(vector, error_type(error))
+        elif vector.cluster not in self._refusing:
+            self._refusing.add(vector.cluster)
+            log_refused(vector)
 
     async def _hit_ids(self, waits: _Waits, body: Query, what: str) -> list[str]:
         """The ids of a search's hits, in its order (PRD-F49): never its ``hits.total``, which counts about ``k`` per
@@ -788,7 +803,8 @@ class SearchTable:
         elastic = is_elastic(client)
         if refused := exact_refusal(declaration, elastic=elastic):
             raise SchemaError(refused)
-        return Vector(declaration, floats, elastic=elastic, nested=self._nested)
+        cluster: object = getattr(client, 'transport', client)
+        return Vector(declaration, floats, elastic=elastic, nested=self._nested, cluster=cluster)
 
     # -- the start-up check -----------------------------------------------------------------------------------------
 

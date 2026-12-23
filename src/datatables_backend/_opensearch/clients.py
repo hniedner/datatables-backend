@@ -189,6 +189,7 @@ def lower_bound(answer: Mapping[str, object]) -> bool:
 
 
 _FORBIDDEN = 403
+_BAD_REQUEST = 400
 
 
 def forbidden(error: Exception) -> bool:
@@ -196,6 +197,12 @@ def forbidden(error: Exception) -> bool:
     ``AuthorizationException`` carries 403; any other error whose ``status_code`` is 403 counts too."""
     status: object = getattr(error, 'status_code', None)
     return status == _FORBIDDEN
+
+
+def bad_request(error: Exception) -> bool:
+    """Whether the server answered the call with a 400."""
+    status: object = getattr(error, 'status_code', None)
+    return status == _BAD_REQUEST
 
 
 def whole_number(value: object, minimum: int) -> int | None:
@@ -225,7 +232,7 @@ def is_partial(fields: Mapping[str, object], counts: Mapping[str, int | None], i
     # A shard may be missing from the answer without being counted as failed
     missing = _fewer_answered(total, successful)
     timed_out = fields.get('timed_out') is True
-    if not (failed or missing or timed_out or _lost_clusters(fields)):
+    if not (failed or missing or timed_out or lost_clusters(fields)):
         return False
     log.error(
         'opensearch_answer_partial',
@@ -240,7 +247,7 @@ def is_partial(fields: Mapping[str, object], counts: Mapping[str, int | None], i
     return True
 
 
-def _lost_clusters(fields: Mapping[str, object]) -> bool:
+def lost_clusters(fields: Mapping[str, object]) -> bool:
     """Whether a cross-cluster search did not get a whole answer from every cluster: one was skipped, or (as
     Elasticsearch reports) failed, answered in part or is still running, whose shards may be in no count of
     ``_shards``; or fewer clusters answered than it searched, whatever the others are called."""

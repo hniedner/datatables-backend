@@ -5,6 +5,7 @@ can fill the page with documents that are not the nearest, so the documents the 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from collections.abc import Sequence
 from dataclasses import dataclass
 import logging
 from typing import TYPE_CHECKING
@@ -25,9 +26,13 @@ log = logging.getLogger('datatables_backend')
 _LARGEST_COUNT = 2**31 - 2
 #: The names of the aggregation that counts nested vectors
 _VECTORS, _HELD = 'vectors', 'held'
-#: What a cluster's refusal of a script's score says (MEASURED on 8.19.26 and 9.5.7): the setting it names, or that no
-#: inline script runs there
-_REFUSALS = ('search.allow_expensive_queries', 'cannot execute [inline] scripts')
+#: What a cluster's refusal of a script's score says: the setting it names, that no inline script runs there (both
+#: MEASURED on 8.19.26 and 9.5.7), or none in a score (``script.allowed_contexts``, READ in ``ScriptService``, 8.19.0)
+_REFUSALS = (
+    'search.allow_expensive_queries',
+    'cannot execute [inline] scripts',
+    'cannot execute scripts using [score] context',
+)
 
 
 @dataclass(frozen=True)
@@ -77,7 +82,9 @@ def _scored(vector: Vector, query: Query, has_vector: Query) -> Query:
         kept = {'bool': {'filter': [query, has_vector]}}
         return {'script_score': {'query': kept, 'script': exact_script(vector)}}
     scored: Query = {'script_score': {'query': has_vector, 'script': exact_script(vector)}}
-    nearest = {'nested': {'path': vector.nested, 'score_mode': 'max', 'query': scored}}
+    # an index of several without the nested field has no vector to score, and would fail the others' answer
+    clause: Query = {'path': vector.nested, 'score_mode': 'max', 'ignore_unmapped': True, 'query': scored}
+    nearest = {'nested': clause}
     return {'bool': {'filter': [query], 'must': [nearest]}}
 
 
@@ -107,9 +114,18 @@ def nested_count(answer: Mapping[str, object]) -> int:
 
 
 def scripts_refused(error: Exception) -> bool:
-    """Whether the cluster refused the search for its script: a 400 as many others, told apart by its reason."""
-    told = f'{error} {getattr(error, "body", "")}'
-    return any(refusal in told for refusal in _REFUSALS)
+    """Whether the cluster refused the search for its script: a 400 as many others, told apart by its reason, which
+    elasticsearch-py's error shows."""
+    return any(refusal in str(error) for refusal in _REFUSALS)
+
+
+def error_type(error: Exception) -> str:
+    """The engine's name for ``error``, never its reason, which can quote a request's values."""
+    body = cast('Mapping[str, Mapping[str, Sequence[Mapping[str, object]]]]', getattr(error, 'body', None))
+    try:
+        return str(body['error']['root_cause'][0]['type'])
+    except (LookupError, TypeError):
+        return type(error).__name__
 
 
 #: What a cluster that refuses scripts leaves the app to do, also as ``check_vector_search`` says it
@@ -122,8 +138,24 @@ REFUSED = (
 
 
 def log_refused(vector: Vector) -> None:
-    """The WARNING ``datatables_nearest_rows_approximate`` of a cluster that refuses scripts, logged once a table."""
+    """The WARNING ``datatables_nearest_rows_approximate`` of a cluster that refuses scripts, logged once a cluster."""
     log.warning('datatables_nearest_rows_approximate', extra={**_told(vector), 'cause': 'refused', 'fix': REFUSED})
+
+
+def log_unscored(vector: Vector, error: str) -> None:
+    """The same WARNING of an exact draw the engine failed for another reason, of type ``error``, on each request."""
+    extra = {**_told(vector), 'cause': 'refused', 'error': error, 'fix': unscored(error)}
+    log.warning('datatables_nearest_rows_approximate', extra=extra)
+
+
+def unscored(error: str) -> str:
+    """What an exact draw that failed with ``error`` leaves the app to do, also as ``check_vector_search`` says it."""
+    return (
+        f'Elasticsearch could not score the matching documents ({error}), so the index answers under the filter, and '
+        'the documents can be far from the nearest. The log of Elasticsearch has the reason; check_vector_search finds '
+        'a mapping that does not fit. Set candidates on VectorSearch, without max_exact_rows, to accept these answers '
+        'and end this WARNING.'
+    )
 
 
 def log_approximate(vector: Vector, found: int) -> None:

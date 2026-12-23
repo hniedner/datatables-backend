@@ -100,7 +100,7 @@ past 9999).
   `distance` the mapping contradicts goes unnoticed until `check_vector_search` runs, which raises for it.
 - On Elasticsearch a `dot_product` field takes unit-length vectors only, and Elasticsearch refuses a query vector of
   another length with its own error, the one mistake the library leaves to the engine: a request reads no mapping, so
-  the library cannot know the field's similarity per request.
+  the library cannot know the field's similarity per request. An exact answer does not refuse it, so the same vector can be answered under a filter and refused without one.
 - The search keeps the nearest rows, not the matching ones: a row without a vector (not yet embedded) or with a zero
   vector under cosine, and on SQLite one with an element that is NaN, is left out even when it matches every filter, as it has no distance to rank it by, and
   `recordsFiltered` is never more than `top_k`, the most rows one request ranks.

@@ -12,7 +12,8 @@ filter that kept the 7,021 farthest from the query, the page held 56% on the mea
 
 **It is not fixed above that number.** By default a request whose filter leaves more documents answers as in 2.7.0, and now logs the WARNING
 `datatables_nearest_rows_approximate`. Setting `max_exact_rows` higher fixes it, **where the server's memory holds the full vectors**: there 133,395
-documents took 58 ms on 8.19.26 and 36 ms on 9.5.7. Where it does not, a large number does harm. 1,000,000 documents of 768 dimensions on 8.19.26 in 8 GB, median and 95th percentile:
+documents took 58 ms on 8.19.26 and 36 ms on 9.5.7. Where it does not, a large number does harm. 1,000,000 documents of 768 dimensions on 8.19.26 in 8 GB, `top_k` 100, median and 95th percentile (12 requests one at
+a time, 60 at 20 at once, on a machine busy with other work, so 2.7.0's times too are higher than in its own notes below; the median and the percentile of the count are added to the score's):
 
 | Documents the filter leaves | one request at a time, 2.7.0 | each scored | 20 at once, 2.7.0 | each scored |
 |---|---|---|---|---|
@@ -22,14 +23,15 @@ documents took 58 ms on 8.19.26 and 36 ms on 9.5.7. Where it does not, a large n
 
 **What changes for an Elasticsearch table with `vector_search`:**
 
-- A filtered request sends one more search, the count, and at most `max_exact_rows` matches one with an inline script. A cluster that refuses scripts is answered as in 2.7.0, with one
-  WARNING for each table object; `check_vector_search` then logs a WARNING and returns False, so a start-up check that insists on True fails. Allow scripts, or set `candidates`.
+- A filtered request sends one more search, the count, and at most `max_exact_rows` matches one with an inline script. Under `nested_vectors` the count reads every nested vector the filter
+  leaves; what that costs on a large index was not measured.
+- Where Elasticsearch does not score the documents (it refuses scripts, the field holds bytes, or a shard fails), the request is answered as in 2.7.0, with a WARNING: one for a cluster that
+  refuses scripts, one a request for anything else. `check_vector_search` then logs a WARNING and returns False, so a start-up check that insists on True fails; so it does for a user who may
+  read mappings and not search (403). Allow scripts, or set `candidates`.
 - The new WARNING comes on every filtered request above 10,000 matches. `max_exact_rows=10_000`, written out, keeps the answers and ends it.
 - A table that sets `candidates` answers as in 2.7.0. Remove it, or set `max_exact_rows` beside it, for the exact answers.
 - An exact answer is ranked by the declared `distance`: where the mapping ranks by another, which `check_vector_search` raises for, the order changes.
-- Several indices or clusters behind one table, of which only some take scripts or map the field alike: a filtered request that at most `max_exact_rows` documents match can raise
-  `PartialResultError`, which `check_vector_search` warns of for scripts. Set `candidates` to keep 2.7.0's request.
-- A field of `element_type` `byte`, which `check_vector_search` raises for: a filtered request may raise now (not run). Set `candidates`.
+- On a field of the similarity `dot_product` a query vector that is not of unit length, which Elasticsearch refuses, is now answered where the answer is exact. Normalise it.
 
 **On OpenSearch** a set `max_exact_rows` now raises `SchemaError` at the first request with a query vector and in `check_vector_search`; it raised `ValueError` when the table was
 built, which cannot know its engine. `SearchTable` takes it for Elasticsearch.

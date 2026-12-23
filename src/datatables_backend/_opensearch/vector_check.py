@@ -17,13 +17,17 @@ from ..protocol import SchemaError
 from .clients import INFO_UNREAD
 from .clients import answer_body
 from .clients import ask_field_caps
+from .clients import bad_request
 from .clients import forbidden
 from .clients import is_elastic
+from .clients import lost_clusters
 from .clients import shard_counts
 from .exact import REFUSED
 from .exact import answers_exactly
+from .exact import error_type
 from .exact import exact_refusal
 from .exact import scripts_refused
+from .exact import unscored
 from .mapping import ELASTIC_FIELD_CAPS_PRIVILEGE
 from .mapping import FIELD_CAPS_PRIVILEGE
 from .mapping import unfit
@@ -300,31 +304,36 @@ async def scripts_answered_async(client: _Searches, check: VectorCheck) -> bool:
 
 
 def _every_shard(answer: object, check: VectorCheck) -> bool:
-    """Whether every shard scored by the script; False after a WARNING where one failed, as a node or a remote cluster
-    that alone refuses scripts answers with the others' hits."""
-    if not shard_counts(cast('Mapping[str, object]', answer_body(answer)))['failed']:
+    """Whether every shard and cluster scored by the script; False after a WARNING where one did not, as a node or a
+    remote cluster that alone refuses scripts leaves the others' hits."""
+    fields = cast('Mapping[str, object]', answer_body(answer))
+    if not shard_counts(fields)['failed'] and not lost_clusters(fields):
         return True
-    log.warning(
-        'datatables_vector_search_check: some shards failed a search scored by a script, so a filtered search by '
-        'meaning that few enough documents match raises PartialResultError. Allow inline scripts on every node and '
-        'cluster the index is on, or set candidates on VectorSearch, without max_exact_rows.',
-        extra={'vector_field': check.declaration.field, 'index': check.index},
+    return _warned(
+        check,
+        'some shards or clusters failed a search scored by a script. A filtered search by meaning they answer in part '
+        'is then answered by the index, and can miss most of the nearest under a filter whose documents lie far from '
+        'the query. Allow inline scripts on every node and cluster the index is on, or set candidates on VectorSearch, '
+        'without max_exact_rows, to accept that.',
     )
+
+
+def _warned(check: VectorCheck, finding: str) -> bool:
+    """False, once ``finding`` is logged as a WARNING of the check."""
+    extra = {'vector_field': check.declaration.field, 'index': check.index}
+    log.warning('datatables_vector_search_check: %s', finding, extra=extra)
     return False
 
 
 def _script_failed(error: Exception, check: VectorCheck) -> bool:
-    """False, after a WARNING, for a cluster that refuses scripts and for a search the user may not run (403); any
-    other ``error`` is raised."""
-    if not (refused := scripts_refused(error)) and not forbidden(error):
+    """False, after a WARNING, for a cluster that refuses scripts or fails this one (400), whose filtered requests the
+    index answers, and for a search the user may not run (403); any other ``error`` is raised."""
+    if forbidden(error):
+        why = 'the server refused (403) a search, so it is not checked whether the cluster scores by a script.'
+        return _warned(check, why)
+    if not bad_request(error):
         raise error
-    unknown = 'the server refused (403) a search, so it is not checked whether the cluster scores by a script.'
-    log.warning(
-        'datatables_vector_search_check: %s',
-        REFUSED if refused else unknown,
-        extra={'vector_field': check.declaration.field, 'index': check.index},
-    )
-    return False
+    return _warned(check, REFUSED if scripts_refused(error) else unscored(error_type(error)))
 
 
 def vector_fits(check: VectorCheck, read: VectorRead) -> bool:

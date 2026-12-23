@@ -842,8 +842,8 @@ supported and raises. With `nested_vectors` on OpenSearch the check reads the se
 `info()`, a server that does not serve it, a refusal (naming `cluster:monitor/main`) or an answer without a version.
 On OpenSearch, while `candidates` is unset, an index whose mapping of the field can have full vectors read again (`mode: on_disk` but at `1x` or `2x`, or a
 `compression_level` of `4x` or more but `4x` under `mode: in_memory`, the `sq` encoder at 1, 2 or 4 bits, on `faiss` or `lucene`, or the `flat` method, which OpenSearch compresses unasked) is named at `INFO`, as `datatables_vector_search_candidates`, which does not change the result; a check that raises names none.
-On Elasticsearch the check sends one search of no hits with a script's score, which a request with a filter needs (PRD-C21): a cluster that refuses it logs one WARNING that names the
-setting. A declaration that sets `candidates` without `max_exact_rows` sends no such search, and an `INFO` record of the same name says that it gives up the exact answers. On OpenSearch
+On Elasticsearch the check sends one search of no hits with a script's score, which a request with a filter needs (PRD-C21): a cluster that refuses or fails it, or answers it in part, logs one WARNING that names the
+setting or the engine's type of the error, and so does a 403. A declaration that sets `candidates` without `max_exact_rows` sends no such search, and an `INFO` record of the same name says that it gives up the exact answers. On OpenSearch
 a set `max_exact_rows` is a finding that raises.
 
 - **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters inside
@@ -1664,7 +1664,7 @@ which pgvector and the search engines store a vector (`docs/databases.md`), or u
 pgvector has rounded it to float4 and then to half precision, as it does); a vector that is the zero vector under cosine
 once rounded so; on SQL a unique key of several columns or of a kind PRD-F48 refuses. One mistake is the engine's to
 refuse, as a request reads no mapping: Elasticsearch's `dot_product` similarity takes unit-length vectors only, and
-refuses a query vector of another length with its own error (`docs/databases.md`).
+its nearest-rows query refuses a query vector of another length with its own error (`docs/databases.md`); an exact answer (PRD-C21) does not.
 
 - **Reason:** With a key list from outside (PRD-F48) the request's filters narrow only the keys the app found, so a
   narrow filter can leave a short or empty page while more relevant rows exist; inside the database the filters apply
@@ -2263,7 +2263,7 @@ filtered request are answered exactly, at every size, and nothing is logged. An 
 does not take, one of another distance or one not loaded, raises nothing: the rows are right, and each such request
 measures the whole table, a filtered one too (decision 041).
 
-On the search engines the nearest rows are the engine's answer at every size: one nearest-rows query, the request's
+On the search engines the nearest rows are the engine's answer, but for the exact ones of Elasticsearch below: one nearest-rows query, the request's
 filters inside it, sorted by the score and then the unique key, whose first `top_k` hits are the rows kept. OpenSearch is
 asked for more neighbours than that, as an engine asked for `top_k` can fill the page with others than the nearest: a `k`
 of the declaration's `candidates`, or where it sets none of 10,000 with a filter, else twice `top_k` and at least 500 (decision 042). Elasticsearch is asked for a `k` and
@@ -2276,9 +2276,10 @@ the nearest, and on Elasticsearch, under a filter whose documents lie far from t
 Above it the nearest-rows query above answers, and, while `max_exact_rows` is `None`, the WARNING
 `datatables_nearest_rows_approximate` says so, with the vector field, the `max_exact_rows` in effect, `top_k`, the rows found, the `cause` `filtered` and what to do; a number the
 table sets is its own bound, and nothing is logged above it, as on PostgreSQL. A table that sets `candidates` and not `max_exact_rows` has the nearest-rows query alone, and
-one that sets both has it above `max_exact_rows`. A cluster that refuses scripts (`search.allow_expensive_queries` false, or no inline scripts) gets the
-nearest-rows query instead, one such WARNING of the `cause` `refused`, and from then on neither the count nor the script from that table object; any other error
-raises. A count of none leaves the answer to the nearest-rows query. The rule holds for the vector half of a fused request (PRD-F50) and for the draw of the
+one that sets both has it above `max_exact_rows`. Where Elasticsearch answers the scoring search with a 400, or in part, the
+nearest-rows query answers instead, as it would alone, with one such WARNING of the `cause` `refused`, which holds no number of rows and, but for a cluster that refuses scripts, names
+the engine's type of the error, never its reason. A cluster that refuses scripts (`search.allow_expensive_queries` false, no inline scripts, or none in a score) is told of once and from then
+on sent neither the count nor the script by that table through that client; any other failure is met, and told of, again on each request. Any other error raises. A count of none leaves the answer to the nearest-rows query. The rule holds for the vector half of a fused request (PRD-F50) and for the draw of the
 `searchPanesLast` pane (PRD-R8), each under its own filters. An answer of
 fewer than `top_k` hits is not told from fewer matching documents, so it raises nothing and logs nothing. Two copies of
 a shard can answer an approximate query differently (the engine's tool is `preference`), and Faiss's recall is lower

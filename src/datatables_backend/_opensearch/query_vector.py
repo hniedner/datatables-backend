@@ -19,3 +19,6 @@ class Vector:
     elastic: bool
     #: The nested field that holds the vectors (PRD-D26), else None
     nested: str | None = None
+    #: What stands for the cluster, whose refusal of scripts the table remembers: elasticsearch-py's transport, which
+    #: the copies its ``options()`` makes of a client share
+    cluster: object = None
