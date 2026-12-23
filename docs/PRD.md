@@ -680,7 +680,7 @@ raises `SchemaError` when the table is built; `dimensions` is the vector's lengt
 declared, so nothing is read from the database per request. `distance` is `'cosine'`, `'l2'` or `'inner_product'`, the
 library's names for pgvector's `<=>`, `<->` and `<#>`. `top_k` is the most rows one request ranks, a whole number from 1
 to 1,000. `max_exact_rows` is the most rows a request may match for its nearest rows to be exact at once (PRD-C21); `None`, the
-default, means 10,000 and lets a filtered request above it be answered as PRD-C21 says; any other value is a whole number of at least `top_k` and the only bound. `extension_schema` is the schema pgvector
+default, means 10,000 and lets a filtered request above it be answered as PRD-C21 says; any other value is a whole number of at least `top_k` and on PostgreSQL the only bound. `extension_schema` is the schema pgvector
 is installed in; `None`, the default, lets the search_path find it, and a schema set qualifies the distance operator and
 the vector type in every statement. `vector_type` is pgvector's type the distance is computed in: `'vector'`, the
 default, or `'halfvec'` for a `halfvec` column or for a `vector` column under a `halfvec(dimensions)` expression index;
@@ -792,7 +792,9 @@ it: the schema's private synonym first, then for a name without a schema a PUBLI
 type, other dimensions, another format, sparse), read from `ALL_TAB_COLUMNS`; where the column is flexible in its
 dimensions or its format it counts the values of another length or format over the whole table, with the condition
 that finds them, as such a value fails a request that keeps its row with Oracle's own error, unwrapped. A source that
-is no `Table` is not checked there (one WARNING). On MariaDB the check raises the same way for what the request refuses
+is no `Table` is not checked there (one WARNING). Where the table sets `max_exact_rows`, but not under child vectors, one
+WARNING tells of a column on which `ALL_INDEXES` shows no valid, visible HNSW index, or that the table is a view, whose
+index is not checked; neither an index's distance nor whether it is loaded is read. On MariaDB the check raises the same way for what the request refuses
 there, for a vector column the table lacks in the database a request reads it in (the declared schema, else
 `DATABASE()`, a table's and a database's name compared as `lower_case_table_names` stores them, a column's in any case),
 and for one that is no `VECTOR` of `dimensions` (another type, or other dimensions, whose every distance MariaDB gives
@@ -2218,12 +2220,13 @@ rule holds for every nearest-rows query of a request, each deciding for itself, 
 included: one whose only filter is that pane's own selection is drawn without a filter.
 
 On SQLite, on DuckDB, on Oracle, on MariaDB and on SQL Server the nearest rows are exact at every size, as none has an
-index the library uses for them (DuckDB's `vss` extension is experimental; on Oracle every statement ordered by a
-distance asks for an exact answer, `FETCH EXACT`, so an HNSW or IVF index on the column changes nothing; MariaDB's
+index the library uses for them unasked (DuckDB's `vss` extension is experimental; on Oracle every such statement asks
+for an exact answer, `FETCH EXACT`, so an HNSW or IVF index on the column changes nothing; MariaDB's
 vector index serves no statement the library writes, as it can fill a filtered page with wrong rows (#692); SQL Server's vector index filters after its
 search, which cannot keep `top_k` rows under a filter, decision 036): no count runs before the nearest-rows query, and
 `max_exact_rows` is validated and has no effect, so one declaration serves PostgreSQL, SQLite, DuckDB, Oracle, MariaDB
 and SQL Server.
+
 The query computes each distance once (under child vectors, each child row's, grouped to the row's nearest), sorts a
 row without one (a zero vector under cosine, an element that is NaN) last, and such rows are left out of the rows kept;
 on MariaDB, which sends a zero vector's cosine distance as 0.0, such rows are left out before the sort, by a test
@@ -2232,6 +2235,16 @@ vector's cosine distance as 1.0, a zero vector is left out by its norm (`VECTOR_
 and so is one shorter or longer than SQL Server measures an angle by.
 Its time grows with the rows the filters leave, and from a cold disk
 it can grow beyond the cost of reading the whole table (decisions 030, 034, 035, 037 and 038).
+
+Oracle is the exception where the table sets `max_exact_rows`, but not under child vectors. The count of PostgreSQL's
+then decides first, but where every size is answered exactly anyway. Above the bound a request without a filter asks
+for the index's answer (`FETCH APPROX`), ranked as PRD-O10 says, and one with a filter, of a `top_k` of at most 100,
+is answered by step 2 above, where the catalogue shows a valid, visible HNSW index on the vector column and a usable
+unique index of the key column alone (which Oracle makes for a primary key or a unique constraint that is not
+deferrable), both looked up by one statement. An answer of fewer than `top_k` rows is not kept: it and every other
+filtered request are answered exactly, at every size, and nothing is logged. An index the catalogue shows and Oracle
+does not take, one of another distance or one not loaded, raises nothing: the rows are right, and each such request
+measures the whole table, a filtered one too (decision 041).
 
 On the search engines the nearest rows are the engine's answer at every size: one nearest-rows query of `top_k`, the
 request's filters inside it, sorted by the score and then the unique key, whose hits are the rows kept. On Elasticsearch
@@ -3338,7 +3351,7 @@ decides. Each difference is stated here; every other answer is the same.
   - **Requirement:** PRD-C21
 - Above `max_exact_rows`, a request without a filter gets the index's answer, as an exact answer's cost grows with the
   matching rows, and a filtered one the rows that pass among the 1,000 nearest without the filter, or an exact answer: so
-  a filter can change which rows are found, not only narrow them. The index alone answers a filtered request where more than
+  a filter can change which rows are found, not only narrow them. On PostgreSQL the index alone answers a filtered request where more than
   500,000 rows with a vector (under child vectors, child rows) match, where the table sets `max_exact_rows`, and where the
   only filter is inside a database view or a row-level security policy, which no statement shows. Under a filter whose rows
   lie far from the query such a full page can hold hardly any of the true nearest rows: on the abstracts of decision 039
@@ -3353,6 +3366,8 @@ decides. Each difference is stated here; every other answer is the same.
   for a `top_k` of 100, fewer under a filter), so such a request raises, while a filtered one up to the ceiling is
   answered exactly: the library sets no pgvector setting, which would change the app's own vector queries too, and an
   error names the setting where a short page would hide it.
+  On Oracle, where a table sets `max_exact_rows`, the index alone answers no filtered request but one whose only filter
+  is inside a database view or a policy; and of rows at one distance at the cut, the index and not the key chooses.
   - **Between:** A request at or below `max_exact_rows`, and one above it
   - **Requirement:** PRD-C21
 - On OpenSearch before 3.5.0 a search by meaning over `nested_vectors` finds no row under any filter other than exact

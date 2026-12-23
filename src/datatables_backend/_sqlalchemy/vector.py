@@ -23,6 +23,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from ..columns import VectorSearch
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable
     from collections.abc import Callable
 
     from sqlalchemy.sql import FromClause
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql.expression import Subquery
     from sqlalchemy.types import TypeEngine
 
+    from .running import Waits
     from .stored import Expr
     from .stored import RowsSelect
 
@@ -79,6 +81,19 @@ class Filtered:
 
 
 @dataclass(frozen=True)
+class Indexed:
+    """What an engine that answers exact draws from its vector index above a ``max_exact_rows`` the table sets, before
+    its ``exact`` draw (PRD-C21, #691): ``counted`` as ``Nearest.counted``, and ``draw``, which answers with ``top_k``
+    usable rows and else misses: the nearest rows, or under a filter the probe's rows that pass it."""
+
+    counted: Select[int]
+    draw: Select[object]
+    #: Whether the probe can take an index and finds each row again by its stored key, asked before it; None without a
+    #: filter
+    serves: Callable[[Waits], Awaitable[bool]] | None
+
+
+@dataclass(frozen=True)
 class Nearest:
     """A query vector's draw (PRD-F49, PRD-C21), built before any statement runs. ``counted`` counts the rows with a
     vector the filters leave, at most ``exact_up_to`` + 1: at most ``exact_up_to`` take the ``exact`` draw, more what
@@ -110,6 +125,8 @@ class Nearest:
     #: What a draw with a filter runs above the bound before the ``index`` draw (PRD-C21); None for a draw without one,
     #: under a declared ``max_exact_rows``, and on every database but PostgreSQL
     filtered: Filtered | None = None
+    #: What an engine that answers exact draws from its index first, under a ``max_exact_rows`` the table sets (Oracle)
+    indexed: Indexed | None = None
 
 
 def without_collation(stored: TypeEngine[object]) -> TypeEngine[object]:

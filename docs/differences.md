@@ -43,9 +43,12 @@ past 9999).
   error, which `check_vector_search` counts. Before DuckDB 2.0, a zero vector under cosine ranks as the farthest row
   instead of taking no part ([the entry][databases-duckdb-zero]). DuckDB's full-text index (`fts`) is a copy the app
   builds again after a change ([the entry][databases-duckdb-fts]).
-- On Oracle every answer is exact too, with any vector index on the column: an HNSW or IVF index serves a plain `FETCH
-  FIRST` approximately, so the library writes `FETCH EXACT` ([the entry][databases-oracle-exact]), and `max_exact_rows`
-  has no effect. A request reads every row the filters leave, about 0.94 s warm at 1,000,000 rows of 768 dimensions
+- On Oracle every answer is exact too while `max_exact_rows` is unset, with any vector index on the column: an HNSW or
+  IVF index serves a plain `FETCH FIRST` approximately, so the library writes `FETCH EXACT` ([the
+  entry][databases-oracle-exact]). A `max_exact_rows` you set asks for the index above it, which without a filter can miss
+  some of the nearest rows; under a filter every matching row is measured where the 1,000 rows nearest without it do not
+  suffice, unlike on PostgreSQL ([side by side](usage.md#on-oracle), [decision
+  041](decisions/041-the-vector-index-on-oracle.md)). An exact request reads every row the filters leave, about 0.94 s warm at 1,000,000 rows of 768 dimensions
   and 0.026 s under a filter that keeps 1 row in 50 through an index on its column
   ([decision 035](decisions/035-search-by-meaning-on-oracle.md)). The vector column is a dense `VECTOR` of FLOAT32
   values, fixed or flexible; another format (FLOAT64, INT8, BINARY), a sparse column, and a stored value of another

@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from ..columns import Distance
     from ..columns import VectorSearch
     from ..columns import VectorType
+    from .exact import ExactEngine
     from .running import Waits
     from .stored import Expr
 
@@ -279,8 +280,20 @@ async def check_vector(waits: Waits, declaration: VectorSearch | None, vectors: 
         raise SchemaError(refusal)
     exact = exact_engine(dialect)
     if exact is not None:
-        return await exact.check(waits, declaration, vectors[0])
+        return await _checked_exact(waits, exact, declaration, vectors)
     return await _checked_postgresql(waits, dialect, declaration, vectors)
+
+
+async def _checked_exact(
+    waits: Waits, engine: ExactEngine, declaration: VectorSearch, vectors: tuple[FromClause, bool]
+) -> bool:
+    """``check_vector`` on a database that answers exact: its own check, then the index a ``max_exact_rows`` the table
+    sets draws from (Oracle, ``IndexDraw``), which under child vectors serves no draw (PRD-D26)."""
+    source, by_child = vectors
+    found = await engine.check(waits, declaration, source)
+    if engine.index is None or declaration.max_exact_rows is None or by_child:
+        return found
+    return await engine.index.check(waits, declaration, source) and found
 
 
 async def _checked_postgresql(

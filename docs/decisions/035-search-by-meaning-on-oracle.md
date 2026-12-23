@@ -51,7 +51,8 @@ scripts were run by hand and are not kept in the repository; the figures are cop
   draw orders a subquery's `d`, which returns the same rows. So the draw reads its keys and distances as a subquery.
 - MEASURED at 1,000,000 rows, top 100: 974 ms cold and 935 ms warm unfiltered, a full scan; under `grp = 0`, which
   keeps 1 row in 50 through the index on `grp`, 100 to 150 ms cold and 26 ms warm.
-- MEASURED: `max_exact_rows` would change nothing, as no index serves a draw. Every answer is exact, as on SQLite and
+- MEASURED: `max_exact_rows` would change nothing, as no index serves a draw (2.5.0; since 2.6.0 one the table sets asks
+  for the index, [decision 041](041-the-vector-index-on-oracle.md)). Every answer is exact, as on SQLite and
   DuckDB, with an HNSW or IVF index on the column or without one; the indexes are decision 036's.
 
 ## Child vectors
