@@ -2552,14 +2552,16 @@ in CI) unless an entry says otherwise.
   `elasticsearch`, `mongodb`).
 - **Requirement:** PRD-Q2 (the database's own driver is the adopter's to install).
 
-### A second request for the keys of a graph reads every declared column
+### A request for the keys of a graph reads every declared column
 
-- **What you see:** the request that gives a graph its nodes
-  ([the recipe](usage.md#the-tables-filters-decide-what-the-graph-shows)) reads every declared column of each row up to
-  the cap, though the graph uses the key alone. Over 100,000 rows of 12 columns, about 530 bytes a row as JSON, of
-  which 41,059 matched one SearchBuilder criterion, `fetch_sync` took (the median of 7 runs, the slowest in brackets):
+- **What you see:** the request that gives a graph its nodes ([the
+  recipe](usage.md#the-tables-filters-decide-what-the-graph-shows)) reads every declared column of each row, though the
+  graph uses the key alone. The figures are the cost of reading that many rows, to choose a cap by: a filter that
+  matches as many rows as the cap is the dearest one answered with nodes, and above the cap no page is read, though the
+  counts still go over every match. Over 100,000 rows of 12 columns, about 530 bytes a row as JSON, of which 41,059
+  matched one SearchBuilder criterion, `fetch_sync` took (the median of 7 runs, the slowest in brackets):
 
-  | Engine | A page of 10 | A cap of 1,000 | A cap of 10,000 |
+  | Engine | 10 rows | 1,000 rows | 10,000 rows |
   |---|---|---|---|
   | SQLite 3.53.1 | 45 ms (63) | 49 ms (81) | 138 ms (208) |
   | DuckDB 2.0.1 | 7 ms (15) | 28 ms (56) | 118 ms (147) |
@@ -2568,7 +2570,8 @@ in CI) unless an entry says otherwise.
   key alone took 69 and 39 ms. Send the graph the keys, not the rows: 10,000 whole rows are 5.3 MB of JSON, and
   writing them took about 100 ms more.
 - **How it is known:** MEASURED 2026-12-23 on a laptop (macOS, Python 3.14.7, SQLAlchemy 2.1.10) with database files on its disk,
-  warm, while it ran much other work (a load average of 36 to 39), so the times are upper bounds. The other databases,
+  warm, while it ran much other work (a load average of 36 to 39), so the times are upper bounds. Each
+  request was a page of that length out of the 41,059 matches, not one for all rows. The other databases,
   OpenSearch, Elasticsearch and MongoDB are not measured.
 - **Requirement:** PRD-C6, PRD-P13.
 

@@ -40,6 +40,7 @@ import pytest
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
+from datatables_backend import parse_request
 from datatables_backend.mongodb import MongoTable
 
 from .conftest import MONGODB_DATABASE
@@ -874,21 +875,14 @@ async def test_a_scope_of_one_in_keeps_the_documents_of_257_and_of_4000_keys(dat
                 assert (response.recordsTotal, response.recordsFiltered) == (count, len(rows))
 
 
-async def test_a_copy_of_the_tables_request_with_a_cap_answers_the_first_documents_and_counts_every_match(
-    database: Any,
-):
-    """PRD-P13, PRD-C2 on the server: a request read under the default maximum of 1,000 and copied with `start` 0 and a
-    cap of 1,500 as `length` answers the first 1,500 of the 2,500 matches in its order, with both counts whole; all rows (`length`
-    -1) under that maximum are refused with the same counts. Catches a page cut or refused at the maximum, and
-    `recordsFiltered` cut at the cap."""
+async def test_all_rows_are_every_match_at_the_maximum_and_refused_with_the_counts_over_it(database: Any):
+    """PRD-P13, PRD-C12 on the server: all rows (`length` -1) of a search that matches 2,500 documents, more than one
+    batch of a cursor holds, are answered whole under a maximum of 2,500, and refused with both counts under 2,499.
+    Catches a cursor read to its first batch only, a limit one below the maximum, and a refusal at the maximum."""
     db = holding(database, *NODES)
-    order = [{'column': 0, 'dir': 'desc'}]
-    page = request('node', 'label', start=20, search={'value': 'open'}, order=order)
-    capped = page.model_copy(update={'start': 0, 'length': 1_500})
-    for response in await both(GRAPHED, capped, db):
-        assert [row['node'] for row in response.data] == list(range(4_999, 0, -2))[:1_500], response.error
-        assert (response.recordsTotal, response.recordsFiltered) == (5_000, 2_500)
-    every = page.model_copy(update={'start': 0, 'length': -1})
-    for response in await both(GRAPHED, every, db):
-        assert (response.errorCode, response.data) == ('page_out_of_range', [])
-        assert (response.recordsTotal, response.recordsFiltered) == (5_000, 2_500)
+    columns = [{'data': name, 'searchable': True, 'orderable': True} for name in ('node', 'label')]
+    body = {'draw': 1, 'start': 0, 'length': -1, 'columns': columns, 'search': {'value': 'open'}}
+    for maximum, code, rows in ((2_500, None, list(range(1, 5_001, 2))), (2_499, 'page_out_of_range', [])):
+        for response in await both(GRAPHED, parse_request(body, max_length=maximum), db):
+            assert (response.errorCode, [row['node'] for row in response.data]) == (code, rows)
+            assert (response.recordsTotal, response.recordsFiltered) == (5_000, 2_500)

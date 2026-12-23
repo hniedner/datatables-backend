@@ -249,6 +249,10 @@ GRAPH_BLOCKS = re.findall(r'```python\n(.*?)```', GRAPH_SECTION, re.DOTALL)
 OWN, OTHERS = range(1, 1_301), range(1_301, 1_311)
 #: Two titles that a SearchBuilder value tells apart only while its HTML escapes are read back once
 TITLES = {2: 'even &lt;', 4: 'even <'}
+#: What document 50 has below it: itself, 1,200 of tenant 1's documents and all of tenant 2's
+BELOW = [50, *range(101, 1_311)]
+#: The closure's rows, each an ancestor and a descendant: `BELOW` 50, and 101, a leaf, with itself
+CLOSURE = [*((50, key) for key in BELOW), (101, 101)]
 #: Whether the routes' `current_tenant` refuses the user, which a test sets for its own length
 TENANT = {'refused': False}
 
@@ -271,9 +275,10 @@ def linked_rows() -> list[dict[str, Any]]:
 
 
 @pytest.fixture
-def linked() -> Iterator[Any]:
-    """docs/usage.md's three routes of a table linked to a graph view as written, behind FastAPI on an aiosqlite table,
-    for tenant 1: a call posts a body to a route and gives its status and its answer."""
+def linked(request: pytest.FixtureRequest) -> Iterator[Any]:
+    """docs/usage.md's routes of a table linked to a graph view as written, behind FastAPI on an aiosqlite table,
+    for tenant 1: a call posts a body to a route and gives its status and its answer. A test's parameter is the table's
+    `max_filtered_count`."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -301,7 +306,9 @@ def linked() -> Iterator[Any]:
         'get_session': get_session,
         'current_tenant': known_tenant,
         'documents_table': documents_table,
-        'documents': SQLTable(documents_table, [Column('id'), Column('title')]),
+        'documents': SQLTable(
+            documents_table, [Column('id'), Column('title')], max_filtered_count=getattr(request, 'param', None)
+        ),
     }
     for block in GRAPH_BLOCKS:
         exec(compile(block, 'docs/usage.md', 'exec'), scope)  # noqa: S102
@@ -310,6 +317,8 @@ def linked() -> Iterator[Any]:
         async with engine.begin() as connection:
             await connection.run_sync(metadata.create_all)
             await connection.execute(sa.insert(documents_table), linked_rows())
+            closure = [{'ancestor': above, 'descendant': key, 'depth': int(key != above)} for above, key in CLOSURE]
+            await connection.execute(sa.insert(metadata.tables['document_closure']), closure)
 
     asyncio.run(create())
 
@@ -345,6 +354,17 @@ def test_the_linked_table_shows_the_picked_nodes_of_the_tenant_as_a_list_or_as_a
     assert shown(linked('/documents/table', ranked_body(**empty))) == ([], 0, 0)
 
 
+def test_the_linked_table_shows_a_picked_node_and_everything_below_it(linked: Any):
+    """The recipe's subtree: the picked document and the tenant's 1,200 below it are the whole table, in the key's
+    order, and a search shrinks only `recordsFiltered`; a node with nothing below it shows itself alone. Catches a route
+    that drops the tenant's scope, reads the closure from the wrong end, or leaves the picked node out."""
+    path = '/documents/below/{}/table'
+    assert shown(linked(path.format(50), ranked_body())) == ([50, *range(101, 110)], 1_201, 1_201)
+    odd = ranked_body(search={'value': 'odd'})
+    assert shown(linked(path.format(50), odd)) == (list(range(101, 121, 2)), 1_201, 600)
+    assert shown(linked(path.format(101), ranked_body())) == ([101], 1, 1)
+
+
 @pytest.mark.parametrize(
     ('path', 'picked'),
     [
@@ -378,23 +398,57 @@ def test_the_selection_route_reads_no_body_before_the_user_is_known_and_none_pas
     assert linked('/documents/selection', '{')[0] == 401
 
 
-def test_the_graph_gets_the_first_keys_of_the_tables_matches_up_to_the_cap_and_their_number(linked: Any):
-    """The recipe's request for the graph, sent the parameters of the table's third page, with picked nodes among them:
-    the first 1,000 of the tenant's 1,300 in the table's order and the number that match, 1,300; under a search the
-    650 it matches. The picked nodes do not narrow it; a filter's mistake gives no node and an error;
-    and a SearchBuilder value finds the table's rows, its escapes read back once. Catches a recipe
-    that keeps the page's `start` or `length`, takes the graph's nodes from the selection, drops the filters, or
-    parses the request a second time (`&lt;` then finds the title that holds `<`)."""
-    order = [{'column': 0, 'dir': 'desc'}]
-    page = ranked_body(start=20, order=order, nodes=[7])
-    assert linked('/documents/graph', page) == (
+def up_to(number: int) -> dict[str, Any]:
+    """A SearchBuilder condition that keeps the documents up to the id ``number``."""
+    criterion = {'condition': '<=', 'origData': 'id', 'type': 'num', 'value': [str(number)]}
+    return {'searchBuilder': {'logic': 'AND', 'criteria': [criterion]}}
+
+
+def test_the_graph_gets_every_key_that_matches_or_is_told_that_too_many_do(linked: Any):
+    """The recipe's request for the graph, sent the parameters of the table's third page in descending order, with a
+    picked node among them: 1,000 matches, the cap, give all their keys, and 1,001 give none, their number and
+    `too_many`, with no `error`. With no filter `matched` is the `total`, the tenant's 1,300, by which the page leaves
+    out its notice. A filter's mistake is an `error` and not `too_many`, and a filter that matches nothing an empty
+    list. Catches a recipe that cuts the set, keeps the page's `start` or `length`, reads under the default maximum in
+    place of the cap's, narrows by the selection, drops the filters, or answers a mistake as too many matches."""
+    page = ranked_body(start=20, order=[{'column': 0, 'dir': 'desc'}], nodes=[7])
+    told = {'bounded': False, 'total': 1_300, 'too_many': False, 'error': None}
+    assert linked('/documents/graph', {**page, **up_to(1_000)}) == (
         200,
-        {'nodes': list(range(1_300, 300, -1)), 'matched': 1_300, 'error': None},
+        {'nodes': list(range(1, 1_001)), 'matched': 1_000, **told},
     )
-    _, searched = linked('/documents/graph', {**page, 'search': {'value': 'odd'}})
-    assert (searched['nodes'], searched['matched']) == (list(range(1_299, 0, -2)), 650)
+    assert linked('/documents/graph', {**page, **up_to(1_001)}) == (
+        200,
+        {'nodes': None, 'matched': 1_001, **told, 'too_many': True},
+    )
+    assert linked('/documents/graph', {**page, **up_to(0)}) == (200, {'nodes': [], 'matched': 0, **told})
+    _, unfiltered = linked('/documents/graph', page)
+    assert (unfiltered['too_many'], unfiltered['matched'], unfiltered['total']) == (True, 1_300, 1_300)
     _, mistaken = linked('/documents/graph', {**page, 'search': {'value': 'x' * 256}})
-    assert (mistaken['nodes'], mistaken['error'] is None) == ([], False)
+    assert (mistaken['nodes'], mistaken['too_many'], mistaken['total']) == (None, False, 0)
+    assert 'more than 255 characters' in mistaken['error']
+
+
+@pytest.mark.parametrize('linked', [500], indirect=True)
+def test_the_graph_is_told_that_a_bounded_count_is_not_the_number_of_matches(linked: Any):
+    """PRD-C20 in the recipe: on a table with `max_filtered_count` 500, a filter that matches 501 is `too_many` with the
+    bound as `matched` and `bounded` true, and with no filter the count is whole and equals the `total`. Catches an answer
+    that gives the bound as the number of matches."""
+    _, filtered = linked('/documents/graph', {**ranked_body(), **up_to(501)})
+    assert (filtered['too_many'], filtered['matched'], filtered['bounded'], filtered['total']) == (
+        True,
+        500,
+        True,
+        1_300,
+    )
+    _, unfiltered = linked('/documents/graph', ranked_body())
+    assert (unfiltered['matched'], unfiltered['bounded'], unfiltered['total']) == (1_300, False, 1_300)
+
+
+def test_the_graphs_request_reads_a_searchbuilder_value_as_the_tables_does(linked: Any):
+    """The recipe copies the parsed request: a SearchBuilder value that DataTables escaped finds the title `even &lt;`
+    in the table and in the graph alike. Catches a recipe that parses the request a second time, which undoes the
+    escape twice and finds `even <`."""
     escaped = {'condition': 'contains', 'origData': 'title', 'type': 'string', 'value': ['&amp;lt;']}
     built = {**ranked_body(), 'searchBuilder': {'logic': 'AND', 'criteria': [escaped]}}
     assert shown(linked('/documents/table', built))[0] == [2]
