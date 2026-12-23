@@ -255,6 +255,20 @@ def test_a_form_body_is_read_whatever_its_content_type(content_type: str):
     assert (response.status_code, response.json()) == (200, BODY_READ)
 
 
+@app.post('/ticked')
+def ticked(params: DataTablesParams) -> list[list[str]]:
+    return [column.columnControl.list for column in params.columns]
+
+
+@pytest.mark.parametrize('content_type', ['text/plain', FORM_TYPE])
+def test_a_form_value_of_empty_text_is_a_value(content_type: str):
+    """SPEC-A9.5, SPEC-F45.1: ColumnControl sends a ticked "Empty" option as `[list][0]=`. Left out as blank, the only
+    ticked option would be a filter dropped with no sign, and one beside others would leave a gap in the list."""
+    fields = [('columns[0][data]', 'team'), ('columns[0][columnControl][list][0]', '')]
+    response = client.post('/ticked', content=urlencode(fields), headers={'content-type': content_type})
+    assert (response.status_code, response.json()) == (200, [['']])
+
+
 def test_a_multipart_form_is_read():
     """SPEC-A9.5: a body under `multipart/form-data` goes through Starlette's parser, a file field beside it ignored."""
     response = client.post(
@@ -377,6 +391,9 @@ def test_a_form_of_more_fields_than_values_allowed_is_refused(content_type: str)
     )
 
 
+TWO_MEBIBYTES = 2 * 1024 * 1024
+
+
 @app.post('/echo-body')
 async def echo_body(params: DataTablesParams, request: Request) -> dict[str, Any]:
     return {'draw': params.draw, 'body': (await request.body()).decode(), 'form': dict(await request.form())}
@@ -390,16 +407,25 @@ def test_the_body_the_dependency_read_is_still_there_for_the_handler(body: str):
     assert (response.status_code, response.json()['draw'], response.json()['body']) == (200, 2, body)
 
 
-async def test_a_query_string_over_two_mebibytes_is_answered_413_before_it_is_read():
-    """SPEC-A9.10 for a GET: the query string is held to the body's 2 MiB; 2.1 MB of `x=&` pairs held 101 MB. (The test
-    client refuses so long a URL, which a server may not.)"""
-    scope = {'type': 'http', 'method': 'GET', 'path': '/', 'headers': [], 'query_string': b'x=&' * 700_000}
+def query_only(query: bytes) -> Request:
+    """A GET of ``query`` with no body, as a server hands it over: the test client refuses so long a URL."""
 
     async def receive() -> dict[str, Any]:
         return {'type': 'http.request', 'body': b'', 'more_body': False}
 
+    return Request({'type': 'http', 'method': 'GET', 'path': '/', 'headers': [], 'query_string': query}, receive)
+
+
+async def test_a_query_string_over_two_mebibytes_is_answered_413_before_it_is_read():
+    """SPEC-A9.10 for a GET: the query string is held to the body's 2 MiB; 2.1 MB of `x=&` pairs held 101 MB. One of exactly
+    2 MiB is read, as the message says."""
+    query = b'draw=2&x='
+    longest = query + b'a' * (TWO_MEBIBYTES - len(query))
+    assert (await parse_datatables_request(query_only(longest))).draw == 2
+    with pytest.raises(HTTPException):
+        await parse_datatables_request(query_only(longest + b'a'))
     with pytest.raises(HTTPException) as refused:
-        await parse_datatables_request(Request(scope, receive))
+        await parse_datatables_request(query_only(b'x=&' * 700_000))
     assert (refused.value.status_code, refused.value.detail) == (
         413,
         {
@@ -414,7 +440,7 @@ def test_a_body_over_two_mebibytes_is_answered_413_before_it_is_read(content_typ
     """SPEC-A9.10: the body is read up to 2 MiB and a longer one refused with 413: nothing bounded it, so keys the
     library ignores were decoded and re-encoded (3 MB of them held 80 MB). 1,024 columns as DataTables sends them with
     ColumnControl, ordered by each, are 272 KB as JSON and 582 KB as a form."""
-    body = '{"draw": 2, "x": "' + 'a' * (2 * 1024 * 1024) + '"}'
+    body = '{"draw": 2, "x": "' + 'a' * TWO_MEBIBYTES + '"}'
     response = client.post('/echo', content=body, headers={'content-type': content_type})
     assert (response.status_code, response.json()) == (
         413,
@@ -425,6 +451,18 @@ def test_a_body_over_two_mebibytes_is_answered_413_before_it_is_read(content_typ
             }
         },
     )
+
+
+def test_a_body_of_exactly_two_mebibytes_is_read_and_one_byte_more_is_not():
+    """SPEC-A9.10: the bound is the 2 MiB the message names, and a body at it, of many keys of the app's own, none sent
+    twice, is read."""
+    start = json.dumps({'draw': 2, **{f'app{number}': number for number in range(1_000)}})[:-1] + ', "x": "'
+    body = start + 'a' * (TWO_MEBIBYTES - len(start) - 2) + '"}'
+    assert len(body) == TWO_MEBIBYTES
+    response = client.post('/echo', content=body, headers={'content-type': 'application/json'})
+    assert (response.status_code, response.json()) == (200, {'draw': 2, 'search': ''})
+    longer = client.post('/echo', content=body + ' ', headers={'content-type': 'application/json'})
+    assert longer.status_code == 413
 
 
 @pytest.mark.parametrize(
@@ -779,6 +817,8 @@ def test_the_documented_answer_is_the_response_with_its_error_code():
         'searchBuilder',
     }
     assert conforms({'detail': _DISCONNECTED_TEXT}, documented_body('400'))
+    # OpenAPI's own keys only: a misspelt one leaves FastAPI's stock text ("Bad Request") in the document
+    assert [set(answer) for answer in OPERATION['responses'].values()] == [{'description', 'content'}] * 3
     assert set(DOCUMENT['components']['schemas']) == {
         'DTResponse',
         'ErrorCode',
@@ -805,6 +845,7 @@ def test_the_documented_request_is_the_json_object_and_the_forms_the_adapter_rea
     """SPEC-A13.3: the JSON body is described by the request's own fields; a form, whose bracketed keys OpenAPI cannot
     type, as text fields; and every reference in the document resolves, since a route's extra OpenAPI cannot add
     components."""
+    assert set(OPERATION['requestBody']) == {'description', 'content'}  # OpenAPI's own keys only
     content = OPERATION['requestBody']['content']
     assert set(content) == {'application/json', 'application/x-www-form-urlencoded', 'multipart/form-data'}
     assert set(content['application/json']['schema']['properties']) == set(DTParams.model_json_schema()['properties'])
@@ -829,7 +870,8 @@ def test_the_documented_json_request_is_typed_inside_and_cuts_only_the_nested_gr
     assert {'data', 'name', 'searchable', 'orderable', 'search'} <= set(column)
     group = next(option for option in schema['properties']['searchBuilder']['anyOf'] if option.get('properties'))
     nested_group, criterion = group['properties']['criteria']['items']['oneOf']
-    assert (nested_group['type'], 'properties' in nested_group) == ('object', False)
+    assert (nested_group['type'], set(nested_group)) == ('object', {'type', 'description'})  # it says why it is cut
     assert {'condition', 'origData', 'value'} <= set(criterion['properties'])
     assert schema['properties']['draw']['maximum'] == schema['properties']['length']['maximum']
     assert not keys(DOCUMENT) & {'ge', 'gt', 'le', 'lt'}
+    assert '$defs' not in keys(DOCUMENT)  # every definition is written in place, so none is left over

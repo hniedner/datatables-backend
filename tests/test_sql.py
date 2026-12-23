@@ -4791,8 +4791,10 @@ def test_a_line_break_in_a_search_is_not_a_control_character_to_refuse(session: 
 
 
 def test_a_value_a_condition_does_not_read_is_not_checked(session: Session):
-    """SPEC-F36.2's part of PRD-F15: `null` reads no value, so one holding a NUL cannot be the user's mistake."""
-    assert ids(table.fetch_sync(request(*ALL, **criterion('age', 'null', 'a\x00b')), session)) == [3]
+    """SPEC-F36.2's part of PRD-F15: `null` reads no value, so one holding a NUL cannot be the user's mistake,
+    nor can the first of two (what `between` left in the client's boxes)."""
+    for values in (['a\x00b'], ['a\x00b', 'x']):
+        assert ids(table.fetch_sync(request(*ALL, **criterion('age', 'null', *values)), session)) == [3]
 
 
 def test_a_control_character_comes_before_a_number_mistake_and_is_the_one_logged(
@@ -6458,11 +6460,12 @@ def test_a_total_counted_again_after_its_expiry_is_the_newest(session: Session):
 
 def test_a_cache_with_no_room_is_refused_when_built_and_the_default_is_10000():
     """SPEC-C14.6: a bound below 1 would silently cache nothing; the message names the parameter. Without a bound
-    the cache holds 10,000 totals (PRD-C14 states the number)."""
+    the cache holds 10,000 totals (PRD-C14 states the number), and for the 300 s the refusal of a `ttl` names."""
     for bound in (0, -1):
-        with pytest.raises(ValueError, match='max_entries'):
+        with pytest.raises(ValueError, match=r'^max_entries must'):
             TotalCache(max_entries=bound)
-    assert TotalCache().max_entries == 10_000
+    default = TotalCache()
+    assert (default.max_entries, default.ttl) == (10_000, 300)
 
 
 @pytest.mark.parametrize('cache', [TotalCache, OptionsCache])
@@ -6480,8 +6483,22 @@ def test_a_cache_ttl_that_is_no_number_above_zero_fails_when_built(cache: type[T
     bound = 'max_entries' if cache is TotalCache else 'max_values'
     bounds: tuple[Any, ...] = (True, 2.5)
     for value in bounds:
-        with pytest.raises(TypeError, match=bound):
+        with pytest.raises(TypeError, match=f'^{bound} must'):
             cache(**{bound: value})
+
+
+def test_a_total_ends_when_it_is_as_old_as_the_ttl(monkeypatch: pytest.MonkeyPatch):
+    """SPEC-C14.2: on a clock of the test's own, a total of 60 s is read until it is 60 s old and not from then on. The
+    clock starts at 10, as on a computer that has just started, where a total is older than the clock was when it was
+    stored: an age read off anything but the difference would keep it."""
+    now = 10.0
+    monkeypatch.setattr(time, 'monotonic', lambda: now)
+    cache = TotalCache(ttl=60)
+    cache.put('key', 5)
+    now = 69.5
+    assert cache.get('key') == 5
+    now = 70.0
+    assert cache.get('key') is None
 
 
 def test_a_total_cache_of_infinite_ttl_keeps_a_total_as_time_passes(monkeypatch: pytest.MonkeyPatch):
@@ -8089,7 +8106,7 @@ def test_a_full_options_cache_drops_the_oldest_list(
 def test_an_options_cache_bound_below_one_fails_when_it_is_built(max_values: int):
     """SPEC-C19.6: a cache that can hold no value would read every list on every request while it looked switched on;
     found at start-up, naming the argument. The default bound and TTL are those PRD-C19 states."""
-    with pytest.raises(ValueError, match='max_values'):
+    with pytest.raises(ValueError, match=r'^max_values must'):
         OptionsCache(max_values=max_values)
     default = OptionsCache()
     assert (default.max_values, default.ttl) == (100_000, 300)
