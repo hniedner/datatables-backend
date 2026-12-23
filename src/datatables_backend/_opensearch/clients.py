@@ -226,22 +226,35 @@ def shard_counts(answer: Mapping[str, object]) -> dict[str, int | None]:
     return {name: whole_number(fields.get(name), 0) for name in ('total', 'successful', 'failed')}
 
 
+def whole(answer: object) -> bool:
+    """Whether a search's answer is known to cover every shard (``partial_answer``), logged nowhere: for a search
+    another one can stand in for."""
+    body = answer_body(answer)
+    if not isinstance(body, Mapping):
+        return False
+    fields = cast('Mapping[str, object]', body)
+    counts = shard_counts(fields)
+    return not (_lacks_shards(fields, counts) or unread_parts(fields, counts))
+
+
+def _lacks_shards(fields: Mapping[str, object], counts: Mapping[str, int | None]) -> bool:
+    """Whether a shard or a cluster failed, or is missing without being counted as failed, or the search timed out."""
+    missing = _fewer_answered(counts['total'], counts['successful'])
+    return bool(counts['failed']) or missing or fields.get('timed_out') is True or lost_clusters(fields)
+
+
 def is_partial(fields: Mapping[str, object], counts: Mapping[str, int | None], index: str) -> bool:
     """Whether the answer says it is partial (``partial_answer``), logged at ERROR when it is."""
-    total, successful, failed = counts['total'], counts['successful'], counts['failed']
-    # A shard may be missing from the answer without being counted as failed
-    missing = _fewer_answered(total, successful)
-    timed_out = fields.get('timed_out') is True
-    if not (failed or missing or timed_out or lost_clusters(fields)):
+    if not _lacks_shards(fields, counts):
         return False
     log.error(
         'opensearch_answer_partial',
         extra={
             'index': index,
-            'timed_out': timed_out,
-            'shards_total': total,
-            'shards_successful': successful,
-            'shards_failed': failed,
+            'timed_out': fields.get('timed_out') is True,
+            'shards_total': counts['total'],
+            'shards_successful': counts['successful'],
+            'shards_failed': counts['failed'],
         },
     )
     return True

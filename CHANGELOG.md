@@ -25,8 +25,9 @@ a time, 60 at 20 at once, on a machine busy with other work, so 2.7.0's times to
 
 - A filtered request sends one more search, the count, and at most `max_exact_rows` matches one with an inline script. Under `nested_vectors` the count reads every nested vector the filter
   leaves; what that costs on a large index was not measured.
-- Where Elasticsearch does not score the documents (it refuses scripts, the field holds bytes, or a shard fails), the request is answered as in 2.7.0, with a WARNING: one for a cluster that
-  refuses scripts, one a request for anything else. `check_vector_search` then logs a WARNING and returns False, so a start-up check that insists on True fails; so it does for a user who may
+- Where Elasticsearch does not score the documents (it refuses scripts, the field holds bytes, or a shard fails), the request is answered as in 2.7.0, with a WARNING: one for each client of a cluster that
+  refuses scripts, which is not asked again until the application restarts, and one a request for anything else. A count answered in part or cut by a timeout is answered so too, with none; one
+  that fails by a client's timeout, a 429 or a 5xx raises, where 2.7.0 sent no count. `check_vector_search` then logs a WARNING and returns False, so a start-up check that insists on True fails; so it does for a user who may
   read mappings and not search (403). Allow scripts, or set `candidates`.
 - The new WARNING comes on every filtered request above 10,000 matches. `max_exact_rows=10_000`, written out, keeps the answers and ends it.
 - A table that sets `candidates` answers as in 2.7.0. Remove it, or set `max_exact_rows` beside it, for the exact answers.

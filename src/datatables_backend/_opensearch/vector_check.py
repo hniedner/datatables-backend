@@ -22,11 +22,11 @@ from .clients import forbidden
 from .clients import is_elastic
 from .clients import lost_clusters
 from .clients import shard_counts
-from .exact import REFUSED
 from .exact import answers_exactly
 from .exact import error_type
 from .exact import exact_refusal
-from .exact import scripts_refused
+from .exact import refusal
+from .exact import refused
 from .exact import unscored
 from .mapping import ELASTIC_FIELD_CAPS_PRIVILEGE
 from .mapping import FIELD_CAPS_PRIVILEGE
@@ -333,7 +333,8 @@ def _script_failed(error: Exception, check: VectorCheck) -> bool:
         return _warned(check, why)
     if not bad_request(error):
         raise error
-    return _warned(check, REFUSED if scripts_refused(error) else unscored(error_type(error)))
+    allow = refusal(error)
+    return _warned(check, unscored(error_type(error)) if allow is None else refused(allow))
 
 
 def vector_fits(check: VectorCheck, read: VectorRead) -> bool:

@@ -10,8 +10,10 @@ from dataclasses import dataclass
 import logging
 from typing import TYPE_CHECKING
 from typing import cast
+from weakref import WeakSet
 
 from .clients import aggregations_of
+from .clients import bad_request
 from .fields import exact_script
 from .query import Query
 from .query import all_of
@@ -26,13 +28,15 @@ log = logging.getLogger('datatables_backend')
 _LARGEST_COUNT = 2**31 - 2
 #: The names of the aggregation that counts nested vectors
 _VECTORS, _HELD = 'vectors', 'held'
-#: What a cluster's refusal of a script's score says: the setting it names, that no inline script runs there (both
-#: MEASURED on 8.19.26 and 9.5.7), or none in a score (``script.allowed_contexts``, READ in ``ScriptService``, 8.19.0)
-_REFUSALS = (
-    'search.allow_expensive_queries',
-    'cannot execute [inline] scripts',
-    'cannot execute scripts using [score] context',
-)
+#: What a cluster's refusal of a script's score says, and what allows it: the setting it names, that no inline script
+#: runs there (both MEASURED on 8.19.26 and 9.5.7), or none in a score (READ in ``ScriptService``, 8.19.0)
+_REFUSALS = {
+    'search.allow_expensive_queries': 'Set search.allow_expensive_queries to true',
+    'cannot execute [inline] scripts': 'Allow inline scripts (script.allowed_types)',
+    'cannot execute scripts using [score] context': 'Allow scripts in a score (script.allowed_contexts)',
+}
+#: The clusters that refused, which no table asks again (``Vector.cluster``); held here, as a table must pickle
+_REFUSING: WeakSet[object] = WeakSet()
 
 
 @dataclass(frozen=True)
@@ -82,9 +86,9 @@ def _scored(vector: Vector, query: Query, has_vector: Query) -> Query:
         kept = {'bool': {'filter': [query, has_vector]}}
         return {'script_score': {'query': kept, 'script': exact_script(vector)}}
     scored: Query = {'script_score': {'query': has_vector, 'script': exact_script(vector)}}
-    # an index of several without the nested field has no vector to score, and would fail the others' answer
-    clause: Query = {'path': vector.nested, 'score_mode': 'max', 'ignore_unmapped': True, 'query': scored}
-    nearest = {'nested': clause}
+    # without ``ignore_unmapped``: of several indices one that maps a plain object there fails, and the ``knn`` search,
+    # which finds its vectors, answers; ignored, its documents would be missing with nothing logged
+    nearest = {'nested': {'path': vector.nested, 'score_mode': 'max', 'query': scored}}
     return {'bool': {'filter': [query], 'must': [nearest]}}
 
 
@@ -113,10 +117,28 @@ def nested_count(answer: Mapping[str, object]) -> int:
     return 0 if found is None else found[_VECTORS][_HELD]['doc_count']
 
 
-def scripts_refused(error: Exception) -> bool:
-    """Whether the cluster refused the search for its script: a 400 as many others, told apart by its reason, which
-    elasticsearch-py's error shows."""
-    return any(refusal in str(error) for refusal in _REFUSALS)
+def refusal(error: Exception) -> str | None:
+    """What allows the script, where the cluster refused the search for it: a 400 as many others, told apart by its
+    reason, which elasticsearch-py's error shows; None for another error, and for one that cannot show itself."""
+    try:
+        told = str(error)  # raises where a proxy's answer has null for the cause
+    except (AttributeError, LookupError, TypeError):
+        return None
+    return next((allow for reason, allow in _REFUSALS.items() if reason in told), None)
+
+
+def refuses_scripts(vector: Vector) -> bool:
+    """Whether ``vector``'s cluster has refused a script's score (``remember_refusal``)."""
+    return vector.cluster in _REFUSING
+
+
+def remember_refusal(vector: Vector, allow: str) -> None:
+    """Remember that ``vector``'s cluster refuses scripts, told once though requests under way at once each meet it."""
+    if refuses_scripts(vector):
+        return
+    _REFUSING.add(vector.cluster)
+    extra = {**_told(vector), 'cause': 'refused', 'fix': refused(allow)}
+    log.warning('datatables_nearest_rows_approximate', extra=extra)
 
 
 def error_type(error: Exception) -> str:
@@ -128,18 +150,13 @@ def error_type(error: Exception) -> str:
         return type(error).__name__
 
 
-#: What a cluster that refuses scripts leaves the app to do, also as ``check_vector_search`` says it
-REFUSED = (
-    'the cluster refuses scripts, so a filtered search by meaning cannot score each matching document and can miss '
-    'most of the nearest under a filter whose documents lie far from the query. Allow inline scripts, set '
-    'search.allow_expensive_queries to true and restart the application, or set candidates on VectorSearch, without '
-    'max_exact_rows, to accept that and end this WARNING.'
-)
-
-
-def log_refused(vector: Vector) -> None:
-    """The WARNING ``datatables_nearest_rows_approximate`` of a cluster that refuses scripts, logged once a cluster."""
-    log.warning('datatables_nearest_rows_approximate', extra={**_told(vector), 'cause': 'refused', 'fix': REFUSED})
+def refused(allow: str) -> str:
+    """What a cluster that refuses scripts leaves the app to do, also as ``check_vector_search`` says it."""
+    return (
+        'the cluster refuses scripts, so a filtered search by meaning cannot score each matching document and can miss '
+        f'most of the nearest under a filter whose documents lie far from the query. {allow} and restart the '
+        'application, or set candidates on VectorSearch, without max_exact_rows, to accept that and end this WARNING.'
+    )
 
 
 def log_unscored(vector: Vector, error: str) -> None:
@@ -156,6 +173,18 @@ def unscored(error: str) -> str:
         'a mapping that does not fit. Set candidates on VectorSearch, without max_exact_rows, to accept these answers '
         'and end this WARNING.'
     )
+
+
+def log_failure(vector: Vector, error: Exception) -> None:
+    """Log why the engine failed an exact draw, and remember a cluster that refuses scripts. The count ran under the
+    same filters, so a 400 is the script's; any other ``error`` is raised."""
+    if not bad_request(error):
+        raise error
+    allow = refusal(error)
+    if allow is None:
+        log_unscored(vector, error_type(error))
+    else:
+        remember_refusal(vector, allow)
 
 
 def log_approximate(vector: Vector, found: int) -> None:

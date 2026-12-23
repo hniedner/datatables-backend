@@ -3176,6 +3176,7 @@ async def test_a_cluster_without_expensive_queries_answers_a_filtered_request_an
 # -- nested vectors: a document's vectors in a nested field (PRD-D26, PRD-D25, #601) ---
 
 NESTED_INDEX = 'dtb-test-docs-nested'  # owned by this module too: deleted and recreated on every run
+PLAIN_INDEX = 'dtb-test-docs-nested-plain'  # and this one
 
 
 def nested_vector(similarity: str, space: str) -> dict[str, Any]:
@@ -3307,6 +3308,39 @@ async def test_nested_vectors_answer_the_documents_of_the_nearest_chunks_each_on
     for response in responses:
         assert ids(response) == expected
         assert (response.recordsTotal, response.recordsFiltered) == (len(NESTED_DOCUMENTS), len(expected))
+
+
+@pytest.mark.skipif(not ELASTIC, reason='on OpenSearch a nested query on a plain object fails, with or without #727')
+def test_an_index_that_maps_a_plain_object_beside_a_nested_one_keeps_its_documents_on_elasticsearch(
+    nested_client: SearchClient, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D26, PRD-C21, #727 on Elasticsearch: of two indices behind one table with `nested_vectors`, one maps `chunks`
+    as a plain object, where the script draw's `nested` query fails: a filtered request holds the documents of both, by
+    the knn draw, and one WARNING tells of it. Catches the plain index's documents missing with nothing logged."""
+    chunks = {'properties': {'embedding': nested_vector('cosine', 'cosinesimil')}}
+    keys = {'id': {'type': 'keyword'}, 'tenant': {'type': 'keyword'}}
+    if nested_client.indices.exists(index=PLAIN_INDEX):  # left by an interrupted run
+        nested_client.indices.delete(index=PLAIN_INDEX)
+    nested_client.indices.create(index=PLAIN_INDEX, body={'mappings': {'properties': {**keys, 'chunks': chunks}}})
+    try:
+        document = {'id': 'plain', 'tenant': 'a', 'chunks': {'embedding': VECTOR_QUERY}}
+        nested_client.index(index=PLAIN_INDEX, id='plain', body=document)
+        nested_client.indices.refresh(index=PLAIN_INDEX)
+        searched = SearchTable(
+            f'{NESTED_INDEX},{PLAIN_INDEX}',
+            [IndexColumn('id', text='keyword'), IndexColumn('tenant', text='keyword')],
+            unique_key='id',
+            vector_search=VectorSearch('chunks.embedding', 3, top_k=8),
+            nested_vectors='chunks',
+        )
+        scope = {'term': {'tenant': 'a'}}
+        found = searched.fetch_sync(
+            request('id', 'tenant', order=[]), nested_client, scope=scope, **nearest(VECTOR_QUERY)
+        )
+    finally:
+        nested_client.indices.delete(index=PLAIN_INDEX)
+    assert sorted(ids(found)) == ['m', 'plain', 'r', 't', 'v']
+    assert [vars(record).get('error') for record in caplog.records if record.levelname != 'INFO'] == ['partial answer']
 
 
 async def test_the_vector_check_reads_the_nested_mapping_on_the_cluster(

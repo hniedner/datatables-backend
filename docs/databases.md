@@ -1638,7 +1638,7 @@ values, and it sees nothing else.
   vector collections support no inline scripts (READ:
   https://docs.aws.amazon.com/opensearch-service/latest/developerguide/serverless-vector-search.html, 2026-12-21), so
   a table there cannot declare row fields. A table without them sends no script on OpenSearch; on Elasticsearch a request with a query vector and a filter sends one
-  (#727), and a cluster that refuses it (`search.allow_expensive_queries` false, or a `script.allowed_types` without `inline` or a `script.allowed_contexts` without `score`) is answered by the `knn` search, with one WARNING. The script reads the stored vector
+  (#727), and a cluster that refuses it (`search.allow_expensive_queries` false, or a `script.allowed_types` without `inline` or a `script.allowed_contexts` without `score`) is answered by the `knn` search, with one WARNING for each client; once scripts are allowed, restart the application. The script reads the stored vector
   itself, so the distance does not depend on the index's quantization or on the similarity the mapping names (an
   Elasticsearch `dot_product` or `max_inner_product` field answers one inner product). A score is at least 0, as Lucene
   requires, and never NaN, which fails the whole search with a 400 ("script_score script returned an invalid score
@@ -2359,7 +2359,8 @@ with Elasticsearch's answers.
   (`chunks.embedding`), which ranks each document by its nearest vector and takes the filters on the document's own
   fields inside it. With `nested_vectors` a request with a filter counts the nested vectors, and at or below `max_exact_rows` of them scores each
   ([the entry above](#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)); `check_vector_search` logs a WARNING when it
-  contradicts the mapping (PRD-D26), and such a table's requests are answered as without it. `k` counts documents, each once, and a draw holds `top_k` of them whenever that
+  contradicts the mapping (PRD-D26). Where the field is a plain object the count finds no nested vector, and the `knn` search answers; of several indices of which one maps a plain object, the scoring search fails there, and
+  the `knn` search answers for all of them, with a WARNING on each request. `k` counts documents, each once, and a draw holds `top_k` of them whenever that
   many match. With three chunks of 768 dimensions a document a draw kept 98.8% or more of the
   true nearest 10 and 100 on the mean, and 95% at worst, on both versions.
 - **What to do:** declare `nested_vectors` for a nested vector field, so the declaration fits the mapping on either
@@ -2367,7 +2368,7 @@ with Elasticsearch's answers.
 - **How it is known:** MEASURED on 9.5.7 and 8.19.26 with the data set of the OpenSearch entry above, 2026-12-20
   (#601), the shares on 2026-12-23 over 46,757 documents (decision 042). At 32 dimensions, before the draw scored its neighbours again,
   8.19.26's `int8_hnsw` kept 0.81 to 0.91; that size was not run again. CI's
-  Elasticsearch legs run the nested draw and the check on `dtb-test-docs-nested`.
+  Elasticsearch legs run the nested draw and the check on `dtb-test-docs-nested`, and the two mappings together with `dtb-test-docs-nested-plain`.
 - **Requirement:** PRD-D25, PRD-D26.
 
 ### Not tested: security, Serverless, Elastic Cloud and cross-cluster search
@@ -2377,7 +2378,7 @@ with Elasticsearch's answers.
   are no Serverless or Elastic Cloud deployment. A cross-cluster answer that reports a remote cluster failed,
   answered in part or still running (`_clusters.failed`, `partial`, `running`), or fewer clusters `successful` than
   its `total`, is partial and raises `PartialResultError`, as a skipped one does on both servers (READ,
-  `_opensearch/clients.py`'s `_lost_clusters`; pinned by `tests/test_opensearch.py` with a recorded answer).
+  `_opensearch/clients.py`'s `lost_clusters`; pinned by `tests/test_opensearch.py` with a recorded answer).
 - **How it is known:** unknown, beyond the recorded answer.
 - **Requirement:** PRD-L1, PRD-E9.
 

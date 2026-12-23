@@ -23,7 +23,6 @@ from typing import Protocol
 from typing import SupportsFloat
 from typing import TypedDict
 from typing import cast
-from weakref import WeakSet
 
 from ._lists import MAX_OPTIONS
 from ._lists import Listing
@@ -58,7 +57,6 @@ from ._opensearch.clients import answer_body
 from ._opensearch.clients import ask_field_caps
 from ._opensearch.clients import ask_info
 from ._opensearch.clients import ask_info_async
-from ._opensearch.clients import bad_request
 from ._opensearch.clients import forbidden
 from ._opensearch.clients import hit_id
 from ._opensearch.clients import is_elastic
@@ -66,6 +64,7 @@ from ._opensearch.clients import is_partial
 from ._opensearch.clients import lower_bound
 from ._opensearch.clients import shard_counts
 from ._opensearch.clients import unread_parts
+from ._opensearch.clients import whole
 from ._opensearch.columns import DOCUMENT_ID
 from ._opensearch.columns import IndexColumn
 from ._opensearch.columns import NumberKind
@@ -79,13 +78,12 @@ from ._opensearch.declaration import check_unused_kinds
 from ._opensearch.declaration import checked_key
 from ._opensearch.declaration import held_column
 from ._opensearch.exact import Exact
-from ._opensearch.exact import error_type
 from ._opensearch.exact import exact_refusal
 from ._opensearch.exact import log_approximate
-from ._opensearch.exact import log_refused
+from ._opensearch.exact import log_failure
 from ._opensearch.exact import log_unscored
 from ._opensearch.exact import nested_count
-from ._opensearch.exact import scripts_refused
+from ._opensearch.exact import refuses_scripts
 from ._opensearch.fields import Document
 from ._opensearch.fields import NestedVectors
 from ._opensearch.fields import RowFields
@@ -492,8 +490,6 @@ class SearchTable:
         self._full_text: FullTextSearch[Mapping[str, object]] | None = engine_full_text(
             full_text_search, self._vector_search, self._max_result_window
         )
-        #: The clusters that refused a script's score, whose exact side is not asked again (``Vector.cluster``)
-        self._refusing: WeakSet[object] = WeakSet()
         #: The most rows a query text ranks (PRD-F50)
         self._text_top_k: int = text_top_k(cast('FullTextSearch[object] | None', self._full_text), self._vector_search)
 
@@ -663,7 +659,7 @@ class SearchTable:
         the cluster takes scripts (``_exact_ids``), else by the ``knn`` search."""
         if draw.nearest is None:
             return []
-        if draw.exact is None or draw.exact.vector.cluster in self._refusing:
+        if draw.exact is None or refuses_scripts(draw.exact.vector):
             return await self._hit_ids(waits, draw.nearest, 'nearest documents')
         return await self._exact_ids(waits, draw.nearest, draw.exact)
 
@@ -682,38 +678,26 @@ class SearchTable:
         return ids
 
     async def _vectors_matching(self, waits: _Waits, exact: Exact) -> int:
-        """How many vectors ``exact`` would score."""
+        """How many vectors ``exact`` would score; 0 where the count does not cover every shard or timed out, which the
+        ``knn`` search may."""
         answer = await waits.search(index=self._index, body=exact.counted)
-        if exact.vector.nested is None:
-            return self._filtered(answer)
-        _ = self._hits(answer, 'nested vectors')  # raises on a partial answer
-        return nested_count(answer)
+        if not whole(answer):
+            return 0
+        return self._filtered(answer) if exact.vector.nested is None else nested_count(answer)
 
     async def _scored(self, waits: _Waits, exact: Exact) -> list[str] | None:
         """The ids of ``exact``'s search, a document without a distance, whose score is 0, left out; None, after a
-        WARNING, where the engine refused it (``_unscored``) or answered it in part: the ``knn`` search then answers
+        WARNING, where the engine refused it (``log_failure``) or answered it in part: the ``knn`` search then answers
         what it always did."""
         try:
             answer = await waits.search(index=self._index, body=exact.search)
         except Exception as error:
-            self._unscored(exact.vector, error)
+            log_failure(exact.vector, error)
             return None
-        if partial_answer(answer, index=self._index):
+        if not whole(answer):
             log_unscored(exact.vector, 'partial answer')
             return None
         return [hit_id(hit) for hit in cast('SearchAnswer', answer)['hits']['hits'] if hit.get('_score')]
-
-    def _unscored(self, vector: Vector, error: Exception) -> None:
-        """Log why the engine refused an exact draw, and remember a cluster that refuses scripts, told once though
-        requests under way at once each meet it. The count ran under the same filters, so a 400 is the script's; any
-        other ``error`` is raised."""
-        if not bad_request(error):
-            raise error
-        if not scripts_refused(error):
-            log_unscored(vector, error_type(error))
-        elif vector.cluster not in self._refusing:
-            self._refusing.add(vector.cluster)
-            log_refused(vector)
 
     async def _hit_ids(self, waits: _Waits, body: Query, what: str) -> list[str]:
         """The ids of a search's hits, in its order (PRD-F49): never its ``hits.total``, which counts about ``k`` per

@@ -2278,8 +2278,9 @@ Above it the nearest-rows query above answers, and, while `max_exact_rows` is `N
 table sets is its own bound, and nothing is logged above it, as on PostgreSQL. A table that sets `candidates` and not `max_exact_rows` has the nearest-rows query alone, and
 one that sets both has it above `max_exact_rows`. Where Elasticsearch answers the scoring search with a 400, or in part, the
 nearest-rows query answers instead, as it would alone, with one such WARNING of the `cause` `refused`, which holds no number of rows and, but for a cluster that refuses scripts, names
-the engine's type of the error, never its reason. A cluster that refuses scripts (`search.allow_expensive_queries` false, no inline scripts, or none in a score) is told of once and from then
-on sent neither the count nor the script by that table through that client; any other failure is met, and told of, again on each request. Any other error raises. A count of none leaves the answer to the nearest-rows query. The rule holds for the vector half of a fused request (PRD-F50) and for the draw of the
+the engine's type of the error, never its reason. A cluster that refuses scripts (`search.allow_expensive_queries` false, no inline scripts, or none in a score) is told of once for each
+client and from then on sent neither the count nor the script through it, until the application starts again; any other failure is met, and told of, again on each request. A count
+answered in part, or cut by a timeout, leaves the request to the nearest-rows query with nothing logged. Any other error of either raises. A count of none leaves the answer to the nearest-rows query. The rule holds for the vector half of a fused request (PRD-F50) and for the draw of the
 `searchPanesLast` pane (PRD-R8), each under its own filters. An answer of
 fewer than `top_k` hits is not told from fewer matching documents, so it raises nothing and logs nothing. Two copies of
 a shard can answer an approximate query differently (the engine's tool is `preference`), and Faiss's recall is lower
@@ -2413,7 +2414,8 @@ cross-cluster search in which a remote cluster gave no whole answer (`_clusters.
 `failed`, `partial` or `running`, above 0, or fewer clusters `successful` than its `total`), whose shards no count of
 `_shards` need hold. A total taken from a partial answer is never kept in the total cache. An answer with no shard at all, none failed
 and no cluster skipped (a pattern that matches no index) covers every shard there is: it is the empty table, with
-empty option lists, and each such answer logs the WARNING `opensearch_answer_no_shard` naming the index.
+empty option lists, and each such answer logs the WARNING `opensearch_answer_no_shard` naming the index. The count and the scoring search of PRD-C21 on Elasticsearch raise nothing
+and log no ERROR when they are partial, as the nearest-rows query then answers in their place, and raises when it is partial too.
 
 - **Reason:** A partial answer is never shown as complete. A table on a pattern answers before the pattern's first
   index exists, which OpenSearch answers with no shard and no aggregations (RUN on 3.10.0, #393); the warning keeps a

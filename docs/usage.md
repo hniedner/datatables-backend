@@ -643,7 +643,7 @@ While the app runs, three WARNINGs on the `datatables_backend` logger tell of a 
   far from the query most of its rows can be wrong; where none can, PostgreSQL sorted every row and it is exact. Its `extra` holds `vector_field`, `max_exact_rows`, `top_k`, `rows`, `cause` (`filtered`), under
   child vectors `drawn`, and `fix`, what to do: narrow the rows, or set `max_exact_rows` above the rows the filter
   leaves. On Elasticsearch the same record tells of a filtered request that more than 10,000 documents match, and with the `cause` `refused`, and no `rows`, of one whose documents
-  Elasticsearch would not score, as on a cluster that refuses scripts ([below](#on-opensearch-and-elasticsearch)).
+  Elasticsearch would not score, as on a cluster that refuses scripts; `error` then holds the engine's type of any other error ([below](#on-opensearch-and-elasticsearch)).
 - `datatables_nearest_rows_lost`, nearest rows the page could not find again by the key
   ([the entry](databases.md#a-nearest-row-the-page-cannot-find-again-is-logged-as-lost)).
 
@@ -996,7 +996,7 @@ says so on each such request. Then:
   slowest 5% ([the figures, and how to tell](databases.md#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)).
 - `max_exact_rows=10_000` keeps the default bound and ends the WARNING, where ordinary filters are all your users have.
 
-The exact answer needs a cluster that allows scripts; one that refuses them answers as above that number, with one WARNING, and so does a
+The exact answer needs a cluster that allows scripts; one that refuses them answers as above that number, with one WARNING for each client (allow them, then restart the application, as it does not ask again), and so does a
 request whose documents Elasticsearch cannot score for another reason, with one each time.
 Each vector scored again is a read: where memory does not hold them, `candidates` asks for fewer. A `dot_product` field takes
 unit-length vectors only, and Elasticsearch refuses a query vector of another length with its own error, but not for an exact answer, so an app that does not normalise
@@ -2083,7 +2083,8 @@ table, set a limit where the query runs. Each engine's setting is listed in
 - **OpenSearch:** the client's `timeout` (opensearch-py waits 10 seconds by default) raises `ConnectionTimeout`. A
   search timeout on the cluster (`search.default_search_timeout`) gives an answer with `timed_out` set, which holds
   only part of the hits. `fetch` raises `PartialResultError` for it and logs `opensearch_answer_partial` (PRD-E9,
-  PRD-E14), so a partial page is never shown as complete.
+  PRD-E14), so a partial page is never shown as complete. A filtered search by meaning on Elasticsearch whose exact search or count is cut is answered by the engine's own search
+  instead ([above](#on-opensearch-and-elasticsearch)), and raises when that is partial too.
 
 On SQL, the search box is the slow part on a large table. It searches its searchable columns for each word of the
 term with `LIKE '%word%'` (`ILIKE` on PostgreSQL), and INFERRED, no ordinary index serves a pattern that starts with
