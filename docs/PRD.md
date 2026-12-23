@@ -771,7 +771,7 @@ connection's `schema_translate_map` gives it. An index serves when its first col
 plain cast to `halfvec(dimensions)`, whose type is `vector_type` of `dimensions` under the declared distance's operator class of that
 type, without a WHERE clause (a partial index serves only a request whose filters imply it, with `max_exact_rows` unset only above 500,000 rows, and is reported as serving
 none); one on another expression of the column than the plain cast (an `l2_normalize(...)` inside it) serves no draw, and is reported like one under another distance. With `max_exact_rows` unset and a `top_k` of at most 100, an index that serves is reported where the 1,000 nearest rows
-cannot be read through it (PRD-C21) because the database does not hold the key unique, or because other tables inherit from the table; the other sources PRD-C21 leaves without step 2 are not reported. The WARNINGs
+cannot be read through it (PRD-C21) because the database does not hold the key unique, or because other tables inherit from the table; the WARNING says that such requests are answered exactly, up to 500,000 rows, and for a partitioned table that PostgreSQL holds a key unique there only together with every partition column; the other sources PRD-C21 leaves without step 2 are not reported. The WARNINGs
 are logged before the raise. It returns False exactly when it logged a WARNING and True when it found nothing. A table
 without `vector_search` raises `TypeError`. `DjangoTable.check_vector_search(queryset)` (`check_vector_search_sync` from
 sync code) checks the same on the QuerySet's database, with the same findings, WARNINGs and result: where
@@ -839,7 +839,7 @@ supported and raises. With `nested_vectors` on OpenSearch the check reads the se
 `info()` and logs a WARNING before 3.5.0 (section 5), and one naming why when it cannot read it: a client without
 `info()`, a server that does not serve it, a refusal (naming `cluster:monitor/main`) or an answer without a version.
 On OpenSearch, while `candidates` is unset, an index whose mapping of the field can have full vectors read again (`mode: on_disk` but at `1x` or `2x`, or a
-`compression_level` of `4x` or more but `4x` under `mode: in_memory`, or `faiss`'s `sq` encoder at 1, 2 or 4 bits) is named at `INFO`, as `datatables_vector_search_candidates`, which changes neither the result nor what is raised.
+`compression_level` of `4x` or more but `4x` under `mode: in_memory`, the `sq` encoder at 1, 2 or 4 bits, on `faiss` or `lucene`, or the `flat` method, which OpenSearch compresses unasked) is named at `INFO`, as `datatables_vector_search_candidates`, which does not change the result; a check that raises names none.
 
 - **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters inside
   the neighbour search, where a list of keys from outside (PRD-F48) can leave a short page while more rows match further
@@ -2263,7 +2263,9 @@ filters inside it, sorted by the score and then the unique key, whose first `top
 asked for more neighbours than that, as an engine asked for `top_k` can fill the page with others than the nearest: a `k`
 of the declaration's `candidates`, or where it sets none of 10,000 with a filter, else twice `top_k` and at least 500 (decision 042). Elasticsearch is asked for a `k` and
 `num_candidates` of the declaration's `candidates`, or of six times `top_k` and at least 2,000, with `rescore_vector` at an `oversample` of 1.0, which
-scores as many again from the stored floats and can still miss some of the nearest (decision 042). An answer of
+scores as many again from the stored floats (decision 042). That `oversample` takes the place of the mapping's own, a larger one included:
+where the mapping would have more scored again, `candidates` set to that number brings it back, up to 10,000. A page can still miss some of
+the nearest, and on Elasticsearch, under a filter whose documents lie far from the query, most of them, with nothing logged (#727, section 5). An answer of
 fewer than `top_k` hits is not told from fewer matching documents, so it raises nothing and logs nothing. Two copies of
 a shard can answer an approximate query differently (the engine's tool is `preference`), and Faiss's recall is lower
 than Lucene's (decision 029).
@@ -3385,6 +3387,13 @@ decides. Each difference is stated here; every other answer is the same.
   is inside a database view or a policy; and of rows at one distance at the cut, the index and not the key chooses.
   - **Between:** A request at or below `max_exact_rows`, and one above it
   - **Requirement:** PRD-C21
+- On Elasticsearch a full page of a search by meaning can miss most of the true nearest documents under a filter whose documents lie far
+  from the query, with nothing logged (#727): of 140,416 abstracts, in one segment, a filter that keeps the 95% farthest from the query left 52% of the
+  nearest 10 on the page on the mean and 30% at worst on 9.5.7, 90% and 70% on 8.19.26, and one that keeps the farthest 70% left 23%
+  and none, and 67% and 50%. `candidates=10_000`, the most, raised them to 94% and 60%, 99% and 90%, 66% and 30%, and 92% and 80%. A mapping that
+  rounds nothing (`hnsw`) is no cure (`docs/databases.md`). The library has no exact side there to answer such a request from.
+  - **Between:** Elasticsearch and OpenSearch
+  - **Requirement:** PRD-C21, PRD-D25
 - On OpenSearch before 3.5.0 a search by meaning over `nested_vectors` finds no row under any filter other than exact
   values: a search text, a range or a test for a value finds nothing, the table's `base_filter` and scope included, as
   the engine's nested `knn` query finds no document under such a filter on the document's fields (MEASURED: 2.19.7,
