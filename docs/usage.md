@@ -221,6 +221,8 @@ A `DTParams` that `parse_request` read under a higher `max_length` keeps its len
 within, as a field of a model of yours and through `DTParams.model_validate`; its `model_dump()`, validated anew, is
 held to 1000 again, since the dump no longer carries the limit; read it with `parse_request(dump, max_length=...)` to
 keep the higher one. `params.max_length` says which limit a request holds.
+Reading a dump again also undoes SearchBuilder's HTML escapes a second time, so a value of `&lt;` becomes `<`: where
+you can, keep the parsed request and copy it with `model_copy(update=...)`.
 `DTParams.model_construct`, `model_copy(update=...)` and assigning a field (`params.length = ...`) skip validation, as
 in any Pydantic model, and such an instance stays unchecked when it is validated again or is a field of a model of
 yours: they are for server code, not for a client's request.
@@ -1501,10 +1503,10 @@ from pydantic import BaseModel, Field, ValidationError
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from datatables_backend import parse_request
 from datatables_backend.fastapi import DataTablesParams
 
 MAX_SELECTION = 10_000  # the most keys the app stores for one selection
+MAX_BODY = 256 * 1024  # the longest request with a selection: 10,000 keys of 11 characters are 120 KB
 GRAPH_CAP = 1_000  # the most nodes the graph draws
 
 graph_selection = sa.Table(
@@ -1520,6 +1522,13 @@ Tenant = Annotated[int, Depends(current_tenant)]  # from the authenticated user,
 NodeKey = Annotated[int, Field(strict=True, ge=-(2**31), lt=2**31)]  # what the key column holds
 
 
+def checked[Model: BaseModel](model: type[Model], body: bytes) -> Model:
+    try:
+        return model.model_validate_json(body)
+    except ValidationError:  # its text quotes the request
+        raise HTTPException(422, 'nodes or selection is not valid') from None
+
+
 class Picked(BaseModel):
     """The page's own keys in the table's request: a short list, or the id of a stored selection."""
 
@@ -1529,10 +1538,7 @@ class Picked(BaseModel):
 
 async def picked_nodes(request: Request, params: DataTablesParams) -> Picked:
     # DataTablesParams runs first, so a body over its limit is refused before it is read here
-    try:
-        return Picked.model_validate_json(await request.body())
-    except ValidationError:
-        raise HTTPException(422, 'nodes or selection is not valid') from None
+    return checked(Picked, await request.body())
 
 
 class Selection(BaseModel):
@@ -1540,7 +1546,13 @@ class Selection(BaseModel):
 
 
 @app.post('/documents/selection', dependencies=[Depends(current_tenant)])
-async def selection_route(picked: Selection, session: Session) -> dict[str, str]:
+async def selection_route(request: Request, session: Session) -> dict[str, str]:
+    body = bytearray()  # read here, after current_tenant: FastAPI reads a body parameter before it
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BODY:
+            raise HTTPException(413, 'the selection is too large')
+    picked = checked(Selection, bytes(body))
     selection = uuid4().hex  # a new id each time: a stored selection never changes
     rows = [{'selection': selection, 'document_id': key} for key in set(picked.nodes)]
     if rows:
@@ -1566,9 +1578,12 @@ The keys come from the browser, so check them before you use them:
   row, and neither does a guessed selection id.
 - **Check the kind and the range of each key.** `ranked` raises `TypeError` or `ValueError` for a wrong one, which is
   a 500 if the route has not refused it.
-- **Bound the number of keys**, in the table's request and in the route that stores them.
+- **Bound the number of keys and the size of the request**, in the table's route and in the one that stores them. The
+  dependency `DataTablesParams` reads at most 2 MiB; the route that stores a selection reads its own body, after the
+  user is known.
 - **Tell "nothing picked" from "an empty selection".** No `nodes` and no `selection` is the whole table; an empty list
-  shows no row.
+  shows no row. The route cannot tell a misspelt or missing key from "nothing picked", so it answers both with the whole
+  table. The page must therefore check that its selection was stored before it sends the id.
 
 With a [total cache](#a-shared-total-cache), a scope stores one total for each selection, and a ranked list stores
 none. The cache knows a selection by its id, so store a changed selection under a new id, as above; otherwise the old
@@ -1585,20 +1600,18 @@ The other backends take the same `ranked`. Their scope above 256 keys is:
 - **`MongoTable`:** `scope={'tenant_id': tenant, '_id': {'$in': keys}}`. A scope is sent as it is, so pass an
   `ObjectId` as an `ObjectId`; its text is matched only in `ranked`.
 
-On these two the keys can travel in each request to the table (`max_length=MAX_SELECTION` in `Picked`), or be stored
-under an id by the app as above, which keeps each draw small. The page's own keys do not count towards the 32,768 values a request may
-hold, but they do count towards the 2 MiB the FastAPI dependency reads.
+For these two the app stores the selection under an id as well, where it likes, and the table's route reads the keys
+back to build the scope.
 
 ### The table's filters decide what the graph shows
 
 The graph needs the keys of the rows that match now, up to a cap, and how many match in all. Ask for them with a second
-request: the table's current parameters, with `start` 0 and the cap as both `length` and `max_length`.
+request: the table's current parameters, with `start` 0 and the cap as `length`.
 
 ```python
 @app.post('/documents/graph')
 async def graph_route(params: DataTablesParams, session: Session, tenant: Tenant) -> dict[str, Any]:
-    asked = {**params.model_dump(), 'start': 0, 'length': GRAPH_CAP, 'searchPanes_options': None}
-    capped = parse_request(asked, max_length=GRAPH_CAP)
+    capped = params.model_copy(update={'start': 0, 'length': GRAPH_CAP, 'searchPanes_options': None})
     response = await documents.fetch(capped, session, scope=documents_table.c.tenant_id == tenant)
     return {
         'nodes': [row['id'] for row in response.data],
@@ -1607,6 +1620,10 @@ async def graph_route(params: DataTablesParams, session: Session, tenant: Tenant
     }
 ```
 
+- Copy the parsed request; do not parse its `model_dump()` again. That would undo SearchBuilder's HTML escapes a second
+  time, so that the graph finds other rows than the table for a value such as `&lt;`.
+- The copy is not checked again, so the cap may be above the `max_length` the request was read with. It is the server's
+  own number: never take it from the request.
 - `nodes` are the first rows in the table's own order, so the graph shows the top of what the user sees, and
   `matched` is every match: "1,000 of 41,312".
 - The route ignores the picked nodes. If it did not, a click on one node would empty the graph around it.
@@ -1627,6 +1644,8 @@ DataTables sends the picked nodes with each draw, and gives the parameters of it
 
 ```js
 let picked = {}; // nothing picked
+let lastPick = 0;
+let lastGraph = 0;
 
 const table = new DataTable('#documents', {
   serverSide: true,
@@ -1635,26 +1654,44 @@ const table = new DataTable('#documents', {
   columns: [{ data: 'id' }, { data: 'title' }],
 });
 
-const post = async (url, body) =>
-  (await fetch(url, {
+async function post(url, body) {
+  const response = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  })).json();
+  });
+  if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+  return response.json();
+}
 
-// The graph calls this with the keys of the picked nodes
+// The graph calls this with the keys of the picked nodes; it rejects when they could not be stored
 async function pick(keys) {
-  if (keys.length > 256) picked = await post('/documents/selection', { nodes: keys });
-  else picked = keys.length ? { nodes: keys } : {};
+  const mine = ++lastPick;
+  let next = keys.length ? { nodes: keys } : {};
+  if (keys.length > 256) next = await post('/documents/selection', { nodes: keys });
+  if (mine !== lastPick) return; // a newer pick has replaced this one
+  picked = next;
   table.ajax.reload(); // from the first page
 }
 
 // Each draw may follow a changed filter: ask for the graph's nodes again
-table.on('draw', async () => drawGraph(await post('/documents/graph', table.ajax.params())));
+table.on('draw', async () => {
+  const mine = ++lastGraph;
+  const answer = await post('/documents/graph', table.ajax.params());
+  if (mine === lastGraph && !answer.error) drawGraph(answer);
+});
 ```
 
-A page turn is a draw too; compare the filters with the last ones sent to save that request. (READ from DataTables 3.1.8, `dataTables.js`: `ajax.data` at lines 5578-5590 and `ajax.params()` at line 9730; this
-script was not run.)
+- **Check `response.ok`.** A refused selection answers with an object that holds neither `nodes` nor `selection`. Sent
+  with the next draw, it would show every row as if nothing were picked. Here `post` throws, and the table and the graph
+  stay as they were; catch the error of `pick` where the graph calls it, and tell the user.
+- **Drop a late answer.** Two answers can arrive in the other order than they were asked for, so only the newest pick
+  and the newest graph request count.
+- A page turn is a draw too. Compare the filters with the last ones sent to save that request.
+
+(MEASURED 2026-12-23: the script was run in Node 26 against stand-ins for DataTables and `fetch`, with a refused
+selection, a refused graph request and answers out of order; not in a browser. READ from DataTables 3.1.8,
+`dataTables.js`: `ajax.data` at lines 5578-5590 and `ajax.params()` at line 9730.)
 
 Source: PRD-F48 and PRD-O9 for `ranked`, PRD-F31 for the scope, PRD-C15 for the total cache, PRD-P13 and PRD-C12 for
 the page length; `tests/test_usage.py` runs the Python of this section as written.

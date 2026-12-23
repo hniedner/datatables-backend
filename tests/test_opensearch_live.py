@@ -35,7 +35,6 @@ from datatables_backend import SchemaError
 from datatables_backend import TotalCache
 from datatables_backend import VectorSearch
 from datatables_backend import opensearch as opensearch_module
-from datatables_backend import parse_request
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import NumberKind
 from datatables_backend.opensearch import SearchTable
@@ -2515,23 +2514,18 @@ async def test_a_scope_of_one_terms_query_keeps_the_documents_of_257_and_of_4000
 async def test_a_cap_of_the_whole_window_answers_the_first_documents_and_counts_every_match(
     graph_client: SearchClient, async_client: AsyncSearchClient
 ):
-    """PRD-P13, PRD-C10 on the cluster: the table's request read again with `start` 0 and the index's window, 1,500, as
-    `length` and `max_length` answers the first 1,500 of the 2,500 matches in its order, with both counts whole; all
-    rows (`length` -1) under that maximum are refused with the same counts. Catches a page cut at the default maximum
-    of 1,000, a page as long as the window refused, and `recordsFiltered` cut at the cap or at the hits read."""
+    """PRD-P13, PRD-C10 on the cluster: a request read under the default maximum of 1,000 and copied with `start` 0 and
+    the index's window, 1,500, as `length` answers the first 1,500 of the 2,500 matches in its order, with both counts
+    whole. Catches a page cut or refused at the maximum the request was read with, one as long as the window refused, and `recordsFiltered` cut at the cap or at the hits read."""
     order = [{'column': 0, 'dir': 'desc'}]
-    page = request('id', 'label', start=20, search={'value': 'open'}, order=order).model_dump()
-    capped = parse_request({**page, 'start': 0, 'length': GRAPH_WINDOW}, max_length=GRAPH_WINDOW)
+    page = request('id', 'label', start=20, search={'value': 'open'}, order=order)
+    capped = page.model_copy(update={'start': 0, 'length': GRAPH_WINDOW})
     for response in (
         graph_table.fetch_sync(capped, graph_client),
         await graph_table.fetch(capped, async_client),
     ):
         assert ids(response) == GRAPH_KEYS[-2::-2][:GRAPH_WINDOW]
         assert (response.recordsTotal, response.recordsFiltered) == (5_000, 2_500)
-    every = parse_request({**page, 'start': 0, 'length': -1}, max_length=GRAPH_WINDOW)
-    refused = graph_table.fetch_sync(every, graph_client)
-    assert (refused.errorCode, refused.data) == ('page_out_of_range', [])
-    assert (refused.recordsTotal, refused.recordsFiltered) == (5_000, 2_500)
 
 
 # -- search by meaning (PRD-D25, PRD-F49, PRD-O10, #577, #578) ---
