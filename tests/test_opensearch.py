@@ -6,19 +6,24 @@ intended is tested against a real cluster in tests/test_opensearch_live.py.
 
 import asyncio
 from collections.abc import Callable
+from collections.abc import Generator
 from collections.abc import Mapping
 from collections.abc import Sequence
 import copy
 from dataclasses import dataclass
 from dataclasses import replace
+import datetime
 from decimal import Decimal
 from enum import IntEnum
+import gc
 import inspect
 import json
 import logging
 import math
 import re
+import sys
 import time
+import tracemalloc
 from types import SimpleNamespace
 from typing import Any
 from typing import cast
@@ -2674,6 +2679,68 @@ def test_two_clients_share_a_total_only_under_the_apps_namespace(namespace: str 
     assert answered == totals
 
 
+def test_a_client_that_ended_hands_its_total_to_no_later_one():
+    """SPEC-C15.20, PRD-C15: a client's totals are its own for as long as it lives. An app that opens a client per
+    request gets each new one at the address of the last, so a key made of what a client is stored at would answer the
+    first one's total for every later one."""
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(ttl=60))
+    params = request(*NAMES, search={'value': 'x'})
+    assert [cached.fetch_sync(params, Client(count=count)).recordsTotal for count in range(50)] == list(range(50))
+
+
+def test_a_client_whose_end_could_not_be_noted_hands_its_total_to_no_later_one(monkeypatch: pytest.MonkeyPatch):
+    """PRD-C15: a client whose last reference goes near the recursion limit leaves its key behind, since what would
+    drop the key needs a call of its own, and Python only reports the `RecursionError`. A later client at the same
+    address, with other documents, is still counted for itself."""
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(ttl=60))
+    params = request(*NAMES, search={'value': 'x'})
+    ignored: list[Any] = []
+    # What Python calls for an error it ignores: a method of `list`, which runs at any depth
+    monkeypatch.setattr(sys, 'unraisablehook', ignored.append)
+    held = [Client(count=40)]
+    address = id(held[0])
+    assert cached.fetch_sync(params, held[0]).recordsTotal == 40
+
+    def end_at_the_limit() -> None:
+        try:
+            end_at_the_limit()
+        except RecursionError:
+            held.clear()
+
+    end_at_the_limit()
+    assert [error.exc_type for error in ignored] == [RecursionError]  # the premise: the key was not dropped
+    ignored.clear()
+    others: list[Client] = []  # kept, so that each new one takes another address
+    while len(others) < 10_000 and (not others or id(others[-1]) != address):
+        others.append(Client(count=50))
+    if id(others[-1]) != address:
+        pytest.skip('this Python gave none of 10,000 new clients the address of the ended one')
+    assert cached.fetch_sync(params, others[-1]).recordsTotal == 50
+
+
+def test_clients_that_ended_leave_nothing_behind():
+    """PRD-C15: what the library keeps of a client ends with it. An app that opens many clients in its life would grow
+    by each one's key otherwise. The first 2,000 leave the emptied table of keys, which the next 2,000 use again."""
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(ttl=60, max_entries=1))
+    params = request(*NAMES, search={'value': 'x'})
+    cached.fetch_sync(params, Client())  # what the first request of a process keeps is not a client's
+
+    def many_clients() -> None:
+        clients = [Client() for _ in range(2_000)]
+        assert {cached.fetch_sync(params, client).recordsTotal for client in clients} == {40}
+
+    left: list[int] = []
+    tracemalloc.start()
+    try:
+        for _ in range(2):
+            many_clients()
+            gc.collect()
+            left.append(tracemalloc.get_traced_memory()[0])
+    finally:
+        tracemalloc.stop()
+    assert left[1] - left[0] < 50_000
+
+
 class Unreferenced:
     """A client no weak reference can follow (``__slots__`` without ``__weakref__``), as a thin wrapper may be."""
 
@@ -2765,20 +2832,56 @@ async def test_the_async_fetch_uses_a_store_that_says_it_is_empty_too():
     assert len(client.counts) == 1
 
 
-def test_fetch_sync_with_an_async_store_raises_before_anything_is_sent():
-    """SPEC-C18.4: the message names the condition and the fix, and no search or count has run."""
+class AsyncGetStore(Store):
+    """A store of which only ``get`` is a coroutine function."""
+
+    async def get(self, key: str) -> int | None:  # type: ignore[override]
+        return Store.get(self, key)
+
+
+class AsyncPutStore(Store):
+    """A store of which only ``put`` is a coroutine function."""
+
+    async def put(self, key: str, total: int) -> None:  # type: ignore[override]
+        Store.put(self, key, total)
+
+
+@pytest.mark.parametrize('store', [AsyncStore, AsyncGetStore, AsyncPutStore])
+def test_fetch_sync_with_an_async_store_raises_before_anything_is_sent(store: Callable[[], Any]):
+    """SPEC-C18.4: the message names the condition and the fix, and no search or count has run, whether both methods
+    are coroutine functions or one: a store whose `put` alone is one would fail only after its count."""
     client = Client()
-    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=AsyncStore())
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store())
     with pytest.raises(TypeError, match='call fetch'):
         cached.fetch_sync(request(*NAMES, search={'value': 'x'}), client)
     assert (client.searches, client.counts) == ([], [])
 
 
+class Pending:
+    """An awaitable that is no coroutine, as a client's future is: it has no ``close``."""
+
+    def __await__(self) -> Generator[None, None, None]:
+        yield
+
+
+class PendingStore:
+    """A store whose plain methods return an awaitable that is no coroutine."""
+
+    def get(self, key: str) -> Pending:
+        return Pending()
+
+    def put(self, key: str, total: int) -> Pending:
+        return Pending()
+
+
+@pytest.mark.parametrize('store', [AwaitingStore, PendingStore])
 @pytest.mark.parametrize('params', [request(*NAMES), request(*NAMES, search={'value': 'x'})])
-def test_fetch_sync_with_a_store_returning_awaitables_raises_and_never_drops_one_silently(params: DTParams):
+def test_fetch_sync_with_a_store_returning_awaitables_raises_and_never_drops_one_silently(
+    params: DTParams, store: Callable[[], Any]
+):
     """SPEC-C18.4: an unfiltered draw only calls `put`, a filtered one `get` first; either way the awaitable the store
-    returned is no answer, and a dropped one would leave the total uncached without a word."""
-    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=AwaitingStore())
+    returned, a coroutine or any other, is no answer, and a dropped one would leave the total uncached without a word."""
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store())
     with pytest.raises(TypeError, match='call fetch'):
         cached.fetch_sync(params, Client())
 
@@ -2978,6 +3081,47 @@ def test_a_scope_value_and_its_text_never_share_a_cached_total():
         for value in (Decimal('1.10'), '1.10')
     ]
     assert totals == [4, 2]
+
+
+#: Values of a scope that JSON has no form for, each with an exact text (PRD-C15)
+TYPED_VALUES = [
+    Decimal('1.10'),
+    datetime.date(2026, 1, 2),
+    datetime.datetime(2026, 1, 2, 3, 4),
+    datetime.time(3, 4),
+    uuid.UUID(int=7),
+    b'\xff\x00',
+]
+
+
+@pytest.mark.parametrize('value', TYPED_VALUES, ids=lambda value: type(value).__name__)
+def test_a_total_of_a_scope_with_a_typed_value_is_kept_apart_from_its_texts(value: Any):
+    """PRD-C15: a table scoped by a date or a UUID is served by its cache as any other is, and never shares a total with
+    the text of its value. A value taken for one with no exact text would leave every such table uncached, with no
+    sign but the counts the cluster runs."""
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(ttl=60))
+    client = Client()
+    for scoped in (value, value, str(value), str(value)):
+        cached.fetch_sync(request(*NAMES, search={'value': 'x'}), client, scope={'term': {'code': scoped}})
+    assert [body['query']['bool']['must'][0]['term']['code'] for body in client.counts] == [value, str(value)]
+
+
+@pytest.mark.parametrize(
+    'scopes',
+    [({1: 'a'}, {'1': 'a'}), ({True: 'a'}, {'true': 'a'}), (Decimal('1.10'), {'\x00dtb': ['Decimal', '1.10']})],
+    ids=['number', 'boolean', 'the-form-of-a-typed-value'],
+)
+@pytest.mark.parametrize('listed', [False, True], ids=['object', 'in-a-list'])
+def test_two_scopes_that_json_would_write_alike_never_share_a_total(scopes: tuple[Any, Any], listed: bool):
+    """PRD-C15: JSON writes the key `1` as `"1"`, and a key of a typed value has a form of its own, which a scope could
+    hold as it stands. At any depth, two scopes that differ are counted each; written alike, the second would be
+    answered the first one's total, another tenant's perhaps."""
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(ttl=60))
+    client = Client()
+    for value in scopes:
+        scope = {'term': {'code': [value] if listed else value}}
+        cached.fetch_sync(request(*NAMES, search={'value': 'x'}), client, scope=scope)
+    assert len(client.counts) == 2
 
 
 class Shortened:
@@ -5269,6 +5413,23 @@ def test_a_cached_column_over_max_options_on_opensearch_is_not_searched_again_an
     assert (warned, [record.msg for record in caplog.records]) == (['datatables_too_many_options'], [])
     assert (set(pane_lists(first)), set(pane_lists(second))) == ({'active'}, {'active'})
     assert (len(first_searched), second_searched) == (1, [])
+
+
+def test_a_column_over_max_options_counts_one_against_max_values_before_and_after_a_clear():
+    """SPEC-C19.5, PRD-C19: with room for one value, the column that has too many for a list is still kept as such, so it
+    is searched and warned of once; a second table's drops it, and does after `clear()` too. Counted as more, it would
+    never be kept; a `clear()` that left the count wrong would move the bound for good."""
+    cache = OptionsCache(ttl=60, max_values=1)
+    client = PanesClient(other={'colour.keyword': 1})
+    client.buckets = {**ITEM_BUCKETS, 'colour.keyword': ITEM_BUCKETS['colour.keyword'][:3]}
+    first, second = (
+        cached_panes_table(cache, options=('colour',), max_options=3, base_filter={'term': {'site': site}})
+        for site in (1, 2)
+    )
+    for _ in range(2):
+        searched = [len(lists_searched(table, client)[1]) for table in (first, first, second, first)]
+        assert searched == [1, 0, 1, 1]
+        cache.clear()
 
 
 @pytest.mark.parametrize('given', [TotalCache(), object()], ids=['total-cache', 'plain-object'])
