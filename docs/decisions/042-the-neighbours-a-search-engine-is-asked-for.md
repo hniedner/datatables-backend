@@ -34,7 +34,7 @@ built on OpenSearch, and on Elasticsearch the one tried and not built:
 
 At `top_k` 100, without a filter and merged: OpenSearch 3.10 0.950, 0.70, 10 → 0.997, 0.94, 11; OpenSearch 2.19 0.960,
 0.66, 8 → 0.998, 0.95, 12; Elasticsearch 9.5 0.967, 0.78, 9 → 0.996, 0.94, 10; Elasticsearch 8.19 0.909, 0.60, 8 → 1.000, 0.99, 20 with a
-`k` of 100, and it is asked for 300.
+`k` of 100, where the request tried asked for 300.
 
 Two things lose the rows. OpenSearch's `k` and Elasticsearch's `num_candidates` are how widely the graph is searched (INFERRED from the
 figures): a filter's documents far from the query lie behind others the search gives up on. And Elasticsearch's default mappings search
@@ -50,7 +50,7 @@ size to 3,000), and scoring the candidates again from the stored floats makes it
   `top_k` 1,000 on 2.19, merged, 0.984, 0.94, 49 with `k` 1,000 and 0.997, 0.98, 57 with 2,000. Between `top_k` 100 and 1,000
   nothing was measured.
 - **One rule for `lucene` and `faiss`**, as a request does not know which one maps the field. MEASURED on the far set, `faiss`
-  with `k` 10,000 found every row on both versions, in both states (as indexed, today: 0.610 and 0.696 at `top_k` 10, at
+  with `k` 10,000 found every row on both versions, in both states (as indexed, in 2.5.0: 0.610 and 0.696 at `top_k` 10, at
   worst none), in 44 to 75 ms for 27 to 43. `ef_search` is not sent: raised to 10,000 it took 150 to 970 ms, and with a
   `k` of `top_k` it had made the answers worse.
 

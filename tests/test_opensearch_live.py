@@ -2731,9 +2731,11 @@ def one_segment(
         answer = client.bulk(body=actions, params={'refresh': 'true'})
     if answer['errors']:
         pytest.fail(f'the documents were not indexed: {answer}')  # `Failed`, which no xfail names
-    yield client
-    client.indices.delete(index=index)
-    client.close()
+    try:
+        yield client
+    finally:  # a failed assertion inside a `with` is raised at the `yield`
+        client.indices.delete(index=index)
+        client.close()
 
 
 def dense_vector(kind: str) -> dict[str, Any]:
@@ -2772,10 +2774,12 @@ def far_table(index: str = FAR_INDEX, **options: Any) -> SearchTable:
 def full_page(response: DTResponse, total: int) -> list[str]:
     """The keys of a page of `FAR_TOP_K` rows out of ``total`` documents; a page of another size is a `Failed`, which no
     xfail names."""
+    if response.error is not None:
+        pytest.fail(response.error)  # before `ids`, whose assertion an xfail would take
     rows = ids(response)
     counted = (len(rows), response.recordsFiltered, response.recordsTotal)
     if counted != (FAR_TOP_K, FAR_TOP_K, total):
-        pytest.fail(f'the rows, recordsFiltered and recordsTotal are {counted}: {response.error}')
+        pytest.fail(f'the rows, recordsFiltered and recordsTotal are {counted}')
     return rows
 
 
