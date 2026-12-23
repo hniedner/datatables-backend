@@ -117,7 +117,7 @@ abstracts, 4 GB containers, the second of two passes, 2.5.0 → the request buil
 | 2.19.7 | 10 | 0.975, 0.70, 21 → 1.000, 1.00, 140 | 0.868, 0.20, 90 → 1.000, 1.00, 151 | 0.972, 0.70, 88 → 1.000, 1.00, 286 |
 | | 100 | 0.953, 0.67, 83 → 0.998, 0.95, 177 | 0.807, 0.30, 135 → 0.999, 0.98, 199 | 0.964, 0.71, 140 → 1.000, 1.00, 328 |
 
-2.19.7 ran at a load average of 6.3. Its 95th percentile at `top_k` 10 rose from 31 to 280 ms without a filter and from 124 ms to 2.1 s
+On 2.19.7 the 95th percentile at `top_k` 10 rose from 31 to 280 ms without a filter and from 124 ms to 2.1 s
 under the random one. The rule stays one for both versions: a request knows neither the mode nor the version, and unlike
 Elasticsearch's rounding, which is its default, `on_disk` is chosen in the mapping.
 
@@ -129,7 +129,7 @@ two requests in turn, the first of two passes:
 | 10 | 0.987, 0.70, 21 → 1.000, 1.00, 70 | 0.883, 0.10, 117 → 1.000, 1.00, 795 | 0.990, 0.70, 29 → 1.000, 1.00, 577 |
 | 100 | 0.924, 0.75, 46 → 0.997, 0.93, 91 | 0.797, 0.45, 269 → 1.000, 1.00, 680 | 0.920, 0.78, 54 → 1.000, 1.00, 586 |
 
-The second pass ran beside more other work and took 3 to 9 times as long, in both requests. The rule is kept all the same,
+The second pass took 3 to 9 times as long, in both requests; why was not established. The rule is kept all the same,
 as it serves the default, a field in memory, and `on_disk` is a stated limit. #722 looks for a request that costs it less: a
 smaller `k` under a filter was not measured on OpenSearch, and the query's own `rescore` cannot help, as its smallest factor is 1.0 (READ
 in `RescoreContext`).
