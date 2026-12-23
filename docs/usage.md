@@ -1589,6 +1589,35 @@ With a [total cache](#a-shared-total-cache), a scope stores one total for each s
 none. The cache knows a selection by its id, so store a changed selection under a new id, as above; otherwise the old
 total is shown until its time runs out.
 
+A pick that means "this node and everything below it" can be thousands of keys, but the database knows them already.
+Where the hierarchy is stored as a closure table, a row for each node and each node below it, send the picked node alone
+and let the scope read the rest:
+
+```python
+from fastapi import Path
+
+document_closure = sa.Table(
+    'document_closure',
+    metadata,
+    sa.Column('ancestor', sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column('descendant', sa.Integer, primary_key=True, autoincrement=False),  # the ancestor itself at depth 0
+    sa.Column('depth', sa.Integer),
+)
+
+
+@app.post('/documents/below/{picked}/table')
+async def below_route(
+    picked: Annotated[int, Path(ge=-(2**31), lt=2**31)], params: DataTablesParams, session: Session, tenant: Tenant
+) -> dict[str, Any]:
+    below = sa.select(document_closure.c.descendant).where(document_closure.c.ancestor == picked)
+    scope = sa.and_(documents_table.c.tenant_id == tenant, documents_table.c.id.in_(below))
+    return (await documents.fetch(params, session, scope=scope)).to_dict()
+```
+
+As with a stored selection, `recordsTotal` is then the number of the user's rows in the subtree, and the statement binds
+one value for the subtree however large it is. Nothing is stored and no key travels. A total cache knows the subtree by the
+picked node, so a changed hierarchy shows the old total until its time runs out.
+
 The other backends take the same `ranked`. Their scope above 256 keys is:
 
 - **`DjangoTable`:** the QuerySet, with the selection in a model of your own:

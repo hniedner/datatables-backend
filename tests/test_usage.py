@@ -249,6 +249,8 @@ GRAPH_BLOCKS = re.findall(r'```python\n(.*?)```', GRAPH_SECTION, re.DOTALL)
 OWN, OTHERS = range(1, 1_301), range(1_301, 1_311)
 #: Two titles that a SearchBuilder value tells apart only while its HTML escapes are read back once
 TITLES = {2: 'even &lt;', 4: 'even <'}
+#: What document 50 has below it: itself, 1,200 of tenant 1's documents and all of tenant 2's
+BELOW = [50, *range(101, 1_311)]
 #: Whether the routes' `current_tenant` refuses the user, which a test sets for its own length
 TENANT = {'refused': False}
 
@@ -272,7 +274,7 @@ def linked_rows() -> list[dict[str, Any]]:
 
 @pytest.fixture
 def linked() -> Iterator[Any]:
-    """docs/usage.md's three routes of a table linked to a graph view as written, behind FastAPI on an aiosqlite table,
+    """docs/usage.md's routes of a table linked to a graph view as written, behind FastAPI on an aiosqlite table,
     for tenant 1: a call posts a body to a route and gives its status and its answer."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -310,6 +312,8 @@ def linked() -> Iterator[Any]:
         async with engine.begin() as connection:
             await connection.run_sync(metadata.create_all)
             await connection.execute(sa.insert(documents_table), linked_rows())
+            closure = [{'ancestor': 50, 'descendant': key, 'depth': int(key != 50)} for key in BELOW]
+            await connection.execute(sa.insert(metadata.tables['document_closure']), closure)
 
     asyncio.run(create())
 
@@ -343,6 +347,17 @@ def test_the_linked_table_shows_the_picked_nodes_of_the_tenant_as_a_list_or_as_a
     assert shown(linked('/documents/table', ranked_body(**stored))) == (list(range(1_011, 1_021)), 290, 290)
     _, empty = linked('/documents/selection', {'nodes': []})
     assert shown(linked('/documents/table', ranked_body(**empty))) == ([], 0, 0)
+
+
+def test_the_linked_table_shows_a_picked_node_and_everything_below_it(linked: Any):
+    """The recipe's subtree: the picked document and the tenant's 1,200 below it are the whole table, in the key's
+    order, and a search shrinks only `recordsFiltered`; a node with nothing below it shows no row. Catches a route
+    that drops the tenant's scope, reads the closure from the wrong end, or leaves the picked node out."""
+    path = '/documents/below/{}/table'
+    assert shown(linked(path.format(50), ranked_body())) == ([50, *range(101, 110)], 1_201, 1_201)
+    odd = ranked_body(search={'value': 'odd'})
+    assert shown(linked(path.format(50), odd)) == (list(range(101, 121, 2)), 1_201, 600)
+    assert shown(linked(path.format(101), ranked_body())) == ([], 0, 0)
 
 
 @pytest.mark.parametrize(
