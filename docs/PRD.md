@@ -2247,10 +2247,11 @@ does not take, one of another distance or one not loaded, raises nothing: the ro
 measures the whole table, a filtered one too (decision 041).
 
 On the search engines the nearest rows are the engine's answer at every size: one nearest-rows query, the request's
-filters inside it, sorted by the score and then the unique key, whose first `top_k` hits are the rows kept. It asks for
-more neighbours than that (`k`): 10,000 with a filter, else twice `top_k` and at least 500, as an engine asked for `top_k`
-can fill the page with others than the nearest. On Elasticsearch it considers twice as many candidates, at most 10,000
-(`num_candidates`), and scores the neighbours again from the stored vectors (`rescore_vector`; decision 042). An answer of
+filters inside it, sorted by the score and then the unique key, whose first `top_k` hits are the rows kept. It searches
+wider than that, as an engine asked for `top_k` neighbours can fill the page with others than the nearest: 10,000 wide with
+a filter, else twice `top_k`, at least 500 on OpenSearch and 1,000 on Elasticsearch. The width is OpenSearch's `k` and
+Elasticsearch's `num_candidates`, whose `k` is `top_k`, at least 100, and which scores three times `k` candidates again from
+the stored vectors (`rescore_vector`; decision 042). An answer of
 fewer than `top_k` hits is not told from fewer matching documents, so it raises nothing and logs nothing. Two copies of
 a shard can answer an approximate query differently (the engine's tool is `preference`), and Faiss's recall is lower
 than Lucene's (decision 029).

@@ -2148,11 +2148,11 @@ with Elasticsearch's answers.
 
 ### A search by meaning asks for more neighbours than the page, and `dot_product` takes unit-length vectors only
 
-- **What you see:** with a query vector (PRD-F49) the draw is a top-level `knn` whose `size` is `top_k` and whose `k` is larger:
-  10,000 with a filter, else twice `top_k` and at least 500 ([why](#a-draw-asks-for-more-neighbours-than-the-page-holds)).
-  `num_candidates`, the candidates each shard considers, is twice `k` and at most 10,000; `rescore_vector`, with an `oversample`
-  of 3.0, has three times `k`, at most 10,000, scored again from the stored floats, in place of the mapping's own oversample. `hits.total` reports `k`, so the
-  count is the hits' number, as on OpenSearch. A
+- **What you see:** with a query vector (PRD-F49) the draw is a top-level `knn` whose `size` is `top_k`. `num_candidates`, the
+  candidates each shard considers, is 10,000 with a filter, else twice `top_k` and at least 1,000
+  ([why](#a-draw-asks-for-more-neighbours-than-the-page-holds)). `k` is `top_k`, at least 100, and `rescore_vector`, with an
+  `oversample` of 3.0, has three times `k` candidates scored again from the stored floats, in place of the mapping's own
+  number; a mapping that rounds nothing ignores it. `hits.total` reports `k`, so the count is the hits' number, as on OpenSearch. A
   `dense_vector` under `dot_product` takes unit-length vectors only, indexed and queried: Elasticsearch refuses a query
   vector of another length with its own error, which the library does not check before, since a request reads no
   mapping; `max_inner_product` has no such rule and ranks by the same product. `cosine` is the default similarity of a
@@ -2171,13 +2171,14 @@ with Elasticsearch's answers.
 
 ### A draw asks for more neighbours than the page holds
 
-- **What you see:** the time, and more reading: on a mapping that searches rounded vectors, Elasticsearch reads up to 10,000 stored
-  vectors a shard for a filtered draw, about 30 MB at 768 dimensions, which a cold file cache makes slower. Asked for `k` = `top_k` neighbours, as the library did until 2.5.0, an engine can
+- **What you see:** the time, and on Elasticsearch more reading: three times `top_k` stored vectors a shard, at least 300,
+  which takes longer where they are not in memory. Asked for `k` = `top_k` neighbours, as the library did until 2.5.0, an engine can
   return a full page that holds few of the true nearest documents, with nothing logged: under a filter whose documents lie
   far from the query it stops before it reaches them, OpenSearch 2.19 also without a filter at a small `top_k`, and
   Elasticsearch's default mappings, which search rounded vectors, in either case. So a draw with a filter (the scope and
-  the `base_filter` are filters too) asks for 10,000 neighbours, and one without for twice `top_k`, at least 500; on
-  Elasticsearch it has them scored again from the stored floats. The page still takes `top_k`.
+  the `base_filter` are filters too) searches 10,000 neighbours wide, and one without twice `top_k`, at least 500 on
+  OpenSearch and 1,000 on Elasticsearch, which also scores 300 of them or more again from the stored floats. The page still
+  takes `top_k`.
 - **Example:** 140,416 abstracts of 768 dimensions, one shard, merged into one segment, `top_k` 10: the share of the true nearest
   10 on the page, on the mean and at worst, and the median time, in 2.5.0 and since 2.6.0.
 
@@ -2185,11 +2186,12 @@ with Elasticsearch's answers.
 |---|---|---|---|---|
 | OpenSearch 3.10.0, `lucene` | 99%, 50%, 8 ms | 100%, 100%, 15 ms | 99%, 80%, 7 ms | 100%, 90%, 9 ms |
 | OpenSearch 2.19.7, `lucene` | 90%, 10%, 6 ms | 100%, 100%, 39 ms | 86%, 0%, 5 ms | 100%, 100%, 10 ms |
-| Elasticsearch 9.5.7, `bbq_hnsw` (its default without an Enterprise licence) | 92%, 20%, 5 ms | 100%, 100%, 18 ms | 97%, 70%, 3 ms | 100%, 90%, 5 ms |
-| Elasticsearch 8.19.26, `int8_hnsw` (its default) | 87%, 40%, 10 ms | 100%, 100%, 53 ms | 90%, 50%, 5 ms | 100%, 100%, 20 ms |
+| Elasticsearch 9.5.7, `bbq_hnsw` (its default without an Enterprise licence) | @@E95PCT@@ |
+| Elasticsearch 8.19.26, `int8_hnsw` (its default) | 87%, 40%, 9 ms | 100%, 100%, 43 ms | 89%, 40%, 5 ms | 100%, 100%, 18 ms |
 
   Under synthetic filters that keep the documents farthest from the query, 2.5.0 found 40 to 83% on the mean and at worst none;
-  since 2.6.0 the mean is 98% or more, and the worst answer 80% (OpenSearch 2.19.7, merged). With `faiss`, on OpenSearch 3.10.0
+  since 2.6.0 the mean is 97% or more, and the worst answers 80% (OpenSearch 2.19.7, merged) and 70%
+  (Elasticsearch 8.19.26, merged). With `faiss`, on OpenSearch 3.10.0
   and 2.19.7, 2.5.0 found 61 and 70% of them and at worst none (as indexed), and since 2.6.0 a filtered draw finds all.
 - **What stays:** with `faiss`, a request without a filter on an index merged into one segment misses rows as in 2.5.0, whatever
   `k` is: on 100,000 synthetic documents it kept 94 to 95% of the true nearest 10 (at worst 60%), 88% of the nearest 100 (80%)
