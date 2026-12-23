@@ -1174,6 +1174,84 @@ def test_two_ranked_lists_share_the_cached_option_lists(session: Session):
     assert other.searchPanes == first.searchPanes
 
 
+# -- a table linked to a graph view: more keys than a list holds, and the first rows up to a cap (PRD-F31, #734) ------
+# The SQL of docs/usage.md's recipe on whatever DTB_SQL_URL names; tests/test_usage.py runs its routes on SQLite.
+
+#: 5,000 nodes, an odd `id` labelled `open` and an even one `closed`, and the stored selections: `dtb_test_tags` and
+#: `dtb_test_stamps` (dropped before each test), created by each test that loads them
+nodes = Table(
+    'dtb_test_tags',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('label', String(10)),
+)
+selections = Table(
+    'dtb_test_stamps',
+    MetaData(),
+    SQLColumn('selection', String(10), primary_key=True),
+    SQLColumn('node_id', Integer, primary_key=True, autoincrement=False),
+)
+NODE_COLUMNS = [Column('id', type='number'), Column('label')]
+NODES = 5_000
+
+
+def loaded_nodes(session: Session) -> None:
+    """`nodes` created and loaded, committed so the async session reads them."""
+    nodes.create(session.connection())
+    rows = [{'id': key, 'label': 'open' if key % 2 else 'closed'} for key in range(1, NODES + 1)]
+    session.execute(nodes.insert(), rows)
+    session.commit()
+
+
+async def test_a_scope_over_a_selection_table_keeps_the_rows_of_257_and_of_4000_keys(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-F31, PRD-C15: a scope that reads the selected keys by a subquery, the form docs/usage.md gives above 256
+    keys, makes the selected rows the table: `recordsTotal` is their number, a search shrinks only `recordsFiltered`,
+    and the rows come in the key's order though the keys were stored in the reverse one. Each selection stores one
+    total. Catches a scope whose subquery an engine refuses or reads otherwise at that size, one left out of a count,
+    and two selections, which differ in one bound value inside the subquery, that share a cached total."""
+    loaded_nodes(session)
+    selections.create(session.connection())
+    stored = {'small': range(NODES, NODES - 257, -1), 'large': range(NODES, NODES - 4_000, -1)}
+    session.execute(
+        selections.insert(), [{'selection': name, 'node_id': key} for name, keys in stored.items() for key in keys]
+    )
+    session.commit()
+    store = Store()
+    cached, uncached = SQLTable(nodes, NODE_COLUMNS, total_cache=store), SQLTable(nodes, NODE_COLUMNS)
+    everything, searched = request('id', 'label'), request('id', 'label', search={'value': 'open'})
+    for name, keys in stored.items():
+        scope = nodes.c.id.in_(select(selections.c.node_id).where(selections.c.selection == name))
+        ascending = sorted(keys)
+        odd = [key for key in ascending if key % 2]
+        for params, rows in ((everything, ascending), (searched, odd)):
+            for response in (
+                cached.fetch_sync(params, session, scope=scope),
+                await uncached.fetch(params, async_session, scope=scope),
+            ):
+                assert ids(response) == rows[:10]
+                assert (response.recordsTotal, response.recordsFiltered) == (len(keys), len(rows))
+    assert store.puts == 2
+
+
+async def test_a_copy_of_the_tables_request_with_a_cap_answers_the_first_rows_and_counts_every_match(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-P13, PRD-C2: a request of the table's third page, read under the default maximum of 1,000 and copied with
+    `start` 0 and a cap of 1,500 as `length`, answers the first 1,500 of the 2,500 rows its search matches, in its order, with both counts whole.
+    All rows (`length` -1) over the cap are refused instead (`test_all_rows_over_the_maximum_are_refused_with_the_counts_and_no_page`).
+    Catches a page cut or refused at the maximum the request was read with, and `recordsFiltered` cut at the cap."""
+    loaded_nodes(session)
+    listing = SQLTable(nodes, NODE_COLUMNS)
+    order = [{'column': 0, 'dir': 'desc'}]
+    page = request('id', 'label', start=20, search={'value': 'open'}, order=order)
+    capped = page.model_copy(update={'start': 0, 'length': 1_500})
+    for response in (listing.fetch_sync(capped, session), await listing.fetch(capped, async_session)):
+        assert ids(response) == list(range(NODES - 1, 0, -2))[:1_500]
+        assert (response.recordsTotal, response.recordsFiltered) == (NODES, 2_500)
+
+
 # -- a query text alone: the rows the app's full-text ranking matches, best first (PRD-F50, #603) --------------------
 # On whatever DTB_SQL_URL names, with a ranking every dialect runs: tests/test_sql_vector_sqlite.py holds SQLite's FTS5,
 # child texts and what the statements carry.
