@@ -1,7 +1,7 @@
 # 042: The neighbours a search engine is asked for
 
-This is the record of issue #704 on OpenSearch and Elasticsearch: how many neighbours a draw's `knn` clause asks for, and
-why OpenSearch is asked for more than the page needs and Elasticsearch not yet (#721). Nothing here is a requirement, a
+This is the record of issues #704, #721 and #722 on OpenSearch and Elasticsearch: how many neighbours a draw's `knn` clause asks
+for, and why that is more than the page needs. Nothing here is a requirement, a
 public name or a first sentence. A fact is MEASURED (2026-12-22, in local containers), READ or INFERRED. The machine ran other work, so the times are upper bounds.
 
 ## Setup
@@ -54,7 +54,7 @@ size to 3,000), and scoring the candidates again from the stored floats makes it
   worst none), in 44 to 75 ms for 27 to 43. `ef_search` is not sent: raised to 10,000 it took 150 to 970 ms, and with a
   `k` of `top_k` it had made the answers worse.
 
-## The request tried on Elasticsearch, and not built
+## The request tried first on Elasticsearch, and not built
 
 `num_candidates` 10,000 with a filter, else twice `top_k` and at least 1,000; `k` three times `top_k`, at least 100 and at
 most 500, or `top_k` where that is more; and `rescore_vector: {"oversample": 3.0}`, which has three times `k` candidates
@@ -68,10 +68,10 @@ vectors, `top_k` 10, the request of 2.5.0 → this one, medians in ms of the fir
 | 21 → 456 | 78 → 960 | 9 → 508 |
 
 On 9.5.7 at that size, warmed, it took 8 → 10, 10 → 19 and 9 → 13. A request does not know the version it talks to, nor
-whether the vectors are in memory. So Elasticsearch keeps the request of 2.5.0, `k` = `top_k` and `num_candidates` twice
-that, from 100 to 10,000, and #721 looks for one that does both. What was learned for it:
+whether the vectors are in memory. So 2.6.0 kept the request of 2.5.0, `k` = `top_k` and `num_candidates` twice
+that, from 100 to 10,000. Why it took so long was found later (the next section). What was learned:
 
-- **What is in memory decides the time.** On 8.19.26 at the same size 300 vectors scored again took 37 to 46 ms in a run whose
+- **What is in memory decides the time.** On 8.19.26 at the same size this request took 37 to 46 ms in a run whose
   query vectors had been searched just before, and 456 ms for new ones. An earlier design that scored 1,500 again (`k` 500
   without a filter) took 254 ms at `top_k` 10 and 541 at 100, for 13, as measured in the first way.
 - **Three times `top_k` as `k`**, because `bbq` needs it. MEASURED on 9.5.7, `top_k` 100, a category asked by others, as
@@ -92,6 +92,35 @@ that, from 100 to 10,000, and #721 looks for one that does both. What was learne
   where a request without it does (`index: false`). `bbq_disk`, from 9.4 the default under an Enterprise licence, was not
   run: READ in the same source, it goes the same way as the others. READ: the parameter came with 8.18, and the library
   takes 8.19 on. Elasticsearch 9.0 to 9.4 were not run; that they take it is INFERRED.
+
+## The request built, on Elasticsearch
+
+One number, three times `top_k` and at least 2,000, as `k` and as `num_candidates`, with `rescore_vector: {"oversample": 1.0}`, with a
+filter and without. MEASURED 2026-12-23 (#721), 30 held-out queries for the share kept, 40 fresh query vectors for a time.
+
+- **Why one number.** 8.19 to 9.2 turn a top-level `knn` into a query whose `k` is `num_candidates`, 9.3 and later into one with the
+  request's `k` (READ in `KnnSearchBuilder.toQueryBuilder` at 8.19.0, 8.19.26, 9.0.0 to 9.4.0 and 9.5.7), and that `k` times `oversample`, at most
+  10,000, is scored again. So the request tried first scored not 300 vectors on 8.19 but 3,000, and 10,000 with a filter. With
+  both numbers equal and an `oversample` of 1.0 every version scores the same number.
+- **2,000**, the smallest tried that keeps 90% or more at worst at `top_k` 10 and 100 on the real sets, on both versions and in both states.
+  On 9.5.7, merged, `top_k` 100, a category and no filter: 500 0.955, 0.83 and 0.982, 0.85; 1,000 0.974, 0.87 and 0.991, 0.89; 1,500 0.985, 0.89 and
+  0.996, 0.97; 2,000 0.985, 0.92 and 0.998, 0.99. On 8.19.26 at 1,000,000 documents 1,000 was enough (0.90 at worst).
+- **Three times `top_k`** above it, as `bbq` scores by default. Above a `top_k` of 100 it was not measured in this form.
+- **What it costs** on 8.19.26, 1,000,000 documents, 32 segments, 8 GB with the page cache full at 3.5 GB, the request of 2.6.0 → this one, median ms:
+
+  | `top_k` | no filter | a category | a filter that keeps 70% |
+  |---|---|---|---|
+  | 10 | 7 → 42 | 32 → 85 | 7 → 47 |
+  | 100 | 24 → 86 | 43 → 90 | 22 → 72 |
+
+  On 9.5.7 at 140,416 documents it added 2 to 4 ms, merged. 9.5.7 at 1,000,000 was not run in this form.
+- **The query-level `knn`**, whose `k` is its own on every version, was tried beside it: 500 vectors scored again at a width of 1,000 took
+  53 to 113 ms at `top_k` 100, where 1,000 in the form built took 37 to 51 and kept as many. It finds nothing in a `nested` field without the
+  `nested` query around it, which an object field refuses, where the top-level form answers either way.
+- **Every `oversample` from 1.0 to 100.0** is taken by both versions in a query, and by `hnsw`, `int8_hnsw`, `int4_hnsw`, `flat`, `int8_flat`, `byte`
+  and, on 9.5.7, `bfloat16` fields.
+- **`candidates`** (#722) sets that one number, so it means the same on both engines: what each shard searches.
+@@NESTED@@
 
 ## At a million documents
 
@@ -160,7 +189,7 @@ cluster; the filters are the largest category, a random 70%, and the 70% and 95%
   as indexed 0.978 or more on both. An `ef_search` of 10,000 on the query found 0.999 or more of each, in 170 to 262 ms for 9 to
   30, which is more than the library asks of every `faiss` request.
 - The far set, merged, at `top_k` 10: at worst 0.80 on OpenSearch 2.19.
-- **Elasticsearch**, all the columns before the arrows (#721).
+- **Elasticsearch**, a filter whose documents lie far from the query (#727; the figures are in `docs/databases.md`).
 
 ## The designs weighed
 

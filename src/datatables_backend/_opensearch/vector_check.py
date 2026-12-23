@@ -21,7 +21,6 @@ from .clients import is_elastic
 from .mapping import ELASTIC_FIELD_CAPS_PRIVILEGE
 from .mapping import FIELD_CAPS_PRIVILEGE
 from .mapping import unfit
-from .vector import elastic_refusal
 
 if TYPE_CHECKING:
     from ..columns import Distance
@@ -291,13 +290,7 @@ def _vector_errors(check: VectorCheck, mappings: Mapping[str, Mapping[str, objec
     """Every finding against the declaration in the vector field's ``mappings``, by index, and one for a field
     mapped two ways across them."""
     found = (vector_mismatch(check.engine, check.declaration, index, mapping) for index, mapping in mappings.items())
-    return [*_refused(check), *(problem for problems in found for problem in problems), *_two_ways(check, mappings)]
-
-
-def _refused(check: VectorCheck) -> list[str]:
-    """What Elasticsearch does not take of the declaration (``elastic_refusal``); none on OpenSearch."""
-    refusal = elastic_refusal(check.declaration) if check.engine is ELASTICSEARCH else None
-    return [] if refusal is None else [refusal]
+    return [*(problem for problems in found for problem in problems), *_two_ways(check, mappings)]
 
 
 #: The compression levels at which OpenSearch can score the neighbours it finds again from the full vectors, and those

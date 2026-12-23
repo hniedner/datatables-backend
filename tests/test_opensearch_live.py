@@ -2760,13 +2760,14 @@ def nearest_far(documents: list[tuple[str, list[float]]], query: list[float]) ->
     return {key for key, _ in ranked[:FAR_TOP_K]}
 
 
-def far_table(index: str = FAR_INDEX, **options: Any) -> SearchTable:
-    """The table of ``index``, the far index or the quantized one, with `top_k` `FAR_TOP_K`."""
+def far_table(index: str = FAR_INDEX, *, candidates: int | None = None, **options: Any) -> SearchTable:
+    """The table of ``index``, the far index or the quantized one, with `top_k` `FAR_TOP_K` and
+    ``candidates``."""
     return SearchTable(
         index,
         [IndexColumn('id', text='keyword')],
         unique_key='id',
-        vector_search=VectorSearch('embedding', FAR_DIMENSIONS, top_k=FAR_TOP_K),
+        vector_search=VectorSearch('embedding', FAR_DIMENSIONS, top_k=FAR_TOP_K, candidates=candidates),
         **options,
     )
 
@@ -2783,24 +2784,20 @@ def full_page(response: DTResponse, total: int) -> list[str]:
     return rows
 
 
-@pytest.mark.xfail(
-    ELASTIC,
-    reason='#721, PRD-C21: Elasticsearch fills the page with others than the nearest',
-    strict=True,
-    raises=AssertionError,
-)
 async def test_a_filter_whose_documents_lie_far_from_the_query_still_answers_the_nearest_of_them_on_the_cluster(
     far_client: SearchClient, async_client: AsyncSearchClient
 ):
     """PRD-F49, #704 on the cluster, through `fetch_sync` and `fetch`: under a base filter that leaves out the documents
     beside the query, at least 9 of the 10 rows are the 10 nearest documents that pass it, computed over all of
-    `far_documents` in Python, and `recordsFiltered` is 10 though 3,320 pass. Catches a filtered draw that asks
-    OpenSearch for `top_k` neighbours: the page is full and none of its rows is among the nearest (0 of 10 MEASURED on
-    3.10.0 and 2.19.7, and with the 100 candidates asked for today on Elasticsearch 9.5.7 and 8.19.26), which no other
-    answer tells; and a `k` the cluster refuses."""
+    `far_documents` in Python, and `recordsFiltered` is 10 though 3,320 pass: on OpenSearch as the library asks, on
+    Elasticsearch with `candidates` 10,000. Catches a filtered draw that asks OpenSearch for `top_k` neighbours, or
+    `candidates` that does not reach Elasticsearch: the page is full and none of its rows is among the nearest (0 of 10
+    MEASURED on 3.10.0 and 2.19.7, and on Elasticsearch 8.19.26 at 100 and at 2,000), which no other answer tells; and a
+    `k` the cluster refuses."""
     passing = [(f'{number:04}', vector) for number, (far, vector) in enumerate(far_documents()) if far]
     expected = nearest_far(passing, FAR_QUERY)
-    searched = far_table(base_filter={'term': {'far': True}})
+    # the library's own 2,000 miss all of them on Elasticsearch 8.19.26, a stated limit (#721): the setting is the way out
+    searched = far_table(candidates=10_000 if ELASTIC else None, base_filter={'term': {'far': True}})
     params = request('id', order=[])
     for response in (
         searched.fetch_sync(params, far_client, **nearest(FAR_QUERY)),
@@ -2817,7 +2814,7 @@ async def test_without_a_filter_the_nearest_documents_are_found_where_few_neighb
     documents indexed last, at least 9 of the 10 rows are the 10 nearest, computed over all of `far_documents` in
     Python, and `recordsFiltered` is 10. Catches a draw that asks for `top_k` neighbours: on 2.19.7 the page is full and
     holds none of the nearest (MEASURED: 0 of 10 at a `k` of 10 to 50, all 10 from 100 on). OpenSearch
-    3.10.0 at `top_k` neighbours and Elasticsearch 9.5.7 and 8.19.26 at 100 candidates find all 10 too, so there the
+    3.10.0 at `top_k` neighbours and Elasticsearch 9.5.7 and 8.19.26 find all 10 at 100 candidates too, so there the
     test catches only a request the server refuses."""
     documents = [(f'{number:04}', vector) for number, (_, vector) in enumerate(far_documents())]
     expected = nearest_far(documents, HIDDEN_QUERY)
@@ -2830,16 +2827,17 @@ async def test_without_a_filter_the_nearest_documents_are_found_where_few_neighb
         assert len(expected & set(rows)) >= 9, f'{len(expected & set(rows))} of the 10 nearest: {rows}'
 
 
+@pytest.mark.parametrize('candidates', [None, 10, 10_000])
 @pytest.mark.parametrize('options', [{}, {'base_filter': {'term': {'far': True}}}], ids=['unfiltered', 'filtered'])
 def test_the_pages_of_a_draw_end_at_top_k_though_more_documents_match_on_the_cluster(
-    far_client: SearchClient, options: dict[str, Any]
+    far_client: SearchClient, options: dict[str, Any], candidates: int | None
 ):
     """PRD-F49, #704 on the cluster: 3,370 documents match without a filter and 3,320 with one, the draw asks for more
-    neighbours than `top_k` (500 or 10,000 on OpenSearch, 100 candidates on Elasticsearch), and the pages of 4 are those
+    neighbours than `top_k` (500 or 10,000 on OpenSearch, 2,000 on Elasticsearch, or `candidates`, down to `top_k` itself), and the pages of 4 are those
     of the 10 rows kept: the page from 8 holds the ninth and the tenth, the page after it is empty, and `recordsFiltered` is 10 on each. Catches the hits the cluster reports read as the
     count (Elasticsearch's `hits.total` is `k`), which offers pages the search cannot fill, and a page cut from more
     than `top_k` hits."""
-    searched = far_table(**options)
+    searched = far_table(candidates=candidates, **options)
     whole = ids(searched.fetch_sync(request('id', order=[]), far_client, **nearest(FAR_QUERY)))
     for start, expected in ((0, whole[:4]), (8, whole[8:]), (12, [])):
         params = request('id', order=[], start=start, length=4)
@@ -2869,12 +2867,6 @@ def quantized_documents() -> tuple[list[float], list[tuple[bool, list[float]]]]:
 
 
 @pytest.mark.skipif(not ELASTIC, reason='#721: `int8_hnsw` is a mapping of Elasticsearch')
-@pytest.mark.xfail(
-    ELASTIC,
-    reason='#721, PRD-C21: Elasticsearch fills the page with others than the nearest',
-    strict=True,
-    raises=AssertionError,
-)
 async def test_a_quantized_mapping_still_answers_the_nearest_documents_on_elasticsearch(
     async_client: AsyncSearchClient,
 ):

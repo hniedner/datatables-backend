@@ -28,6 +28,10 @@ type Draw = tuple[Query | None, Query | None]
 MOST_NEIGHBOURS = 10_000
 #: The least it asks for without a filter: with 10, OpenSearch 2.19 missed all of the 10 nearest for some queries
 LEAST_NEIGHBOURS = 500
+#: The least a draw asks Elasticsearch for, with a filter or without: its default mappings search rounded vectors, so
+#: the nearest are found only among many scored again from the stored floats, each a read that can miss the memory
+#: (#721, decision 042)
+LEAST_SCORED_AGAIN = 2_000
 
 
 @dataclass(frozen=True)
@@ -115,16 +119,18 @@ def _draw_body(vector: Vector, query: Query, key: list[Query]) -> Query:
 
 def _knn(vector: Vector, query: Query) -> Query:
     """A draw's ``knn`` clause in its engine's form, with the filters inside it: OpenSearch's query-level ``knn``
-    {field: {vector, k, filter}}, Elasticsearch's top-level ``knn`` {field, query_vector, k, num_candidates, filter}
-    (decision 029)."""
+    {field: {vector, k, filter}}, Elasticsearch's top-level ``knn`` {field, query_vector, k, num_candidates,
+    rescore_vector, filter} (decision 029). There ``k`` and ``num_candidates`` are one number and the ``oversample``
+    1.0: 8.19 to 9.2 score ``num_candidates`` times ``oversample`` vectors again, 9.3 and later ``k`` times (READ in
+    ``KnnSearchBuilder``), and a mapping's own ``oversample`` would multiply it."""
     declaration = vector.declaration
     filtered = query != all_of(())
-    knn: Query = {'k': declaration.top_k if vector.elastic else _neighbours(declaration, filtered=filtered)}
+    knn: Query = {'k': _neighbours(vector, filtered=filtered)}
     if filtered:
         knn['filter'] = query
     if vector.elastic:
-        candidates = {'num_candidates': _candidates(declaration.top_k)}
-        return {'knn': {'field': declaration.field, 'query_vector': list(vector.floats), **candidates, **knn}}
+        again = {'num_candidates': knn['k'], 'rescore_vector': {'oversample': 1.0}}
+        return {'knn': {'field': declaration.field, 'query_vector': list(vector.floats), **again, **knn}}
     clause: Query = {'knn': {declaration.field: {'vector': list(vector.floats), **knn}}}
     if vector.nested is None:
         return {'query': clause}
@@ -132,22 +138,17 @@ def _knn(vector: Vector, query: Query) -> Query:
     return {'query': {'nested': {'path': vector.nested, 'score_mode': 'max', 'query': clause}}}
 
 
-def _neighbours(declaration: VectorSearch, *, filtered: bool) -> int:
-    """OpenSearch's ``k`` for a draw: the declaration's ``candidates``, or where it sets none ``MOST_NEIGHBOURS`` under
-    a filter, else twice ``top_k`` and at least ``LEAST_NEIGHBOURS`` (decision 042)."""
+def _neighbours(vector: Vector, *, filtered: bool) -> int:
+    """How many neighbours a draw asks each shard for: the declaration's ``candidates``, or where it sets none what its
+    engine needs (decision 042): on OpenSearch ``MOST_NEIGHBOURS`` under a filter, else twice ``top_k`` and at least
+    ``LEAST_NEIGHBOURS``; on Elasticsearch three times ``top_k``, which its ``bbq`` mappings score again by default, and
+    at least ``LEAST_SCORED_AGAIN``."""
+    declaration = vector.declaration
     if declaration.candidates is not None:
         return declaration.candidates
+    if vector.elastic:
+        return max(3 * declaration.top_k, LEAST_SCORED_AGAIN)
     return MOST_NEIGHBOURS if filtered else max(2 * declaration.top_k, LEAST_NEIGHBOURS)
-
-
-def elastic_refusal(declaration: VectorSearch) -> str | None:
-    """Why Elasticsearch does not take ``declaration``, with the fix, or None: it sets ``candidates``, OpenSearch's."""
-    if declaration.candidates is None:
-        return None
-    return (
-        f'vector_search sets candidates to {declaration.candidates}, the neighbours OpenSearch is asked for, which '
-        'Elasticsearch does not take: remove candidates.'
-    )
 
 
 def check_nested(nested_vectors: object, vector_search: VectorSearch | None) -> str | None:
@@ -256,13 +257,6 @@ def _text_body(matched: Query, query: Query, key: list[Query], top_k: int) -> Qu
         '_source': False,
         'track_total_hits': False,
     }
-
-
-def _candidates(top_k: int) -> int:
-    """Elasticsearch's ``num_candidates`` for a draw of ``top_k``: twice it, at least 100 and at most 10,000, as the
-    spike measured (recall 0.96 to 1.0 there, decision 029; far less under a filter far from the query, where a wider
-    search with rescoring took too long on 8.19, decision 042); Elasticsearch's own default is 1.5 times ``k``."""
-    return min(max(2 * top_k, 100), 10_000)
 
 
 def within_ids(ids: Sequence[str], query: Query) -> Query:

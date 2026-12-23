@@ -82,7 +82,7 @@ VECTOR_TYPES: tuple[VectorType, ...] = ('vector', 'halfvec')
 MAX_DIMENSIONS = 16_000
 #: The most rows one request ranks (decision 029)
 MAX_TOP_K = 1_000
-#: The most neighbours OpenSearch takes, as its ``k`` (#722)
+#: The most neighbours a search engine takes, as OpenSearch's ``k`` and Elasticsearch's ``num_candidates`` (#722)
 MOST_CANDIDATES = 10_000
 #: The most rows a search by meaning or a query text ranks when no ``top_k`` is declared (PRD-D25, PRD-F50)
 DEFAULT_TOP_K = 100
@@ -128,11 +128,12 @@ class VectorSearch:
             row without a usable vector, or a distance that is no finite number. The field is shown, never searched
             or ordered by, and named like no declared column. ``None``, the default, adds no field. Taken by
             ``SQLTable``, ``DjangoTable`` and ``SearchTable``.
-        candidates: On OpenSearch, how many neighbours each search of the nearest documents asks each shard for, of
-            which the page keeps ``top_k``: a whole number from ``top_k`` to 10,000. ``None``, the default, asks for
-            10,000 under a filter and else for twice ``top_k`` and at least 500, which serves a field held in memory. A
-            field mapped ``mode: on_disk`` reads vectors from disk for each neighbour, and is faster with fewer; fewer
-            can miss some of the nearest documents. Refused everywhere else, Elasticsearch included.
+        candidates: On ``SearchTable``, how many neighbours each search of the nearest documents asks each shard for, of
+            which the page keeps ``top_k``: a whole number from ``top_k`` to 10,000. ``None``, the default, asks
+            OpenSearch for 10,000 under a filter and else for twice ``top_k`` and at least 500, and Elasticsearch for
+            three times ``top_k`` and at least 2,000. A field mapped ``mode: on_disk`` on OpenSearch, and any rounded
+            one on Elasticsearch (its default), reads a full vector for each neighbour, and is faster with fewer where
+            memory does not hold them; fewer can miss some of the nearest documents. A SQL table refuses it.
 
     Raises:
         TypeError: an argument of the wrong type (a bool is no whole number).
@@ -217,11 +218,11 @@ def _check_whole(name: str, value: object, highest: int, meaning: str) -> None:
 
 
 def _check_candidates(value: object, top_k: int) -> None:
-    """``TypeError`` or ``ValueError`` unless ``candidates`` is None or a whole number OpenSearch takes, at least
+    """``TypeError`` or ``ValueError`` unless ``candidates`` is None or a whole number a search engine takes, at least
     ``top_k``."""
     fix = (
         f'candidates must be a whole number from top_k, {top_k}, to {MOST_CANDIDATES}, not {value!r}: pass the '
-        'neighbours OpenSearch is asked for, or None to let the library choose.'
+        'neighbours a search engine is asked for, or None to let the library choose.'
     )
     if value is None:
         return

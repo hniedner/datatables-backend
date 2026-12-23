@@ -123,8 +123,9 @@ def from_elasticsearch(answer: object) -> bool:
 
 
 def is_elastic(client: object) -> bool:
-    """Whether ``client`` is elasticsearch-py's, which serves Elasticsearch alone (``mapping.not_checked``)."""
-    return type(client).__module__.partition('.')[0] == 'elasticsearch'
+    """Whether ``client`` is elasticsearch-py's, which serves Elasticsearch alone (``mapping.not_checked``), or of an
+    app's class derived from it."""
+    return any(each.__module__.partition('.')[0] == 'elasticsearch' for each in type(client).__mro__)
 
 
 #: ``info()`` could not be asked: the client has none, or the server does not serve it (404, as a serverless
