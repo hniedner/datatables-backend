@@ -2150,8 +2150,8 @@ with Elasticsearch's answers.
 
 - **What you see:** with a query vector (PRD-F49) the draw is a top-level `knn` whose `size` is `top_k`. `num_candidates`, the
   candidates each shard considers, is 10,000 with a filter, else twice `top_k` and at least 1,000
-  ([why](#a-draw-asks-for-more-neighbours-than-the-page-holds)). `k` is `top_k`, at least 100, and `rescore_vector`, with an
-  `oversample` of 3.0, has three times `k` candidates scored again from the stored floats, in place of the mapping's own
+  ([why](#a-draw-asks-for-more-neighbours-than-the-page-holds)). `k` is three times `top_k`, at least 100 and at most 500, or
+  `top_k` where that is more, and `rescore_vector`, with an `oversample` of 3.0, has three times `k` candidates scored again from the stored floats, in place of the mapping's own
   number; a mapping that rounds nothing ignores it. `hits.total` reports `k`, so the count is the hits' number, as on OpenSearch. A
   `dense_vector` under `dot_product` takes unit-length vectors only, indexed and queried: Elasticsearch refuses a query
   vector of another length with its own error, which the library does not check before, since a request reads no
@@ -2171,13 +2171,14 @@ with Elasticsearch's answers.
 
 ### A draw asks for more neighbours than the page holds
 
-- **What you see:** the time, and on Elasticsearch more reading: three times `top_k` stored vectors a shard, at least 300,
-  which takes longer where they are not in memory. Asked for `k` = `top_k` neighbours, as the library did until 2.5.0, an engine can
+- **What you see:** the time, and on Elasticsearch more reading: 300 stored vectors a shard at `top_k` 10 and 900 at 100, which
+  takes longer where they are not in memory. Asked for `k` = `top_k` neighbours, as the library did until 2.5.0, an engine can
   return a full page that holds few of the true nearest documents, with nothing logged: under a filter whose documents lie
   far from the query it stops before it reaches them, OpenSearch 2.19 also without a filter at a small `top_k`, and
   Elasticsearch's default mappings, which search rounded vectors, in either case. So a draw with a filter (the scope and
   the `base_filter` are filters too) searches 10,000 neighbours wide, and one without twice `top_k`, at least 500 on
-  OpenSearch and 1,000 on Elasticsearch, which also scores 300 of them or more again from the stored floats. The page still
+  OpenSearch and 1,000 on Elasticsearch, which also scores the best of them again from the stored floats: 300 at `top_k`
+  10, 900 at 100. The page still
   takes `top_k`.
 - **Example:** 140,416 abstracts of 768 dimensions, one shard, merged into one segment, `top_k` 10: the share of the true nearest
   10 on the page, on the mean and at worst, and the median time, in 2.5.0 and since 2.6.0.
@@ -2186,18 +2187,20 @@ with Elasticsearch's answers.
 |---|---|---|---|---|
 | OpenSearch 3.10.0, `lucene` | 99%, 50%, 8 ms | 100%, 100%, 15 ms | 99%, 80%, 7 ms | 100%, 90%, 9 ms |
 | OpenSearch 2.19.7, `lucene` | 90%, 10%, 6 ms | 100%, 100%, 39 ms | 86%, 0%, 5 ms | 100%, 100%, 10 ms |
-| Elasticsearch 9.5.7, `bbq_hnsw` (its default without an Enterprise licence) | @@E95PCT@@ |
+| Elasticsearch 9.5.7, `bbq_hnsw` (its default without an Enterprise licence) | 92%, 30%, 4 ms | 100%, 100%, 6 ms | 97%, 70%, 5 ms | 100%, 90%, 5 ms |
 | Elasticsearch 8.19.26, `int8_hnsw` (its default) | 87%, 40%, 9 ms | 100%, 100%, 43 ms | 89%, 40%, 5 ms | 100%, 100%, 18 ms |
 
   Under synthetic filters that keep the documents farthest from the query, 2.5.0 found 40 to 83% on the mean and at worst none;
   since 2.6.0 the mean is 97% or more, and the worst answers 80% (OpenSearch 2.19.7, merged) and 70%
-  (Elasticsearch 8.19.26, merged). With `faiss`, on OpenSearch 3.10.0
+  (Elasticsearch 8.19.26, merged); but on Elasticsearch 9.5.7 with `bbq_hnsw`, which loses rows of that data without a
+  filter too, 89% and 60%. With `faiss`, on OpenSearch 3.10.0
   and 2.19.7, 2.5.0 found 61 and 70% of them and at worst none (as indexed), and since 2.6.0 a filtered draw finds all.
 - **What stays:** with `faiss`, a request without a filter on an index merged into one segment misses rows as in 2.5.0, whatever
   `k` is: on 100,000 synthetic documents it kept 94 to 95% of the true nearest 10 (at worst 60%), 88% of the nearest 100 (80%)
   and 68% of the nearest 1,000 (64%); in several segments 98 to 100%. Raise `ef_search` in the mapping, or index the field
   with `lucene`.
-- **What to do:** nothing. Check the timeout of a filtered route on a large index: @@1MSHORT@@
+- **What to do:** nothing. Check the timeout of a filtered route on a large index: on OpenSearch 3.10.0 1,000,000 documents took
+  9 ms without a filter, as before, and 20 such requests at once 87 ms for 29 at `top_k` 10.
 - **How it is known:** MEASURED 2026-12-22 ([decision 042](decisions/042-the-neighbours-a-search-engine-is-asked-for.md)); pinned by
   `tests/test_opensearch_live.py` on `dtb-test-docs-vector-far` and `dtb-test-docs-vector-quantized`, where the request of
   2.5.0 finds none of the 10 nearest.

@@ -27,13 +27,14 @@ it:
 | | merged | 0.992, 0.50, 8 → 1.000, 1.00, 15 | 0.577, 0.00, 24 → 1.000, 1.00, 29 | 0.992, 0.80, 7 → 0.999, 0.90, 9 |
 | OpenSearch 2.19, `lucene` | as indexed | 0.950, 0.30, 13 → 1.000, 1.00, 26 | 0.596, 0.00, 29 → 0.999, 0.90, 66 | 0.864, 0.30, 10 → 1.000, 0.90, 26 |
 | | merged | 0.903, 0.10, 6 → 1.000, 1.00, 39 | 0.401, 0.00, 23 → 0.983, 0.80, 44 | 0.858, 0.00, 5 → 1.000, 1.00, 10 |
-| Elasticsearch 9.5, `bbq_hnsw` | as indexed | @@E95IR@@ | @@E95IF@@ | @@E95IN@@ |
-| | merged | @@E95MR@@ | @@E95MF@@ | @@E95MN@@ |
+| Elasticsearch 9.5, `bbq_hnsw` | as indexed | 0.932, 0.40, 13 → 1.000, 1.00, 15 | 0.451, 0.10, 6 → 0.896, 0.60, 7 | 0.968, 0.70, 8 → 1.000, 0.90, 10 |
+| | merged | 0.921, 0.30, 4 → 1.000, 1.00, 6 | 0.456, 0.00, 13 → 0.894, 0.60, 19 | 0.966, 0.70, 5 → 0.999, 0.90, 5 |
 | Elasticsearch 8.19, `int8_hnsw` | as indexed | 0.953, 0.70, 8 → 1.000, 1.00, 25 | 0.786, 0.20, 11 → 1.000, 1.00, 35 | 0.967, 0.80, 8 → 1.000, 1.00, 20 |
 | | merged | 0.871, 0.40, 9 → 1.000, 1.00, 43 | 0.577, 0.00, 15 → 0.976, 0.70, 36 | 0.891, 0.40, 5 → 1.000, 1.00, 18 |
 
 At `top_k` 100, without a filter and merged: OpenSearch 3.10 0.950, 0.70, 10 → 0.997, 0.94, 11; OpenSearch 2.19 0.960,
-0.66, 8 → 0.998, 0.95, 12; Elasticsearch 9.5 @@E95M100@@; Elasticsearch 8.19 0.909, 0.60, 8 → 1.000, 0.99, 20.
+0.66, 8 → 0.998, 0.95, 12; Elasticsearch 9.5 0.967, 0.78, 9 → 0.996, 0.94, 10; Elasticsearch 8.19 0.909, 0.60, 8 → 1.000, 0.99, 20 with a
+`k` of 100, and it is asked for 300.
 
 Two things lose the rows. OpenSearch's `k` and Elasticsearch's `num_candidates` are how widely the graph is searched (INFERRED from the
 figures): a filter's documents far from the query lie behind others the search gives up on. And Elasticsearch's default mappings search
@@ -45,8 +46,9 @@ size to 3,000), and scoring the candidates again from the stored floats makes it
 - The width of the search is 10,000 with a filter, the most either engine takes, else twice `top_k` and at least 500 on
   OpenSearch and 1,000 on Elasticsearch. `size` stays `top_k`, so the page, `recordsFiltered` and what a query text is fused
   with are what they were.
-- On OpenSearch the width is `k`. On Elasticsearch it is `num_candidates`; `k` is `top_k`, at least 100, and
-  `rescore_vector: {"oversample": 3.0}` has three times `k` candidates scored again from the stored floats.
+- On OpenSearch the width is `k`. On Elasticsearch it is `num_candidates`; `k` is three times `top_k`, at least 100 and at most
+  500, or `top_k` where that is more, and `rescore_vector: {"oversample": 3.0}` has three times `k` candidates scored again
+  from the stored floats: 300 at `top_k` 10, 900 at 100, 3,000 at 1,000.
 - **500**, because on OpenSearch 2.19, merged, 300 left one answer of 0.80 at `top_k` 10 and 200 one of 0.84 at 100; from 500
   on every answer held 0.90 or more, in both states, at 1, 3 and 10 shards, on 2.19 and on 3.10. Twice `top_k` above it: at
   `top_k` 1,000 on 2.19, merged, 0.984, 0.94, 49 with `k` 1,000 and 0.997, 0.98, 57 with 2,000. Between `top_k` 100 and 1,000
@@ -54,11 +56,16 @@ size to 3,000), and scoring the candidates again from the stored floats makes it
 - **Few vectors scored again on Elasticsearch.** Each is a read that can miss the memory, which is what a rounded mapping is for. A
   first build asked for `k` 10,000 with a filter and 500 without: at 1,000,000 documents on 8.19.26, in a container whose
   page cache (3.6 GB) did not hold the vectors, a request without a filter took 254 ms at `top_k` 10 and 541 at 100, for 13.
-  With 300 vectors it takes 37 and 46 (below), and finds as much.
+- **But three times `top_k` as `k`**, because `bbq` needs it. MEASURED on 9.5.7, `top_k` 100, a category asked by others, as
+  indexed and merged: 2.5.0 kept 0.927 and 0.904, at worst 0.64; a `k` of `top_k` 0.945 and 0.945, at worst 0.75; of twice 0.988
+  and 0.988, 0.87; of three times 0.996 and 0.996, 0.93. On 8.19.26, `int8`, a `k` of 100 was enough.
+- **At most 500**, so that a large `top_k` does not read thousands of vectors more: from `top_k` 500 on as many are scored again as
+  the `bbq` default scored in 2.5.0. MEASURED on 9.5.7, merged, without a filter: at `top_k` 300 0.967 → 0.985, at worst 0.79 →
+  0.89, though 13 of 200 queries lost a little; at 1,000 0.971, 0.90 as before; with a filter 0.931 → 0.989 and 0.974 → 0.981.
 - **Oversample 3.0** is the default of the `bbq` mappings, which a query's own number replaces (READ in
-  `DenseVectorFieldMapper`), so no request scores fewer again than in 2.5.0. MEASURED on 9.5.7 with 1.0 and a `k` of twice
-  `top_k`: worse than 2.5.0 on 194 of 200 queries at `top_k` 300 and 199 at 1,000. A mapping's own larger number is replaced too.
-  On an `hnsw` mapping, which rounds nothing, it does nothing: on 8.19.26 the same rows, and 20.3 ms for 20.7.
+  `DenseVectorFieldMapper`), so no request scores fewer again than that default did. A mapping's own larger number is
+  replaced too. On an `hnsw` mapping, which rounds nothing, the parameter does nothing: on 8.19.26 the same rows, and 20.3 ms
+  for 20.7.
 - **A width of 10,000 with a filter**, because narrower ones lose the far documents: on 8.19.26, merged, before any scoring again,
   1,000 kept 0.859 of the nearest 10, 0.10 at worst, 3,000 0.909 and 0.50, 10,000 0.944 and 0.70. On the real filters 1,000
   was as good.
@@ -74,11 +81,17 @@ size to 3,000), and scoring the candidates again from the stored floats makes it
 
 ## At a million documents
 
-@@1M@@
+1,000,000 documents of 768 dimensions, noisy copies of the abstracts, one shard, no filter, medians in ms.
+
+- MEASURED on OpenSearch 3.10.0, `lucene`, 38 segments, the second of two passes: `top_k` 10 7.8 → 8.3, 100 7.4 → 8.7, where the
+  mean kept rose from 0.974 to 0.995 and the worst from 0.76 to 0.92. With 20 requests at once 29 → 87 and 74 → 96, none
+  failed; the machine ran other work at a load average of about 30, so these are upper bounds. OpenSearch 2.19 was not run at
+  this size.
 
 ## Child vectors and fusion
 
-@@NESTED@@
+- Child vectors in a `nested` field and the vector half of a fused search take the same request; the fusion still reads at most
+  `top_k` of its hits.
 
 ## What stays
 
@@ -86,6 +99,10 @@ size to 3,000), and scoring the candidates again from the stored floats makes it
   1,000 on the mean and 0.70, 0.81 and 0.64 at worst, 2.19.7 0.940, 0.878 and 0.683, and 0.60, 0.80 and 0.65, whatever `k` is;
   as indexed 0.978 or more on both. A larger `ef_search` in the mapping is the adopter's.
 - The far set, merged, at `top_k` 10: at worst 0.80 on OpenSearch 2.19 and 0.70 on Elasticsearch 8.19.
+- `bbq_hnsw` on that set, filter or none, as it rounds each number to one bit: on 9.5.7 at `top_k` 100 0.88 of the nearest under the far
+  filters, at worst 0.67, beside 0.95 and, merged, 0.92 without one (2.5.0: 0.65 and 0.70 to 0.74). An `hnsw` or an `int8_hnsw`
+  mapping keeps more.
+- `top_k` 50 on 9.5.7, merged, a filter: 0.997, and one answer of 662 at 0.88.
 
 ## The designs weighed
 
