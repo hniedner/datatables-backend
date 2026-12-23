@@ -56,6 +56,7 @@ from elasticsearch import ApiError
 from elasticsearch import AsyncElasticsearch
 from elasticsearch import AuthorizationException as ElasticAuthorizationException
 from elasticsearch import BadRequestError
+from elasticsearch import ConnectionTimeout as ElasticConnectionTimeout
 from elasticsearch import Elasticsearch
 from opensearchpy import AsyncOpenSearch
 from opensearchpy import OpenSearch
@@ -4646,6 +4647,34 @@ async def test_an_exact_draw_the_engine_fails_is_answered_by_the_knn_draw_and_to
     ] * 2
     assert [name for name in (kind, 'candidates') if name not in warned[0]['fix']] == []
     assert '0.123456789' not in logged_text(caplog)
+
+
+@pytest.mark.parametrize('unreadable', [{'hits': {'hits': []}}, 'a page of a proxy'], ids=['no-shards', 'no-mapping'])
+@pytest.mark.parametrize('kind', ['count', 'script'])
+def test_a_count_or_an_exact_draw_whose_answer_cannot_be_read_leaves_the_request_to_the_knn_draw(
+    kind: str, unreadable: Any, monkeypatch: pytest.MonkeyPatch
+):
+    """PRD-E9, PRD-C21, #727: an answer that does not say which shards it covers is not taken for a whole one: the knn
+    draw answers. Catches an empty page, or a `KeyError`, for a request 2.7.0 answered."""
+    client = elastic_cluster('sync')
+    answered = client.search
+
+    def search(*, index: str, body: Mapping[str, Any]) -> Any:
+        whole = answered(index=index, body=body)
+        return unreadable if kind_of(body) == kind else whole
+
+    monkeypatch.setattr(client, 'search', search)
+    response = asyncio.run(elastic_answered(vector_table(), request(*NAMES), client, scope=SCOPE, **nearest(QUERY)))
+    assert row_keys(response) == DRAWN
+
+
+def test_an_exact_draw_the_cluster_never_answered_raises_the_clients_error():
+    """PRD-C21, #727: an error without a status, as a connection's, raises as it came. Catches one taken for a refusal, or
+    replaced by an error of the library's own."""
+    client = elastic_cluster('sync')
+    client.refusal = ElasticConnectionTimeout('no answer in 10 seconds')
+    error = raised(lambda: asyncio.run(elastic_answered(vector_table(), request(*NAMES), client, **nearest(QUERY))))
+    assert error is client.refusal
 
 
 def test_a_knn_draw_that_fails_too_raises_as_it_does_alone():
