@@ -6481,17 +6481,19 @@ def wide_table(columns: int) -> tuple[SearchTable, DTParams]:
 @THROUGH
 async def test_each_ranked_key_takes_one_condition_of_the_budget_and_a_duplicate_none(through: str):
     """PRD-C17, PRD-F48: beside 256 keys and two of them repeated, a request of 704 conditions is answered, and one of
-    705 is answered `request_too_large` with no call to the cluster; without a list the 705 are answered. Catches keys
-    left out of the budget (a request past the clauses a cluster allows), keys counted with their duplicates (the 704
-    refused), and the budget counted after a call went out."""
+    705 is answered `request_too_large` with no call to the cluster; without a list the 705 are answered. So is one of
+    895, whose 1,151 clauses with the keys are past the 1,024 a cluster allows by default. Catches keys left out of the
+    budget or taken for a part of it (the user gets a server error for the cluster's 400), keys counted with their
+    duplicates (the 704 refused), and the budget counted after a call went out."""
     keys = [f'k{number}' for number in range(256)] + ['k0', 'k1']
     within_table, within = wide_table(BUDGET - 256)
     assert (await fetch_ranked(within_table, within, plain_client(through), keys)).errorCode is None
     over_table, over = wide_table(BUDGET - 255)
     assert (await fetch_ranked(over_table, over, plain_client(through), None)).errorCode is None
-    client = plain_client(through)
-    response = await fetch_ranked(over_table, over, client, keys)
-    assert (response.errorCode, response.data, client.searches, client.counts) == ('request_too_large', [], [], [])
+    for refused_table, params in ((over_table, over), wide_table(895)):
+        client = plain_client(through)
+        response = await fetch_ranked(refused_table, params, client, keys)
+        assert (response.errorCode, response.data, client.searches, client.counts) == ('request_too_large', [], [], [])
 
 
 def ranked_rows(max_length: int, start: int) -> DTParams:

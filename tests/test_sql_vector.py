@@ -61,6 +61,7 @@ from dataclasses import field
 from decimal import Decimal
 from fractions import Fraction
 from itertools import pairwise
+import json
 import logging
 import math
 import numbers
@@ -586,6 +587,12 @@ unvectored_chunks = Table(
             TypeError,
             'sequence of Column',
             id='child columns as a str',
+        ),
+        pytest.param(
+            lambda: ChildVectors(cast('Any', noted_chunks), 'parent_id', columns=cast('Any', iter([CHUNK_TEXT]))),
+            TypeError,
+            'sequence of Column',
+            id='child columns as an iterator',
         ),
         pytest.param(
             lambda: noted_by('body'),
@@ -1358,6 +1365,11 @@ ACCEPTED = [
     ),
     pytest.param(
         lambda: [70_000.0, 1e-8, 1e-8], {}, id="under vector, elements beyond halfvec's largest and below its smallest"
+    ),
+    pytest.param(
+        lambda: [70_000.0, 1.0, 1.0],
+        {'vector_type': json.loads('"vector"')},
+        id="under a vector read from a setting, an equal text and not the same object, beyond halfvec's largest",
     ),
 ]
 
