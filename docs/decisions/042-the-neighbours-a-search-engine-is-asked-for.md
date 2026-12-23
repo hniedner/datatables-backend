@@ -122,7 +122,8 @@ filter and without. MEASURED 2026-12-23 (#721), 30 held-out queries for the shar
   On 9.5.7 at 140,416 documents it added 2 to 4 ms, merged. 9.5.7 at 1,000,000 was not run in this form.
 - **The query-level `knn`**, whose `k` is its own on every version, was tried beside it: 500 vectors scored again at a width of 1,000 took
   53 to 113 ms at `top_k` 100, where 1,000 in the form built took 37 to 51 and kept as many. It finds nothing in a `nested` field without the
-  `nested` query around it, which an object field refuses, where the top-level form answers either way.
+  `nested` query around it, which an object field refuses, where the top-level form answers an index of either mapping. One request over an index of each fails on the plain object's shards
+  in the top-level form too (MEASURED 2026-12-23 on 8.19.26 and 9.5.7), and `fetch` raises `PartialResultError`.
 - **Every `oversample` tried**, 1.0, 3.0, 5.0, 10.0, 11.1 and 100.0, is taken by both versions in a query, and by `hnsw`, `int8_hnsw`, `int4_hnsw`, `flat`, `int8_flat`, `byte`
   and, on 9.5.7, `bfloat16` fields.
 - **`candidates`** (#722) sets that one number, so it means the same on both engines: what each shard searches.

@@ -4627,7 +4627,7 @@ async def test_an_exact_draw_the_engine_fails_is_answered_by_the_knn_draw_and_to
     through: str, partial: bool, shaped: dict[str, Any], caplog: pytest.LogCaptureFixture
 ):
     """PRD-C21, #727: a 400 of the script draw for any other reason (a field of bytes) and an answer of it that lacks a
-    shard (one node refuses scripts, one index of several maps a plain object at `nested_vectors`) leave the request to the knn draw, as before there was a script draw; each request
+    shard (one node refuses scripts) leave the request to the knn draw, as before there was a script draw; each request
     logs one WARNING of the `cause` `refused` with the engine's type of the error and never its reason, which can quote
     the query vector, and the next request asks again. Nothing is logged at ERROR, as the page is whole. Catches a request 2.7.0
     answered that raises."""

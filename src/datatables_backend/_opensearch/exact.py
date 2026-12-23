@@ -86,8 +86,8 @@ def _scored(vector: Vector, query: Query, has_vector: Query) -> Query:
         kept = {'bool': {'filter': [query, has_vector]}}
         return {'script_score': {'query': kept, 'script': exact_script(vector)}}
     scored: Query = {'script_score': {'query': has_vector, 'script': exact_script(vector)}}
-    # without ``ignore_unmapped``: of several indices one that maps a plain object there fails, and the ``knn`` search,
-    # which finds its vectors, answers; ignored, its documents would be missing with nothing logged
+    # without ``ignore_unmapped``: of several indices one that maps a plain object there fails, as it fails the ``knn``
+    # search, and the request raises; ignored, its documents would be missing with nothing logged
     nearest = {'nested': {'path': vector.nested, 'score_mode': 'max', 'query': scored}}
     return {'bool': {'filter': [query], 'must': [nearest]}}
 

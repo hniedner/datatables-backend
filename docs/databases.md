@@ -2359,8 +2359,8 @@ with Elasticsearch's answers.
   (`chunks.embedding`), which ranks each document by its nearest vector and takes the filters on the document's own
   fields inside it. With `nested_vectors` a request with a filter counts the nested vectors, and at or below `max_exact_rows` of them scores each
   ([the entry above](#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)); `check_vector_search` logs a WARNING when it
-  contradicts the mapping (PRD-D26). Where the field is a plain object the count finds no nested vector, and the `knn` search answers; of several indices of which one maps a plain object, the scoring search fails there, and
-  the `knn` search answers for all of them, with a WARNING on each request. `k` counts documents, each once, and a draw holds `top_k` of them whenever that
+  contradicts the mapping (PRD-D26). Where the field is a plain object the count finds no nested vector, and the `knn` search answers; of several indices of which one maps a plain object and another a nested field, Elasticsearch fails the one's shards
+  in either search, with a filter or without, and `fetch` raises `PartialResultError`, as in 2.7.0: map the field alike. `k` counts documents, each once, and a draw holds `top_k` of them whenever that
   many match. With three chunks of 768 dimensions a document a draw kept 98.8% or more of the
   true nearest 10 and 100 on the mean, and 95% at worst, on both versions.
 - **What to do:** declare `nested_vectors` for a nested vector field, so the declaration fits the mapping on either
