@@ -1462,6 +1462,20 @@ values, and it sees nothing else.
   `nested` field matches nothing is INFERRED from the documentation of the `nested` type, not run.
 - **Requirement:** PRD-F48, PRD-O9.
 
+### A scope of many keys is one `terms` query
+
+- **What you see:** a selection of more keys than a ranked list holds goes in the `scope` as one `terms` query on the
+  key's keyword or number field ([the recipe](usage.md#a-table-linked-to-a-graph-view)). It is one clause, so the
+  limit on the clauses of a `bool` does not count the keys. The index's `index.max_terms_count` does: 65,536 by
+  default, on OpenSearch and Elasticsearch alike.
+- **Example:** `scope={'terms': {'id': keys}}` with 4,000 keys.
+- **How it is known:** 257 and 4,000 keys are run by
+  `test_a_scope_of_one_terms_query_keeps_the_documents_of_257_and_of_4000_keys` (`tests/test_opensearch_live.py`), in
+  CI's `opensearch` and `elasticsearch` jobs. The limit is documented, not run
+  (https://docs.opensearch.org/latest/query-dsl/term/terms/ and
+  https://www.elastic.co/docs/reference/query-languages/query-dsl/query-dsl-terms-query, both opened 2026-12-23).
+- **Requirement:** PRD-F31.
+
 ### A search by meaning counts its hits, and its filters go inside the `knn` clause
 
 - **What you see:** with a query vector (PRD-F49), `SearchTable` sends one search whose query is a query-level `knn`
@@ -2530,6 +2544,46 @@ in CI) unless an entry says otherwise.
   `mysql`, `mysql-mysqlclient`, `mariadb`, `mariadb-mysqlclient`, `duckdb`, `oracle`, `sqlserver`, `opensearch`,
   `elasticsearch`, `mongodb`).
 - **Requirement:** PRD-Q2 (the database's own driver is the adopter's to install).
+
+### A second request for the keys of a graph reads every declared column
+
+- **What you see:** the request that gives a graph its nodes
+  ([the recipe](usage.md#the-tables-filters-decide-what-the-graph-shows)) reads every declared column of each row up to
+  the cap, though the graph uses the key alone. Over 100,000 rows of 12 columns, about 530 bytes a row as JSON, of
+  which 41,059 matched one SearchBuilder criterion, `fetch_sync` took (the median of 7 runs, the slowest in brackets):
+
+  | Engine | A page of 10 | A cap of 1,000 | A cap of 10,000 |
+  |---|---|---|---|
+  | SQLite 3.53.1 | 45 ms (63) | 49 ms (81) | 138 ms (208) |
+  | DuckDB 2.0.1 | 7 ms (15) | 28 ms (56) | 118 ms (147) |
+
+  With the same filter as a `scope`, 10,000 rows took 116 ms on SQLite and 112 ms on DuckDB; a table that declares the
+  key alone took 69 and 39 ms. Send the graph the keys, not the rows: 10,000 whole rows are 5.3 MB of JSON, and
+  writing them took about 100 ms more.
+- **How it is known:** MEASURED 2026-12-23 on a laptop (macOS, Python 3.14.7, SQLAlchemy 2.1.10) with database files on its disk,
+  warm, while it ran much other work (a load average of 36 to 39), so the times are upper bounds. The other databases,
+  OpenSearch, Elasticsearch and MongoDB are not measured.
+- **Requirement:** PRD-C6, PRD-P13.
+
+### A scope over a stored selection costs less than the same keys as literals
+
+- **What you see:** a page of 10 of the 100,000 rows of the entry above, under a `scope` that keeps the rows of a list
+  of keys (the median of 7 runs of `fetch_sync`):
+
+  | Engine | The scope | 257 keys | 4,000 keys | 10,000 keys |
+  |---|---|---|---|---|
+  | SQLite 3.53.1 | a subquery on a selection table | 2 ms | 9 ms | 16 ms |
+  | SQLite 3.53.1 | the keys as literals | 2 ms | 17 ms | 39 ms |
+  | DuckDB 2.0.1 | a subquery on a selection table | 24 ms | 23 ms | 22 ms |
+  | DuckDB 2.0.1 | the keys as literals | 47 ms | 133 ms | 323 ms |
+
+  The subquery binds one value however many keys there are, where each literal is a parameter, of which SQL Server
+  refuses more than 2,097 ([the entry](#a-statement-of-more-than-2097-parameters-is-refused)).
+- **How it is known:** MEASURED 2026-12-23 in the run of the entry above; the time to store the selection is not in it. The
+  other databases are not measured. That the subquery keeps the rows of 257 and of 4,000 keys is pinned by
+  `test_a_scope_over_a_selection_table_keeps_the_rows_of_257_and_of_4000_keys` (`tests/test_sql_ranked.py`), which
+  CI runs on every SQL database.
+- **Requirement:** PRD-F31, PRD-C17.
 
 ### The library sets no timeout; each engine has its own
 

@@ -35,6 +35,7 @@ from datatables_backend import SchemaError
 from datatables_backend import TotalCache
 from datatables_backend import VectorSearch
 from datatables_backend import opensearch as opensearch_module
+from datatables_backend import parse_request
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import NumberKind
 from datatables_backend.opensearch import SearchTable
@@ -2452,6 +2453,85 @@ def test_a_ranked_list_of_256_keys_beside_a_request_of_704_conditions_is_answere
     response = searched.fetch_sync(params, client, **ranking(keys))
     assert response.error is None, response.error
     assert [row['t0'] for row in response.data] == ['apple crumble', 'Apple pie']
+
+
+# -- a table linked to a graph view (docs/usage.md, PRD-F31, PRD-P13, #734) on the cluster ---
+
+GRAPH_INDEX = 'dtb-test-docs-graph'  # owned by this module too: deleted and recreated on every run
+#: The index's own `max_result_window`, which the table declares, and the cap of the graph's request
+GRAPH_WINDOW = 1_500
+GRAPH_KEYS = [f'n{number:04}' for number in range(1, 5_001)]
+graph_table = SearchTable(
+    GRAPH_INDEX,
+    [IndexColumn('id', text='keyword'), IndexColumn('label', text='keyword')],
+    unique_key='id',
+    max_result_window=GRAPH_WINDOW,
+)
+
+
+@pytest.fixture(scope='module')
+def graph_client() -> Iterator[SearchClient]:
+    """The graph's index of 5,000 documents, an odd one labelled `open` and an even one `closed`."""
+    client = search_client()
+    if client.indices.exists(index=GRAPH_INDEX):  # left by an interrupted run
+        client.indices.delete(index=GRAPH_INDEX)
+    mapping = {'properties': {'id': {'type': 'keyword'}, 'label': {'type': 'keyword'}}}
+    settings = {'number_of_replicas': 0, 'max_result_window': GRAPH_WINDOW}
+    client.indices.create(index=GRAPH_INDEX, body={'mappings': mapping, 'settings': settings})
+    actions: list[dict[str, Any]] = []
+    for number, key in enumerate(GRAPH_KEYS, 1):
+        actions += [{'index': {'_index': GRAPH_INDEX}}, {'id': key, 'label': 'open' if number % 2 else 'closed'}]
+    if isinstance(client, Elasticsearch):  # it has no `params`, and takes the actions as `operations`
+        answer = client.bulk(operations=actions, refresh=True)
+    else:
+        answer = client.bulk(body=actions, params={'refresh': 'true'})
+    assert not answer['errors'], answer
+    yield client
+    client.indices.delete(index=GRAPH_INDEX)
+    client.close()
+
+
+@pytest.mark.parametrize('count', [257, 4_000])
+async def test_a_scope_of_one_terms_query_keeps_the_documents_of_257_and_of_4000_keys(
+    graph_client: SearchClient, async_client: AsyncSearchClient, count: int
+):
+    """PRD-F31 on the cluster: a scope of one `terms` query, the form docs/usage.md gives above 256 keys, makes the
+    selected documents the table: `recordsTotal` is their number, a search shrinks only `recordsFiltered`, and the rows
+    come in the key's order though the keys are listed in the reverse one. Catches a cluster that refuses that many
+    keys in the search or in the count, and a scope left out of either."""
+    keys = GRAPH_KEYS[-count:]
+    scope = {'terms': {'id': keys[::-1]}}
+    everything, searched = request('id', 'label'), request('id', 'label', search={'value': 'open'})
+    opened = [key for key in keys if int(key[1:]) % 2]
+    for params, rows in ((everything, keys), (searched, opened)):
+        for response in (
+            graph_table.fetch_sync(params, graph_client, scope=scope),
+            await graph_table.fetch(params, async_client, scope=scope),
+        ):
+            assert ids(response) == rows[:10]
+            assert (response.recordsTotal, response.recordsFiltered) == (count, len(rows))
+
+
+async def test_a_cap_of_the_whole_window_answers_the_first_documents_and_counts_every_match(
+    graph_client: SearchClient, async_client: AsyncSearchClient
+):
+    """PRD-P13, PRD-C10 on the cluster: the table's request read again with `start` 0 and the index's window, 1,500, as
+    `length` and `max_length` answers the first 1,500 of the 2,500 matches in its order, with both counts whole; all
+    rows (`length` -1) under that maximum are refused with the same counts. Catches a page cut at the default maximum
+    of 1,000, a page as long as the window refused, and `recordsFiltered` cut at the cap or at the hits read."""
+    order = [{'column': 0, 'dir': 'desc'}]
+    page = request('id', 'label', start=20, search={'value': 'open'}, order=order).model_dump()
+    capped = parse_request({**page, 'start': 0, 'length': GRAPH_WINDOW}, max_length=GRAPH_WINDOW)
+    for response in (
+        graph_table.fetch_sync(capped, graph_client),
+        await graph_table.fetch(capped, async_client),
+    ):
+        assert ids(response) == GRAPH_KEYS[-2::-2][:GRAPH_WINDOW]
+        assert (response.recordsTotal, response.recordsFiltered) == (5_000, 2_500)
+    every = parse_request({**page, 'start': 0, 'length': -1}, max_length=GRAPH_WINDOW)
+    refused = graph_table.fetch_sync(every, graph_client)
+    assert (refused.errorCode, refused.data) == ('page_out_of_range', [])
+    assert (refused.recordsTotal, refused.recordsFiltered) == (5_000, 2_500)
 
 
 # -- search by meaning (PRD-D25, PRD-F49, PRD-O10, #577, #578) ---
