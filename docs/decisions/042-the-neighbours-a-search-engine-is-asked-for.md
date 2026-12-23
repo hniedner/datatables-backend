@@ -102,6 +102,23 @@ that, from 100 to 10,000, and #721 looks for one that does both. What was learne
   failed; the machine ran other work at a load average of about 30, so these are upper bounds. OpenSearch 2.19 was not run at
   this size.
 
+## Fields mapped `on_disk`
+
+`mode: on_disk` searches compressed vectors and scores the best again from the full ones on disk: `min(10,000, max(100, k ×
+oversample))` of them per shard (READ in k-NN at 2.19.0, 2.19.7 and 3.10.0), so a wider `k` reads more. MEASURED on the
+abstracts, 4 GB containers, the second of two passes, 2.5.0 → the request built, recall on the mean and at worst, median ms:
+
+| | `top_k` | no filter | a category asked by others | a random filter |
+|---|---|---|---|---|
+| 3.10.0 | 10 | 0.994, 0.80, 5 → 1.000, 1.00, 6 | 0.971, 0.50, 5 → 1.000, 1.00, 11 | 1.000, 1.00, 6 → 1.000, 1.00, 13 |
+| | 100 | 0.907, 0.70, 11 → 0.998, 0.94, 12 | 0.836, 0.50, 13 → 1.000, 1.00, 18 | 0.927, 0.75, 14 → 1.000, 1.00, 20 |
+| 2.19.7 | 10 | 0.975, 0.70, 21 → 1.000, 1.00, 140 | 0.868, 0.20, 90 → 1.000, 1.00, 151 | 0.972, 0.70, 88 → 1.000, 1.00, 286 |
+| | 100 | 0.953, 0.67, 83 → 0.998, 0.95, 177 | 0.807, 0.30, 135 → 0.999, 0.98, 199 | 0.964, 0.71, 140 → 1.000, 1.00, 328 |
+
+2.19.7 ran at a load average of 6.3. Its 95th percentile at `top_k` 10 rose from 31 to 280 ms without a filter and from 124 ms to 2.1 s
+under the random one. The rule stays one for both versions: a request knows neither the mode nor the version, and unlike
+Elasticsearch's rounding, which is its default, `on_disk` is chosen in the mapping. @@OD1M@@
+
 ## Child vectors and fusion
 
 - Child vectors in a `nested` field and the vector half of a fused search take the same request; the fusion still reads at most

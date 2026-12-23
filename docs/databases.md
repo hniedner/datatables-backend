@@ -1516,7 +1516,21 @@ values, and it sees nothing else.
   and 68% of the nearest 1,000 (64%); in several segments 98 to 100%. Index the field with `lucene`. An `ef_search` of 10,000 on
   the query, which the library does not send, found 100% of each in 170 to 262 ms for 9 to 30.
 - **What to do:** nothing. Check the timeout of a filtered route on a large index: @@FILT1M@@ without a filter 3.10.0 took 8 ms
-  over 1,000,000 documents at `top_k` 10, as before, and 20 such requests at once 87 ms for 29. @@ONDISK@@
+  over 1,000,000 documents at `top_k` 10, as before, and 20 such requests at once 87 ms for 29.
+- **Fields mapped `mode: on_disk`**, a mode the app chooses, take longer, on 2.19.7 several times. The same abstracts, second of two
+  passes, the nearest 10, on the mean and at worst, the median and the 95th percentile:
+
+| `on_disk` | filter | 2.5.0 | since 2.6.0 |
+|---|---|---|---|
+| 3.10.0 | none | 99%, 80%, 5 ms, 6 ms | 100%, 100%, 6 ms, 7 ms |
+| | a category asked by others | 97%, 50%, 5 ms, 8 ms | 100%, 100%, 11 ms, 17 ms |
+| 2.19.7 | none | 98%, 70%, 21 ms, 31 ms | 100%, 100%, 140 ms, 280 ms |
+| | a category asked by others | 87%, 20%, 90 ms, 162 ms | 100%, 100%, 151 ms, 1.6 s |
+| | a random one | 97%, 70%, 88 ms, 124 ms | 100%, 100%, 286 ms, 2.1 s |
+
+  So on 2.19.7 a request without a filter pays seven times the time for 2 points of the mean, and for its worst answers, 7 of
+  10 before. @@OD1M@@ `on_disk` on 2.19 was not measured over 1,000,000 documents. Where these times are too long, map the
+  field in memory or with the `lucene` engine, or use OpenSearch 3.
 - **How it is known:** MEASURED 2026-12-22 ([decision 042](decisions/042-the-neighbours-a-search-engine-is-asked-for.md)); pinned by
   `tests/test_opensearch_live.py` on `dtb-test-docs-vector-far`, where the request of 2.5.0 finds none of the 10 nearest under
   a filter, and on 2.19.7 none without one.
