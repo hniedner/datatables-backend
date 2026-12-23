@@ -97,7 +97,8 @@ size to 3,000), and scoring the candidates again from the stored floats makes it
 
 - **`faiss` without a filter**, merged, the synthetic set: 3.10.0 kept 0.950, 0.880 and 0.685 of the true nearest 10, 100 and
   1,000 on the mean and 0.70, 0.81 and 0.64 at worst, 2.19.7 0.940, 0.878 and 0.683, and 0.60, 0.80 and 0.65, whatever `k` is;
-  as indexed 0.978 or more on both. A larger `ef_search` in the mapping is the adopter's.
+  as indexed 0.978 or more on both. An `ef_search` of 10,000 on the query found 0.999 or more of each, in 170 to 262 ms for 9 to
+  30, which is more than the library asks of every `faiss` request.
 - The far set, merged, at `top_k` 10: at worst 0.80 on OpenSearch 2.19 and 0.70 on Elasticsearch 8.19.
 - `bbq_hnsw` on that set, filter or none, as it rounds each number to one bit: on 9.5.7 at `top_k` 100 0.88 of the nearest under the far
   filters, at worst 0.67, beside 0.95 and, merged, 0.92 without one (2.5.0: 0.65 and 0.70 to 0.74). An `hnsw` or an `int8_hnsw`

@@ -1503,7 +1503,8 @@ values, and it sees nothing else.
   document without a vector in the field is never among them. Under `faiss` a document whose many chunks crowd the
   query keeps fewer of the true nearest documents: recall 0.70 (0.34 over 3 shards) where `lucene` kept 0.98;
   `method_parameters.ef_search` 500 on the query gave 0.94 to 1.0, 100 or 200 did not help. On 2.19.7 `lucene` kept
-  0.775 at `k` 10 unfiltered (0.96 at `k` 50); `nmslib` refuses a nested `knn` under a filter, and 3.10.0 refuses
+  0.775 at `k` 10 unfiltered (0.96 at `k` 50). These are figures of the request of 2.5.0, a `k` of `top_k`; since 2.6.0 it is 500
+  or more ([the entry](#a-draw-asks-for-more-neighbours-than-the-page-holds)). @@NESTED@@ `nmslib` refuses a nested `knn` under a filter, and 3.10.0 refuses
   to create an `nmslib` index. Before 3.5.0 the nested `knn` query finds no document under a filter on the
   document's fields other than exact values: `term`, `terms` and `match` answer, while `wildcard`, `prefix`, `range`,
   `regexp`, `exists` and those inside `bool` or `constant_score` find nothing, on `lucene` and `faiss` alike, so a
@@ -2150,7 +2151,8 @@ with Elasticsearch's answers.
 
 - **What you see:** with a query vector (PRD-F49) the draw is a top-level `knn` whose `size` is `top_k`. `num_candidates`, the
   candidates each shard considers, is 10,000 with a filter, else twice `top_k` and at least 1,000
-  ([why](#a-draw-asks-for-more-neighbours-than-the-page-holds)). `k` is three times `top_k`, at least 100 and at most 500, or
+  ([why](#a-draw-asks-for-more-neighbours-than-the-page-holds)); Elasticsearch raises it to the number it scores again where
+  that is more (1,500 at `top_k` 300, 3,000 at 1,000). `k` is three times `top_k`, at least 100 and at most 500, or
   `top_k` where that is more, and `rescore_vector`, with an `oversample` of 3.0, has three times `k` candidates scored again from the stored floats, in place of the mapping's own
   number; a mapping that rounds nothing ignores it. `hits.total` reports `k`, so the count is the hits' number, as on OpenSearch. A
   `dense_vector` under `dot_product` takes unit-length vectors only, indexed and queried: Elasticsearch refuses a query
@@ -2190,6 +2192,15 @@ with Elasticsearch's answers.
 | Elasticsearch 9.5.7, `bbq_hnsw` (its default without an Enterprise licence) | 92%, 30%, 4 ms | 100%, 100%, 6 ms | 97%, 70%, 5 ms | 100%, 90%, 5 ms |
 | Elasticsearch 8.19.26, `int8_hnsw` (its default) | 87%, 40%, 9 ms | 100%, 100%, 43 ms | 89%, 40%, 5 ms | 100%, 100%, 18 ms |
 
+  At the default `top_k` of 100, the nearest 100, the same way:
+
+| engine, mapping | with a filter, 2.5.0 | since 2.6.0 | without, 2.5.0 | since 2.6.0 |
+|---|---|---|---|---|
+| OpenSearch 3.10.0, `lucene` | 96%, 44%, 10 ms | 100%, 99%, 17 ms | 95%, 70%, 10 ms | 100%, 94%, 11 ms |
+| OpenSearch 2.19.7, `lucene` | 97%, 46%, 12 ms | 100%, 100%, 41 ms | 96%, 66%, 8 ms | 100%, 95%, 12 ms |
+| Elasticsearch 9.5.7, `bbq_hnsw` | 94%, 64%, 10 ms | 100%, 93%, 13 ms | 97%, 78%, 9 ms | 100%, 94%, 10 ms |
+| Elasticsearch 8.19.26, `int8_hnsw` (measured with 300 vectors scored again, where 900 are now) | 90%, 61%, 12 ms | 100%, 100%, 44 ms | 91%, 60%, 8 ms | 100%, 99%, 20 ms |
+
   Under synthetic filters that keep the documents farthest from the query, 2.5.0 found 40 to 83% on the mean and at worst none;
   since 2.6.0 the mean is 97% or more, and the worst answers 80% (OpenSearch 2.19.7, merged) and 70%
   (Elasticsearch 8.19.26, merged); but on Elasticsearch 9.5.7 with `bbq_hnsw`, which loses rows of that data without a
@@ -2197,13 +2208,13 @@ with Elasticsearch's answers.
   and 2.19.7, 2.5.0 found 61 and 70% of them and at worst none (as indexed), and since 2.6.0 a filtered draw finds all.
 - **What stays:** with `faiss`, a request without a filter on an index merged into one segment misses rows as in 2.5.0, whatever
   `k` is: on 100,000 synthetic documents it kept 94 to 95% of the true nearest 10 (at worst 60%), 88% of the nearest 100 (80%)
-  and 68% of the nearest 1,000 (64%); in several segments 98 to 100%. Raise `ef_search` in the mapping, or index the field
-  with `lucene`.
+  and 68% of the nearest 1,000 (64%); in several segments 98 to 100%. Index the field with `lucene`. An `ef_search` of 10,000 on
+  the query, which the library does not send, found 100% of each in 170 to 262 ms for 9 to 30.
 - **What to do:** nothing. Check the timeout of a filtered route on a large index: on OpenSearch 3.10.0 1,000,000 documents took
-  9 ms without a filter, as before, and 20 such requests at once 87 ms for 29 at `top_k` 10.
+  8 ms at `top_k` 10 without a filter, as before, and 20 such requests at once 87 ms for 29.
 - **How it is known:** MEASURED 2026-12-22 ([decision 042](decisions/042-the-neighbours-a-search-engine-is-asked-for.md)); pinned by
   `tests/test_opensearch_live.py` on `dtb-test-docs-vector-far` and `dtb-test-docs-vector-quantized`, where the request of
-  2.5.0 finds none of the 10 nearest.
+  2.5.0 finds none of the 10 nearest, and without a filter on the first, where it finds none on OpenSearch 2.19.7 alone.
 - **Requirement:** PRD-D25, PRD-C21.
 
 ### A nested vector field is searched by its path, and 8.19's `int8` default keeps less of the nearest
@@ -2214,7 +2225,7 @@ with Elasticsearch's answers.
   contradicts the mapping (PRD-D26). `k` counts documents, each once, and a draw holds `top_k` of them whenever that
   many match. On 8.19.26 the default `int8_hnsw` of a 32-dimension field kept 0.81 to 0.91 of the true nearest
   documents, and more `num_candidates` did not help; `hnsw` (unquantized) kept 0.96 to 1.0, and 9.5.7's `int8_hnsw`
-  0.9 to 0.99.
+  0.9 to 0.99. That was the request of 2.5.0; since 2.6.0 the nearest are scored again from the stored floats there too. @@NESTEDES@@
 - **What to do:** declare `nested_vectors` for a nested vector field, so the declaration fits the mapping on either
   engine; on 8.19 map the field `index_options: {"type": "hnsw"}` where recall matters more than memory.
 - **How it is known:** MEASURED on 9.5.7 and 8.19.26 with the data set of the OpenSearch entry above, 2026-12-20

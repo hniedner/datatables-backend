@@ -2251,7 +2251,8 @@ filters inside it, sorted by the score and then the unique key, whose first `top
 wider than that, as an engine asked for `top_k` neighbours can fill the page with others than the nearest: 10,000 wide with
 a filter, else twice `top_k`, at least 500 on OpenSearch and 1,000 on Elasticsearch. The width is OpenSearch's `k` and
 Elasticsearch's `num_candidates`, whose `k` is three times `top_k`, at least 100 and at most 500, or `top_k` where that is
-more, and which scores three times `k` candidates again from the stored vectors (`rescore_vector`; decision 042). An answer of
+more, and which scores three times `k` candidates again from the stored vectors (`rescore_vector`; decision 042), and
+searches at least that wide. An answer of
 fewer than `top_k` hits is not told from fewer matching documents, so it raises nothing and logs nothing. Two copies of
 a shard can answer an approximate query differently (the engine's tool is `preference`), and Faiss's recall is lower
 than Lucene's (decision 029).
