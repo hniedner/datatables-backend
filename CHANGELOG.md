@@ -5,6 +5,107 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-23
+
+**Known limit on Elasticsearch, as in every release (#721):** a search by meaning can return a full page that misses some of
+the true nearest documents, with nothing logged. On its default mappings 87 to 97% of the nearest 10 came back on average
+over 140,416 arXiv abstracts, and 30% at worst; under a filter whose documents lie far from the query it can be none. The request
+that finds them took 0.5 to 1 s on 8.19 over 1,000,000 documents that memory did not hold, so this release leaves the
+request as it was; a fix is planned for 2.6.1. [The entry](docs/databases.md#elasticsearch-can-fill-the-page-with-documents-that-are-not-the-nearest)
+says what helps until then.
+
+**Disk-based vector fields on OpenSearch get much slower (#722):** those mapped `mode: on_disk` or, as OpenSearch's documentation
+says today, with a `compression_level` of `4x` or more. A search by meaning finds more of the nearest documents there, but
+OpenSearch reads up to 10,000 full vectors a shard for it. Measured with `on_disk` on OpenSearch 3.10 over 1,000,000 documents
+that memory did not hold, at a `top_k` of 10: a request without a filter took 70 ms for 21, one under a category 795 ms for 117,
+and one under a filter that keeps 70% of the documents 577 ms for 29. On 2.19 it was 140 to 286 ms for 21 to 90 over 140,000
+documents; 1,000,000 were not measured there. Map the field without either setting, or stay on 2.5.0; a fix is planned for 2.6.1.
+No default is disk-based.
+[The entry](docs/databases.md#opensearch-is-asked-for-more-neighbours-than-the-page-holds) has every figure.
+
+**A search by meaning on PostgreSQL no longer fills a page with wrong rows under a filter (#704).** Up to 2.5.0, when
+more rows matched a request's filters than `max_exact_rows` (10,000 by default) and lay far from the query, such as a
+category about another subject, the vector index could answer with hardly any of the true nearest rows. On 140,416 arXiv
+abstracts, searched under categories other than the query's own, a page of the nearest 100 held 73% of them on average,
+and less than half in 23% of the requests; it now holds 99.8%, and 88% at worst. Rows the index serves are only as good as the
+index: at a `top_k` of 10 the worst page held 4 of 10, and under an IVFFlat index the pages it served for such categories
+held 80% of the nearest 100 on average and 44% at worst ([the entry](docs/databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows)).
+
+**Some filtered requests take longer.** With `max_exact_rows` unset, a filtered request that more than 10,000 rows match
+first reads the 1,000 rows nearest the query and keeps those the filter lets through (about 20 ms); when they are too
+few, every matching row is measured, up to 500,000: about 0.2 s at 100,000 matching rows and 1 s at 500,000 (768
+dimensions, two parallel workers). Check the timeouts of such routes. Above 500,000 the index answers as before, now with
+the WARNING `datatables_nearest_rows_approximate`. `max_exact_rows=10_000` gives 2.5.0's behaviour back. A request
+without a filter on a plain table or model is unchanged; over a select, a join or a QuerySet that can leave rows out it
+counts as filtered.
+
+**OpenSearch finds the nearest documents it missed (#704).** `SearchTable` asked it for `top_k` neighbours, and OpenSearch
+asked for so few can fill the page with others: under a filter whose documents lie far from the query, and on 2.19 also
+without a filter. The request now asks for 10,000 with a filter, else for twice `top_k` and at least 500; the page still
+takes `top_k`. The share of the true nearest on the page, on average and at worst, and the median time, over the same abstracts:
+
+| OpenSearch | `top_k` | with a filter, 2.5.0 | 2.6.0 | without, 2.5.0 | 2.6.0 |
+|---|---|---|---|---|---|
+| 3.10 | 10 | 99%, 50%, 8 ms | 100%, 100%, 15 ms | 99%, 80%, 7 ms | 100%, 90%, 9 ms |
+| | 100 | 96%, 44%, 10 ms | 100%, 99%, 17 ms | 95%, 70%, 10 ms | 100%, 94%, 11 ms |
+| 2.19 | 10 | 90%, 10%, 6 ms | 100%, 100%, 39 ms | 86%, 0%, 5 ms | 100%, 100%, 10 ms |
+| | 100 | 97%, 46%, 12 ms | 100%, 100%, 41 ms | 96%, 66%, 8 ms | 100%, 95%, 12 ms |
+
+Over 1,000,000 documents OpenSearch 3.10 takes 8 ms without a filter at a `top_k` of 10, as before, and 20 such requests at
+once 87 ms for 29 (on a machine under other load, so at most that). On a field in memory filtered
+requests were not measured at that size, nor 2.19, nor the new request on `nested` vectors at any.
+
+Still missed: `faiss` on a merged index, without a filter, keeps 88% of the nearest 100, as in 2.5.0
+([the entry](docs/databases.md#opensearch-is-asked-for-more-neighbours-than-the-page-holds)).
+
+**On Oracle a table can ask for its vector index (#691).** Set `max_exact_rows` on a table with an HNSW index, and above
+that many matching rows a request without a filter takes the index's answer: 9 ms instead of about 0.5 s at 140,000 rows,
+with 99.8% of the true nearest 100 on average and 94% at worst. A request with a filter takes the 1,000 rows nearest
+without it, and measures every matching row where they do not suffice. Left unset, every answer on Oracle stays exact.
+
+**Upgrade impact:** no request changes that carries no `query_vector`. With one:
+
+- PostgreSQL, `max_exact_rows` unset, more than 10,000 matching rows, and a filter: other rows and other times, as above,
+  and one more statement, to the catalogue. A request without a filter over a select or a join, with a `top_k` above
+  100, is now measured row by row up to 500,000 rows. `max_exact_rows=10_000` restores 2.5.0's answers.
+- **Oracle, a table that already sets `max_exact_rows`:** 2.5.0 ignored it and answered exactly at every size. Above it,
+  a request without a filter now gets the vector index's answer where the column has one, 99.8% of the true nearest 100
+  on average and 94% at worst as measured. A request with a filter and a `top_k` up to 100 can get it too, where the 1,000
+  rows nearest without the filter hold a full page: 99.8% or more of the true nearest 100 on average and 96% at worst, and at a
+  `top_k` of 10 at worst 70%. Remove the setting to keep every answer exact.
+- `SearchTable` on OpenSearch: every request with a `query_vector` finds more of the nearest documents and can take longer,
+  as in the table; on a disk-based field, much longer, as above. Nothing gives the old request back. On Elasticsearch nothing changes.
+
+There is no new parameter and no new error code. New is the log event `datatables_nearest_rows_approximate`. The
+`SyncTable` and `AsyncTable` Protocols are unchanged. Changed are PRD-D25, PRD-C21 and section 5.
+
+**Security:** none; this release fixes no known vulnerability. `SECURITY.md` takes reports through GitHub's private
+vulnerability reporting only.
+
+### Added
+
+- A tested Oracle Text recipe for the text half of a query text (PRD-F50, #694): any word of the text, each once, no
+  text raises. CI runs Oracle with Oracle Text.
+- Oracle: a `max_exact_rows` the table sets asks for the column's HNSW index above it (PRD-C21, #691, decision 041), and
+  `check_vector_search` warns where the column has none. An index of another distance, or one a restart left unloaded,
+  raises nothing: the rows are right and each such request measures the whole table.
+
+### Changed
+
+- PostgreSQL, `max_exact_rows` unset (PRD-C21, #704, decision 039): the probe, the exact answer up to 500,000 matching
+  rows and the WARNING above it. The probe runs for a `top_k` up to 100 where the database has a full HNSW or IVFFlat
+  index of the declared distance and holds the row's key unique; else the request goes to the exact answer.
+- OpenSearch (PRD-C21, #704, decision 042): the `knn` clause's `k` is 10,000 with a filter, else twice `top_k` and at least 500.
+- The usage guide says when a text beside the vector helps the ranking and when it does not, measured on four judged
+  corpora; the fusion gets no weight (#650, decision 040).
+- The documentation says why MariaDB's search by meaning stays exact (#692, decision 036).
+
+### Fixed
+
+- `check_vector_search` on PostgreSQL reports an index on another expression of the vector column, such as
+  `l2_normalize(embedding)`, which serves no request (#715).
+- On SQL Server, the message of a server without vectors names SQL database in Fabric.
+
 ## [2.5.0] - 2026-12-22
 
 **Known limit of every release with `vector_search` on PostgreSQL, this one included (#704):** a search by meaning can
