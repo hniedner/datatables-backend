@@ -216,8 +216,9 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   mean, at worst 0.44, and at `top_k` 10 at worst none, as such an index misses more of the 1,000 nearest: raise `ivfflat.probes`, or use HNSW.
   The branches are pinned by `tests/test_sql_vector.py` (from
   `test_a_far_filter_is_answered_exactly_where_the_index_draw_loses_its_rows` on), which CI's three PostgreSQL jobs run.
-  That a row-level security policy acts as a view's condition does is INFERRED, not run. OpenSearch and
-  Elasticsearch have [an entry of their own](#a-draw-asks-for-more-neighbours-than-the-page-holds).
+  That a row-level security policy acts as a view's condition does is INFERRED, not run. OpenSearch
+  ([its entry](#opensearch-is-asked-for-more-neighbours-than-the-page-holds)) and Elasticsearch
+  ([its entry](#elasticsearch-can-fill-the-page-with-documents-that-are-not-the-nearest)) differ.
 - **Requirement:** PRD-C21.
 
 ### A server backend reads pgvector's settings only once it has used a vector
@@ -1475,7 +1476,7 @@ values, and it sees nothing else.
   shows no dimension, and the check logs that `dimensions` is not checked.
 - **What to do:** index the vector field with `lucene` or `faiss` (decision 029 measured 0.98 to 1.0 of the true
   nearest with `lucene` and 0.84 at the lowest with `faiss`; [the entry
-  below](#a-draw-asks-for-more-neighbours-than-the-page-holds) has the figures of the request sent now), map its space, and declare
+  below](#opensearch-is-asked-for-more-neighbours-than-the-page-holds) has the figures of the request sent now), map its space, and declare
   `distance` as that space; run `check_vector_search` at start-up.
 - **How it is known:** MEASURED in decision 029's spike on 100,000 documents
   ([the section](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)): the recall by engine, the
@@ -1489,6 +1490,37 @@ values, and it sees nothing else.
   the "not checked" answer on both OpenSearch legs. That `nmslib` refuses the filter, the default `l2`, and a trained
   model's mapping are INFERRED from OpenSearch's documentation, not run.
 - **Requirement:** PRD-D25, PRD-F49, PRD-C21.
+
+### OpenSearch is asked for more neighbours than the page holds
+
+- **What you see:** the time. A draw's `knn` clause asks for a `k` of 10,000 with a filter (the scope and the `base_filter`
+  are filters too), else twice `top_k` and at least 500, and the page takes `top_k`. Asked for `k` = `top_k` neighbours, as
+  the library did until 2.5.0, OpenSearch can return a full page that holds few of the true nearest documents, with nothing
+  logged: under a filter whose documents lie far from the query it stops before it reaches them, and 2.19 also without a
+  filter at a small `top_k`.
+- **Example:** 140,416 abstracts of 768 dimensions, one shard, `lucene`, merged into one segment: the share of the true
+  nearest `top_k` on the page, on the mean and at worst, and the median time, in 2.5.0 and since 2.6.0.
+
+| OpenSearch | `top_k` | with a filter, 2.5.0 | since 2.6.0 | without, 2.5.0 | since 2.6.0 |
+|---|---|---|---|---|---|
+| 3.10.0 | 10 | 99%, 50%, 8 ms | 100%, 100%, 15 ms | 99%, 80%, 7 ms | 100%, 90%, 9 ms |
+| | 100 | 96%, 44%, 10 ms | 100%, 99%, 17 ms | 95%, 70%, 10 ms | 100%, 94%, 11 ms |
+| 2.19.7 | 10 | 90%, 10%, 6 ms | 100%, 100%, 39 ms | 86%, 0%, 5 ms | 100%, 100%, 10 ms |
+| | 100 | 97%, 46%, 12 ms | 100%, 100%, 41 ms | 96%, 66%, 8 ms | 100%, 95%, 12 ms |
+
+  Under synthetic filters that keep the documents farthest from the query, merged, 2.5.0 found 58% (3.10.0) and 40% (2.19.7)
+  of the nearest 10 on the mean and at worst none; since 2.6.0 it is 100% and 98%, and at worst 100% and 80%. With `faiss`,
+  as indexed, 2.5.0 found 61 and 70% and at worst none, and since 2.6.0 a filtered draw finds all.
+- **What stays:** with `faiss`, a request without a filter on an index merged into one segment misses rows as in 2.5.0, whatever
+  `k` is: on 100,000 synthetic documents it kept 94 to 95% of the true nearest 10 (at worst 60%), 88% of the nearest 100 (80%)
+  and 68% of the nearest 1,000 (64%); in several segments 98 to 100%. Index the field with `lucene`. An `ef_search` of 10,000 on
+  the query, which the library does not send, found 100% of each in 170 to 262 ms for 9 to 30.
+- **What to do:** nothing. Check the timeout of a filtered route on a large index: @@FILT1M@@ without a filter 3.10.0 took 8 ms
+  over 1,000,000 documents at `top_k` 10, as before, and 20 such requests at once 87 ms for 29. @@ONDISK@@
+- **How it is known:** MEASURED 2026-12-22 ([decision 042](decisions/042-the-neighbours-a-search-engine-is-asked-for.md)); pinned by
+  `tests/test_opensearch_live.py` on `dtb-test-docs-vector-far`, where the request of 2.5.0 finds none of the 10 nearest under
+  a filter, and on 2.19.7 none without one.
+- **Requirement:** PRD-D25, PRD-C21.
 
 ### A nested vector field needs `nested_vectors`, or every search by meaning finds nothing
 
@@ -1504,7 +1536,7 @@ values, and it sees nothing else.
   query keeps fewer of the true nearest documents: recall 0.70 (0.34 over 3 shards) where `lucene` kept 0.98;
   `method_parameters.ef_search` 500 on the query gave 0.94 to 1.0, 100 or 200 did not help. On 2.19.7 `lucene` kept
   0.775 at `k` 10 unfiltered (0.96 at `k` 50). These are figures of the request of 2.5.0, a `k` of `top_k`; since 2.6.0 it is 500
-  or more ([the entry](#a-draw-asks-for-more-neighbours-than-the-page-holds)). @@NESTED@@ `nmslib` refuses a nested `knn` under a filter, and 3.10.0 refuses
+  or more ([the entry](#opensearch-is-asked-for-more-neighbours-than-the-page-holds)). @@NESTED@@ `nmslib` refuses a nested `knn` under a filter, and 3.10.0 refuses
   to create an `nmslib` index. Before 3.5.0 the nested `knn` query finds no document under a filter on the
   document's fields other than exact values: `term`, `terms` and `match` answer, while `wildcard`, `prefix`, `range`,
   `regexp`, `exists` and those inside `bool` or `constant_score` find nothing, on `lucene` and `faiss` alike, so a
@@ -2147,14 +2179,12 @@ with Elasticsearch's answers.
   pinned by `tests/test_opensearch_mapping.py` (SPEC-L1.8).
 - **Requirement:** PRD-D8.
 
-### A search by meaning asks for more neighbours than the page, and `dot_product` takes unit-length vectors only
+### A search by meaning considers twice `top_k` candidates, and `dot_product` takes unit-length vectors only
 
-- **What you see:** with a query vector (PRD-F49) the draw is a top-level `knn` whose `size` is `top_k`. `num_candidates`, the
-  candidates each shard considers, is 10,000 with a filter, else twice `top_k` and at least 1,000
-  ([why](#a-draw-asks-for-more-neighbours-than-the-page-holds)); Elasticsearch raises it to the number it scores again where
-  that is more (1,500 at `top_k` 300, 3,000 at 1,000). `k` is three times `top_k`, at least 100 and at most 500, or
-  `top_k` where that is more, and `rescore_vector`, with an `oversample` of 3.0, has three times `k` candidates scored again from the stored floats, in place of the mapping's own
-  number; a mapping that rounds nothing ignores it. `hits.total` reports `k`, so the count is the hits' number, as on OpenSearch. A
+- **What you see:** with a query vector (PRD-F49) the draw is a top-level `knn` of `k` = `top_k` with
+  `num_candidates` = `min(max(2 × top_k, 100), 10,000)`, the candidates each shard considers. Elasticsearch refuses
+  `num_candidates` below `k`, and its API reference states no default; the library sets it, so that the figure that was
+  measured is the one sent. `hits.total` reports `k`, so the count is the hits' number, as on OpenSearch. A
   `dense_vector` under `dot_product` takes unit-length vectors only, indexed and queried: Elasticsearch refuses a query
   vector of another length with its own error, which the library does not check before, since a request reads no
   mapping; `max_inner_product` has no such rule and ranks by the same product. `cosine` is the default similarity of a
@@ -2162,59 +2192,39 @@ with Elasticsearch's answers.
   `float`; `byte` and `bit` are findings of `check_vector_search`. Its 403 names `view_index_metadata`.
 - **What to do:** declare `distance='inner_product'` for `max_inner_product` or `dot_product`, and under `dot_product`
   pass a normalised vector; run `check_vector_search` at start-up.
-- **How it is known:** MEASURED 2026-12-22 ([decision 042](decisions/042-the-neighbours-a-search-engine-is-asked-for.md)):
-  the figures, and that every float mapping of 9.5.7 and 8.19.26, a `byte` and a `bit` one take the clause; on 9.0 to 9.4
-  that is INFERRED, not run, and `bbq_disk` was READ in the source, not run. `hits.total` of `k`: MEASURED in decision 029's spike. CI's Elasticsearch legs (9.5.7,
-  8.19.26) run the draw, a filter inside it, a client order and the check on `dtb-test-docs-vector`, and a quantised mapping
-  on `dtb-test-docs-vector-quantized`. The `dot_product`
+- **How it is known:** MEASURED in decision 029's spike on Elasticsearch 9.5.7 with the default `bbq_hnsw` at 768
+  dimensions, with that `num_candidates`: recall 0.96 to 1.0, `num_candidates` below `k` refused, `hits.total` of `k`
+  ([the section](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)). CI's Elasticsearch legs (9.5.7,
+  8.19.26) run the draw, a filter inside it, a client order and the check on `dtb-test-docs-vector`. The `dot_product`
   rule, the defaults, `bfloat16` and the privilege are READ 2026-12-20 from Elasticsearch's `dense_vector` page and
-  the get field mapping API reference.
+  the get field mapping API reference; that `bfloat16` takes a query vector of floats is INFERRED, not run.
 - **Requirement:** PRD-D25, PRD-F49, PRD-C21.
 
-### A draw asks for more neighbours than the page holds
+### Elasticsearch can fill the page with documents that are not the nearest
 
-- **What you see:** the time, and on Elasticsearch more reading: 300 stored vectors a shard at `top_k` 10 and 900 at 100, which
-  takes longer where they are not in memory. Asked for `k` = `top_k` neighbours, as the library did until 2.5.0, an engine can
-  return a full page that holds few of the true nearest documents, with nothing logged: under a filter whose documents lie
-  far from the query it stops before it reaches them, OpenSearch 2.19 also without a filter at a small `top_k`, and
-  Elasticsearch's default mappings, which search rounded vectors, in either case. So a draw with a filter (the scope and
-  the `base_filter` are filters too) searches 10,000 neighbours wide, and one without twice `top_k`, at least 500 on
-  OpenSearch and 1,000 on Elasticsearch, which also scores the best of them again from the stored floats: 300 at `top_k`
-  10, 900 at 100. The page still
-  takes `top_k`.
-- **Example:** 140,416 abstracts of 768 dimensions, one shard, merged into one segment, `top_k` 10: the share of the true nearest
-  10 on the page, on the mean and at worst, and the median time, in 2.5.0 and since 2.6.0.
+- **What you see:** a search by meaning can return a full page that misses some of the true nearest documents, and under a
+  filter whose documents lie far from the query most of them. Nothing is logged: `recordsFiltered` is `top_k`. The search
+  considers twice `top_k` candidates, too few to reach documents behind many others, and Elasticsearch's default mappings
+  search rounded vectors.
+- **Example:** 140,416 abstracts of 768 dimensions, one shard, merged into one segment: the share of the true nearest `top_k`
+  on the page, on the mean and at worst.
 
-| engine, mapping | with a filter, 2.5.0 | since 2.6.0 | without, 2.5.0 | since 2.6.0 |
-|---|---|---|---|---|
-| OpenSearch 3.10.0, `lucene` | 99%, 50%, 8 ms | 100%, 100%, 15 ms | 99%, 80%, 7 ms | 100%, 90%, 9 ms |
-| OpenSearch 2.19.7, `lucene` | 90%, 10%, 6 ms | 100%, 100%, 39 ms | 86%, 0%, 5 ms | 100%, 100%, 10 ms |
-| Elasticsearch 9.5.7, `bbq_hnsw` (its default without an Enterprise licence) | 92%, 30%, 4 ms | 100%, 100%, 6 ms | 97%, 70%, 5 ms | 100%, 90%, 5 ms |
-| Elasticsearch 8.19.26, `int8_hnsw` (its default) | 87%, 40%, 9 ms | 100%, 100%, 43 ms | 89%, 40%, 5 ms | 100%, 100%, 18 ms |
+| Elasticsearch, mapping | `top_k` | with a filter | without |
+|---|---|---|---|
+| 9.5.7, `bbq_hnsw` (its default without an Enterprise licence) | 10 | 92%, 30% | 97%, 70% |
+| | 100 | 94%, 64% | 97%, 78% |
+| 8.19.26, `int8_hnsw` (its default) | 10 | 87%, 40% | 89%, 40% |
+| | 100 | 90%, 61% | 91%, 60% |
 
-  At the default `top_k` of 100, the nearest 100, the same way:
-
-| engine, mapping | with a filter, 2.5.0 | since 2.6.0 | without, 2.5.0 | since 2.6.0 |
-|---|---|---|---|---|
-| OpenSearch 3.10.0, `lucene` | 96%, 44%, 10 ms | 100%, 99%, 17 ms | 95%, 70%, 10 ms | 100%, 94%, 11 ms |
-| OpenSearch 2.19.7, `lucene` | 97%, 46%, 12 ms | 100%, 100%, 41 ms | 96%, 66%, 8 ms | 100%, 95%, 12 ms |
-| Elasticsearch 9.5.7, `bbq_hnsw` | 94%, 64%, 10 ms | 100%, 93%, 13 ms | 97%, 78%, 9 ms | 100%, 94%, 10 ms |
-| Elasticsearch 8.19.26, `int8_hnsw` (measured with 300 vectors scored again, where 900 are now) | 90%, 61%, 12 ms | 100%, 100%, 44 ms | 91%, 60%, 8 ms | 100%, 99%, 20 ms |
-
-  Under synthetic filters that keep the documents farthest from the query, 2.5.0 found 40 to 83% on the mean and at worst none;
-  since 2.6.0 the mean is 97% or more, and the worst answers 80% (OpenSearch 2.19.7, merged) and 70%
-  (Elasticsearch 8.19.26, merged); but on Elasticsearch 9.5.7 with `bbq_hnsw`, which loses rows of that data without a
-  filter too, 89% and 60%. With `faiss`, on OpenSearch 3.10.0
-  and 2.19.7, 2.5.0 found 61 and 70% of them and at worst none (as indexed), and since 2.6.0 a filtered draw finds all.
-- **What stays:** with `faiss`, a request without a filter on an index merged into one segment misses rows as in 2.5.0, whatever
-  `k` is: on 100,000 synthetic documents it kept 94 to 95% of the true nearest 10 (at worst 60%), 88% of the nearest 100 (80%)
-  and 68% of the nearest 1,000 (64%); in several segments 98 to 100%. Index the field with `lucene`. An `ef_search` of 10,000 on
-  the query, which the library does not send, found 100% of each in 170 to 262 ms for 9 to 30.
-- **What to do:** nothing. Check the timeout of a filtered route on a large index: on OpenSearch 3.10.0 1,000,000 documents took
-  8 ms at `top_k` 10 without a filter, as before, and 20 such requests at once 87 ms for 29.
-- **How it is known:** MEASURED 2026-12-22 ([decision 042](decisions/042-the-neighbours-a-search-engine-is-asked-for.md)); pinned by
-  `tests/test_opensearch_live.py` on `dtb-test-docs-vector-far` and `dtb-test-docs-vector-quantized`, where the request of
-  2.5.0 finds none of the 10 nearest, and without a filter on the first, where it finds none on OpenSearch 2.19.7 alone.
+  Under synthetic filters that keep the documents farthest from the query, merged, the mean was 46% (9.5.7) and 58%
+  (8.19.26), and at worst none.
+- **What to do:** where recall matters more than memory, map the field `index_options: {"type": "hnsw"}`, which rounds nothing: on
+  9.5.7 it kept 88% of the nearest 10 without a filter and 93 to 100% under the synthetic ones, where the default kept 47 to
+  49%. On 8.19.26 it lost as much under them as `int8_hnsw`. A request that finds them, wider and with some documents scored
+  again from the stored floats, took 0.5 to 1 s on 8.19.26 over 1,000,000 documents that memory did not hold, so the
+  library does not send it yet ([#721](https://github.com/hniedner/datatables-backend/issues/721)).
+- **How it is known:** MEASURED 2026-12-22 ([decision 042](decisions/042-the-neighbours-a-search-engine-is-asked-for.md)); two strict
+  xfails of `tests/test_opensearch_live.py` pin it, on `dtb-test-docs-vector-far` and `dtb-test-docs-vector-quantized`.
 - **Requirement:** PRD-D25, PRD-C21.
 
 ### A nested vector field is searched by its path, and 8.19's `int8` default keeps less of the nearest
@@ -2225,7 +2235,7 @@ with Elasticsearch's answers.
   contradicts the mapping (PRD-D26). `k` counts documents, each once, and a draw holds `top_k` of them whenever that
   many match. On 8.19.26 the default `int8_hnsw` of a 32-dimension field kept 0.81 to 0.91 of the true nearest
   documents, and more `num_candidates` did not help; `hnsw` (unquantized) kept 0.96 to 1.0, and 9.5.7's `int8_hnsw`
-  0.9 to 0.99. That was the request of 2.5.0; since 2.6.0 the nearest are scored again from the stored floats there too. @@NESTEDES@@
+  0.9 to 0.99.
 - **What to do:** declare `nested_vectors` for a nested vector field, so the declaration fits the mapping on either
   engine; on 8.19 map the field `index_options: {"type": "hnsw"}` where recall matters more than memory.
 - **How it is known:** MEASURED on 9.5.7 and 8.19.26 with the data set of the OpenSearch entry above, 2026-12-20

@@ -1,8 +1,8 @@
 # 042: The neighbours a search engine is asked for
 
 This is the record of issue #704 on OpenSearch and Elasticsearch: how many neighbours a draw's `knn` clause asks for, and
-why more than the page needs. Nothing here is a requirement, a public name or a first sentence. A fact is MEASURED
-(2026-12-22, in local containers), READ or INFERRED. The machine ran other work, so the times are upper bounds.
+why OpenSearch is asked for more than the page needs and Elasticsearch not yet (#721). Nothing here is a requirement, a
+public name or a first sentence. A fact is MEASURED (2026-12-22, in local containers), READ or INFERRED. The machine ran other work, so the times are upper bounds.
 
 ## Setup
 
@@ -18,8 +18,8 @@ why more than the page needs. Nothing here is a requirement, a public name or a 
 
 ## What a draw of `top_k` neighbours found
 
-Until 2.5.0 a draw asked for `k` = `top_k`. MEASURED, `top_k` 10, today's request before the arrow and the one built after
-it:
+Until 2.5.0 a draw asked for `k` = `top_k`. MEASURED, `top_k` 10, that request before the arrow and after it the one
+built on OpenSearch, and on Elasticsearch the one tried and not built:
 
 | | State | Real, filtered | Far, filtered | Real, no filter |
 |---|---|---|---|---|
@@ -41,29 +41,47 @@ figures): a filter's documents far from the query lie behind others the search g
 rounded vectors: on 8.19 neither more `k` nor more `num_candidates` changes an unfiltered answer (0.900 and 0.60 at every
 size to 3,000), and scoring the candidates again from the stored floats makes it whole.
 
-## The request built
+## The request built, on OpenSearch
 
-- The width of the search is 10,000 with a filter, the most either engine takes, else twice `top_k` and at least 500 on
-  OpenSearch and 1,000 on Elasticsearch. `size` stays `top_k`, so the page, `recordsFiltered` and what a query text is fused
-  with are what they were.
-- On OpenSearch the width is `k`. On Elasticsearch it is `num_candidates`; `k` is three times `top_k`, at least 100 and at most
-  500, or `top_k` where that is more, and `rescore_vector: {"oversample": 3.0}` has three times `k` candidates scored again
-  from the stored floats: 300 at `top_k` 10, 900 at 100, 3,000 at 1,000.
+- `k`, the width of the search, is 10,000 with a filter, the most OpenSearch takes, else twice `top_k` and at least 500.
+  `size` stays `top_k`, so the page, `recordsFiltered` and what a query text is fused with are what they were.
 - **500**, because on OpenSearch 2.19, merged, 300 left one answer of 0.80 at `top_k` 10 and 200 one of 0.84 at 100; from 500
   on every answer held 0.90 or more, in both states, at 1, 3 and 10 shards, on 2.19 and on 3.10. Twice `top_k` above it: at
   `top_k` 1,000 on 2.19, merged, 0.984, 0.94, 49 with `k` 1,000 and 0.997, 0.98, 57 with 2,000. Between `top_k` 100 and 1,000
   nothing was measured.
-- **Few vectors scored again on Elasticsearch.** Each is a read that can miss the memory, which is what a rounded mapping is for. A
-  first build asked for `k` 10,000 with a filter and 500 without: at 1,000,000 documents on 8.19.26, in a container whose
-  page cache (3.6 GB) did not hold the vectors, a request without a filter took 254 ms at `top_k` 10 and 541 at 100, for 13.
-- **But three times `top_k` as `k`**, because `bbq` needs it. MEASURED on 9.5.7, `top_k` 100, a category asked by others, as
+- **One rule for `lucene` and `faiss`**, as a request does not know which one maps the field. MEASURED on the far set, `faiss`
+  with `k` 10,000 found every row on both versions, in both states (as indexed, today: 0.610 and 0.696 at `top_k` 10, at
+  worst none), in 44 to 75 ms for 27 to 43. `ef_search` is not sent: raised to 10,000 it took 150 to 970 ms, and with a
+  `k` of `top_k` it had made the answers worse.
+
+## The request tried on Elasticsearch, and not built
+
+`num_candidates` 10,000 with a filter, else twice `top_k` and at least 1,000; `k` three times `top_k`, at least 100 and at
+most 500, or `top_k` where that is more; and `rescore_vector: {"oversample": 3.0}`, which has three times `k` candidates
+scored again from the stored floats: 300 at `top_k` 10, 900 at 100. It is what the table above shows, and it found the nearest
+documents. It is not sent, because each vector scored again is a read that can miss the memory, which is what a rounded
+mapping is for. MEASURED on 8.19.26, 1,000,000 documents, 36 segments, an 8 GB container whose page cache did not hold the
+vectors, `top_k` 10, the request of 2.5.0 → this one, medians in ms of the first of two passes, the second like it:
+
+| no filter | a category | a filter that keeps 70% |
+|---|---|---|
+| 21 → 456 | 78 → 960 | 9 → 508 |
+
+On 9.5.7 at that size, warmed, it took 8 → 10, 10 → 19 and 9 → 13. A request does not know the version it talks to, nor
+whether the vectors are in memory. So Elasticsearch keeps the request of 2.5.0, `k` = `top_k` and `num_candidates` twice
+that, from 100 to 10,000, and #721 looks for one that does both. What was learned for it:
+
+- **What is in memory decides the time.** On 8.19.26 at the same size 300 vectors scored again took 37 to 46 ms in a run whose
+  query vectors had been searched just before, and 456 ms for new ones. An earlier design that scored 1,500 again (`k` 500
+  without a filter) took 254 ms at `top_k` 10 and 541 at 100, for 13, as measured in the first way.
+- **Three times `top_k` as `k`**, because `bbq` needs it. MEASURED on 9.5.7, `top_k` 100, a category asked by others, as
   indexed and merged: 2.5.0 kept 0.927 and 0.904, at worst 0.64; a `k` of `top_k` 0.945 and 0.945, at worst 0.75; of twice 0.988
   and 0.988, 0.87; of three times 0.996 and 0.996, 0.93. On 8.19.26, `int8`, a `k` of 100 was enough.
 - **At most 500**, so that a large `top_k` does not read thousands of vectors more: from `top_k` 500 on as many are scored again as
   the `bbq` default scored in 2.5.0. MEASURED on 9.5.7, merged, without a filter: at `top_k` 300 0.967 → 0.985, at worst 0.79 →
   0.89, though 13 of 200 queries lost a little; at 1,000 0.971, 0.90 as before; with a filter 0.931 → 0.989 and 0.974 → 0.981.
 - **Oversample 3.0** is the default of the `bbq` mappings, which a query's own number replaces (READ in
-  `DenseVectorFieldMapper`), so no request scores fewer again than that default did. A mapping's own larger number is
+  `DenseVectorFieldMapper`), so no request would score fewer again than that default does. A mapping's own larger number is
   replaced too. On an `hnsw` mapping, which rounds nothing, the parameter does nothing: on 8.19.26 the same rows, and 20.3 ms
   for 20.7.
 - **A width of 10,000 with a filter**, because narrower ones lose the far documents: on 8.19.26, merged, before any scoring again,
@@ -74,10 +92,6 @@ size to 3,000), and scoring the candidates again from the stored floats makes it
   where a request without it does (`index: false`). `bbq_disk`, from 9.4 the default under an Enterprise licence, was not
   run: READ in the same source, it goes the same way as the others. READ: the parameter came with 8.18, and the library
   takes 8.19 on. Elasticsearch 9.0 to 9.4 were not run; that they take it is INFERRED.
-- **One rule for `lucene` and `faiss`**, as a request does not know which one maps the field. MEASURED on the far set, `faiss`
-  with `k` 10,000 found every row on both versions, in both states (as indexed, today: 0.610 and 0.696 at `top_k` 10, at
-  worst none), in 44 to 75 ms for 27 to 43. `ef_search` is not sent: raised to 10,000 it took 150 to 970 ms, and with a
-  `k` of `top_k` it had made the answers worse.
 
 ## At a million documents
 
@@ -91,7 +105,7 @@ size to 3,000), and scoring the candidates again from the stored floats makes it
 ## Child vectors and fusion
 
 - Child vectors in a `nested` field and the vector half of a fused search take the same request; the fusion still reads at most
-  `top_k` of its hits.
+  `top_k` of its hits. @@NESTED@@
 
 ## What stays
 
@@ -99,11 +113,8 @@ size to 3,000), and scoring the candidates again from the stored floats makes it
   1,000 on the mean and 0.70, 0.81 and 0.64 at worst, 2.19.7 0.940, 0.878 and 0.683, and 0.60, 0.80 and 0.65, whatever `k` is;
   as indexed 0.978 or more on both. An `ef_search` of 10,000 on the query found 0.999 or more of each, in 170 to 262 ms for 9 to
   30, which is more than the library asks of every `faiss` request.
-- The far set, merged, at `top_k` 10: at worst 0.80 on OpenSearch 2.19 and 0.70 on Elasticsearch 8.19.
-- `bbq_hnsw` on that set, filter or none, as it rounds each number to one bit: on 9.5.7 at `top_k` 100 0.88 of the nearest under the far
-  filters, at worst 0.67, beside 0.95 and, merged, 0.92 without one (2.5.0: 0.65 and 0.70 to 0.74). An `hnsw` or an `int8_hnsw`
-  mapping keeps more.
-- `top_k` 50 on 9.5.7, merged, a filter: 0.997, and one answer of 662 at 0.88.
+- The far set, merged, at `top_k` 10: at worst 0.80 on OpenSearch 2.19.
+- **Elasticsearch**, all the columns before the arrows (#721).
 
 ## The designs weighed
 
