@@ -1515,12 +1515,13 @@ values, and it sees nothing else.
   `k` is: on 100,000 synthetic documents it kept 94 to 95% of the true nearest 10 (at worst 60%), 88% of the nearest 100 (80%)
   and 68% of the nearest 1,000 (64%); in several segments 98 to 100%. Index the field with `lucene`. An `ef_search` of 10,000 on
   the query, which the library does not send, found 100% of each in 170 to 262 ms for 9 to 30.
-- **What to do:** nothing on a field in memory, the default. Check the timeout of a filtered route on a large index: over
+- **What to do:** nothing on a field that is not disk-based, the default. Check the timeout of a filtered route on a large index: over
   1,000,000 documents only requests without a filter were measured there, 8 ms on 3.10.0 at `top_k` 10, as before, and 20 at
   once 87 ms for 29.
-- **Fields mapped `mode: on_disk`**, a mode the app chooses, take longer, and on a large index many times longer: OpenSearch scores up
-  to 10,000 full vectors a shard again, read from disk where memory does not hold them ([#722](https://github.com/hniedner/datatables-backend/issues/722)).
-  The same abstracts, second of two passes, the nearest 10, on the mean and at worst, the median and the 95th percentile:
+- **Disk-based fields**, mapped `mode: on_disk` or, as OpenSearch's documentation says today, with a `compression_level` of `4x` or more,
+  take longer, and on a large index many times longer: OpenSearch scores up to 10,000 full vectors a shard again, read from disk
+  where memory does not hold them ([#722](https://github.com/hniedner/datatables-backend/issues/722)).
+  Measured with `mode: on_disk`, the same abstracts, second of two passes, the nearest 10, on the mean and at worst, the median and the 95th percentile:
 
 | `on_disk` | filter | 2.5.0 | since 2.6.0 |
 |---|---|---|---|
@@ -1543,9 +1544,9 @@ values, and it sees nothing else.
 | a filter that keeps 70% | 10 | 99%, 70%, 29 ms | 100%, 100%, 577 ms |
 | | 100 | 92%, 78%, 54 ms | 100%, 100%, 586 ms |
 
-  `on_disk` on 2.19 was not measured at that size. Where these times are too long, map the field in memory (without `mode:
-  on_disk`) or with the `lucene` engine; where neither fits, stay on 2.5.0. READ in
-  k-NN 3.10.0, not run: some encoders that compress a field in memory have full vectors scored again too.
+  `on_disk` on 2.19 was not measured at that size. 2.19 scores five times `k` again up to 1,000 dimensions, 2,500
+  without a filter, where 3.10 scores twice `k` at 768 (READ in k-NN). Where these times are too long, map the field without either
+  setting; where memory does not allow that, stay on 2.5.0. A `compression_level` without `on_disk` was not run.
 - **How it is known:** MEASURED 2026-12-22 ([decision 042](decisions/042-the-neighbours-a-search-engine-is-asked-for.md)); pinned by
   `tests/test_opensearch_live.py` on `dtb-test-docs-vector-far`, where the request of 2.5.0 finds none of the 10 nearest under
   a filter, and on 2.19.7 none without one.

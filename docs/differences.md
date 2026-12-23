@@ -80,8 +80,8 @@ past 9999).
 - On the search engines the nearest documents are the engine's answer at every size: the library has no exact side there, so
   `max_exact_rows` raises when the table is built. A draw asks OpenSearch for many more neighbours than the page
   holds, 10,000 under a filter, so that a full page holds the true nearest; it can still miss some, with nothing logged
-  ([the figures and the times][databases-far-filter-engines]). **On a field mapped `mode: on_disk` that can take many times
-  longer** ([#722](https://github.com/hniedner/datatables-backend/issues/722)). **On Elasticsearch a full page can miss some of the true
+  ([the figures and the times][databases-far-filter-engines]). **On a disk-based field (`mode: on_disk`, or a `compression_level` of `4x`
+  or more) that can take many times longer** ([#722](https://github.com/hniedner/datatables-backend/issues/722)). **On Elasticsearch a full page can miss some of the true
   nearest, and most of them under a filter whose documents lie far from the query, with nothing logged**
   ([#721](https://github.com/hniedner/datatables-backend/issues/721), [the entry][databases-elasticsearch-misses]). An answer of fewer than `top_k` documents is kept as found, with no
   error and no WARNING: without a count of the matching documents, which a nearest-documents search does not give

@@ -105,7 +105,9 @@ that, from 100 to 10,000, and #721 looks for one that does both. What was learne
 ## Fields mapped `on_disk`
 
 `mode: on_disk` searches compressed vectors and scores the best again from the full ones on disk: `min(10,000, max(100, k ×
-oversample))` of them per shard (READ in k-NN at 2.19.0, 2.19.7 and 3.10.0), so a wider `k` reads more. MEASURED on the
+oversample))` of them per shard (READ in k-NN at 2.19.0, 2.19.7 and 3.10.0), so a wider `k` reads more. The factor is 5 on 2.19 up to
+1,000 dimensions and 2 on 3.10 at 768 (READ). OpenSearch's documentation deprecates `mode` since 3.9 and says a `compression_level` of
+`4x` or more is scored again too (READ 2026-12-22); that mapping was not run. MEASURED on the
 abstracts, 4 GB containers, the second of two passes, 2.5.0 → the request built, recall on the mean and at worst, median ms:
 
 | | `top_k` | no filter | a category asked by others | a random filter |
