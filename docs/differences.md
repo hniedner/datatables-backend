@@ -88,7 +88,7 @@ past 9999).
   `datatables_nearest_rows_approximate` unless you set the number: raise it where the server's memory holds the full vectors, and only there
   ([the entry][databases-elasticsearch-misses]). The request replaces an
   `oversample` the Elasticsearch mapping sets, a larger one included: where the mapping would have more vectors scored again, set
-  `candidates` to that number, up to 10,000. An answer of fewer than `top_k` documents is kept as found, with no
+  `candidates` to that number, up to 10,000, and `max_exact_rows=10_000` beside it: `candidates` alone also ends the exact answers, at every size and with nothing logged. An answer of fewer than `top_k` documents is kept as found, with no
   error and no WARNING: without a count of the matching documents, which a nearest-documents search does not give
   ([decision 029](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)), a cut answer looks the same as
   fewer matches.
@@ -96,7 +96,7 @@ past 9999).
   whose `_id`s repeat, a document that shares a nearest one's `_id` and passes the request's filters can take its
   place on the page and in the counts, unnoticed (one outside the scope never does). Telling them apart needs the index
   in every query of the page, which this release does not send.
-- On the search engines the mapping's space or similarity ranks the documents, and no request names `distance`: a
+- On the search engines the mapping's space or similarity ranks the documents, but for Elasticsearch's exact answers, which the declared `distance` ranks: a
   `distance` the mapping contradicts goes unnoticed until `check_vector_search` runs, which raises for it.
 - On Elasticsearch a `dot_product` field takes unit-length vectors only, and Elasticsearch refuses a query vector of
   another length with its own error, the one mistake the library leaves to the engine: a request reads no mapping, so

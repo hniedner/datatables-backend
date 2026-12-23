@@ -990,7 +990,7 @@ miss most of the nearest, so a request with a filter (the user's, the `base_filt
 each is scored and the nearest are exact. **Above that number a full page can still miss most of the nearest**, and the WARNING `datatables_nearest_rows_approximate`
 says so on each such request. Then:
 
-- Where the server's memory holds the full vectors, set `max_exact_rows` above what your filters leave: 133,395 documents took 35 to 54 ms.
+- Where the server's memory holds the full vectors, set `max_exact_rows` above what your filters leave: 133,395 documents took 36 to 58 ms.
 - Where it does not, leave it. Over 1,000,000 documents in 8 GB, a filter that left 500,000 took 1.1 s, and with 20 users at once 4.8 s at the median and 44 s for the
   slowest 5% ([the figures, and how to tell](databases.md#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)).
 - `max_exact_rows=10_000` keeps the default bound and ends the WARNING, where ordinary filters are all your users have.

@@ -2274,7 +2274,7 @@ with Elasticsearch's answers.
 ### Elasticsearch scores many neighbours again, and can miss the nearest under a far filter
 
 - **What you see:** the time, and under a filter that leaves more than `max_exact_rows` documents (10,000 by default), lying far from the query, a full page
-  that misses many of the true nearest, with the WARNING `datatables_nearest_rows_approximate` unless the table sets the number. At or below it a request with a
+  that misses many of the true nearest, with the WARNING `datatables_nearest_rows_approximate` unless the table sets the number; and so at any size, with nothing logged, on a table that sets `candidates` and not `max_exact_rows`. At or below it a request with a
   filter counts the documents with a vector and scores each by a script, so its nearest are exact. Elasticsearch's default mappings search rounded vectors, so a draw's `k` and `num_candidates` are
   six times `top_k` and at least 2,000 (or `candidates`), and `rescore_vector` has as many scored again from the stored floats.
 - **Example:** 140,416 abstracts of 768 dimensions, one shard, merged into one segment: the share of the true nearest `top_k`
@@ -2295,10 +2295,11 @@ with Elasticsearch's answers.
 | the farthest 70% | 0%, 0% | 23%, 0% | 66%, 30% | 4%, 0% | 67%, 50% | 92%, 80% |
 
   With `max_exact_rows` above what the filter leaves, each document is scored: 100% and 100% of the nearest 10 under the farthest 95%, and 99% and 90% under
-  the farthest 70%, on both versions; and 100% and 100% under the farthest 5% (7,021 documents, which the default covers), where the `knn` search found 56% and 30%
+  the farthest 70%, on both versions (in 4 of the 30 queries one document of the 10 differed from the reference's, where the 10th and 11th distances were within 5e-7 of each other: a tie
+  in single precision); and 100% and 100% under the farthest 5% (7,021 documents, which the default covers), where the `knn` search found 56% and 30%
   on 9.5.7 and 91% and 70% on 8.19.26.
 - **What an exact answer costs** depends on whether the server's memory holds the full vectors. Over these 140,416 documents (0.43 GB of vectors) it does:
-  133,395 of them took 54 ms on 8.19.26 and 35 ms on 9.5.7, beside 27 and 7 ms for the `knn` search. Over 1,000,000 documents (3.1 GB of vectors) on 8.19.26 in 8 GB,
+  133,395 of them took 58 ms on 8.19.26 and 36 ms on 9.5.7, the count with them, beside 27 and 7 ms for the `knn` search. Over 1,000,000 documents (3.1 GB of vectors) on 8.19.26 in 8 GB,
   4 GB of them Java's heap, it does not (INFERRED from the times), `top_k` 100, the median and the 95th percentile in ms:
 
 | Documents that match | `knn`, one request at a time | counted, each scored | `knn`, 20 at once | counted, each scored |

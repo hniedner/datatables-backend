@@ -115,9 +115,9 @@ def scripts_refused(error: Exception) -> bool:
 #: What a cluster that refuses scripts leaves the app to do, also as ``check_vector_search`` says it
 REFUSED = (
     'the cluster refuses scripts, so a filtered search by meaning cannot score each matching document and can miss '
-    'most of the nearest under a filter whose documents lie far from the query. Allow inline scripts and set '
-    'search.allow_expensive_queries to true, or set candidates on VectorSearch, without max_exact_rows, to accept that '
-    'and end this WARNING.'
+    'most of the nearest under a filter whose documents lie far from the query. Allow inline scripts, set '
+    'search.allow_expensive_queries to true and restart the application, or set candidates on VectorSearch, without '
+    'max_exact_rows, to accept that and end this WARNING.'
 )
 
 
@@ -132,11 +132,12 @@ def log_approximate(vector: Vector, found: int) -> None:
     is its own bound, and nothing is logged above it."""
     if vector.declaration.max_exact_rows is not None:
         return
+    counted = 'documents with a vector' if vector.nested is None else 'nested vectors'
     fix = (
-        f'More than {vector.declaration.exact_up_to:,} documents with a vector match, so the index answered under the '
-        'filter, and the documents can be far from the nearest. Narrow them with another filter or a scope, or, where '
-        "the server's memory holds the full vectors, set max_exact_rows on VectorSearch above the documents the filter "
-        'leaves; max_exact_rows=10_000 accepts these answers and ends this WARNING.'
+        f'More than {vector.declaration.exact_up_to:,} {counted} match, so the index answered under the filter, and '
+        "the documents can be far from the nearest. Narrow them with another filter or a scope, or, where the server's "
+        f'memory holds the full vectors, set max_exact_rows on VectorSearch above the {counted} the filter leaves; '
+        'max_exact_rows=10_000 accepts these answers and ends this WARNING.'
     )
     log.warning(
         'datatables_nearest_rows_approximate', extra={**_told(vector), 'rows': found, 'cause': 'filtered', 'fix': fix}

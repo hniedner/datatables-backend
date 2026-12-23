@@ -104,7 +104,7 @@ def _draw_body(vector: Vector, query: Query, key: list[Query]) -> Query:
     many neighbours the clause asks for (``_neighbours``), sorted by the score and then the key, which orders ties
     (measured in 219 of 219 runs); no ``_source``, as only the ids are read, and no total, which counts about ``k`` per
     shard."""
-    return {**_sizes(vector, key), **_knn(vector, query)}
+    return {'size': vector.declaration.top_k, **_knn(vector, query), **_sizes(vector, key)}
 
 
 def _sizes(vector: Vector, key: list[Query]) -> Query:

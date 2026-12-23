@@ -213,13 +213,16 @@ share on the mean and at worst:
 | 98,291 (70%) | 0.230, 0.00 | 0.987, 0.90 | 0.683, 0.40 | 0.987, 0.90 |
 | 133,395 (95%) | 0.513, 0.10 | 1.000, 1.00 | 0.917, 0.70 | 1.000, 1.00 |
 
+This is another run, on indices built anew, than the one whose `knn` figures `docs/databases.md` and the PRD give for the farthest 70% and 95%, so those differ a little. The 0.987 is 4 queries in
+which one document of 10 differed from the reference's, where the 10th and the 11th distances were within 5e-7 of each other.
+
 - **Built: count, then score each document up to a bound.** At 1,404 documents the `knn` search, which asks for 2,000, already compares every one.
 - **The bound is the table's `max_exact_rows`, 10,000 by default**, as on PostgreSQL. What a larger one costs depends on whether memory holds the
-  full vectors, which the library cannot tell: 133,395 vectors took 54 ms on 8.19.26 and 35 ms on 9.5.7 in memory, and over an index of 1,000,000 in 8 GB, 500,000 took
+  full vectors, which the library cannot tell: 133,395 vectors took 58 ms on 8.19.26 and 36 ms on 9.5.7 in memory, counted and scored, and over an index of 1,000,000 in 8 GB, 500,000 took
   1.1 s alone and, 20 requests at once, 4.8 s at the median and 44 s at the 95th percentile, where the `knn` search took 0.5 and 4.9 s
   ([the table](../databases.md#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)).
 - **Not built: the nearest 2,000 or 10,000 without the filter, the filter applied after** (decision 039's probe). Where enough of them passed it was
-  taken for the answer, and under an ordinary category it held 0.30 of the nearest 10 at worst on 8.19.26, and under the farthest 95% none on 9.5.7.
+  taken for the answer, and under an ordinary category it held 0.30 of the nearest 10 at worst on 8.19.26 (as indexed; 0.70 merged), and under the farthest 95% none on 9.5.7.
 - **Not built: Elasticsearch 9.x's index settings** (`index.dense_vector.hnsw_filter_heuristic`, `index.dense_vector.hnsw_enable_early_termination`): the farthest 70% stayed at 0.23.
 - **A cluster that refuses scripts** keeps the `knn` search, with one WARNING: a default that raised there would break tables that answer today.
 

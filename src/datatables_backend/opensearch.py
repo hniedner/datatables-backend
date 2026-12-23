@@ -437,7 +437,8 @@ class SearchTable:
         nested_vectors: The ``nested`` field that holds the documents' vectors, any number per document, whose path
             ``vector_search``'s ``field`` is under (``'chunks'`` for ``'chunks.embedding'``, PRD-D26): a document's
             distance is that of its nearest vector. On OpenSearch the draw is a ``nested`` query around the ``knn``
-            query; on Elasticsearch it changes no request and tells the check what the mapping must hold. A
+            query; on Elasticsearch a request with a filter counts and scores the nested vectors (PRD-C21), and the
+            check reads what the mapping must hold. A
             ``NestedVectors('chunks', columns=[...])`` names it with columns of the nearest nested object (#681), read
             by the same search as the distance; a column named as a declared column or a row field raises
             ``SchemaError``. Raises ``TypeError`` unless a ``str``, a ``NestedVectors`` or None, or beside no
@@ -689,10 +690,15 @@ class SearchTable:
         except Exception as error:
             if not scripts_refused(error):
                 raise
-            self._scripts_refused = True
-            log_refused(exact.vector)
+            self._refuse_scripts(exact)
             return None
         return [hit_id(hit) for hit in hits if hit.get('_score')]
+
+    def _refuse_scripts(self, exact: Exact) -> None:
+        """Remember that the cluster refuses scripts, told once, though requests under way at once each meet it."""
+        if not self._scripts_refused:
+            log_refused(exact.vector)
+        self._scripts_refused = True
 
     async def _hit_ids(self, waits: _Waits, body: Query, what: str) -> list[str]:
         """The ids of a search's hits, in its order (PRD-F49): never its ``hits.total``, which counts about ``k`` per
@@ -837,16 +843,17 @@ class SearchTable:
         version, as before 3.5.0 a nested search finds no row under a filter other than exact values; and on
         Elasticsearch, unless the declaration sets ``candidates`` alone, one search of no hits asks whether the cluster
         scores by a script, which a filtered request needs (PRD-C21). A WARNING is logged for each finding that leaves
-        something unchecked, before any raise, and an INFO record, which is no finding, for each OpenSearch index whose
-        mapping can have full vectors read again, while the declaration sets no ``candidates``, and on Elasticsearch
-        for a declaration that sets it without ``max_exact_rows``, which gives up the exact answers under a filter.
+        something unchecked, before any raise (the script's search is sent only once the mapping fits), and an INFO
+        record, which is no finding, for each OpenSearch index whose mapping can have full vectors read again,
+        while the declaration sets no ``candidates``, and on Elasticsearch for a declaration that sets it without
+        ``max_exact_rows``, which gives up the exact answers under a filter.
 
         Returns:
             False when it logged a WARNING (the server refused a call with a 403, a mapping reports no space or no
             dimension, which is then not checked, the client has no ``field_caps`` for a dotted field's path, on
-            Elasticsearch the path contradicts ``nested_vectors`` or the cluster refuses scripts, or with
-            ``nested_vectors`` on OpenSearch the server runs a version before 3.5.0 or its version could not be read),
-            True when it found nothing.
+            Elasticsearch the path contradicts ``nested_vectors``, or the cluster or some of its shards refuse scripts,
+            or with ``nested_vectors`` on OpenSearch the server runs a version before 3.5.0 or its version
+            could not be read), True when it found nothing.
 
         Raises:
             TypeError: the table has no ``vector_search``.

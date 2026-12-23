@@ -4291,6 +4291,7 @@ async def test_on_elasticsearch_a_filtered_request_is_counted_and_each_match_sco
     counted, drawn = read_count(count, client.vector_field), read_draw(draw)
     assert (counted.filters, drawn.filters) == (filters, filters)
     assert counted.nested or counted.limit == CEILING + 1
+    assert not counted.nested or count['track_total_hits'] is False
     length = math.sqrt(dot(QUERY_FLOATS, QUERY_FLOATS))
     unit = {'q': pytest.approx([x / length for x in QUERY_FLOATS], rel=1e-12), 'z': [0.0, 0.0, 0.0]}
     assert (drawn.distance, drawn.params) == ('cosine', unit)
@@ -4317,7 +4318,8 @@ def test_on_elasticsearch_the_ceiling_decides_between_the_exact_draw_and_the_gra
     vector field, the `max_exact_rows` in effect, `top_k`, the rows kept, the `cause` `filtered` and a `fix`, and no
     number of the query vector. Catches the bound off by one, a kind of filter not taken for one (its requests stay
     approximate, unnoticed), a warning for an exact answer, none where rows can be missing, one that tells of a table's
-    first request alone, and one that does not say which number was passed."""
+    first request alone, one that does not say which number was passed, and one that tells a table of nested vectors to
+    count documents: a number set from those lies below the bound."""
     options, asked_for, keywords, passing = one_filter
     client = shaped_cluster('sync', shaped)
     client.matching = lambda _found: matching
@@ -4340,7 +4342,8 @@ def test_on_elasticsearch_the_ceiling_decides_between_the_exact_draw_and_the_gra
         assert [extra.get(name) for name in ('vector_field', 'max_exact_rows', 'top_k', 'rows', 'cause')] == [
             client.vector_field, CEILING, 3, 3, 'filtered'
         ]  # fmt: skip
-        assert isinstance(extra.get('fix'), str)
+        assert record.name == 'datatables_backend'
+        assert ('nested vectors' if shaped else 'documents with a vector') in extra['fix']
     assert [number for number in ('0.123456789', '0.987654321') if number in logged_text(caplog)] == []
 
 
@@ -4558,6 +4561,26 @@ async def test_a_cluster_that_refuses_the_script_is_answered_by_the_knn_draw_tol
     assert [name for name in (cause, 'candidates') if name not in text] == []
 
 
+async def test_requests_under_way_at_once_on_a_cluster_that_refuses_the_script_log_one_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """PRD-C21, #727: requests that all sent the script before the first refusal came back are each answered by the knn
+    draw, and the table tells of it once. Catches a WARNING for each of a page's first requests."""
+    searched, client = vector_table(), elastic_cluster('async')
+    client.refusal = elastic_error(400, 'cannot execute [inline] scripts')
+    answered: Any = client.search
+
+    async def later(**search: Any) -> Any:
+        await asyncio.sleep(0)  # the other requests go on
+        return await answered(**search)
+
+    monkeypatch.setattr(client, 'search', later)
+    asked = (elastic_answered(searched, request(*NAMES), client, scope=SCOPE, **nearest(QUERY)) for _ in range(3))
+    assert [row_keys(response) for response in await asyncio.gather(*asked)] == [DRAWN] * 3
+    assert draws_sent(client).count('script') == 3
+    assert [level for level, _ in told(caplog)] == ['WARNING']
+
+
 def test_a_refusal_met_by_the_requests_draw_holds_for_the_last_panes_own():
     """PRD-C21, PRD-R8, #727: where the request's draw meets the refusal, the last pane's own draw in the same request is
     the knn draw at once. Catches the refusal remembered only once the request is answered."""
@@ -4752,6 +4775,20 @@ async def test_on_elasticsearch_the_check_warns_where_the_cluster_refuses_the_sc
     assert [level for level, _ in told(caplog)] == ['WARNING', 'WARNING']
     for _, text in told(caplog):
         assert [name for name in (cause, 'candidates') if name not in text] == []
+
+
+async def test_on_elasticsearch_the_check_warns_where_only_some_shards_refuse_the_script(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25, #727: a script refused by some shards alone (a remote cluster, a node) comes back as an answer with failed
+    shards, not as an error; both checks return False with one WARNING each that names `candidates` and the
+    `PartialResultError` a filtered request then raises. Catches such an answer passed as a fit."""
+    partial = {**answer([], 0), '_shards': {'total': 2, 'successful': 1, 'skipped': 0, 'failed': 1}}
+    monkeypatch.setattr(ElasticIndices, 'probed', lambda _self, *, index, body: elastic_answer(partial))
+    assert [result for result, _ in await both_checks(vector_table())] == [False, False]
+    assert [level for level, _ in told(caplog)] == ['WARNING', 'WARNING']
+    for _, text in told(caplog):
+        assert [name for name in ('candidates', 'PartialResultError') if name not in text] == []
 
 
 async def test_on_elasticsearch_the_check_treats_another_failure_of_the_script_search_as_of_its_other_calls(

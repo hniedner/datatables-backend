@@ -19,6 +19,7 @@ from .clients import answer_body
 from .clients import ask_field_caps
 from .clients import forbidden
 from .clients import is_elastic
+from .clients import shard_counts
 from .exact import REFUSED
 from .exact import answers_exactly
 from .exact import exact_refusal
@@ -280,9 +281,10 @@ def scripts_answered(client: _Searches, check: VectorCheck) -> bool:
     """Whether the cluster scores by a script (``asks_script``), by one search of no hits; False after a WARNING."""
     if check.asks_script:
         try:
-            _ = client.search(index=check.index, body=_SCRIPT_ASKED)
+            answer = client.search(index=check.index, body=_SCRIPT_ASKED)
         except Exception as error:
             return _script_failed(error, check)
+        return _every_shard(answer, check)
     return True
 
 
@@ -290,10 +292,25 @@ async def scripts_answered_async(client: _Searches, check: VectorCheck) -> bool:
     """``scripts_answered`` with an async client."""
     if check.asks_script:
         try:
-            _ = await cast('Awaitable[object]', client.search(index=check.index, body=_SCRIPT_ASKED))
+            answer = await cast('Awaitable[object]', client.search(index=check.index, body=_SCRIPT_ASKED))
         except Exception as error:
             return _script_failed(error, check)
+        return _every_shard(answer, check)
     return True
+
+
+def _every_shard(answer: object, check: VectorCheck) -> bool:
+    """Whether every shard scored by the script; False after a WARNING where one failed, as a node or a remote cluster
+    that alone refuses scripts answers with the others' hits."""
+    if not shard_counts(cast('Mapping[str, object]', answer_body(answer)))['failed']:
+        return True
+    log.warning(
+        'datatables_vector_search_check: some shards failed a search scored by a script, so a filtered search by '
+        'meaning that few enough documents match raises PartialResultError. Allow inline scripts on every node and '
+        'cluster the index is on, or set candidates on VectorSearch, without max_exact_rows.',
+        extra={'vector_field': check.declaration.field, 'index': check.index},
+    )
+    return False
 
 
 def _script_failed(error: Exception, check: VectorCheck) -> bool:
