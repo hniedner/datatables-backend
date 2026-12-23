@@ -96,10 +96,13 @@ COLUMNS: list[Column] = [
 #: A query vector of numbers that are no floats and that no JSON encoder writes, and the floats they are
 QUERY: tuple[object, ...] = (Fraction(1, 2), 2, -1.5)
 QUERY_FLOATS = [0.5, 2.0, -1.5]
-#: The `k` of a draw under a filter, and its `num_candidates` on Elasticsearch (#704): the most either engine takes
+#: The `k` of a draw under a filter on OpenSearch, and its `num_candidates` on Elasticsearch (#704): the most either
+#: engine takes
 FILTERED_K = 10_000
-#: The least `k` of a draw without a filter (#704)
+#: The least `k` of a draw without a filter on OpenSearch (#704)
 UNFILTERED_K = 500
+#: The least `k` of any draw on Elasticsearch, which reads three times as many stored vectors again (#704)
+ELASTIC_K = 100
 #: The field of every Elasticsearch knn clause that has the `k` candidates scored again from the stored floats (#704)
 RESCORED = {'rescore_vector': {'oversample': 3.0}}
 #: The sort of a draw on a table of the key `id`: the score, then the key (PRD-O10)
@@ -1490,8 +1493,8 @@ def elastic_knn(body: Mapping[str, Any], vector_field: str = FIELD) -> Mapping[s
 
 class ElasticCluster(Cluster):
     """`Cluster` as Elasticsearch answers (decision 029): a draw is a search with a top-level `knn` {field,
-    query_vector, k, num_candidates, filter, rescore_vector}, answered with the `k` nearest documents its filter (one query or a list)
-    leaves, sorted as the body asks, at most `size` of them, and `hits.total` `k` when a total is tracked. What
+    query_vector, k, num_candidates, filter, rescore_vector}, answered with the `k` nearest documents its
+    filter (one query or a list) leaves, sorted as the body asks, at most `size` of them, and `hits.total` `k` when a total is tracked. What
     Elasticsearch refuses or answers otherwise fails the test that sends it: OpenSearch's query-level `knn` (no such
     query there), a `query` beside the top-level `knn` (whose matches Elasticsearch adds to the hits), a
     `num_candidates` below `k` or above 10,000, and a `_count` of a knn search. The vector field is ``vector_field``:
@@ -1579,9 +1582,9 @@ def knn_filters(spec: Mapping[str, Any]) -> list[str]:
 @THROUGH
 async def test_on_elasticsearch_the_draw_is_one_top_level_knn_search_and_records_filtered_its_hits(through: str):
     """PRD-D25, PRD-F49, PRD-C21, decision 029: with elasticsearch-py's client the draw takes Elasticsearch's form: one
-    search whose top-level `knn` names the field, the app's numbers as floats in `query_vector`, `k` and
-    `num_candidates` 10,000, `rescore_vector` (#704) and as `filter` exactly the clauses the request's query holds without a vector (the
-    base filter, the scope, the search for `red`), beside `size` `top_k`, the score then the key as the sort, no
+    search whose top-level `knn` names the field, the app's numbers as floats in `query_vector`, `k` 100,
+    `num_candidates` 10,000, `rescore_vector` (#704) and as `filter` exactly the clauses the request's query holds
+    without a vector (the base filter, the scope, the search for `red`), beside `size` `top_k`, the score then the key as the sort, no
     `_source` and no total; the page finds the 3 hits again by `_id` under the same filters, and `recordsFiltered` is
     those 3 hits, not the `k` Elasticsearch reports as `hits.total`. Catches OpenSearch's query-level knn sent to
     Elasticsearch (refused there), the filters sent as a `query` beside the knn (whose matches Elasticsearch adds to the
@@ -1596,7 +1599,7 @@ async def test_on_elasticsearch_the_draw_is_one_top_level_knn_search_and_records
     assert {name: value for name, value in spec.items() if name != 'filter'} == {
         'field': FIELD,
         'query_vector': QUERY_FLOATS,
-        'k': FILTERED_K,
+        'k': ELASTIC_K,
         'num_candidates': FILTERED_K,
         **RESCORED,
     }
@@ -1612,22 +1615,24 @@ async def test_on_elasticsearch_the_draw_is_one_top_level_knn_search_and_records
 @pytest.mark.parametrize(
     ('top_k', 'neighbours', 'candidates'),
     [
-        pytest.param(1, 500, 1000, id='at-least-500'),
-        pytest.param(250, 500, 1000, id='the-largest-top_k-on-the-floor'),
-        pytest.param(251, 502, 1004, id='twice-top_k-just-past-the-floor'),
-        pytest.param(1000, 2000, 4000, id='the-largest-top_k'),
+        pytest.param(1, 100, 1000, id='at-least-100-of-1000'),
+        pytest.param(100, 100, 1000, id='the-largest-top_k-on-the-floor-of-the-neighbours'),
+        pytest.param(101, 101, 1000, id='top_k-just-past-the-floor-of-the-neighbours'),
+        pytest.param(500, 500, 1000, id='the-largest-top_k-on-the-floor-of-the-candidates'),
+        pytest.param(501, 501, 1002, id='twice-top_k-just-past-the-floor-of-the-candidates'),
+        pytest.param(1000, 1000, 2000, id='the-largest-top_k'),
     ],
 )
-def test_on_elasticsearch_a_draw_without_a_filter_asks_for_the_neighbours_of_opensearch_and_twice_as_many_candidates(
+def test_on_elasticsearch_a_draw_without_a_filter_asks_for_at_least_100_neighbours_of_at_least_1000_candidates(
     top_k: int, neighbours: int, candidates: int
 ):
-    """PRD-F49, PRD-C21, #704: under no filter at all Elasticsearch is asked for `max(500, 2 * top_k)` neighbours, as
-    OpenSearch is, considers twice as many candidates, and scores the neighbours again from the stored floats
+    """PRD-F49, PRD-C21, #704: under no filter at all Elasticsearch is asked for `max(100, top_k)` neighbours of
+    `max(1,000, 2 * top_k)` candidates, three times the neighbours scored again from the stored floats
     (`rescore_vector`); `size` stays `top_k` and the whole body is pinned, so that the rows and `recordsFiltered` are at
-    most `top_k` though the engine finds more. Catches `k` left at `top_k` (a rescore of `top_k` candidates finds none
-    that the quantised scores missed), the floor or either factor off, the rescore left out, the filtered draw's 10,000
-    asked for without a filter, `num_candidates` below `k` (refused), an empty filter sent, and `size` raised with
-    `k`."""
+    most `top_k` though the engine finds more. Catches `k` left at a small `top_k` (30 candidates scored again at 10
+    miss documents the rounded vectors rank lower), OpenSearch's `k` sent (each neighbour costs three stored vectors
+    read), either floor or the factor off, the rescore left out, the filtered draw's 10,000 candidates considered
+    without a filter, `num_candidates` below `k` (refused), an empty filter sent, and `size` raised with `k`."""
     searched = vector_table(vector={'top_k': top_k}, base_filter=None)
     response, client = asyncio.run(elastic_fetched(searched, request(*NAMES), 'sync', **nearest(QUERY)))
     [draw] = elastic_draws(client)
@@ -1653,18 +1658,28 @@ ONE_FILTER = [
 ]
 
 
-@pytest.mark.parametrize('engine', ['opensearch', 'elasticsearch'])
-@pytest.mark.parametrize('top_k', [1, 1000])
+@pytest.mark.parametrize(
+    ('engine', 'top_k', 'neighbours'),
+    [
+        ('opensearch', 1, FILTERED_K),
+        ('opensearch', 1000, FILTERED_K),
+        ('elasticsearch', 1, 100),
+        ('elasticsearch', 100, 100),
+        ('elasticsearch', 101, 101),
+        ('elasticsearch', 1000, 1000),
+    ],
+)
 @pytest.mark.parametrize('one_filter', ONE_FILTER)
-def test_a_draw_under_any_filter_asks_for_ten_thousand_neighbours_and_returns_top_k(
-    engine: str, top_k: int, one_filter: tuple[dict[str, Any], dict[str, Any], dict[str, Any], int]
+def test_a_draw_under_any_filter_searches_ten_thousand_documents_deep_and_returns_top_k(
+    engine: str, top_k: int, neighbours: int, one_filter: tuple[dict[str, Any], dict[str, Any], dict[str, Any], int]
 ):
-    """PRD-F49, #704: a draw under one filter, wherever it comes from, asks for `k` 10,000, and on Elasticsearch
-    `num_candidates` 10,000 and the rescore, at the smallest and at the largest `top_k`; `size` stays `top_k`, and the
-    rest of the body is the unfiltered draw's with the `filter` inside the knn clause. So the rows and `recordsFiltered` are at most
-    `top_k`, though more documents pass the filter. Catches a `k` of `top_k` or a multiple of it (the page fills with
-    wrong documents where the filter's lie far from the query), one raised for the request's own filters only,
-    `num_candidates` left below `k` (refused), and `size` raised with `k` (every matching document a row)."""
+    """PRD-F49, #704: a draw under one filter, wherever it comes from, asks OpenSearch for `k` 10,000, and Elasticsearch
+    for `num_candidates` 10,000, whose `k` is `max(100, top_k)`, as without a filter, and rescored; `size` stays `top_k`,
+    and the rest of the body is the unfiltered draw's with the `filter` inside the knn clause. So the rows and
+    `recordsFiltered` are at most `top_k`, though more documents pass the filter. Catches a search only as deep as
+    `top_k` or a multiple of it (the page fills with wrong documents where the filter's lie far from the query), one
+    deepened for the request's own filters only, OpenSearch's `k` sent to Elasticsearch, `num_candidates` below `k`
+    (refused), and `size` raised with `k` (every matching document a row)."""
     options, asked_for, keywords, passing = one_filter
     searched = vector_table(vector={'top_k': top_k}, **options)
     params = request(*NAMES, **asked_for)
@@ -1673,13 +1688,13 @@ def test_a_draw_under_any_filter_asks_for_ten_thousand_neighbours_and_returns_to
         response = searched.fetch_sync(params, client, **keywords, **nearest(QUERY))
         [draw] = draws(client)
         spec = knn_of(draw)
-        clause = {'query': {'knn': {FIELD: {'vector': QUERY_FLOATS, 'k': FILTERED_K, 'filter': spec.get('filter')}}}}
+        clause = {'query': {'knn': {FIELD: {'vector': QUERY_FLOATS, 'k': neighbours, 'filter': spec.get('filter')}}}}
     else:
         response, client = asyncio.run(elastic_fetched(searched, params, 'sync', **keywords, **nearest(QUERY)))
         [draw] = elastic_draws(client)
         spec = draw['knn']
         named = {'field': FIELD, 'query_vector': QUERY_FLOATS, **RESCORED}
-        clause = {'knn': {**named, 'k': FILTERED_K, 'num_candidates': FILTERED_K, 'filter': spec.get('filter')}}
+        clause = {'knn': {**named, 'k': neighbours, 'num_candidates': FILTERED_K, 'filter': spec.get('filter')}}
     assert draw == {
         'size': top_k,
         **clause,
@@ -1690,13 +1705,25 @@ def test_a_draw_under_any_filter_asks_for_ten_thousand_neighbours_and_returns_to
     assert (len(response.data), response.recordsFiltered) == (min(top_k, passing), min(top_k, passing))
 
 
-@pytest.mark.parametrize('engine', ['opensearch', 'elasticsearch'])
-def test_the_last_panes_own_draw_asks_for_what_its_own_filters_need(engine: str):
+@pytest.mark.parametrize(
+    ('engine', 'unfiltered_depth', 'filtered_depth'),
+    [
+        ('opensearch', {'k': UNFILTERED_K}, {'k': FILTERED_K}),
+        (
+            'elasticsearch',
+            {'k': ELASTIC_K, 'num_candidates': 1000},
+            {'k': ELASTIC_K, 'num_candidates': FILTERED_K},
+        ),
+    ],
+)
+def test_the_last_panes_own_draw_asks_for_what_its_own_filters_need(
+    engine: str, unfiltered_depth: dict[str, int], filtered_depth: dict[str, int]
+):
     """PRD-R8, PRD-F49, #704: with team `red`, the last pane's selection, the request's only filter, the request's draw
-    is filtered and asks for `k` 10,000, and the pane's own draw, which leaves that selection out, is under no filter:
-    it is the very draw of a request that filters nothing (`k` 500). Under a scope both are filtered and both ask for
-    10,000. Catches the pane's draw sized by the request's filters (10,000 for an unfiltered one), and one sized as
-    unfiltered though a scope is left."""
+    is filtered and asks for 10,000 (`k` on OpenSearch, `num_candidates` on Elasticsearch), and the pane's own draw,
+    which leaves that selection out, is under no filter: it is the very draw of a request that filters nothing (`k` 500,
+    or 1,000 candidates). Under a scope both are filtered and both ask for 10,000. Catches the pane's draw sized by the
+    request's filters (10,000 for an unfiltered one), and one sized as unfiltered though a scope is left."""
 
     async def drawn(params: DTParams, **keywords: Any) -> list[Mapping[str, Any]]:
         searched = vector_table(vector={'top_k': 3}, base_filter=None)
@@ -1710,15 +1737,17 @@ def test_the_last_panes_own_draw_asks_for_what_its_own_filters_need(engine: str)
     def spec_of(draw: Mapping[str, Any]) -> Mapping[str, Any]:
         return knn_of(draw) if engine == 'opensearch' else elastic_knn(draw)
 
+    def depth(draw: Mapping[str, Any]) -> dict[str, Any]:
+        return {name: value for name, value in spec_of(draw).items() if name in ('k', 'num_candidates')}
+
     params = request(*NAMES, searchPanes={'team': ['red']}, searchPanesLast='team', **CASCADE)
     [unfiltered] = asyncio.run(drawn(request(*NAMES, **CASCADE)))
     own, filtered = sorted(asyncio.run(drawn(params)), key=lambda draw: 'filter' in spec_of(draw))
     assert own == unfiltered
     assert 'filter' not in spec_of(own)
-    assert spec_of(own)['k'] == UNFILTERED_K
-    assert spec_of(filtered)['k'] == FILTERED_K
+    assert (depth(own), depth(filtered)) == (unfiltered_depth, filtered_depth)
     scoped = asyncio.run(drawn(params, scope=PUBLISHED))
-    assert [('filter' in spec_of(draw), spec_of(draw)['k']) for draw in scoped] == [(True, FILTERED_K)] * 2
+    assert [('filter' in spec_of(draw), depth(draw)) for draw in scoped] == [(True, filtered_depth)] * 2
 
 
 @THROUGH

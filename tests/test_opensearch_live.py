@@ -2773,10 +2773,10 @@ async def test_a_filter_whose_documents_lie_far_from_the_query_still_answers_the
 ):
     """PRD-F49, #704 on the cluster, through `fetch_sync` and `fetch`: under a base filter that leaves out the documents
     beside the query, at least 9 of the 10 rows are the 10 nearest documents that pass it, computed over all of
-    `far_documents` in Python, and `recordsFiltered` is 10 though 3,320 pass. Catches a filtered draw that asks for
-    `top_k` neighbours only: the page is full and none of its rows is among the nearest (0 of 10 MEASURED on OpenSearch
-    3.10.0 and 2.19.7 and Elasticsearch 9.5.7 and 8.19.26), which no other answer tells; and a `k` or `num_candidates`
-    the cluster refuses."""
+    `far_documents` in Python, and `recordsFiltered` is 10 though 3,320 pass. Catches a filtered draw that asks
+    OpenSearch for `top_k` neighbours, or Elasticsearch for 100 candidates: the page is full and none of its rows is
+    among the nearest (0 of 10 MEASURED on OpenSearch 3.10.0 and 2.19.7 and Elasticsearch 9.5.7 and 8.19.26), which no
+    other answer tells; and a `k` or `num_candidates` the cluster refuses."""
     passing = [(f'{number:04}', vector) for number, (far, vector) in enumerate(far_documents()) if far]
     expected = nearest_far(passing, FAR_QUERY)
     searched = far_table(base_filter={'term': {'far': True}})
@@ -2797,8 +2797,8 @@ async def test_without_a_filter_the_nearest_documents_are_found_where_few_neighb
     documents indexed last, at least 9 of the 10 rows are the 10 nearest, computed over all of `far_documents` in
     Python, and `recordsFiltered` is 10. Catches a draw that asks for `top_k` neighbours: on 2.19.7 the page is full and
     holds none of the nearest (MEASURED: 0 of 10 at a `k` of 10 to 50, all 10 from 100 on). OpenSearch
-    3.10.0 and Elasticsearch 9.5.7 and 8.19.26 find all 10 at `top_k` neighbours too, so there the test catches only a
-    `k` the server refuses."""
+    3.10.0 at `top_k` neighbours and Elasticsearch 9.5.7 and 8.19.26 at 100 candidates find all 10 too, so there the
+    test catches only a request the server refuses."""
     documents = [(f'{number:04}', vector) for number, (_, vector) in enumerate(far_documents())]
     expected = nearest_far(documents, HIDDEN_QUERY)
     params = request('id', order=[])
@@ -2815,8 +2815,8 @@ async def test_without_a_filter_the_nearest_documents_are_found_where_few_neighb
 def test_the_pages_of_a_draw_end_at_top_k_though_more_documents_match_on_the_cluster(
     far_client: SearchClient, options: dict[str, Any]
 ):
-    """PRD-F49, #704 on the cluster: 3,370 documents match without a filter and 3,320 with one, the draw asks for 500 or
-    10,000 neighbours, and the pages of 4 are those of the 10 rows kept: the page from 8 holds the ninth and the tenth,
+    """PRD-F49, #704 on the cluster: 3,370 documents match without a filter and 3,320 with one, the draw asks for more
+    neighbours than `top_k` (500 or 10,000 on OpenSearch, 100 on Elasticsearch), and the pages of 4 are those of the 10 rows kept: the page from 8 holds the ninth and the tenth,
     the page after it is empty, and `recordsFiltered` is 10 on each. Catches the hits the cluster reports read as the
     count (Elasticsearch's `hits.total` is `k`), which offers pages the search cannot fill, and a page cut from more
     than `top_k` hits."""
@@ -2856,7 +2856,8 @@ async def test_a_quantized_mapping_still_answers_the_nearest_documents_on_elasti
     """PRD-F49, #704 on Elasticsearch, through `fetch_sync` and `fetch`: on a field mapped `int8_hnsw`, the default of a
     short vector, at least 9 of the 10 rows are the 10 nearest, computed over all documents in Python from the stored
     floats. Catches a draw ranked by the rounded vectors: none of the 10 (MEASURED on 9.5.7 and 8.19.26). It fails too
-    where the rescore is sent with a `k` of `top_k`, or a `k` of 500 without the rescore."""
+    without the rescore at a `k` of 100 (0 of 10 on both), and on 9.5.7 where the rescore, of three times `k`, is sent
+    with a `k` of `top_k` (7 of 10; 8.19.26 answers that one right)."""
     query, documents = quantized_documents()
     expected = nearest_far([(f'{number:04}', vector) for number, (_, vector) in enumerate(documents)], query)
     params = request('id', order=[])
