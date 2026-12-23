@@ -2310,6 +2310,7 @@ RANKED_MAPPING = {
         'k': {'type': 'keyword'},
         'kn': {'type': 'keyword', 'normalizer': 'low'},
         'kt': KEYWORD_TEXT,
+        'shared': {'type': 'keyword'},
         **{f'n_{kind}': {'type': kind} for kind in ('byte', 'short', 'integer', 'long', 'unsigned_long')},
     }
 }
@@ -2321,13 +2322,14 @@ RANKED_SETTINGS = {
 #: The documents of the ranked index by `id`, each with the one key field it holds as its source holds it. Each source
 #: that differs from what its field indexes ranks at its key's place: a number in a keyword field (`k3`), a one-element
 #: array (`k4`), a NUL in text (`k5`), a spelling a lowercase normalizer folds (`n1`, `n3`), and text and a whole double
-#: in a long field (`l3`, `l4`)
+#: in a long field (`l3`, `l4`). `shared` holds one key in more documents than the window, `d0` to `d9`
 RANKED_DOCUMENTS: dict[str, dict[str, Any]] = {
     document: {'id': document, field: value}
     for field, values in {
         'k': {'k1': 'b', 'k2': 'a', 'k3': 123, 'k4': ['c4'], 'k5': 'a\x00b', 'k6': 'z'},
         'kn': {'n1': 'MiXeD', 'n2': 'other', 'n3': 'Alpha'},
         'kt': {'t1': 'Apple pie', 't2': 'Banana'},
+        'shared': {f'd{number}': 'same' for number in range(10)},
         'n_byte': {'b1': -128, 'b2': 127, 'b3': 7},
         'n_short': {'s1': -32768, 's2': 32767},
         'n_integer': {'i1': -(2**31), 'i2': 2**31 - 1},
@@ -2436,6 +2438,26 @@ def test_a_ranked_page_on_an_index_of_a_small_result_window_is_cut_from_one_sear
     )
     assert ids(response) == expected
     assert response.recordsFiltered == 4
+
+
+@pytest.mark.parametrize(
+    ('start', 'length', 'expected'),
+    [(6, 3, ['d6', 'd7', 'd8']), (8, 5, ['d8', 'd9']), (3, -1, [f'd{number}' for number in range(3, 10)])],
+    ids=['ending-past-the-window', 'the-last-page', 'all-rows-past-the-window'],
+)
+def test_with_an_applied_order_a_ranked_list_over_the_window_is_paged_to_its_end_on_the_cluster(
+    ranked_client: SearchClient, start: int, length: int, expected: list[str]
+):
+    """PRD-O9, PRD-C10, PRD-C12 (#730): one key matches ten documents of an index whose `max_result_window` is 8, and
+    sorted by `id` the pages that reach past the eighth are answered in full. Catches what the recording client only
+    assumes: that the cluster counts the list's query exactly and serves its named clauses under the reversed sort,
+    within the window it enforces."""
+    params = request('id', 'shared', start=start, length=length, order=[{'column': 0, 'dir': 'asc'}])
+    response = ranked_table(IndexColumn('shared', text='keyword')).fetch_sync(
+        params, ranked_client, **ranking(['same'])
+    )
+    assert ids(response) == expected
+    assert (response.recordsTotal, response.recordsFiltered) == (len(RANKED_DOCUMENTS), 10)
 
 
 def test_a_ranked_list_of_256_keys_beside_a_request_of_704_conditions_is_answered_on_the_cluster(

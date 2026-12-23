@@ -309,10 +309,10 @@ class _Request:
     #: The pane ``searchPanesLast`` names, by key, the clause of its selection, which its own list's counts leave out,
     #: and the search's query without it; None when it names no pane holding a value
     last_pane: tuple[str, Query, Query] | None
-    #: The app's ranked list, each key once (PRD-F48): its search reads the window from the first row, and the page is
-    #: cut from it; None without one
+    #: The app's ranked list, each key once (PRD-F48); None without one
     ranked: tuple[object, ...] | None = None
-    #: The rows come in the list's order (PRD-O9)
+    #: The rows come in the list's order (PRD-O9): the search reads the window from the first row, and the page is cut
+    #: from it
     by_rank: bool = False
     #: The query vector's draw (PRD-F49); None without one
     nearest: Nearest | None = None
@@ -350,9 +350,10 @@ def _built(request: Plan, mistakes: Mistakes, text: str | None) -> list[tuple[Fi
 def _paging(params: DTParams, request: Plan, drawn: bool, window: int) -> tuple[bool, int, int]:
     """Whether the counts run first, and the page's ``from`` and ``size``. The counts run first for a page past the
     result window or all rows (``length`` -1), the last step of PRD-E3, so any other mistake won (PRD-C10, PRD-C11);
-    not for a draw, whose count is its own. A ranked list reads the window from the first row, and its page is cut from
-    that (``_ranked_response``), so none is counted."""
-    if request.ranked is not None:
+    not for a draw, whose count is its own. In a ranked list's order the search reads the window from the first row, and
+    the page is cut from that (``_ranked_page``), so none is counted; under an applied order the list is one more
+    filter."""
+    if request.by_rank:
         return False, 0, window
     within = params.length != ALL_ROWS and params.start + params.length <= window
     return not (drawn or within), params.start, params.length
@@ -501,12 +502,11 @@ class SearchTable:
         share a cached total; those with different ones never do (PRD-C15).
 
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once; only a
-        page beyond the result window and a request for all rows (``length`` -1) send anything first, the counts of
-        PRD-C11, and then the search the filtered count sizes, a reversed one for a page near the end, none for a
-        refusal or the empty page. All rows are answered when they are at most the smaller of the ``max_length`` the
-        request was read with and ``max_result_window``, and otherwise refused with ``page_out_of_range`` and the
-        counts. Any other failure raises, a partial
-        answer as ``PartialResultError``.
+        page beyond the result window and a request for all rows (``length`` -1) send anything first (a ``ranked``
+        list's order aside, below): the counts of PRD-C11, and then the search the filtered count sizes, a reversed one
+        for a page near the end, none for a refusal or the empty page. All rows are answered when they are at most the
+        smaller of the ``max_length`` the request was read with and ``max_result_window``, and otherwise refused with
+        ``page_out_of_range`` and the counts. Any other failure raises, a partial answer as ``PartialResultError``.
 
         ``ranked`` is a list of row keys, best first, such as a semantic search or a k-NN query answers: the documents
         are those whose unique key it holds, together with every other filter, and with no applied order they come in
@@ -514,10 +514,11 @@ class SearchTable:
         The key column's declared type decides a key's kind: a ``str`` for a string column, matched on its keyword
         field, an ``int`` within its kind's range for a number column of a whole-number kind (``byte`` to
         ``unsigned_long``). Each key is a ``term`` clause of its own, and a document ranks at the first place of a key
-        the cluster reports it matched, whatever its ``_source`` holds. The search reads the matching documents from
-        the first, at most ``max_result_window`` of them, and the page is cut from those; no count runs first. At most
-        256 different keys, each taking one condition of the request's budget. A key is compared as it is stored,
-        never through the column's ``search_value``.
+        the cluster reports it matched, whatever its ``_source`` holds. In the list's order the search reads the
+        matching documents from the first, at most ``max_result_window`` of them, and the page is cut from those; more
+        matches, which a key several documents share can give, are refused with ``page_out_of_range`` and the counts.
+        At most 256 different keys, each taking one condition of the request's budget. A key is compared as it is
+        stored, never through the column's ``search_value``.
 
         ``query_vector`` is a vector, such as a model makes of the user's words, on a table built with
         ``vector_search``: the documents are at most ``top_k`` of those every other filter leaves, the engine's nearest
@@ -610,13 +611,10 @@ class SearchTable:
         if lower_bound(answer):
             filtered = self._count(await waits.count(index=self._index, body=request.filtered_count))
         total = await self._total(waits, request, filtered)
-        if request.ranked is None:
+        if request.by_rank:
+            response = self._ranked_page(params, answer, (total, filtered), request)
+        else:
             response = self._response(params, answer, total, filtered)
-        else:  # all rows of a list are refused over the maximum as any others (`_counted_page`)
-            maximum = min(params.max_length, self._max_result_window)
-            response = too_many_rows(params, total, filtered, maximum) or self._ranked_response(
-                params, answer, (total, filtered), request
-            )
         return await self._with_lists(response, request, waits)
 
     async def _fetch_nearest(self, params: DTParams, request: _Request, nearest: Nearest, waits: _Waits) -> DTResponse:
@@ -1138,18 +1136,33 @@ class SearchTable:
             hits = hits[::-1]
         return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=self._rows(hits))
 
-    def _ranked_response(
+    def _ranked_page(
         self, params: DTParams, answer: Mapping[str, object], counts: tuple[int, int], request: _Request
     ) -> DTResponse:
-        """The page of a ranked list, cut from the hits of its one search, which read the window from the first row:
-        in the list's order when no order applies (PRD-O9), each hit at the lowest place among the keys the cluster
-        reports it matched, else as the search sorted them."""
-        hits = cast('SearchAnswer', answer)['hits']['hits']
-        if request.by_rank:
-            hits = ranked_rows(hits, range(len(request.ranked or ())), first_place)
-        data = self._rows(hits[params.start : params.start + _shown(params, len(hits))])
+        """A page in a ranked list's order (PRD-O9), cut from the hits of its one search, which read the window from the
+        first row: each hit at the lowest place among the keys the cluster reports it matched. More matches than the
+        window, which takes a key several documents share, leave no page whose rows are known: refused with the counts
+        (PRD-C12, #730), all rows over their maximum as any others (``_counted_page``)."""
         total, filtered = counts
+        if (
+            refusal := too_many_rows(params, total, filtered, min(params.max_length, self._max_result_window))
+        ) is not None:
+            return refusal
+        if params.start < filtered and filtered > self._max_result_window:
+            return refused_with_counts(params, self._unranked(), total, filtered)
+        ranked = ranked_rows(
+            cast('SearchAnswer', answer)['hits']['hits'], range(len(request.ranked or ())), first_place
+        )
+        data = self._rows(ranked[params.start : params.start + _shown(params, len(ranked))])
         return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=data)
+
+    def _unranked(self) -> InvalidFilterError:
+        return mistake(
+            'datatables_page_out_of_range',
+            f'More than {self._max_result_window:,} rows match the ranked list, so they cannot be put in its order. '
+            'Sort the table by a column, narrow the search so fewer rows match, or rank by a key that is unique in the '
+            'index.',
+        )
 
     def _rows(
         self, hits: Sequence[Hit], fields: Mapping[Document, Mapping[str, object]] | None = None
