@@ -142,7 +142,7 @@ cluster; the filters are the largest category, a random 70%, and the 70% and 95%
   usage guide has its table. `None` keeps the rule above. Those runs had the server to itself, unlike the ones above,
   and all of them were faster: 307 ms for 577.
 - `method_parameters.ef_search` is not sent. With a `k` of twice `top_k`, at least 50, and an `ef_search` of 1,000, it did not reach
-  what a `k` of 1,000 keeps under the category in any mapping (`top_k` 100: `faiss`, merged, 0.924 for 0.988; `on_disk` on 3.10.0
+  what a `k` of 1,000 keeps under the category in `faiss` or `on_disk`, the mappings it was run on (`top_k` 100: `faiss`, merged, 0.924 for 0.988; `on_disk` on 3.10.0
   0.945 for 0.998). Under the farthest 95% it helped `faiss` as indexed (`top_k` 10: 0.910, where a `k` of 300 keeps 0.357)
   and not merged (0.423 for 0.717). At 10,000 it took 80 to 350 ms on 2.19.7.
 - Under the farthest 95% `on_disk` keeps less than a field in memory: 0.937 of the nearest 10 for 0.997, at a `k` of 10,000 over

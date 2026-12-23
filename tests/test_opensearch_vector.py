@@ -1440,7 +1440,7 @@ async def test_the_check_names_candidates_once_for_each_index_that_keeps_the_vec
 ):
     """PRD-D25, #722: for a field an index maps `mode: on_disk` or with a `compression_level` of 4x to 64x, each check
     logs one INFO `datatables_vector_search_check` for that index, naming the field, the index and `candidates`, and
-    still returns True; it logs nothing at 1x or 2x, nor where `candidates` is set. A mapping without either key, and
+    still returns True; it logs nothing at 1x or 2x, nor at 4x under `mode: in_memory`, nor where `candidates` is set. A mapping without either key, and
     Elasticsearch's quantized `dense_vector`, stay silent in the tests of a fitting mapping. Catches a level or the
     mode left out, a record per key instead of per index, only the first index read, the finding raised, logged as a
     WARNING or turned into False (which would read as a declaration that is not checked), an index compressed unlike
