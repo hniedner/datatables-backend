@@ -37,7 +37,7 @@ requirements and milestones. Notes about the application this was derived from l
 - `uv audit --locked` checks every package in `uv.lock` against the OSV advisory database, as the `Audit` workflow
   does daily; its header in `.github/workflows/audit.yml` says how a finding is dealt with.
 - Container tests (CI runs them; locally they need the servers): `uv sync --group containers`, then
-  `uv run pytest tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_sql_vector.py
+  `uv run pytest tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_sql_vector.py
   tests/test_reference_properties.py`
   with `DTB_SQL_URL` and `DTB_SQL_ASYNC_URL` naming a database called `dtb`, `dtb_test` or `dtb_test_...` (e.g. `postgresql+psycopg://...` and
   `postgresql+psycopg_async://...`) and `DTB_SQL_DIALECT` its dialect, and `TZ` naming a zone far from UTC on every

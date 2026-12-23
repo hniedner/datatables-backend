@@ -507,7 +507,7 @@ jobs:
       - run: PGPASSWORD=dtb-test-only psql -h localhost -U postgres -d dtb -c 'CREATE EXTENSION IF NOT EXISTS vector'
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
-          tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_sql_vector.py
+          tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_sql_vector.py
           tests/test_reference_properties.py tests/test_django.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -560,7 +560,7 @@ jobs:
       - run: uv run --no-sync python -c "import django; assert django.__version__ == '5.2', django.__version__"
       - run: >-
           uv run --no-sync pytest --cov=datatables_backend --cov-branch --cov-report=
-          tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_sql_vector.py
+          tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_sql_vector.py
           tests/test_reference_properties.py tests/test_django.py
       # DjangoTable on the oldest SQLAlchemy too, whose psycopg2 dialect its psycopg2 route subclasses (#501), and its
       # query vector on this server's pgvector; the minimum-versions job has no PostgreSQL
@@ -652,7 +652,7 @@ jobs:
       - run: uv sync --locked --group containers
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
-          tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
+          tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-mysql
@@ -696,7 +696,7 @@ jobs:
       # here (#502)
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
-          tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_django.py
+          tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_django.py
       # DjangoTable on Django 5.2, the oldest the django extra supports, and the oldest SQLAlchemy, whose mysqldb dialect
       # its MySQL route subclasses, with the reference property through it; `--no-sync` keeps them
       - run: uv pip install django==5.2 sqlalchemy==2.0.31
@@ -748,7 +748,7 @@ jobs:
       - run: uv sync --locked --group containers
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
-          tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
+          tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
           tests/test_sql_vector_mariadb.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -793,7 +793,7 @@ jobs:
       # here (#502)
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
-          tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_django.py
+          tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_django.py
           tests/test_sql_vector_mariadb.py
       # DjangoTable on Django 5.2, the oldest the django extra supports, and the oldest SQLAlchemy, whose mysqldb dialect
       # its MySQL route subclasses, with the reference property through it; `--no-sync` keeps them
@@ -832,7 +832,7 @@ jobs:
       - run: uv sync --locked --group duckdb
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
-          tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
+          tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-duckdb
@@ -923,7 +923,7 @@ jobs:
       # the lock again cannot leave it running the locked SQLAlchemy unnoticed.
       - run: |
           uv run --no-sync python -c 'import os, sqlalchemy; pins = os.environ["PINS"].split(); assert not pins or f"sqlalchemy=={sqlalchemy.__version__}" in pins, sqlalchemy.__version__'
-          uv run --no-sync pytest --cov=datatables_backend --cov-branch --cov-report= tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector_oracle.py
+          uv run --no-sync pytest --cov=datatables_backend --cov-branch --cov-report= tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector_oracle.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-oracle-${{ matrix.versions }}
@@ -1002,7 +1002,7 @@ jobs:
           EOF
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
-          tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
+          tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
           tests/test_sql_vector_sqlserver.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

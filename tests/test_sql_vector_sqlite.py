@@ -1909,6 +1909,21 @@ async def test_a_row_the_text_half_alone_finds_carries_its_own_distance_and_near
             assert [(row['id'], *(row[name] for name in shown)) for row in response.data] == expected
 
 
+async def test_a_row_the_text_half_finds_whose_vector_has_no_distance_carries_none(sqlite_vec: VecEngines):
+    """#602, PRD-F49, PRD-F50: under cosine a zero vector has no distance (sqlite-vec gives NULL), so its row is among no
+    nearest rows; found by the query text, it is a row of the answer with None as its distance, beside the row at the
+    query, through `fetch_sync` and `fetch`. Catches the NULL read as a number, which fails the whole answer."""
+    stored(sqlite_vec, [row(1, 'red', [0, 0, 0], label='kiwi'), row(2, 'red', [1, 0, 0], label='fig')])
+    table = SQLTable(
+        vectors,
+        COLUMNS,
+        vector_search=VectorSearch('embedding', 3, distance='cosine', distance_column=DISTANCE),
+        full_text_search=FullTextSearch(instr),
+    )
+    for response in await answered(table, sqlite_vec, request(*NAMES), **nearest([1, 0, 0]), query_text='kiwi'):
+        assert [(each['id'], each[DISTANCE]) for each in response.data] == [(2, 0.0), (1, None)]
+
+
 #: Two vectors whose l2 distance sqlite-vec computes as infinity (each near float32's largest), the second the query
 FAR_APART = ([3e38, 0, 0], [-3e38, 0, 0])
 

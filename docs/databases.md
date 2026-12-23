@@ -854,7 +854,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 ## DuckDB
 
-CI's `duckdb` job runs `tests/test_sql.py`, `tests/test_sql_search.py` and `tests/test_reference_properties.py` on a
+CI's `duckdb` job runs `tests/test_sql.py`, `tests/test_sql_paging.py`, `tests/test_sql_ranked.py`, `tests/test_sql_search.py` and `tests/test_reference_properties.py` on a
 DuckDB file through duckdb-engine (CI's `tests` job on 3.14 runs `tests/test_sql_vector_duckdb.py` on files of its own), at the versions `uv.lock` pins (DuckDB 2.0.1, duckdb-engine 0.17.0 on 2026-12-15).
 A day of a `DateTime` is its date and a timezone-aware column's day is its UTC day, by DuckDB's own forms
 (`src/datatables_backend/_sqlalchemy/functions.py`, `_day_text_duckdb` and `utc`); the generic ones kept a timestamp's
@@ -968,7 +968,7 @@ time and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the ru
 
 ## Oracle
 
-CI's `oracle` job runs `tests/test_sql.py`, `tests/test_sql_ranked.py`, `tests/test_sql_search.py`,
+CI's `oracle` job runs `tests/test_sql.py`, `tests/test_sql_paging.py`, `tests/test_sql_ranked.py`, `tests/test_sql_search.py`,
 `tests/test_reference_properties.py` and `tests/test_sql_vector_oracle.py` on Oracle Database Free 23.26.4 through python-oracledb in its thin mode, sync and
 async (`oracle+oracledb` and `oracle+oracledb_async`), on the locked SQLAlchemy and on the lowest supported, 2.0.31.
 The measurements below are of that release with python-oracledb 26.2.0 and SQLAlchemy 2.1.9, MEASURED 2026-12-16

@@ -761,7 +761,8 @@ async def test_any_unique_key_serves_one_of_several_columns_included_and_the_dra
 @pytest.mark.parametrize(
     ('declared', 'keywords', 'error', 'named'),
     [
-        pytest.param(True, nearest([1.0, 2.0]), ValueError, 'dimensions', id='a-wrong-length'),
+        pytest.param(True, nearest([1.0, 2.0]), ValueError, 'dimensions', id='a-number-too-few'),
+        pytest.param(True, nearest([1.0, 2.0, 3.0, 4.0]), ValueError, 'dimensions', id='a-number-too-many'),
         pytest.param(True, {**nearest([1.0, 2.0, 3.0]), **ranking(['k1'])}, TypeError, 'ranked', id='ranked-beside-it'),
         pytest.param(False, nearest([1.0, 2.0, 3.0]), TypeError, 'vector_search=', id='a-table-without-vector-search'),
     ],
@@ -1008,14 +1009,16 @@ def test_the_draws_hits_decide_a_request_for_all_rows_and_a_start_past_them_is_t
 def test_a_hit_the_page_cannot_find_again_is_logged_and_still_counted(caplog: pytest.LogCaptureFixture):
     """PRD-F49: a document the draw found and the page did not (deleted between the two searches) leaves the page a
     row short: the page holds the three found, nearest first, `recordsFiltered` the four drawn, and one WARNING
-    `datatables_nearest_rows_lost` gives the number lost, never the vector. Catches a lost row dropped without a word,
-    and a log line that quotes the vector."""
+    `datatables_nearest_rows_lost` on the library's logger gives the number lost, never the vector. Catches a lost row
+    dropped without a word, one told on a logger the app does not listen to, and a log line that quotes the vector."""
     documents = [replace(each, gone=True) if each.doc_id == 'doc-5' else each for each in DOCUMENTS]
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     response = vector_table().fetch_sync(request(*NAMES), Cluster(documents), scope=SCOPE, **nearest(SECRET))
     assert (row_keys(response), response.recordsFiltered) == (['k2', 'k3', 'k4'], 4)
     told = [record for record in caplog.records if record.getMessage().startswith('datatables_nearest_rows_lost')]
-    assert [(record.levelname, getattr(record, 'lost', None)) for record in told] == [('WARNING', 1)]
+    assert [(record.name, record.levelname, getattr(record, 'lost', None)) for record in told] == [
+        ('datatables_backend', 'WARNING', 1)
+    ]
     assert [number for number in ('0.123456789', '0.987654321') if number in logged_text(caplog)] == []
 
 
@@ -2303,11 +2306,11 @@ async def test_a_users_mistake_in_a_query_text_is_answered_before_any_draw_and_n
 
 
 @THROUGH
-@pytest.mark.parametrize('words', ['', '   ', ' \r\n '])
+@pytest.mark.parametrize('words', ['', '   ', ' \r\n ', ' ' * 1000], ids=['empty', 'spaces', 'lines', '1,000-spaces'])
 async def test_a_query_text_empty_once_trimmed_is_no_text(through: str, words: str):
     """PRD-F50: a query text that is empty once trimmed is no text: beside a query vector, `fetch_sync` and `fetch`
     answer and send what the vector alone answers and sends, and without one, what a request without either does (an
-    app passes the user's box as it is, and no vector for an empty box). Catches an empty text sent as a text half
+    app passes the user's box as it is, and no vector for an empty box), up to the longest text there is. Catches an empty text sent as a text half
     (which matches every label, so k1 enters beside the vector, and a text alone keeps 3 documents of 6), and one
     refused."""
     for vector in (nearest(QUERY), {}):
@@ -2341,6 +2344,42 @@ async def test_a_query_text_and_a_query_vector_answer_the_top_k_documents_fused_
     assert (row_keys(response), response.recordsTotal, response.recordsFiltered) == (expected, 6, len(expected))
     assert [type(given) for given in recorded.given[:1]] == [str]
     assert recorded.given[1:] == [words]
+
+
+def test_the_fusion_scores_a_place_by_60_and_a_tie_goes_to_the_nearest_at_any_place():
+    """PRD-F50, PRD-O11: over lists of 126 nearest documents and 33 text matches, the constant and the tie rule decide
+    two pairs of documents, reckoned by hand. `p` (nearest 1, text 13) scores 1/61 + 1/73 and `q` (nearest 5, text 8)
+    1/65 + 1/68, a little less, where a constant of 61 or more puts `q` first. `x`, the last of both lists (nearest
+    126, text 33), scores 1/186 + 1/93 = 1/62, exactly what `y` scores as the second text match, among the nearest
+    nowhere: a tie, so `x` comes first, where a constant of 59, or places counted from 0, puts `y` first. Catches
+    another constant, places counted from 0, and a document missing from the nearest ones taken for the last of them."""
+    nearest_places, text_places = {'p': 1, 'q': 5, 'x': 126}, {'y': 2, 'q': 8, 'p': 13, 'x': 33}
+    by_nearest = {place: name for name, place in nearest_places.items()}
+    by_text = {place: name for name, place in text_places.items()}
+    keys = [by_nearest.get(place, f'n{place}') for place in range(1, 127)]
+    keys += [name for place in range(1, 34) if (name := by_text.get(place, f't{place}')) not in nearest_places]
+    text_place = {by_text.get(place, f't{place}'): place for place in range(1, 34)}
+    documents = [
+        stored(
+            f'doc-{key}',
+            key,
+            'red',
+            '.' * text_place[key] + 'kiwi' if key in text_place else 'fig',
+            1 - place / 1000 if place <= 126 else None,
+        )
+        for place, key in enumerate(keys, start=1)
+    ]
+    searched = SearchTable(
+        'docs',
+        COLUMNS,
+        unique_key='id',
+        vector_search=VectorSearch(FIELD, 3, top_k=200),
+        full_text_search=FullTextSearch(by_label),
+    )
+    params = request(*NAMES, length=200)
+    response = searched.fetch_sync(params, Cluster(documents), **nearest(QUERY), **fused_text('kiwi'))
+    assert response.recordsFiltered == len(documents)
+    assert [key for key in row_keys(response) if key in 'pqxy'] == ['p', 'q', 'x', 'y']
 
 
 @THROUGH
