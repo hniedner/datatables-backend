@@ -2671,13 +2671,14 @@ async def test_a_query_text_is_fused_with_the_nearest_documents_by_reciprocal_ra
         assert (response.recordsTotal, response.recordsFiltered) == (len(VECTOR_DOCUMENTS), 4)
 
 
-# -- a filter whose documents lie far from the query (PRD-F49, #704) ---
+# -- documents the index's graph hides from a search of few neighbours (PRD-F49, #704) ---
 
 FAR_INDEX = 'dtb-test-docs-vector-far'  # owned by this module too: deleted and recreated on every run
 FAR_DIMENSIONS = 8
 FAR_TOP_K = 10
-#: The far index's query vector, the first axis
+#: The far index's query vector, the first axis, and one that points at the 20 documents indexed last
 FAR_QUERY = [1.0, *[0.0] * (FAR_DIMENSIONS - 1)]
+HIDDEN_QUERY = [0.3, 0.95, *[0.0] * (FAR_DIMENSIONS - 2)]
 
 
 def far_documents() -> list[tuple[bool, list[float]]]:
@@ -2747,6 +2748,23 @@ def far_client() -> Iterator[SearchClient]:
     client.close()
 
 
+def nearest_far(documents: list[tuple[str, list[float]]], query: list[float]) -> set[str]:
+    """The keys of the `FAR_TOP_K` of ``documents`` nearest to ``query``, computed over all of them in Python."""
+    ranked = sorted(documents, key=lambda each: (reckoned('cosine', each[1], query), each[0]))
+    return {key for key, _ in ranked[:FAR_TOP_K]}
+
+
+def far_table(**options: Any) -> SearchTable:
+    """The far index's table, with `top_k` `FAR_TOP_K`."""
+    return SearchTable(
+        FAR_INDEX,
+        [IndexColumn('id', text='keyword')],
+        unique_key='id',
+        vector_search=VectorSearch('embedding', FAR_DIMENSIONS, top_k=FAR_TOP_K),
+        **options,
+    )
+
+
 async def test_a_filter_whose_documents_lie_far_from_the_query_still_answers_the_nearest_of_them_on_the_cluster(
     far_client: SearchClient, async_client: AsyncSearchClient
 ):
@@ -2757,15 +2775,8 @@ async def test_a_filter_whose_documents_lie_far_from_the_query_still_answers_the
     3.10.0 and 2.19.7 and Elasticsearch 9.5.7 and 8.19.26), which no other answer tells; and a `k` or `num_candidates`
     the cluster refuses."""
     passing = [(f'{number:04}', vector) for number, (far, vector) in enumerate(far_documents()) if far]
-    nearest_first = sorted(passing, key=lambda each: (reckoned('cosine', each[1], FAR_QUERY), each[0]))
-    expected = {key for key, _ in nearest_first[:FAR_TOP_K]}
-    searched = SearchTable(
-        FAR_INDEX,
-        [IndexColumn('id', text='keyword')],
-        unique_key='id',
-        base_filter={'term': {'far': True}},
-        vector_search=VectorSearch('embedding', FAR_DIMENSIONS, top_k=FAR_TOP_K),
-    )
+    expected = nearest_far(passing, FAR_QUERY)
+    searched = far_table(base_filter={'term': {'far': True}})
     params = request('id', order=[])
     for response in (
         searched.fetch_sync(params, far_client, **nearest(FAR_QUERY)),
@@ -2773,6 +2784,27 @@ async def test_a_filter_whose_documents_lie_far_from_the_query_still_answers_the
     ):
         rows = ids(response)
         assert (len(rows), response.recordsFiltered, response.recordsTotal) == (FAR_TOP_K, FAR_TOP_K, len(passing))
+        assert len(expected & set(rows)) >= 9, f'{len(expected & set(rows))} of the 10 nearest: {rows}'
+
+
+@pytest.mark.skipif(ELASTIC, reason="#704: the floor of 500 neighbours without a filter is OpenSearch's alone")
+async def test_without_a_filter_the_nearest_documents_are_found_where_few_neighbours_miss_them_on_opensearch(
+    far_client: SearchClient, async_client: AsyncSearchClient
+):
+    """PRD-F49, #704 on OpenSearch, through `fetch_sync` and `fetch`: under no filter, for a query that points at the 20
+    documents indexed last, at least 9 of the 10 rows are the 10 nearest, computed over all of `far_documents` in
+    Python, and `recordsFiltered` is 10. Catches a draw that asks for `top_k` neighbours: on 2.19.7 the page is full and
+    holds none of the nearest (MEASURED: 0 of 10 at a `k` of 10 to 50, all 10 from 100 on). 3.10.0 finds all 10 at any
+    `k`, so there the test catches only a `k` the server refuses."""
+    documents = [(f'{number:04}', vector) for number, (_, vector) in enumerate(far_documents())]
+    expected = nearest_far(documents, HIDDEN_QUERY)
+    params = request('id', order=[])
+    for response in (
+        far_table().fetch_sync(params, far_client, **nearest(HIDDEN_QUERY)),
+        await far_table().fetch(params, async_client, **nearest(HIDDEN_QUERY)),
+    ):
+        rows = ids(response)
+        assert (len(rows), response.recordsFiltered, response.recordsTotal) == (FAR_TOP_K, FAR_TOP_K, len(documents))
         assert len(expected & set(rows)) >= 9, f'{len(expected & set(rows))} of the 10 nearest: {rows}'
 
 

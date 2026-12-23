@@ -98,6 +98,8 @@ QUERY: tuple[object, ...] = (Fraction(1, 2), 2, -1.5)
 QUERY_FLOATS = [0.5, 2.0, -1.5]
 #: The `k` of a draw under a filter, and its `num_candidates` on Elasticsearch (#704): the most either engine takes
 FILTERED_K = 10_000
+#: The least `k` of a draw without a filter on OpenSearch (#704)
+UNFILTERED_K = 500
 #: The sort of a draw on a table of the key `id`: the score, then the key (PRD-O10)
 BY_SCORE_THEN_KEY = [{'_score': {'order': 'desc'}}, {'id': {'order': 'asc', 'missing': '_first'}}]
 #: Numbers no log line may quote (PRD-F49: a message never quotes the vector)
@@ -805,7 +807,7 @@ async def test_the_draw_is_one_knn_search_of_top_k_with_every_filter_inside_sort
 
 def test_a_draw_under_no_filter_at_all_carries_none():
     """PRD-F49: with no base filter, no scope and nothing the request filters, the knn clause holds no `filter`, and
-    the nearest documents of the whole index come back, 4 of the 7 with a vector; the whole body but `k` is pinned.
+    the nearest documents of the whole index come back, 4 of the 7 with a vector; the whole body is pinned.
     Catches an empty `bool` or a `match_all` sent as the filter, which turns OpenSearch's approximate search into a
     filtered one, and a draw whose `size` follows a `k` above `top_k` (7 rows)."""
     client = Cluster()
@@ -814,11 +816,43 @@ def test_a_draw_under_no_filter_at_all_carries_none():
     [draw] = draws(client)
     assert draw == {
         'size': 4,
-        'query': {'knn': {FIELD: {'vector': QUERY_FLOATS, 'k': knn_of(draw)['k']}}},
+        'query': {'knn': {FIELD: {'vector': QUERY_FLOATS, 'k': UNFILTERED_K}}},
         'sort': BY_SCORE_THEN_KEY,
         '_source': False,
         'track_total_hits': False,
     }
+
+
+@pytest.mark.parametrize(
+    ('top_k', 'neighbours'),
+    [
+        pytest.param(1, 500, id='at-least-500'),
+        pytest.param(250, 500, id='the-largest-top_k-on-the-floor'),
+        pytest.param(251, 502, id='twice-top_k-just-past-the-floor'),
+        pytest.param(1000, 2000, id='the-largest-top_k'),
+    ],
+)
+def test_on_opensearch_a_draw_without_a_filter_asks_for_twice_top_k_neighbours_and_at_least_500(
+    top_k: int, neighbours: int
+):
+    """PRD-F49, #704: under no filter at all OpenSearch is asked for `max(500, 2 * top_k)` neighbours, `size` stays
+    `top_k` and the whole body is pinned, so that the rows and `recordsFiltered` are at most `top_k` though the engine
+    finds more (one of the 7 documents with a vector at `top_k` 1). Catches `k` left at `top_k`, whose answer can miss
+    every one of the nearest documents, the floor or the factor off, the filtered draw's 10,000 asked for without a
+    filter, and `size` raised with `k`. At the largest `top_k` the declaration takes `k` is 2,000, so the engine's
+    bound of 10,000 is never reached."""
+    client = Cluster()
+    searched = vector_table(vector={'top_k': top_k}, base_filter=None)
+    response = searched.fetch_sync(request(*NAMES), client, **nearest(QUERY))
+    [draw] = draws(client)
+    assert draw == {
+        'size': top_k,
+        'query': {'knn': {FIELD: {'vector': QUERY_FLOATS, 'k': neighbours}}},
+        'sort': BY_SCORE_THEN_KEY,
+        '_source': False,
+        'track_total_hits': False,
+    }
+    assert (len(response.data), response.recordsFiltered) == (min(top_k, 7), min(top_k, 7))
 
 
 @THROUGH
@@ -1649,7 +1683,7 @@ def test_a_draw_under_any_filter_asks_for_ten_thousand_neighbours_and_returns_to
 def test_the_last_panes_own_draw_asks_for_what_its_own_filters_need(engine: str):
     """PRD-R8, PRD-F49, #704: with team `red`, the last pane's selection, the request's only filter, the request's draw
     is filtered and asks for `k` 10,000, and the pane's own draw, which leaves that selection out, is under no filter:
-    it is the very draw of a request that filters nothing. Under a scope both are filtered and both ask for 10,000.
+    it is the very draw of a request that filters nothing (`k` 500 on OpenSearch). Under a scope both are filtered and both ask for 10,000.
     Catches the pane's draw sized by the request's filters (10,000 for an unfiltered one), and one sized as
     unfiltered though a scope is left."""
 
@@ -1670,6 +1704,8 @@ def test_the_last_panes_own_draw_asks_for_what_its_own_filters_need(engine: str)
     own, filtered = sorted(asyncio.run(drawn(params)), key=lambda draw: 'filter' in spec_of(draw))
     assert own == unfiltered
     assert 'filter' not in spec_of(own)
+    if engine == 'opensearch':
+        assert spec_of(own)['k'] == UNFILTERED_K
     assert spec_of(filtered)['k'] == FILTERED_K
     scoped = asyncio.run(drawn(params, scope=PUBLISHED))
     assert [('filter' in spec_of(draw), spec_of(draw)['k']) for draw in scoped] == [(True, FILTERED_K)] * 2
@@ -2453,6 +2489,13 @@ AS_FLAT = [
         request(*NAMES, search={'value': 'red'}),
         {'scope': SCOPE, **nearest(QUERY)},
         id='a draw under the base filter, the scope and a search',
+    ),
+    pytest.param(
+        lambda **options: vector_table(base_filter=None, **options),
+        DOCUMENTS,
+        request(*NAMES),
+        nearest(QUERY),
+        id='a draw under no filter',
     ),
     pytest.param(
         fusing,

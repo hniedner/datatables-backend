@@ -26,6 +26,9 @@ type Draw = tuple[Query | None, Query | None]
 #: walks its graph from the query and keeps what passes the filter, so where the documents that pass lie far from the
 #: query it stops, asked for ``top_k``, before it has met the nearest of them, and fills the page with others
 FILTERED_NEIGHBOURS = 10_000
+#: The fewest neighbours a draw without a filter asks OpenSearch for: with Lucene ``k`` is also how widely the graph is
+#: searched, and at 10 OpenSearch 2.19 missed all of the 10 nearest for some queries (decision 039)
+FEWEST_NEIGHBOURS = 500
 
 
 @dataclass(frozen=True)
@@ -130,13 +133,14 @@ def _knn(vector: Vector, query: Query) -> Query:
 
 
 def _neighbours(vector: Vector, *, filtered: bool) -> Query:
-    """How many neighbours a draw's ``knn`` clause asks for: ``FILTERED_NEIGHBOURS`` under a filter, else ``top_k``;
-    on Elasticsearch with the candidates each shard considers, as many under a filter, else ``_candidates``'."""
+    """How many neighbours a draw's ``knn`` clause asks for: ``FILTERED_NEIGHBOURS`` under a filter; without one twice
+    ``top_k`` on OpenSearch, at least ``FEWEST_NEIGHBOURS``, and ``top_k`` on Elasticsearch, whose clause also names the
+    candidates each shard considers, as many as the neighbours under a filter, else ``_candidates``'."""
     top_k = vector.declaration.top_k
-    asked = FILTERED_NEIGHBOURS if filtered else top_k
-    if not vector.elastic:
-        return {'k': asked}
-    return {'k': asked, 'num_candidates': FILTERED_NEIGHBOURS if filtered else _candidates(top_k)}
+    if vector.elastic:
+        k, candidates = (FILTERED_NEIGHBOURS, FILTERED_NEIGHBOURS) if filtered else (top_k, _candidates(top_k))
+        return {'k': k, 'num_candidates': candidates}
+    return {'k': FILTERED_NEIGHBOURS if filtered else max(2 * top_k, FEWEST_NEIGHBOURS)}
 
 
 def check_nested(nested_vectors: object, vector_search: VectorSearch | None) -> str | None:
