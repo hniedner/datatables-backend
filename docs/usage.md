@@ -979,7 +979,7 @@ can miss many of the nearest, most of all under a filter whose documents lie far
 OpenSearch for more and keeps `top_k`: 10,000 with a filter, else twice `top_k` and at least 500, unless `candidates` sets another number. On 140,416 abstracts
 that found 100% of the true nearest 10 and of the nearest 100 on the mean, with and without a filter, at worst 90%, in 9 to
 41 ms ([the entry](databases.md#opensearch-is-asked-for-more-neighbours-than-the-page-holds) has the figures, and what
-`faiss` still misses). That serves a field held in memory, OpenSearch's default. For a field mapped `mode: on_disk`, or on 3.x with a
+`faiss` still misses). That serves a field held in memory, OpenSearch's default. For a field mapped `mode: on_disk`, or from 3.9 on with a
 `compression_level` of `4x` or more, OpenSearch can read full vectors from disk again for each neighbour, and take many times longer: set
 how many are asked for with `candidates` ([below](#how-many-neighbours-to-ask-for)).
 

@@ -1539,7 +1539,7 @@ values, and it sees nothing else.
 - **What to do:** nothing on a field that is not disk-based, the default. Check the timeout of a filtered route on a large index: over
   1,000,000 documents only requests without a filter were measured there, 8 ms on 3.10.0 at `top_k` 10, as before, and 20 at
   once 87 ms for 29.
-- **Disk-based fields**, mapped `mode: on_disk` or, as OpenSearch's documentation says today, with a `compression_level` of `4x` or more,
+- **Disk-based fields**, mapped `mode: on_disk` or, from OpenSearch 3.9 on, with a `compression_level` of `4x` or more,
   take longer, and on a large index many times longer: OpenSearch scores up to 10,000 full vectors a shard again, read from disk
   where memory does not hold them. `VectorSearch(candidates=...)` asks for fewer
   ([how to choose, over 1,000,000 documents](usage.md#how-many-neighbours-to-ask-for)).
@@ -1570,7 +1570,9 @@ values, and it sees nothing else.
   without a filter, where 3.10 scores twice `k` at 768 (READ in k-NN). These runs shared
   the machine with others; a later one, alone, took 113 ms for the 795 and 307 for the 577, and it is the one the guide compares
   `candidates` by. Where these times are too long, set `candidates`, or map
-  the field without either setting where memory allows it. A `compression_level` without `on_disk` was not run. On 2.19.7, the same
+  the field without either setting where memory allows it. A `compression_level` without `on_disk` was not run: k-NN 3.9.0 and 3.10.0
+  take one of `4x` or more for `on_disk`, 2.19.7 and 3.0.0 score nothing again without the mode, and 3.6.0 and 3.8.0 only at `32x` (READ).
+  Without either key OpenSearch scores again under the `sq` encoder at 1, 2 or 4 bits and under the `flat` method (READ at 3.10.0). On 2.19.7, the same
   abstracts, as indexed, `candidates` gave (ten timed requests a cell, beside another server, so upper bounds):
 
 | 2.19.7, `on_disk` | `candidates` | no filter | a category | a filter that keeps 70% |

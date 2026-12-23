@@ -1464,6 +1464,18 @@ def by_encoder(encoder: dict[str, Any], engine: str = 'faiss') -> dict[str, Any]
         ),
         pytest.param(None, {'docs-1': by_encoder({'name': 'sq', 'parameters': {'bits': 16}})}, [], id='sq-16-bits'),
         pytest.param(None, {'docs-1': by_encoder({'name': 'flat'})}, [], id='an-encoder-without-bits'),
+        pytest.param(
+            None,
+            {'docs-1': {**by_encoder({'name': 'binary', 'parameters': {'bits': 1}}), 'compression_level': '32x'}},
+            ['docs-1'],
+            id='binary-with-its-level',
+        ),
+        pytest.param(
+            None,
+            {'docs-1': by_mode() | {'method': {'name': 'flat', 'engine': 'lucene', 'space_type': 'cosinesimil'}}},
+            ['docs-1'],
+            id='the-flat-method',
+        ),
     ],
 )
 async def test_the_check_names_candidates_once_for_each_index_that_keeps_the_vectors_compressed(
@@ -1472,7 +1484,8 @@ async def test_the_check_names_candidates_once_for_each_index_that_keeps_the_vec
     """PRD-D25, #722: for a field an index maps `mode: on_disk` or with a `compression_level` of 4x to 64x, each check
     logs one INFO `datatables_vector_search_candidates` for that index, naming the field, the index and `candidates`, and
     still returns True; so it does for the `sq` encoder at 1, 2 or 4 bits, on `faiss` and on `lucene`, which OpenSearch scores
-    again without either key, and not for the `binary` encoder, which it then does not (#739). It logs nothing at 1x or 2x, nor at 4x under `mode: in_memory`, nor where `candidates` is set. A mapping without either key, and
+    again without either key, and for the `flat` method, which is compressed unasked, but for the `binary` encoder only
+    with a level, without which OpenSearch does not score it again (#739). It logs nothing at 1x or 2x, nor at 4x under `mode: in_memory`, nor where `candidates` is set. A mapping without either key, and
     Elasticsearch's quantized `dense_vector`, stay silent in the tests of a fitting mapping. Catches a level or the
     mode left out, a record per key instead of per index, only the first index read, the finding raised, logged as a
     WARNING or turned into False (which would read as a declaration that is not checked), an index compressed unlike

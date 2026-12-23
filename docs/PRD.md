@@ -771,7 +771,7 @@ connection's `schema_translate_map` gives it. An index serves when its first col
 plain cast to `halfvec(dimensions)`, whose type is `vector_type` of `dimensions` under the declared distance's operator class of that
 type, without a WHERE clause (a partial index serves only a request whose filters imply it, with `max_exact_rows` unset only above 500,000 rows, and is reported as serving
 none); one on another expression of the column than the plain cast (an `l2_normalize(...)` inside it) serves no draw, and is reported like one under another distance. With `max_exact_rows` unset and a `top_k` of at most 100, an index that serves is reported where the 1,000 nearest rows
-cannot be read through it (PRD-C21) because the database does not hold the key unique, or because other tables inherit from the table; for a partitioned table the WARNING says that PostgreSQL holds a key unique there only together with every partition column, and that such requests are answered exactly, up to 500,000 rows; the other sources PRD-C21 leaves without step 2 are not reported. The WARNINGs
+cannot be read through it (PRD-C21) because the database does not hold the key unique, or because other tables inherit from the table; the WARNING says that such requests are answered exactly, up to 500,000 rows, and for a partitioned table that PostgreSQL holds a key unique there only together with every partition column; the other sources PRD-C21 leaves without step 2 are not reported. The WARNINGs
 are logged before the raise. It returns False exactly when it logged a WARNING and True when it found nothing. A table
 without `vector_search` raises `TypeError`. `DjangoTable.check_vector_search(queryset)` (`check_vector_search_sync` from
 sync code) checks the same on the QuerySet's database, with the same findings, WARNINGs and result: where
@@ -839,7 +839,7 @@ supported and raises. With `nested_vectors` on OpenSearch the check reads the se
 `info()` and logs a WARNING before 3.5.0 (section 5), and one naming why when it cannot read it: a client without
 `info()`, a server that does not serve it, a refusal (naming `cluster:monitor/main`) or an answer without a version.
 On OpenSearch, while `candidates` is unset, an index whose mapping of the field can have full vectors read again (`mode: on_disk` but at `1x` or `2x`, or a
-`compression_level` of `4x` or more but `4x` under `mode: in_memory`, or the `sq` encoder at 1, 2 or 4 bits, on `faiss` or `lucene`) is named at `INFO`, as `datatables_vector_search_candidates`, which does not change the result; a check that raises names none.
+`compression_level` of `4x` or more but `4x` under `mode: in_memory`, the `sq` encoder at 1, 2 or 4 bits, on `faiss` or `lucene`, or the `flat` method, which OpenSearch compresses unasked) is named at `INFO`, as `datatables_vector_search_candidates`, which does not change the result; a check that raises names none.
 
 - **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters inside
   the neighbour search, where a list of keys from outside (PRD-F48) can leave a short page while more rows match further

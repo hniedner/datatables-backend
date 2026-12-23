@@ -295,7 +295,9 @@ def _vector_errors(check: VectorCheck, mappings: Mapping[str, Mapping[str, objec
 
 
 #: The compression levels at which OpenSearch can score the neighbours it finds again from the full vectors, and those
-#: at which it does not under a ``mode`` (READ in k-NN, 3.10.0; 2.19 does so under ``on_disk`` alone, and not at 4x)
+#: at which it does not under a ``mode`` (READ in k-NN: 3.9.0 and 3.10.0 take a level of 4x or more alone for
+#: ``on_disk``, ``KNNMethodConfigContext.deriveMode``, whatever the encoder; 2.19 to 3.8 do not, but 3.6 and 3.8 score
+#: 32x again, and 2.19 does not at 4x. The check does not know the version, and says "may")
 _RESCORED_LEVELS = frozenset({'4x', '8x', '16x', '32x', '64x'})
 _PLAIN_LEVELS = {'on_disk': frozenset({'1x', '2x'}), 'in_memory': frozenset({'4x'})}
 
@@ -306,11 +308,14 @@ def _rescored(mapping: Mapping[str, object] | None) -> bool:
 
 
 def _encoded(mapping: Mapping[str, object]) -> bool:
-    """Whether the mapping's own method encodes each number in 1, 2 or 4 bits by the ``sq`` encoder, which OpenSearch
-    scores again without a ``mode`` or a ``compression_level``, on ``faiss`` and on ``lucene`` (READ in k-NN, 3.10.0:
-    ``ResolvedIndexSpec.getRescoreContext``); the ``binary`` encoder's it does not (#739)."""
-    method = cast('Mapping[str, Mapping[str, Mapping[str, object]]]', mapping.get('method', {}))
-    encoder = method.get('parameters', {}).get('encoder', {})
+    """Whether OpenSearch scores the mapping's own method again without a ``mode`` or a ``compression_level``: the
+    ``flat`` method, which it compresses to 32x unasked, and the ``sq`` encoder at 1, 2 or 4 bits, on ``faiss`` and on
+    ``lucene`` (READ in k-NN, 3.10.0: ``LuceneFlatMethodResolver``, ``ResolvedIndexSpec.getRescoreContext``); the
+    ``binary`` encoder it does not (#739)."""
+    method = cast('Mapping[str, object]', mapping.get('method', {}))
+    if method.get('name') == 'flat':
+        return True
+    encoder = cast('Mapping[str, Mapping[str, object]]', method.get('parameters', {})).get('encoder', {})
     parameters = cast('Mapping[str, object]', encoder.get('parameters', {}))
     return encoder.get('name') == 'sq' and parameters.get('bits') in (1, 2, 4)
 

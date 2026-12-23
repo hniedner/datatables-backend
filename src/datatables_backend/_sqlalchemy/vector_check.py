@@ -440,7 +440,7 @@ async def _unprobed(
             f'PostgreSQL marks {name} as a table others inherit from (INHERITS; after the last of them is dropped, '
             'until an ANALYZE of it)'
         )
-        return [_measured(why, 'Set', declaration)]
+        return [_measured(why, '', declaration)]
     if _of_children(keys) or await probe_serves(waits, declaration, vectors, keys[0]):
         return []
     named = cast('ColumnClause[object]', keys[0]).name
@@ -450,23 +450,24 @@ async def _unprobed(
 def _key_fix(key: str, relation: tuple[str, bool]) -> str:
     """What to do about a ``key`` the database does not hold unique (``_measured``). PostgreSQL refuses a unique
     index on a partitioned table that leaves out a partition column, as each partition's index knows its own rows alone
-    (docs/databases.md, #739): then no index helps, and ``max_exact_rows`` would give up exact answers."""
+    (docs/databases.md, #739)."""
     name, partitioned = relation
     if not partitioned:
-        return f'If its values are unique, add a unique constraint or index on {key} alone; else set'
+        return f'If its values are unique, add a unique constraint or index on {key} alone. '
     return (
-        f'{name} is partitioned, and PostgreSQL takes a unique index there only over every partition column: if {key} '
-        f'is the only partition column and its values are unique, add a unique constraint or index on {key}. Else '
-        'leave it: those answers are exact. Only where they take too long, set'
+        f'{name} is partitioned, and PostgreSQL takes a unique index there only over every partition column: add one '
+        f'on {key} alone if it is the only partition column and its values are unique. '
     )
 
 
 def _measured(why: str, fix: str, declaration: VectorSearch) -> str:
-    """The WARNING of an index no probe can read (``_unprobed``), with its cause and what to do."""
+    """The WARNING of an index no probe can read (``_unprobed``), with its cause and, where there is one, the ``fix``
+    that lets a probe read it. ``max_exact_rows`` gives exact answers up, so it is named for their time alone (#739)."""
     return (
         f'{why}, so the index on the vector column is not read for a filter that leaves more than '
-        f'{declaration.exact_up_to:,} rows with a vector: the distance of each is computed, up to {EXACT_CEILING:,}. '
-        f'{fix} max_exact_rows, above which the index answers and can miss most of the nearest rows.'
+        f'{declaration.exact_up_to:,} rows with a vector. {fix}As it is, the distance of each is computed, up to '
+        f'{EXACT_CEILING:,}, and those answers are exact. Only where they take too long, set max_exact_rows, above '
+        'which the index answers and can miss most of the nearest rows.'
     )
 
 

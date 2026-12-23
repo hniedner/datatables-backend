@@ -3874,6 +3874,10 @@ def left_invalid(session: Session, tail: str) -> None:
     precondition(failed is not None and valid is False, f'no invalid index was left: {failed!r}, valid {valid}')
 
 
+#: What the WARNING of an index no filtered request reads says of the answers: nothing is wrong with them, and
+#: `max_exact_rows`, which gives them up, is for their time alone
+EXACT_ALREADY = ('those answers are exact', 'Only where they take too long, set max_exact_rows')
+
 SLOWER_FINDINGS = [
     pytest.param(SlowerFinding(('no index',), index=None), id='no index'),
     pytest.param(
@@ -4025,18 +4029,22 @@ SLOWER_FINDINGS = [
         id='a view',
     ),
     pytest.param(
-        SlowerFinding(('the key id unique', 'max_exact_rows'), local=KEY_NOT_UNIQUE, unnamed=('INHERITS',)),
+        SlowerFinding(
+            ('the key id unique', 'If its values are unique, add', *EXACT_ALREADY),
+            local=KEY_NOT_UNIQUE,
+            unnamed=('INHERITS', 'partition'),
+        ),
         id='an index that serves, and a key the database does not hold unique',
     ),
     pytest.param(
-        SlowerFinding(('INHERITS', 'max_exact_rows'), local=INHERITED, unnamed=('unique',)),
+        SlowerFinding(('INHERITS', *EXACT_ALREADY), local=INHERITED, unnamed=('unique',)),
         id='an index that serves, on a table another inherits from',
     ),
     pytest.param(
         SlowerFinding(
-            ('is partitioned', 'every partition column', 'exact', '500,000', 'max_exact_rows'),
+            ('is partitioned', 'every partition column', *EXACT_ALREADY),
             local=PARTITIONED_BY_TEAM,
-            unnamed=('INHERITS',),
+            unnamed=('INHERITS', 'If its values are unique, add'),
         ),
         id='an index that serves, on a table partitioned by another column than the key',
     ),
@@ -4126,7 +4134,7 @@ async def test_each_finding_that_costs_speed_or_leaves_something_unchecked_logs_
     left unread, an index on another expression of the column (`l2_normalize`) taken for one that serves (#704), and, with
     `max_exact_rows` unset, an index that serves no filtered request, whose key is not held unique or whose table
     others inherit from, taken for one that does (#724), and a partitioned table's owner told to add a unique index
-    PostgreSQL refuses there (#739)."""
+    PostgreSQL refuses there, and one told to give up exact answers with no word that they are exact (#739)."""
     created(session, finding.vector_type, finding.index)
     if finding.invalid is not None:
         left_invalid(session, finding.invalid)
