@@ -499,7 +499,7 @@ documents = SQLTable(
 ```
 
 `VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None, extension_schema=None,
-vector_type='vector', distance_column=None)` names the vector column as a column's `field` names its own (it is never
+vector_type='vector', distance_column=None, candidates=None)` names the vector column as a column's `field` names its own (it is never
 shown), its length, and the distance its index is built for: `'cosine'`, `'l2'` or `'inner_product'`, pgvector's
 `<=>`, `<->` and `<#>`; `distance_column` names a row field for each row's distance
 ([below](#the-distance-and-the-nearest-chunk-in-the-rows)). A declaration that breaks a
@@ -976,7 +976,9 @@ can miss many of the nearest, most of all under a filter whose documents lie far
 OpenSearch for more and keeps `top_k`: 10,000 with a filter, else twice `top_k` and at least 500. On 140,416 abstracts
 that found 100% of the true nearest 10 and of the nearest 100 on the mean, with and without a filter, at worst 90%, in 9 to
 41 ms ([the entry](databases.md#opensearch-is-asked-for-more-neighbours-than-the-page-holds) has the figures, and what
-`faiss` still misses). **On Elasticsearch the page can still be full of documents that are not the nearest, with nothing
+`faiss` still misses). That serves a field held in memory, OpenSearch's default. A field mapped `mode: on_disk`, or with a
+`compression_level` of `4x` or more, reads full vectors from disk again for each neighbour, and can take many times longer: set
+how many are asked for with `candidates` ([below](#fewer-candidates-for-a-disk-based-opensearch-field)). **On Elasticsearch the page can still be full of documents that are not the nearest, with nothing
 logged** ([#721](https://github.com/hniedner/datatables-backend/issues/721)): 87 to 97% came back on the mean there, and
 at worst 30% ([the entry](databases.md#elasticsearch-can-fill-the-page-with-documents-that-are-not-the-nearest) says what
 helps). An answer of
@@ -1004,6 +1006,36 @@ Elasticsearch; for a dotted field also a client without `field_caps`, and a refu
 `indices:data/read/field_caps` on OpenSearch and `view_index_metadata` or `read` on Elasticsearch, as `check_mapping`
 does; and with `nested_vectors` on OpenSearch a server before 3.5.0 (below) or a version it could not read through
 `info()`, which needs `cluster:monitor/main`. It returns `False` exactly when it logged a WARNING (PRD-D25).
+
+### Fewer candidates for a disk-based OpenSearch field
+
+`VectorSearch('embedding', 768, candidates=300)` asks OpenSearch for 300 neighbours in every nearest-documents search, with and
+without a filter, and the page still takes `top_k`. It is a whole number from `top_k` to 10,000. More neighbours find
+more of the true nearest documents and take longer. Leave it unset on a field held in memory: there 10,000 costs
+little, and fewer can miss documents. What each number gave under `mode: on_disk`, OpenSearch 3.10.0, 1,000,000 documents of 768
+dimensions, one shard, in 8 GB of memory that did not hold the full vectors: the share of the true nearest documents on
+the page, on the mean and at worst, and the median time.
+
+| `top_k` | `candidates` | no filter | a category | a filter that keeps 70% |
+|---|---|---|---|---|
+| 10 | 10, as in 2.5.0 | 99%, 70%, 10 ms | 89%, **10%**, 42 ms | 99%, 70%, 13 ms |
+| | 100 | 99%, 80%, 12 ms | 97%, 50%, 31 ms | 100%, 100%, 18 ms |
+| | **300** | 100%, 100%, 15 ms | 100%, 100%, 56 ms | 100%, 100%, 32 ms |
+| | 1,000 | not run | 100%, 100%, 39 ms | 100%, 100%, 72 ms |
+| | unset | 100%, 100%, 22 ms | 100%, 100%, 113 ms | 100%, 100%, 307 ms |
+| 100 | 100, as in 2.5.0 | 93%, 78%, 27 ms | 80%, **37%**, 150 ms | 92%, 76%, 37 ms |
+| | 300 | 99%, 90%, 31 ms | 94%, 65%, 93 ms | 98%, 91%, 51 ms |
+| | **1,000** | not run | 98%, 79%, 220 ms | 100%, 96%, 105 ms |
+| | unset | 100%, 93%, 37 ms | 100%, 100%, 209 ms | 100%, 100%, 356 ms |
+
+So 300 is a good start at a `top_k` of 10. At 100, take 1,000, or leave it unset where the time allows. Under a filter whose documents
+lie far from the query fewer neighbours find far fewer of them, and even 10,000 missed most there. OpenSearch 2.19 scores more
+vectors again for the same number ([its figures](databases.md#opensearch-is-asked-for-more-neighbours-than-the-page-holds)).
+Measure it on your own index and filters. A SQL table refuses `candidates` when it is built, and Elasticsearch at the first
+request with a query vector, as neither has this number.
+
+`check_vector_search` names each disk-based or compressed index at `INFO` while `candidates` is unset; that is no WARNING, and
+the check still returns `True`.
 
 ### Fused with a full-text ranking
 

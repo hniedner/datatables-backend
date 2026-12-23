@@ -1520,7 +1520,8 @@ values, and it sees nothing else.
   once 87 ms for 29.
 - **Disk-based fields**, mapped `mode: on_disk` or, as OpenSearch's documentation says today, with a `compression_level` of `4x` or more,
   take longer, and on a large index many times longer: OpenSearch scores up to 10,000 full vectors a shard again, read from disk
-  where memory does not hold them ([#722](https://github.com/hniedner/datatables-backend/issues/722)).
+  where memory does not hold them. `VectorSearch(candidates=...)` asks for fewer
+  ([how to choose, over 1,000,000 documents](usage.md#fewer-candidates-for-a-disk-based-opensearch-field)).
   Measured with `mode: on_disk`, the same abstracts, second of two passes, the nearest 10, on the mean and at worst, the median and the 95th percentile:
 
 | `on_disk` | filter | 2.5.0 | since 2.6.0 |
@@ -1545,8 +1546,22 @@ values, and it sees nothing else.
 | | 100 | 92%, 78%, 54 ms | 100%, 100%, 586 ms |
 
   `on_disk` on 2.19 was not measured at that size. 2.19 scores five times `k` again up to 1,000 dimensions, 2,500
-  without a filter, where 3.10 scores twice `k` at 768 (READ in k-NN). Where these times are too long, map the field without either
-  setting; where memory does not allow that, stay on 2.5.0. A `compression_level` without `on_disk` was not run.
+  without a filter, where 3.10 scores twice `k` at 768 (READ in k-NN). Where these times are too long, set `candidates`, or map
+  the field without either setting where memory allows it. A `compression_level` without `on_disk` was not run. On 2.19.7, the same
+  abstracts, as indexed, `candidates` gave (ten timed requests a cell, beside another server, so upper bounds):
+
+| 2.19.7, `on_disk` | `candidates` | no filter | a category | a filter that keeps 70% |
+|---|---|---|---|---|
+| `top_k` 10 | 10, as in 2.5.0 | 98%, 70%, 7 ms | 82%, 20%, 14 ms | 96%, 40%, 6 ms |
+| | 100 | 100%, 100%, 9 ms | 93%, 30%, 15 ms | 100%, 90%, 8 ms |
+| | 300 | 100%, 100%, 13 ms | 99%, 80%, 73 ms | 100%, 100%, 11 ms |
+| | 1,000 | not run | 100%, 100%, 133 ms | 100%, 100%, 16 ms |
+| | unset | 100%, 100%, 15 ms | 100%, 100%, 144 ms | 100%, 100%, 333 ms |
+| `top_k` 100 | 100, as in 2.5.0 | 95%, 66%, 11 ms | 78%, 29%, 18 ms | 96%, 73%, 10 ms |
+| | 300 | 99%, 88%, 14 ms | 94%, 72%, 118 ms | 99%, 93%, 12 ms |
+| | 1,000 | not run | 99%, 96%, 24 ms | 100%, 96%, 17 ms |
+| | unset | 100%, 95%, 17 ms | 100%, 99%, 145 ms | 100%, 100%, 335 ms |
+
 - **How it is known:** MEASURED 2026-12-22 ([decision 042](decisions/042-the-neighbours-a-search-engine-is-asked-for.md)); pinned by
   `tests/test_opensearch_live.py` on `dtb-test-docs-vector-far`, where the request of 2.5.0 finds none of the 10 nearest under
   a filter, and on 2.19.7 none without one.
