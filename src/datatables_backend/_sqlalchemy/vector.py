@@ -18,6 +18,7 @@ from sqlalchemy import cast as sql_cast
 from sqlalchemy import func
 from sqlalchemy import literal_column
 from sqlalchemy import select
+from sqlalchemy import true
 from sqlalchemy.sql.elements import ColumnElement
 
 from ..columns import VectorSearch
@@ -227,11 +228,14 @@ def child_draws(
 ) -> tuple[Select[object], Select[object]]:
     """The exact draw and the one an index serves under child vectors (PRD-D26): ``drawn`` holds a row's key ``k``
     and distance ``d`` for each of its child rows. The exact draw groups every child row; the other groups the
-    ``max_exact_rows`` child rows an index serves, each key beside the number of child rows it drew."""
+    ``max_exact_rows`` child rows an index serves, each key beside the number of child rows it drew: one row without a
+    key where none of those has a usable vector, so the number is always told (#731)."""
     within = drawn.cte('dtb_nearest').prefix_with('MATERIALIZED')
     served = drawn.order_by(distance).limit(declaration.exact_up_to).cte('dtb_drawn').prefix_with('MATERIALIZED')
-    taken = select(func.count()).select_from(served).scalar_subquery()
-    return _nearest_rows(within, declaration.top_k), _nearest_rows(served, declaration.top_k).add_columns(taken)
+    taken = select(func.count().label('n')).select_from(served).subquery('dtb_taken')
+    kept = _nearest_rows(served, declaration.top_k, with_distance=True).subquery('dtb_kept')
+    beside = select(kept.c.k).select_from(taken.outerjoin(kept, true())).order_by(kept.c.d, kept.c.k)
+    return _nearest_rows(within, declaration.top_k), beside.add_columns(taken.c.n)
 
 
 def with_vector_up_to(with_vector: Select[int], most: int) -> Select[int]:
@@ -304,14 +308,16 @@ def best_children(
     return select(children.c.k).group_by(children.c.k).order_by(best_first(best), children.c.k).limit(top_k)
 
 
-def _nearest_rows(drawn: CTE | Subquery, top_k: int) -> Select[object]:
-    """The keys of the ``top_k`` rows whose nearest child row in ``drawn`` is nearest, a tie by the key (PRD-D26,
-    PRD-O10). Each row's distance is the least of its child rows': at or below 10,000 child rows the grouping costs
-    as ``DISTINCT ON`` does (decision 029), which SQLAlchemy 2.1 spells otherwise than 2.0."""
+def _nearest_rows(drawn: CTE | Subquery, top_k: int, *, with_distance: bool = False) -> Select[object]:
+    """The keys ``k`` of the ``top_k`` rows whose nearest child row in ``drawn`` is nearest, a tie by the key (PRD-D26,
+    PRD-O10), ``with_distance`` each beside its distance ``d``. Each row's distance is the least of its child rows': at
+    or below 10,000 child rows the grouping costs as ``DISTINCT ON`` does (decision 029), which SQLAlchemy 2.1 spells
+    otherwise than 2.0."""
     best = (
         select(drawn.c.k, func.min(drawn.c.d).label('d'))
         .where(drawn.c.d < _NAN)
         .group_by(drawn.c.k)
         .subquery('dtb_best')
     )
-    return select(best.c.k).order_by(best.c.d, best.c.k).limit(top_k)
+    kept: Select[object] = select(best.c.k).order_by(best.c.d, best.c.k).limit(top_k)
+    return kept.add_columns(best.c.d) if with_distance else kept

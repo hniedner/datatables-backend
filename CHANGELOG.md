@@ -5,6 +5,12 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- PostgreSQL: a search by meaning over child rows above `max_exact_rows` names the true cause when none of the child rows it drew has a
+  usable vector (PRD-D26, #731): the WARNING `datatables_nearest_rows_short` of cause `capped`, with the number of child rows drawn. It took them
+  for none, and so logged the cause `short` or, with pgvector's iterative scans off, raised `SchemaError` about settings that have no part in it.
+
 ## [2.7.0] - 2026-12-23
 
 **A search by meaning on Elasticsearch finds what its default mappings lost (#721).** They search rounded vectors, so up to 2.6.0 a page could
