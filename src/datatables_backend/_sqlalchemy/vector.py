@@ -180,10 +180,10 @@ def log_approximate(nearest: Nearest, found: int, *, drawn: int | None) -> None:
     (PRD-C21): from an index, if the column has one that serves, nothing in it tells how many of its rows are the
     nearest; else it is exact, which the draw does not tell either. ``fix`` says what the app can do."""
     fix = (
-        f'More than {EXACT_CEILING:,} rows with a vector match, too many to rank each, so an index on the vector '
-        'column answered under the filter if there is one, and the rows can then be far from the nearest; without one '
-        'the answer is exact. Narrow the rows with another filter or a scope, or set max_exact_rows above the rows the '
-        'filter leaves and accept the time.'
+        f'More than {EXACT_CEILING:,} rows with a vector match, too many to rank each. Where an index on the vector '
+        'column can serve this request it answered under the filter, and the rows can be far from the nearest; where '
+        'none can (no such index, or a distinct or grouped source) the answer is exact. Narrow the rows with another '
+        'filter or a scope, or set max_exact_rows above the rows the filter leaves and accept the time.'
     )
     log.warning('datatables_nearest_rows_approximate', extra={**_told(nearest, found, 'filtered', drawn), 'fix': fix})
 

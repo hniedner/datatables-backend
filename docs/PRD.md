@@ -766,8 +766,8 @@ checked), and one over a view (its index is not checked). The table is looked up
 connection's `schema_translate_map` gives it. An index serves when its first column is the vector column or, under `'halfvec'`, its
 plain cast to `halfvec(dimensions)`, whose type is `vector_type` of `dimensions` under the declared distance's operator class of that
 type, without a WHERE clause (a partial index serves only a request whose filters imply it, with `max_exact_rows` unset only above 500,000 rows, and is reported as serving
-none); one on another expression of the column than the plain cast (an `l2_normalize(...)` inside it) serves no draw, and is reported like one under another distance. With `max_exact_rows` unset, an index that serves is reported where the 1,000 nearest rows
-cannot be read through it (PRD-C21): the database does not hold the key unique, or other tables inherit from the table. The WARNINGs
+none); one on another expression of the column than the plain cast (an `l2_normalize(...)` inside it) serves no draw, and is reported like one under another distance. With `max_exact_rows` unset and a `top_k` of at most 100, an index that serves is reported where the 1,000 nearest rows
+cannot be read through it (PRD-C21) because the database does not hold the key unique, or because other tables inherit from the table; the other sources PRD-C21 leaves without step 2 are not reported. The WARNINGs
 are logged before the raise. It returns False exactly when it logged a WARNING and True when it found nothing. A table
 without `vector_search` raises `TypeError`. `DjangoTable.check_vector_search(queryset)` (`check_vector_search_sync` from
 sync code) checks the same on the QuerySet's database, with the same findings, WARNINGs and result: where

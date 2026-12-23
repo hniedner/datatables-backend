@@ -628,7 +628,8 @@ whatever the table's size and index, so on 0.8.x it fails while a small table's 
 once more than `max_exact_rows` rows match a request that the index answers. One WARNING on the `datatables_backend` logger,
 `datatables_vector_search_check`, names each finding that costs speed or that it could not check: no index on the
 column, an index for another distance, an index whose own iterative scan is off while the other's is on, an HNSW index
-under `strict_order`, a `halfvec` column under `'vector'`, a column declared without dimensions, a source that is no
+under `strict_order`, with `max_exact_rows` unset and a `top_k` up to 100 a key the database does not hold unique or a table others
+inherit from ([the entry](databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows)), a `halfvec` column under `'vector'`, a column declared without dimensions, a source that is no
 table (a join, a select, an alias) or a view. It returns `False` exactly when it logged a WARNING, and `True` when it found nothing (PRD-D25). `DjangoTable`
 has the same check, which takes a QuerySet ([on Django](django.md)).
 

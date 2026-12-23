@@ -3958,28 +3958,29 @@ SLOWER_FINDINGS = [
         id='a view',
     ),
     pytest.param(
-        SlowerFinding(('the key id unique', 'max_exact_rows'), local=KEY_NOT_UNIQUE),
+        SlowerFinding(('the key id unique', 'max_exact_rows'), local=KEY_NOT_UNIQUE, unnamed=('INHERITS',)),
         id='an index that serves, and a key the database does not hold unique',
     ),
     pytest.param(
-        SlowerFinding(('inherit from', 'max_exact_rows'), local=INHERITED),
+        SlowerFinding(('INHERITS', 'max_exact_rows'), local=INHERITED, unnamed=('unique',)),
         id='an index that serves, on a table another inherits from',
     ),
 ]
 
 
 @ON_PGVECTOR
-def test_a_key_not_held_unique_is_no_finding_where_max_exact_rows_is_set(
-    session: Session, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize('options', [{'max_exact_rows': 10_000}, {'top_k': 101}], ids=['max_exact_rows', 'top_k'])
+def test_a_key_not_held_unique_is_no_finding_where_a_unique_one_would_change_nothing(
+    session: Session, caplog: pytest.LogCaptureFixture, options: dict[str, Any]
 ):
-    """PRD-D25, PRD-C21 (#724): with `max_exact_rows` set the index answers every request above it, whatever the key, so
-    the finding of a key that is not unique is not logged and the check returns True. Catches a start-up check that
-    fails for the way out its own WARNING names."""
+    """PRD-D25, PRD-C21 (#724): with `max_exact_rows` set the index answers every request above it, whatever the key, and
+    above a `top_k` of 100 no request reads the 1,000 nearest rows: the key is no finding and the check returns True.
+    Catches a start-up check that fails for the way out its own WARNING names, and advice that changes nothing."""
     created(session, 'vector(3)', COSINE_HNSW)
     set_locally(session, BOTH_ON)
     for statement in KEY_NOT_UNIQUE:
         session.execute(text(statement))
-    checked = checked_sync(checking(max_exact_rows=10_000), session, caplog)
+    checked = checked_sync(checking(**options), session, caplog)
     assert (checked.returned, checked.error, checked.warnings) == (True, None, ()), checked
 
 
@@ -4496,10 +4497,9 @@ async def test_a_row_the_text_half_alone_finds_with_only_a_zero_vector_carries_n
 
 def child_created(session: Session, vector_type: str, index: bool) -> None:
     """`chunks` created as the database holds it, committed: its vector column `embedding` of ``vector_type``, with an
-    HNSW index under cosine where asked."""
-    session.execute(
-        text(f'CREATE TABLE dtb_test_vec_chunks (id integer PRIMARY KEY, parent_id integer, embedding {vector_type})')
-    )
+    HNSW index under cosine where asked. Its `id`, the parent's key's name, is not unique, which child rows need not
+    have."""
+    session.execute(text(f'CREATE TABLE dtb_test_vec_chunks (id integer, parent_id integer, embedding {vector_type})'))
     if index:
         session.execute(CHUNKS_INDEX)
     session.commit()
@@ -4531,7 +4531,7 @@ async def test_the_declaration_check_reads_the_vector_column_and_its_index_in_th
     beside a parent whose own `embedding vector(3)` has a fitting index, a child column of 5 dimensions is a
     `SchemaError` naming `vector(5)`, and a child column without an index one WARNING of no index naming the column,
     returning False. Catches the parent's table checked in place of the child's (the parent's column missing, or
-    fitting where the child's does not)."""
+    fitting where the child's does not), and the parent's key looked for in the child's table (#724)."""
     kind, *named = outcome
     parent_vector, child_vector, child_index = held
     created(session, parent_vector, None if parent_vector is None else COSINE_HNSW)
@@ -6653,8 +6653,8 @@ async def test_above_the_ceiling_the_index_answers_and_one_warning_per_request_s
     assert len(told) == 2 * warned, told
     fields = {'vector_field': 'v', 'max_exact_rows': 5, 'top_k': 3, 'rows': 3, 'cause': 'filtered'}
     assert all(fields.items() <= each.items() for each in told), told
-    # no index, or none that can serve (a grouped source), ranks every row: the WARNING must not say otherwise
-    assert all('if there is one' in each['fix'] and 'without one the answer is exact' in each['fix'] for each in told)
+    # the draw does not tell whether an index served it, so the text may not say that one did
+    assert all('Where an index on the vector column can serve' in each['fix'] for each in told), told
     assert short_answers(caplog) == []
     assert 'crimson' not in logged_text(caplog)
 

@@ -613,7 +613,7 @@ class SQLTable:
                 vector of ``dimensions`` (their number and the condition that finds them; on SQLite also sqlite-vec
                 not loaded; on SQL Server a server without vectors).
         """
-        vectors = self._vectors, None if self._child else self._tie_breakers[0]
+        vectors = self._vectors, () if self._child else self._tie_breakers
         return await check_vector(AsyncSQL(source, self._source), self._vector_search, vectors)
 
     def check_vector_search_sync(self, source: SyncSource) -> bool:
@@ -626,7 +626,7 @@ class SQLTable:
             TypeError: as ``check_vector_search`` raises it.
             SchemaError: as ``check_vector_search`` raises it.
         """
-        vectors = self._vectors, None if self._child else self._tie_breakers[0]
+        vectors = self._vectors, () if self._child else self._tie_breakers
         return drive(check_vector(SyncSQL(source, self._source), self._vector_search, vectors))
 
     def _query_vector(self, vector: object, ranked: object, source: AsyncSource | SyncSource) -> Query | None:

@@ -80,7 +80,7 @@ and over child vectors it does so with the setting too.
   100, is now measured row by row up to 500,000 rows. `max_exact_rows=10_000` restores 2.5.0's answers.
 - PostgreSQL, the same requests where the 1,000 nearest rows cannot be read: the column has only an index with a WHERE clause (2.5.0
   could use it under a matching filter), the key and the vector come from two tables (on Django, a vector across a forward
-  path), or the database does not hold the key unique. Each measures every matching row, from 10,001 to 500,000. The same
+  path), the database does not hold the key unique, or other tables inherit from the table. Each measures every matching row, from 10,001 to 500,000. The same
   setting brings the index back.
 - PostgreSQL with pgvector 0.8 and both iterative scans off: a filtered request above 10,000 rows, which raised
   `SchemaError`, is now answered up to 500,000.
@@ -89,7 +89,7 @@ and over child vectors it does so with the setting too.
 - **Oracle, a table that already sets `max_exact_rows`:** 2.5.0 ignored it and answered exactly at every size. Above it,
   a request without a filter now gets the vector index's answer where the column has one, 99.8% of the true nearest 100
   on average and 94% at worst as measured with an HNSW index; with an IVF one alone, which Oracle can take there too, 96.8% and
-  92%. A request with a filter and a `top_k` up to 100 can get it too, where the 1,000
+  92% on other, synthetic data. A request with a filter and a `top_k` up to 100 can get it too, where the 1,000
   rows nearest without the filter hold a full page: 99.8% or more of the true nearest 100 on average and 96% at worst, and at a
   `top_k` of 10 at worst 70%. Remove the setting to keep every answer exact. Child vectors stay
   exact either way.
