@@ -767,10 +767,11 @@ vector to `halfvec`, but an element above 65,504 fails in the database; the fix 
 is not checked), a column declared without dimensions (under `'vector'` no index can serve it; its dimensions are not
 checked), a table whose source is no `Table` (a join, a select or an alias: its vector column's type and index are not
 checked), and one over a view (its index is not checked). The table is looked up as requests read it, in the schema the
-connection's `schema_translate_map` gives it. An index serves when its first column is the vector column or its
-plain cast, whose type is `vector_type` of `dimensions` under the declared distance's operator class of that
-type, without a WHERE clause (a partial index serves only a request whose filters imply it, and is reported as serving
-none); one on another expression of the column than the plain cast (an `l2_normalize(...)` inside it) serves no draw, and is reported like one under another distance. The WARNINGs
+connection's `schema_translate_map` gives it. An index serves when its first column is the vector column or, under `'halfvec'`, its
+plain cast to `halfvec(dimensions)`, whose type is `vector_type` of `dimensions` under the declared distance's operator class of that
+type, without a WHERE clause (a partial index serves only a request whose filters imply it, with `max_exact_rows` unset only above 500,000 rows, and is reported as serving
+none); one on another expression of the column than the plain cast (an `l2_normalize(...)` inside it) serves no draw, and is reported like one under another distance. With `max_exact_rows` unset and a `top_k` of at most 100, an index that serves is reported where the 1,000 nearest rows
+cannot be read through it (PRD-C21) because the database does not hold the key unique, or because other tables inherit from the table; the other sources PRD-C21 leaves without step 2 are not reported. The WARNINGs
 are logged before the raise. It returns False exactly when it logged a WARNING and True when it found nothing. A table
 without `vector_search` raises `TypeError`. `DjangoTable.check_vector_search(queryset)` (`check_vector_search_sync` from
 sync code) checks the same on the QuerySet's database, with the same findings, WARNINGs and result: where
@@ -2192,7 +2193,7 @@ sorted, so no index orders them; they are the `top_k` smallest distances, ties b
    that no vector index can serve and that PostgreSQL can run on several cores.
 4. Above 500,000 the index answers as it does without a filter, and a full answer logs the WARNING
    `datatables_nearest_rows_approximate` with the fields of `datatables_nearest_rows_short`, `cause` `filtered` and
-   `fix`, what the app can do: it can miss some of the true nearest rows, or nearly all of them (section 5).
+   `fix`, what the app can do. Where no index can serve the draw the answer is exact, which the WARNING allows for; else it can miss some of the true nearest rows, or nearly all of them (section 5).
 
 A `max_exact_rows` the table sets is the only bound: above it the index answers every request, filtered or not, and a
 full answer logs nothing. The numbers 1,000, 100 and 500,000 are no settings. A filter is a condition of the request, the

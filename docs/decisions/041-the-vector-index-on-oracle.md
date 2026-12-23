@@ -55,7 +55,7 @@ requirement, a public name or a first sentence. A fact is MEASURED (2026-12-22, 
    filtered one of `top_k` up to 100 the probe. An answer of fewer than `top_k` rows, and a filtered request of a larger
    `top_k`, takes the exact draw, at every size, with nothing logged, as the answer is right.
 3. **It differs from PostgreSQL's**, where the index answers a filtered request above a `max_exact_rows` the table sets.
-   That is the option's meaning there since 2.0, for apps that prefer a fast page. On Oracle the option had no effect
+   That is the option's meaning there since 2.1, for apps that prefer a fast page. On Oracle the option had no effect
    before, so nothing is owed to an older meaning, and the exact draw that stands behind a miss is the one every
    request ran.
 4. **The index and the key of a probe are looked up** in the catalogue, by one statement before each probe, as on
