@@ -61,23 +61,26 @@ Still missed: `faiss` on a merged index, without a filter, keeps 88% of the near
 **On Oracle a table can ask for its vector index (#691).** Set `max_exact_rows` on a table with an HNSW index, and above
 that many matching rows a request without a filter takes the index's answer: 9 ms instead of about 0.5 s at 140,000 rows,
 with 99.8% of the true nearest 100 on average and 94% at worst. A request with a filter takes the 1,000 rows nearest
-without it, and measures every matching row where they do not suffice. Left unset, every answer on Oracle stays exact.
+without it, and measures every matching row where they do not suffice. Left unset, every answer on Oracle stays exact,
+and over child vectors it does so with the setting too.
 
 **Upgrade impact:** no request changes that carries no `query_vector`. With one:
 
 - PostgreSQL, `max_exact_rows` unset, more than 10,000 matching rows, and a filter: other rows and other times, as above,
-  and one more statement, to the catalogue. A request without a filter over a select or a join, with a `top_k` above
+  and more statements: a catalogue lookup and the probe for a `top_k` up to 100, and where these do not answer, a second
+  count before the exact query. A request without a filter over a select or a join, with a `top_k` above
   100, is now measured row by row up to 500,000 rows. `max_exact_rows=10_000` restores 2.5.0's answers.
 - **Oracle, a table that already sets `max_exact_rows`:** 2.5.0 ignored it and answered exactly at every size. Above it,
   a request without a filter now gets the vector index's answer where the column has one, 99.8% of the true nearest 100
   on average and 94% at worst as measured. A request with a filter and a `top_k` up to 100 can get it too, where the 1,000
   rows nearest without the filter hold a full page: 99.8% or more of the true nearest 100 on average and 96% at worst, and at a
-  `top_k` of 10 at worst 70%. Remove the setting to keep every answer exact.
-- `SearchTable` on OpenSearch: every request with a `query_vector` finds more of the nearest documents and can take longer,
-  as in the table; on a disk-based field, much longer, as above. Nothing gives the old request back. On Elasticsearch nothing changes.
+  `top_k` of 10 at worst 70%. Remove the setting to keep every answer exact. Child vectors stay
+  exact either way.
+- `SearchTable` on OpenSearch: every request with a `query_vector` asks for more neighbours, so it can find more of the
+  nearest documents and take longer, as in the table; on a disk-based field, much longer, as above. Nothing gives the old request back. On Elasticsearch nothing changes.
 
 There is no new parameter and no new error code. New is the log event `datatables_nearest_rows_approximate`. The
-`SyncTable` and `AsyncTable` Protocols are unchanged. Changed are PRD-D25, PRD-C21 and section 5.
+`SyncTable` and `AsyncTable` Protocols are unchanged. Changed are PRD-C11, PRD-C21, PRD-D25, PRD-D26 and section 5.
 
 **Security:** none; this release fixes no known vulnerability. `SECURITY.md` takes reports through GitHub's private
 vulnerability reporting only.
