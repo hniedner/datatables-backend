@@ -5855,7 +5855,9 @@ class Ranked(Client):
     from `from` for `size`, each hit with the `matched_queries` the cluster reports: the names of the terms whose value
     equals the document's ``key`` once ``fold`` has made both sides (a normalizer's stand-in), the highest place first
     (the cluster's order of the names is not the list's), then ``named``, the names of the app's own queries. Every
-    other clause is not evaluated. A search's total, and a count, is the number of those documents."""
+    other clause is not evaluated. A search's total, and a count, is the number of those documents. With a ``window``,
+    the index's `max_result_window`, it also sorts them by the search's own `sort` and fails a search past the window,
+    as the cluster does."""
 
     def __init__(
         self,
@@ -5864,8 +5866,10 @@ class Ranked(Client):
         key: str = 'id',
         fold: Callable[[Any], Any] = lambda value: value,
         named: Sequence[str] = (),
+        window: int | None = None,
     ):
         super().__init__()
+        self.window = window
         self.documents = list(documents)
         self.key = key
         self.fold = fold
@@ -5888,6 +5892,12 @@ class Ranked(Client):
         self.searches.append(body)
         kept = self.matching(body['query'])
         start, size = body['from'], body['size']
+        if self.window is not None:
+            assert start + size <= self.window, f'Result window is too large: {start} + {size}'
+            for entry in reversed(body['sort']):  # stable, so the first entry decides
+                [(field, how)] = entry.items()
+                source = field.removesuffix('.keyword')
+                kept.sort(key=lambda each, source=source: each[0][source], reverse=how['order'] == 'desc')
         hits = [
             {'_index': 'docs', '_id': str(number), '_source': document, 'matched_queries': [*names, *self.named]}
             for number, (document, names) in enumerate(kept[start : start + size])
@@ -5975,7 +5985,7 @@ async def test_a_ranked_list_is_one_bool_of_named_terms_beside_the_limits_and_it
     assert row_keys(response) == ['a', 'd']
     assert (response.recordsTotal, response.recordsFiltered) == (5, 4)
     [page] = client.searches
-    assert (page['from'], page['size'], page['sort']) == (0, 50, plain.searches[0]['sort'])
+    assert page == {**plain.searches[0], 'from': 0, 'size': 50, 'query': page['query']}
     assert unranked(page['query']) == [PUBLISHED, scope]
     terms = ranked_terms(page['query'])
     assert terms is not None
@@ -6054,8 +6064,8 @@ async def test_with_no_applied_order_a_row_ranks_at_the_lowest_place_the_cluster
 async def test_with_an_applied_order_a_ranked_list_only_filters_beside_the_global_search(through: str):
     """PRD-O9, PRD-F48, PRD-F1: with an order the rows come as the cluster sorted them, `c` before `a` by `title`
     descending, though the list puts `a` first; the global search is sent as without a list, and the list beside it;
-    the search still reads the window from 0. Catches the rows ranked against the user's order, and a list that
-    replaces the global search."""
+    the page is asked for as without a list, by the same `from`, `size` and `sort`. Catches the rows ranked against the
+    user's order, a list that replaces the global search, and the whole window read for a page the cluster can cut."""
     client = ranked_client(through, LETTERS[3::-1])  # d, c, b, a: the order of `title` descending
     params = request(*RANKED_NAMES, search={'value': 'x'}, order=[{'column': 1, 'dir': 'desc'}])
     plain = Client()
@@ -6063,8 +6073,9 @@ async def test_with_an_applied_order_a_ranked_list_only_filters_beside_the_globa
     response = await fetch_ranked(ranked_table(), params, client, ['a', 'c'])
     assert row_keys(response) == ['c', 'a']
     [page] = client.searches
-    assert unranked(page['query']) == plain.searches[0]['query']['bool']['must']
-    assert (page['from'], page['size'], page['sort']) == (0, 10_000, plain.searches[0]['sort'])
+    [listless] = plain.searches
+    assert unranked(page['query']) == listless['query']['bool']['must']
+    assert [page[part] for part in ('from', 'size', 'sort')] == [listless[part] for part in ('from', 'size', 'sort')]
 
 
 class Tag(str):
@@ -6356,6 +6367,118 @@ async def test_a_ranked_page_is_cut_from_one_search_of_the_window_and_only_all_r
         assert row_keys(response) == expected
     assert (response.recordsTotal, response.recordsFiltered) == (5, 3)
     assert [(body['from'], body['size']) for body in client.searches] == [(0, 3)]
+
+
+#: Keys that are not unique in the index (#730), best first, and what they match: `T0` to `T4` by `title`, of which the
+#: best key's row sorts last
+SHARED_KEYS = ['best', 'worst']
+SHARED: list[dict[str, Any]] = [{'id': 'worst', 'title': f'T{number}'} for number in range(4)]
+SHARED.append({'id': 'best', 'title': 'T4'})
+#: Rows no key of the list matches, one at each end of the order by `title`
+UNLISTED: list[dict[str, Any]] = [{'id': 'other', 'title': title} for title in ('A', 'Z')]
+BY_TITLE: dict[str, Any] = {'order': [{'column': 1, 'dir': 'asc'}]}
+
+
+def titles(response: DTResponse) -> list[Any]:
+    assert response.error is None, response.error
+    return [row['title'] for row in response.data]
+
+
+@THROUGH
+@pytest.mark.parametrize(
+    ('start', 'length', 'expected'),
+    [
+        pytest.param(0, 3, ['T0', 'T1', 'T2'], id='exactly-the-window'),
+        pytest.param(2, 2, ['T2', 'T3'], id='ending-past-the-window'),
+        pytest.param(3, 2, ['T3', 'T4'], id='starting-at-the-window'),
+        pytest.param(4, 1, ['T4'], id='the-last-row'),
+        pytest.param(5, 2, [], id='at-the-end'),
+        pytest.param(1, 3, 'page_out_of_range', id='in-the-middle'),
+        pytest.param(2, -1, ['T2', 'T3', 'T4'], id='all-rows-that-fit-the-window'),
+        pytest.param(0, -1, 'page_out_of_range', id='all-rows-over-the-window'),
+    ],
+)
+async def test_with_an_applied_order_a_ranked_list_is_paged_past_the_window_as_a_request_without_one(
+    through: str, start: int, length: int, expected: list[str] | str
+):
+    """PRD-O9, PRD-C3, PRD-C10, PRD-C12 (#730): under the user's order a list only filters, so where its keys match
+    five rows and the window is 3, a page is answered as the same request without a list is on an index of those five
+    rows alone: in full near the end, empty at the end, and refused with the real counts in the middle and for all
+    rows over the window. Catches a page cut from the first window's rows, which leaves out the matches past it
+    without a word, and a list whose every page over the window is refused."""
+    windowed = ranked_table(max_result_window=3)
+    params = request(*RANKED_NAMES, start=start, length=length, **BY_TITLE)
+    client = ranked_client(through, [*UNLISTED, *SHARED], window=3)
+    response = await fetch_ranked(windowed, params, client, SHARED_KEYS)
+    if isinstance(expected, str):
+        refused(response, expected)
+        assert response.data == []
+    else:
+        assert titles(response) == expected
+    assert (response.recordsTotal, response.recordsFiltered) == (7, 5)
+    alone = await fetch_ranked(windowed, params, ranked_client(through, SHARED, window=3), None)
+    assert (response.data, response.recordsFiltered, response.error) == (alone.data, 5, alone.error)
+
+
+@THROUGH
+@pytest.mark.parametrize(
+    ('order', 'expected'),
+    [pytest.param({}, ['T4', 'T2', 'T3'], id='the-lists'), pytest.param(BY_TITLE, ['T2', 'T3', 'T4'], id='applied')],
+)
+@pytest.mark.parametrize('length', [3, -1], ids=['a-page', 'all-rows'])
+async def test_a_ranked_list_that_matches_exactly_the_window_is_answered_in_full(
+    through: str, length: int, order: dict[str, Any], expected: list[str]
+):
+    """PRD-F48, PRD-O9 (#730): keys that are not unique match three rows, as many as the window holds, and every one is
+    answered, in the list's order and in an applied one, from one search of the window. Catches a refusal of matches
+    past the window that starts one row early, and a search that asks for more to find out whether more match."""
+    client = ranked_client(through, [*UNLISTED, *SHARED[2:]], window=3)
+    params = request(*RANKED_NAMES, length=length, **order)
+    response = await fetch_ranked(ranked_table(max_result_window=3), params, client, SHARED_KEYS)
+    assert titles(response) == expected
+    assert (response.recordsTotal, response.recordsFiltered) == (5, 3)
+    assert [(body['from'], body['size']) for body in client.searches] == [(0, 3)]
+
+
+@THROUGH
+@pytest.mark.parametrize(
+    ('start', 'length'),
+    [
+        pytest.param(0, 1, id='the-first-row'),
+        pytest.param(2, 2, id='ending-past-the-window'),
+        pytest.param(4, 1, id='the-last-row'),
+        pytest.param(2, -1, id='all-rows-that-fit-the-window'),
+    ],
+)
+async def test_a_ranked_lists_order_over_more_matches_than_the_window_is_refused_with_the_ways_out(
+    through: str, start: int, length: int
+):
+    """PRD-F48, PRD-O9, PRD-E4 (#730): keys that are not unique match five rows over a window of 3, so the best key's
+    row, the last the cluster sorts, is never read and no page can be ranked: each is refused with
+    `page_out_of_range`, both real counts and no rows, the first page included. The text names the window and the
+    ways out (an order, a narrower search, a key unique in the index) and sends nobody to an earlier page, which is
+    refused too. Catches a page ranked from a part of its matches without a word, and the paging text reused."""
+    client = ranked_client(through, [*UNLISTED, *SHARED], window=3)
+    params = request(*RANKED_NAMES, start=start, length=length)
+    response = await fetch_ranked(ranked_table(max_result_window=3), params, client, SHARED_KEYS)
+    text = refused(response, 'page_out_of_range').lower()
+    assert (response.recordsTotal, response.recordsFiltered, response.data) == (7, 5, [])
+    for named in (r'\b3\b', r'match', r'\b(sort|order)', r'narrow', r'unique'):
+        assert re.search(named, text), (named, text)
+    assert 'earlier' not in text
+
+
+@THROUGH
+@pytest.mark.parametrize('start', [5, 9], ids=['at-the-end', 'past-the-end'])
+@pytest.mark.parametrize('length', [2, -1], ids=['a-page', 'all-rows'])
+async def test_a_page_past_the_end_of_a_ranked_list_over_the_window_is_empty(through: str, start: int, length: int):
+    """PRD-C3 (#730): in the list's order, with five matches over a window of 3, a `start` at or past the end answers
+    an empty page with both counts, since C3 wins over a refusal. Catches a refusal decided by the matches alone."""
+    client = ranked_client(through, [*UNLISTED, *SHARED], window=3)
+    params = request(*RANKED_NAMES, start=start, length=length)
+    response = await fetch_ranked(ranked_table(max_result_window=3), params, client, SHARED_KEYS)
+    assert titles(response) == []
+    assert (response.recordsTotal, response.recordsFiltered) == (7, 5)
 
 
 @THROUGH

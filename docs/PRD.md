@@ -1619,8 +1619,9 @@ encode as UTF-8 and more different keys than the table's `max_result_window` rai
 queried.
 Each key is a clause of its own that names the key's place, and a row ranks at the first place the cluster reports
 it matched, whatever its source holds: a number in a keyword field, text in a number field, a value the field's
-normalizer changes. The search reads the matching rows from the first, at most `max_result_window` of them, and the
-page is cut from those. The global search text is matched as always (PRD-F1): a list does not replace it.
+normalizer changes. In the list's order the search reads the matching rows from the first, at most `max_result_window`
+of them, and the page is cut from those; when more match, which takes a key that several rows share, the request is
+refused as PRD-C12 says. Under an applied order the page is paged as any other (PRD-C10). The global search text is matched as always (PRD-F1): a list does not replace it.
 
 - **Reason:** A semantic search (a vector store, a pgvector query, a reranker) answers with the keys of the rows it
   found, best first, the one form every store, model and text-chunk layout can produce; the library runs such a
@@ -1848,8 +1849,8 @@ count (PRD-C20) the pages are the first N matches in the list's order.
 - **Reason:** The list's order is the search's answer, and a column order the user chose wins as it always does.
   DataTables sends its default order `[[0, 'asc']]` on every request, so a DataTables page that wants the list's order
   sets `order: []`, or the route clears `params.order`; SvelteDT sends no order until the user sorts
-  (hniedner/sveltedt#1730). Every backend ranks the same way: it reads every matching row (OpenSearch at most
-  `max_result_window` of them), sorts them by each key's first place in the list and slices the page, since ranking in
+  (hniedner/sveltedt#1730). Every backend ranks the same way: it reads every matching row (OpenSearch refuses
+  more than `max_result_window` of them, PRD-C12), sorts them by each key's first place in the list and slices the page, since ranking in
   the engine would double SQL's bound parameters, need a script on OpenSearch and a second read on MongoDB (#547).
   OpenSearch ranks by the clause the cluster matched, not by the row's source, which holds the value as it was sent,
   not as it was indexed (#551).
@@ -2007,6 +2008,9 @@ same way, with a text of its own. On OpenSearch that maximum is the smaller of t
 all rows that fit it are a page of `recordsFiltered - start` rows, which PRD-C10 always reaches, the ordinary way or
 reversed, so all rows are never refused with the window's text, which sends the user to an earlier page that a table
 with paging off does not have.
+A request in a ranked list's order (PRD-O9) that more than `max_result_window` rows match is refused the same way,
+whatever its page, with a text of its own that names the ways out: the search reads no more rows than the window, so the
+best-ranked row can be one it did not read. A `start` at or past the end is still PRD-C3's empty page.
 
 - **Reason:** OpenSearch would reject it; the counts let a client offer a way back (DataTables logs the `error`, READ
   3.1.6 dataTables.mjs:5517-5519, and still shows the counts, INFERRED from :5609-5611 and :5712-5713). Owner's decision of 2026-11-19 for 1.0: the first and last pages always work (PRD-C10, PRD-C11), and a
@@ -2333,8 +2337,8 @@ SQL integer column's range, more than 38 digits on SQL Server, wider than DuckDB
 A refused order entry (PRD-O1, PRD-D6) is a mistake of step 4, so a mistake of step 1, 2 or 3 anywhere in the request
 is answered before it.
 A number that is not finite, such as `1e400`, is a value its column cannot read: a mistake of step 2.
-Step 5 covers both refusals of PRD-C12: an OpenSearch page beyond the window, and all rows (`length` `-1`) when more
-match than their maximum (PRD-P13).
+Step 5 covers the refusals of PRD-C12: an OpenSearch page beyond the window, a ranked list's order over more matches
+than the window, and all rows (`length` `-1`) when more match than their maximum (PRD-P13).
 
 - **Reason:** One code per kind of mistake, decidable when a request holds several.
 - **Priority:** must

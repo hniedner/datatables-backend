@@ -120,6 +120,7 @@ The codes, in the order of precedence above:
 | `invalid_date` | A value a date column cannot read or hold. | "written as YYYY-MM-DD, like 2024-03-05." |
 | `invalid_filter` | Any other mistake: an unknown column, a value that is not a boolean (or not a UUID on a SQL `Uuid` column), a condition the column's type does not take, a regex search. | The `error` text says which and how to fix it. |
 | `page_out_of_range` | An OpenSearch page beyond the result window that the last-page read does not reach. | "Go back to an earlier page, or narrow the search so fewer rows match." |
+| `page_out_of_range` | An OpenSearch page in a ranked list's order (`ranked`) when more rows match than the result window, which takes a key that several rows share. | "Sort the table by a column, narrow the search so fewer rows match, or rank by a key that is unique in the index." |
 | `page_out_of_range` | All rows (`length` -1, paging off or "All") when more match than `max_length`. | "Narrow the search so fewer rows match." |
 
 The "what the user does" column quotes the sentence of the `error` text that tells the user what to do; the text

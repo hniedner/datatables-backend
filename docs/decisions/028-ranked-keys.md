@@ -125,8 +125,11 @@ A row is read from `_source`, which holds the value as it was sent; the cluster 
   page in Python. With the size of the list, more matches than keys (two spellings under a normalizer, a key that is not
   unique) would be cut by the server while the count holds them; reading the window costs nothing measurable against 256
   rows (above). Not built: read the size of the list, and read again with the answer's exact total when it is larger;
-  reopen when an adopter reports the cost. More matches than the window are not read (a key that is not unique), a
-  stated limit.
+  reopen when an adopter reports the cost. More matches than the window (a key that is not unique) were left unread
+  with nothing said up to 2.7.0; since 2.8.0 the list's order is then refused with `page_out_of_range` and the counts
+  (#730), as the best-ranked row can be an unread one. Under an applied order the list only filters, and the page is
+  paged as any other. Not built: serving the page from the count of each key's matches, a second request for a key that
+  should be unique.
 - **Kinds by the declared type:** a `str` for a string column, matched on its keyword field; an `int` within its kind's
   own range for a whole-number kind (`byte` -128 to 127, not the `integer` range at which a filter's number is refused);
   a float kind, a `scaled_float`, a number column of no kind, a date and a boolean key column are refused. So a unique

@@ -5,6 +5,13 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- OpenSearch and Elasticsearch: a request with `ranked` that more than `max_result_window` documents match no longer leaves some out with nothing
+  said (PRD-F48, PRD-C12, #730). In the list's order it is answered with `page_out_of_range`, both counts and no rows, as the best-ranked document can be
+  one the search did not read; it answered a page that could lack it. Under an applied order every page the window reaches from either end is now full. Only
+  a key field that is not unique in the index can get there: 256 keys at most, each shared by many documents.
+
 ## [2.7.0] - 2026-12-23
 
 **A search by meaning on Elasticsearch finds what its default mappings lost (#721).** They search rounded vectors, so up to 2.6.0 a page could
