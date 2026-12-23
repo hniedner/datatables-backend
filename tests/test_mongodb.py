@@ -1449,9 +1449,11 @@ def test_a_field_mongodb_would_not_read_as_one_is_refused(field: str):
 
 def test_a_date_column_cannot_declare_options():
     """SPEC-M1.11: a date raises as on every backend, with the reason the shared check gives. Catches a table that lists
-    values without the check, and one that still refuses every `options=True` with its old message."""
-    with pytest.raises(SchemaError, match='declares options=True but is a date'):
-        MongoTable('people', [Column('born', type='date', options=True)])
+    values without the check, one that still refuses every `options=True` with its old message, and one that knows a
+    date only by the text its own code holds, not by the equal text an app reads from a setting."""
+    for day in ('date', json.loads('"date"')):
+        with pytest.raises(SchemaError, match='declares options=True but is a date'):
+            MongoTable('people', [Column('born', type=day, options=True)])
 
 
 def test_a_nan_or_an_infinity_is_listed_by_its_text():

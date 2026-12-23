@@ -4,6 +4,10 @@ import importlib
 
 import pytest
 
+from datatables_backend import FullTextSearch
+from datatables_backend import RowHooks
+from datatables_backend import VectorSearch
+
 APPROVED = {
     'datatables_backend': {
         'Column',
@@ -159,7 +163,22 @@ def test_the_options_cache_offers_only_its_api():
 def test_row_hooks_are_given_by_keyword():
     """A hook given by position would make the order of ``RowHooks``' fields part of the API, so that a new hook could
     only be added last."""
-    from datatables_backend import RowHooks
-
     with pytest.raises(TypeError):
         RowHooks(*[lambda row: row])  # unpacked, so the type checker lets the refused call through
+
+
+@pytest.mark.parametrize(
+    ('declaration', 'field', 'value'),
+    [
+        pytest.param(VectorSearch('embedding', 3), 'top_k', 0, id='VectorSearch'),
+        pytest.param(FullTextSearch(lambda text: {'match': {'body': text}}), 'top_k', 0, id='FullTextSearch'),
+        pytest.param(RowHooks(), 'shape', 'no function', id='RowHooks'),
+    ],
+)
+def test_a_declaration_cannot_be_changed_once_it_is_built(declaration: object, field: str, value: object):
+    """A declaration is checked when it is built and a table keeps the object it is given, so assigning to one would
+    change every request of a running table and skip the checks (`top_k` 0 is refused by the constructor)."""
+    before = getattr(declaration, field)
+    with pytest.raises(AttributeError):
+        setattr(declaration, field, value)
+    assert getattr(declaration, field) == before

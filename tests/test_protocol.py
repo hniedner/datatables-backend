@@ -2185,10 +2185,14 @@ def test_a_cell_no_json_can_hold_is_refused_naming_its_column_its_type_and_the_f
     """SPEC-R1.3, PRD-R5: a value Pydantic cannot write made the dump fail with "Unable to serialize unknown type", which
     names neither the column nor what to do; the message names the column, the innermost value's type (inside a
     mapping, a list and a tuple) and the fix, wherever on the page the value is. `to_dict()` fails with it too: handing
-    the value on left the app's encoder to fail with its own bare error (FastAPI's is Pydantic's)."""
+    the value on left the app's encoder to fail with its own bare error (FastAPI's is Pydantic's). The value is never
+    compared: a NumPy array, which a driver can return, has no truth value when it is, as here."""
 
-    class Stamp:
-        """A value of an app's own type that Pydantic does not know."""
+    class Stamp:  # noqa: PLW1641  # no array has a hash either
+        """A value of an app's own type that Pydantic does not know, compared as a NumPy array is."""
+
+        def __eq__(self, other: object) -> bool:
+            raise ValueError('The truth value of an array with more than one element is ambiguous')
 
     answer = DTResponse(
         draw=1,
@@ -2228,8 +2232,8 @@ class Pair(NamedTuple):
 def test_a_set_and_a_mapping_key_of_binary_values_are_written_as_text():
     """SPEC-R1.3: a set or frozenset (a pickled value, a row hook's), a named tuple and a mapping's key hold binary
     values too, written as their text or as hex like any other (SPEC-R1.2), each alone in its row, so no other cell
-    makes the row be walked; a key whose value is None too. Two members of a set that read alike once they are text are
-    both written."""
+    makes the row be walked; a key whose value is None too, and each value of a large document (2,000 entries, which left
+    unread would fail the whole page). Two members of a set that read alike once they are text are both written."""
     answer = DTResponse(
         draw=1,
         data=[
@@ -2238,6 +2242,7 @@ def test_a_set_and_a_mapping_key_of_binary_values_are_written_as_text():
             {'by': {b'\xff': 1}},
             {'by': {b'\xff': None}},
             {'pair': Pair(b'\xff', 1)},
+            {'by': dict.fromkeys(range(2000), b'\xff')},
             {'flags': {b'a', 'a'}},
         ],
     )
@@ -2247,6 +2252,7 @@ def test_a_set_and_a_mapping_key_of_binary_values_are_written_as_text():
         {'by': {'ff': 1}},
         {'by': {'ff': None}},
         {'pair': ['ff', 1]},
+        {'by': {str(key): 'ff' for key in range(2000)}},
         {'flags': ['a', 'a']},
     ]
 
