@@ -1174,7 +1174,7 @@ def test_two_ranked_lists_share_the_cached_option_lists(session: Session):
     assert other.searchPanes == first.searchPanes
 
 
-# -- a table linked to a graph view: more keys than a list holds, and the first rows up to a cap (PRD-F31, #734) ------
+# -- a table linked to a graph view: more keys than a list holds (PRD-F31, #734) --------------------------------------
 # The SQL of docs/usage.md's recipe on whatever DTB_SQL_URL names; tests/test_usage.py runs its routes on SQLite.
 
 #: 5,000 nodes, an odd `id` labelled `open` and an even one `closed`, and the stored selections: `dtb_test_tags` and
@@ -1233,23 +1233,6 @@ async def test_a_scope_over_a_selection_table_keeps_the_rows_of_257_and_of_4000_
                 assert ids(response) == rows[:10]
                 assert (response.recordsTotal, response.recordsFiltered) == (len(keys), len(rows))
     assert store.puts == 2
-
-
-async def test_a_copy_of_the_tables_request_with_a_cap_answers_the_first_rows_and_counts_every_match(
-    session: Session, async_session: AsyncSession
-):
-    """PRD-P13, PRD-C2: a request of the table's third page, read under the default maximum of 1,000 and copied with
-    `start` 0 and a cap of 1,500 as `length`, answers the first 1,500 of the 2,500 rows its search matches, in its order, with both counts whole.
-    All rows (`length` -1) over the cap are refused instead (`test_all_rows_over_the_maximum_are_refused_with_the_counts_and_no_page`).
-    Catches a page cut or refused at the maximum the request was read with, and `recordsFiltered` cut at the cap."""
-    loaded_nodes(session)
-    listing = SQLTable(nodes, NODE_COLUMNS)
-    order = [{'column': 0, 'dir': 'desc'}]
-    page = request('id', 'label', start=20, search={'value': 'open'}, order=order)
-    capped = page.model_copy(update={'start': 0, 'length': 1_500})
-    for response in (listing.fetch_sync(capped, session), await listing.fetch(capped, async_session)):
-        assert ids(response) == list(range(NODES - 1, 0, -2))[:1_500]
-        assert (response.recordsTotal, response.recordsFiltered) == (NODES, 2_500)
 
 
 # -- a query text alone: the rows the app's full-text ranking matches, best first (PRD-F50, #603) --------------------

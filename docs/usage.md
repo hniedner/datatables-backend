@@ -1503,11 +1503,12 @@ from pydantic import BaseModel, Field, ValidationError
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from datatables_backend.fastapi import DataTablesParams
+from datatables_backend import DTParams
+from datatables_backend.fastapi import DataTablesParams, datatables_request_parser
 
 MAX_SELECTION = 10_000  # the most keys the app stores for one selection
 MAX_BODY = 256 * 1024  # the longest request with a selection: 10,000 keys of 11 characters are 120 KB
-GRAPH_CAP = 1_000  # the most nodes the graph draws
+GRAPH_CAP = 1_000  # the most matches the graph is restricted to
 
 graph_selection = sa.Table(
     'graph_selection',
@@ -1590,8 +1591,8 @@ none. The cache knows a selection by its id, so store a changed selection under 
 total is shown until its time runs out.
 
 A pick that means "this node and everything below it" can be thousands of keys, but the database knows them already.
-Where the hierarchy is stored as a closure table, a row for each node and each node below it, send the picked node alone
-and let the scope read the rest:
+Where the hierarchy is stored as a closure table, a row for each node with itself and with each node below it, send the
+picked node alone and let the scope read the rest:
 
 ```python
 from fastapi import Path
@@ -1615,8 +1616,8 @@ async def below_route(
 ```
 
 As with a stored selection, `recordsTotal` is then the number of the user's rows in the subtree, and the statement binds
-one value for the subtree however large it is. Nothing is stored and no key travels. A total cache knows the subtree by the
-picked node, so a changed hierarchy shows the old total until its time runs out.
+one value for the subtree however large it is. Nothing is stored and no key travels. A total cache knows the subtree by
+the picked node, so a changed hierarchy shows the old total until its time runs out.
 
 The other backends take the same `ranked`. Their scope above 256 keys is:
 
@@ -1634,37 +1635,55 @@ back to build the scope.
 
 ### The table's filters decide what the graph shows
 
-The graph needs the keys of the rows that match now, up to a cap, and how many match in all. Ask for them with a second
-request: the table's current parameters, with `start` 0 and the cap as `length`.
+The graph needs the keys of all the rows that match now. More than it can usefully show are not cut to a first part,
+which would hide matches without a sign: the graph then stays unrestricted, and the page says that too many match. Ask
+with a second request: the table's current parameters, for all rows (`length` -1), read under a maximum of the graph's
+own. Above that maximum the library answers `page_out_of_range` with both counts and no row ([page
+length](#page-length)).
 
 ```python
+GraphParams = Annotated[DTParams, Depends(datatables_request_parser(max_length=GRAPH_CAP))]
+
+
 @app.post('/documents/graph')
-async def graph_route(params: DataTablesParams, session: Session, tenant: Tenant) -> dict[str, Any]:
-    capped = params.model_copy(update={'start': 0, 'length': GRAPH_CAP, 'searchPanes_options': None})
-    response = await documents.fetch(capped, session, scope=documents_table.c.tenant_id == tenant)
+async def graph_route(params: GraphParams, session: Session, tenant: Tenant) -> dict[str, Any]:
+    whole = params.model_copy(update={'start': 0, 'length': -1, 'order': [], 'searchPanes_options': None})
+    response = await documents.fetch(whole, session, scope=documents_table.c.tenant_id == tenant)
+    too_many = response.errorCode == 'page_out_of_range'
     return {
-        'nodes': [row['id'] for row in response.data],
+        'nodes': None if response.error else [row['id'] for row in response.data],
         'matched': response.recordsFiltered,
-        'error': response.error,
+        'total': response.recordsTotal,
+        'too_many': too_many,
+        'error': None if too_many else response.error,
     }
 ```
 
+| What happened | `nodes` | `matched` | `too_many` | `error` |
+|---|---|---|---|---|
+| at most `GRAPH_CAP` rows match | the keys of all of them, in the key's order | their number | false | null |
+| more match | null | their number | true | null |
+| a user's mistake in a filter | null | 0 | false | the message |
+
+`total` is the number of the user's rows before any filter.
+
+`GRAPH_CAP` and `MAX_SELECTION` are the app's own settings, not limits of the library. For a "show all" action add a
+second route whose parser has a larger maximum, such as `datatables_request_parser(max_length=20_000)`: the page then
+picks a route, and the browser never names the number. The library's own bounds there are `max_result_window` and
+`max_filtered_count` (below).
+
+- The maximum comes from the parser, as a copy of a request keeps the maximum it was read with. The parser also refuses
+  a page longer than its maximum with a 422, so keep `GRAPH_CAP` at least as large as the longest page of the table.
 - Copy the parsed request; do not parse its `model_dump()` again. That would undo SearchBuilder's HTML escapes a second
   time, so that the graph finds other rows than the table for a value such as `&lt;`.
-- The copy is not checked again, so the cap may be above the `max_length` the request was read with. It is the server's
-  own number: never take it from the request.
-- `nodes` are the first rows in the table's own order, so the graph shows the top of what the user sees, and
-  `matched` is every match: "1,000 of 41,312".
 - The route ignores the picked nodes. If it did not, a click on one node would empty the graph around it.
-- Do not ask for all rows (`length` -1): when more match than `max_length`, that answers `page_out_of_range` and no
-  rows ([page length](#page-length)).
-- A user's mistake in a filter gives no node and an `error`; keep the graph as it is then.
-- On OpenSearch and Elasticsearch keep the cap within the table's `max_result_window`, 10,000 by default. Above it the
-  request is refused with `page_out_of_range` whenever more rows match than the window holds.
-- On a table with [`max_filtered_count`](#a-bounded-filtered-count), the rows and `matched` both stop at that bound, and
-  `recordsFilteredBounded` is true.
+- A table that holds more rows than the cap answers `too_many` before the user has filtered anything, too. `matched` is
+  then the `total`, so the page shows its notice only when `matched` is below it.
 - The request reads every declared column of each row, though the graph uses the key alone. What that costs is
-  [measured](databases.md#a-second-request-for-the-keys-of-a-graph-reads-every-declared-column).
+  [measured](databases.md#a-request-for-the-keys-of-a-graph-reads-every-declared-column).
+- On OpenSearch and Elasticsearch the smaller of the cap and the table's `max_result_window` (10,000 by default) holds.
+- On a table with [`max_filtered_count`](#a-bounded-filtered-count), a filter that matches more rows than that bound is
+  `too_many` as well, also below the cap, and `matched` is then the bound, which is below the `total`.
 
 ### The page
 
@@ -1675,6 +1694,7 @@ DataTables sends the picked nodes with each draw, and gives the parameters of it
 let picked = {}; // nothing picked
 let lastPick = 0;
 let lastGraph = 0;
+let graphFilters; // the filters the graph was last asked for
 
 const table = new DataTable('#documents', {
   serverSide: true,
@@ -1703,11 +1723,32 @@ async function pick(keys) {
   table.ajax.reload(); // from the first page
 }
 
-// Each draw may follow a changed filter: ask for the graph's nodes again
+// The parts of a request that decide which rows match, not their order or the page
+const filtersOf = ({ search, columns, searchBuilder, searchPanes }) =>
+  JSON.stringify([
+    search,
+    columns.map(({ data, search, columnControl }) => [data, search, columnControl]),
+    searchBuilder,
+    searchPanes,
+  ]);
+
 table.on('draw', async () => {
+  const params = table.ajax.params();
+  const filters = filtersOf(params);
+  if (filters === graphFilters) return; // a page turn, a sort or a pick
+  graphFilters = filters;
   const mine = ++lastGraph;
-  const answer = await post('/documents/graph', table.ajax.params());
-  if (mine === lastGraph && !answer.error) drawGraph(answer);
+  let answer;
+  try {
+    answer = await post('/documents/graph', params);
+  } catch (error) {
+    if (mine === lastGraph) graphFilters = undefined; // the next draw asks again
+    throw error;
+  }
+  if (mine !== lastGraph || answer.error) return; // the graph stays as it is
+  drawGraph(answer.nodes); // null when too many match: all its nodes, unrestricted
+  const narrowed = answer.matched < answer.total; // else no filter has left a row out: no notice
+  showNotice(answer.too_many && narrowed ? `Too many matches to show in the graph: ${answer.matched}` : '');
 });
 ```
 
@@ -1716,10 +1757,14 @@ table.on('draw', async () => {
   stay as they were; catch the error of `pick` where the graph calls it, and tell the user.
 - **Drop a late answer.** Two answers can arrive in the other order than they were asked for, so only the newest pick
   and the newest graph request count.
-- A page turn is a draw too. Compare the filters with the last ones sent to save that request.
+- **Ask for the graph only when a filter changed.** A page turn, a sort and a pick are draws too, but none of them
+  changes which rows match the filters. After a failed request the next draw asks again.
+- `drawGraph` and `showNotice` are your own: `drawGraph(null)` shows all the graph's nodes, `drawGraph(keys)` only
+  those, and an empty list none.
 
 (MEASURED 2026-12-23: the script was run in Node 26 against stand-ins for DataTables and `fetch`, with a refused
-selection, a refused graph request and answers out of order; not in a browser. READ from DataTables 3.1.8,
+selection, a refused graph request, answers out of order, too many matches, a page turn, a sort and changed filters; not
+in a browser. READ from DataTables 3.1.8,
 `dataTables.js`: `ajax.data` at lines 5578-5590 and `ajax.params()` at line 9730.)
 
 Source: PRD-F48 and PRD-O9 for `ranked`, PRD-F31 for the scope, PRD-C15 for the total cache, PRD-P13 and PRD-C12 for
