@@ -979,14 +979,18 @@ that found 100% of the true nearest 10 and of the nearest 100 on the mean, with 
 41 ms ([the entry](databases.md#opensearch-is-asked-for-more-neighbours-than-the-page-holds) has the figures, and what
 `faiss` still misses). That serves a field held in memory, OpenSearch's default. For a field mapped `mode: on_disk`, or on 3.x with a
 `compression_level` of `4x` or more, OpenSearch can read full vectors from disk again for each neighbour, and take many times longer: set
-how many are asked for with `candidates` ([below](#fewer-candidates-for-a-disk-based-opensearch-field)). **On Elasticsearch the page can still be full of documents that are not the nearest, with nothing
-logged** ([#721](https://github.com/hniedner/datatables-backend/issues/721)): 87 to 97% came back on the mean there, and
-at worst 30% ([the entry](databases.md#elasticsearch-can-fill-the-page-with-documents-that-are-not-the-nearest) says what
-helps). An answer of
-fewer than `top_k` documents is kept as found, with no error and no WARNING: it cannot be told from fewer matching
-documents. The `nmslib` engine refuses a filter inside the `knn` clause; index the field with `lucene` or `faiss`.
-On Elasticsearch the search considers `min(max(2 × top_k, 100), 10,000)` of its own `num_candidates` per shard, which `candidates` below does not set. A `dot_product` field takes unit-length vectors only, and Elasticsearch refuses a query
-vector of another length with its own error: normalise the vector, or map the field `max_inner_product`.
+how many are asked for with `candidates` ([below](#how-many-neighbours-to-ask-for)).
+
+Elasticsearch's default mappings search rounded vectors, so there the library asks for six times `top_k` and at least 2,000, with
+and without a filter, and has as many scored again from the stored floats. On the same abstracts that found 98 to 100% of the true
+nearest 10 and 100 on the mean and 89% or more at worst, in 6 to 34 ms. **Under a filter whose documents lie far from the query it can
+still miss most of the nearest, with nothing logged** ([the entry](databases.md#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)).
+Each vector scored again is a read: where memory does not hold them, `candidates` asks for fewer. A `dot_product` field takes
+unit-length vectors only, and Elasticsearch refuses a query vector of another length with its own error: normalise the
+vector, or map the field `max_inner_product`.
+
+An answer of fewer than `top_k` documents is kept as found, with no error and no WARNING: it cannot be told from fewer matching
+documents. On OpenSearch the `nmslib` engine refuses a filter inside the `knn` clause; index the field with `lucene` or `faiss`.
 
 Check the declaration once, at start-up, with the client:
 
@@ -1008,12 +1012,14 @@ Elasticsearch; for a dotted field also a client without `field_caps`, and a refu
 does; and with `nested_vectors` on OpenSearch a server before 3.5.0 (below) or a version it could not read through
 `info()`, which needs `cluster:monitor/main`. It returns `False` exactly when it logged a WARNING (PRD-D25).
 
-### Fewer candidates for a disk-based OpenSearch field
+### How many neighbours to ask for
 
 `VectorSearch('embedding', 768, candidates=300)` asks each shard for 300 neighbours in every nearest-documents search, with and
 without a filter, and the page still takes `top_k`. It is a whole number from `top_k` to 10,000. More neighbours find
-more of the true nearest documents and mostly take longer. Leave it unset on a field held in memory: there 10,000 costs
-little, and fewer can miss documents. What each number gave under `mode: on_disk`, OpenSearch 3.10.0, 1,000,000 documents of 768
+more of the true nearest documents and mostly take longer. Leave it unset where memory holds the field: more costs
+little there, and fewer can miss documents. A SQL table refuses it when it is built.
+
+**On OpenSearch** it matters for a disk-based field. What each number gave under `mode: on_disk`, OpenSearch 3.10.0, 1,000,000 documents of 768
 dimensions, one shard, in 8 GB of memory that did not hold the full vectors: the share of the true nearest documents on
 the page, on the mean and at worst, and the median time.
 
@@ -1033,10 +1039,33 @@ Each time is the median of 40 requests, and those under the category scatter. So
 100, 1,000 pays where the filters are broad; under the category it was no faster than unset and lost more. Under a filter whose documents
 lie far from the query fewer neighbours find far fewer of them, and even 10,000 missed most there. OpenSearch 2.19 scores more
 vectors again for the same number ([its figures](databases.md#opensearch-is-asked-for-more-neighbours-than-the-page-holds)).
-Measure it on your own index and filters. A SQL table refuses `candidates` when it is built, and Elasticsearch at the first
-request with a query vector: its two numbers work differently ([#721](https://github.com/hniedner/datatables-backend/issues/721)).
+`candidates=top_k` is the request of 2.5.0.
 
-`check_vector_search` names each disk-based or compressed index at `INFO`, as `datatables_vector_search_candidates`, while `candidates`
+**On Elasticsearch** as many vectors are searched and scored again from the stored floats, on any mapping that rounds them (the default). On
+8.19.26, `int8_hnsw`, 1,000,000 documents of 768 dimensions, one shard, in 8 GB of memory that did not hold all the vectors,
+40 requests a time, in a run whose vectors were partly in memory (just after
+the machine's file cache was dropped a request took up to 1.7 times as long, [the figures](databases.md#elasticsearch-scores-many-neighbours-again-and-can-miss-the-nearest-under-a-far-filter)):
+
+| `top_k` | `candidates` | no filter | a category | a filter that keeps 70% |
+|---|---|---|---|---|
+| 10 | 2.6.0 | 78%, 20%, 7 ms | 68%, 20%, 18 ms | 81%, 30%, 6 ms |
+| | 100 | 98%, 70%, 9 ms | 97%, **20%**, 23 ms | 99%, 80%, 8 ms |
+| | 500 | 99%, 70%, 21 ms | 99%, 60%, 38 ms | 100%, 100%, 19 ms |
+| | **1,000** | 100%, 100%, 24 ms | 100%, 100%, 55 ms | 100%, 100%, 25 ms |
+| | unset: 2,000 | 100%, 100%, 39 ms | 100%, 100%, 73 ms | 100%, 100%, 39 ms |
+| 100 | 2.6.0 | 88%, 46%, 10 ms | 86%, 67%, 30 ms | 91%, 55%, 11 ms |
+| | 300 | 96%, 68%, 19 ms | 97%, 86%, 32 ms | 98%, 82%, 19 ms |
+| | **1,000** | 99.6%, 89%, 38 ms | 99.6%, 94%, 51 ms | 99.9%, 98%, 37 ms |
+| | unset: 2,000 | 99.9%, 98%, 50 ms | 99.7%, 94%, 57 ms | 99.9%, 98%, 54 ms |
+
+So 1,000 is a good number where the times matter, and with `bbq_hnsw`, the default of 9.x, below 1,000 more is lost. No value gives the request
+of 2.6.0 back, which scored nothing again under `int8_hnsw`; under `bbq_hnsw`, the default of 9.x, a number below 6 × `top_k`, or 300 if that is more, scores fewer again than
+8.19 to 9.2 did by themselves, and below 3 × `top_k` than later versions did. On every mapping a number below 2 × `top_k`, or 100 if that is more,
+searches less widely than 2.6.0 did. The number also takes the place of an `oversample` the mapping sets. On a mapping that rounds nothing (`hnsw`) nothing is scored again.
+
+Measure it on your own index and filters.
+
+On OpenSearch `check_vector_search` names each disk-based or compressed index at `INFO`, as `datatables_vector_search_candidates`, while `candidates`
 is unset; that is no WARNING, and the check's result is unchanged.
 
 ### Fused with a full-text ranking

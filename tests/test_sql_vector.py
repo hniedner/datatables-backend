@@ -951,7 +951,7 @@ def test_a_djangotable_vector_search_that_is_no_declaration_raises_type_error_na
 
 @pytest.mark.parametrize('kind', ['SQLTable', 'DjangoTable'])
 def test_candidates_is_refused_when_a_sql_table_is_built(kind: str, django_configured: None):
-    """PRD-D25, #722: `candidates` is what OpenSearch is asked for, and no SQL database has it, so `SQLTable` and
+    """PRD-D25, #722: `candidates` is what a search engine is asked for, and no SQL database has it, so `SQLTable` and
     `DjangoTable` raise `ValueError` when they are built with it, before any dialect is known, naming it and saying to
     remove it; the same declaration without it is taken. Catches the setting taken and ignored, one refused at the
     first request only, and a `DjangoTable` that hands its declaration on without its being checked when it is
@@ -3976,7 +3976,7 @@ SLOWER_FINDINGS = [
     ),
     pytest.param(
         SlowerFinding(
-            ('not checked',),
+            ("the table's source is no Table", 'not checked'),
             on=lambda: SQLTable(
                 select(declared).subquery('dtb_test_vec_select'),
                 ITEM_COLUMNS,
@@ -3984,6 +3984,18 @@ SLOWER_FINDINGS = [
             ),
         ),
         id='a select',
+    ),
+    pytest.param(
+        SlowerFinding(
+            ('the child table of child_vectors is no Table', 'not checked'),
+            on=lambda: SQLTable(
+                declared,
+                ITEM_COLUMNS,
+                vector_search=VectorSearch('embedding', 3),
+                child_vectors=child_vectors(select(chunks).subquery('dtb_test_vec_chunk_select')),
+            ),
+        ),
+        id='a select of the child table',
     ),
     pytest.param(
         SlowerFinding(
