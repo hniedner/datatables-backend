@@ -61,11 +61,17 @@ def checked_vector_search(vector_search: object, source: FromClause) -> VectorSe
 
     Raises:
         TypeError: it is neither.
+        ValueError: it sets ``candidates``, which only OpenSearch takes.
         SchemaError: the source has no column of its field.
     """
     vector_search = vector_declaration(vector_search)
     if vector_search is None:
         return None
+    if vector_search.candidates is not None:
+        raise ValueError(
+            f'vector_search sets candidates to {vector_search.candidates}, the neighbours OpenSearch is asked for, '
+            'which no SQL database takes: remove candidates.'
+        )
     if vector_search.field not in source.columns:
         raise SchemaError(
             f'{source} has no column {vector_search.field}, which vector_search names: name the vector column as the '

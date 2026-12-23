@@ -664,7 +664,7 @@ not supported.
 A table may declare one vector column, with its dimensions and its distance, that a query vector is compared with.
 
 The declaration is `VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None,
-extension_schema=None, vector_type='vector', distance_column=None)`, passed as `vector_search=`. `SQLTable` takes it on PostgreSQL with
+extension_schema=None, vector_type='vector', distance_column=None, candidates=None)`, passed as `vector_search=`. `SQLTable` takes it on PostgreSQL with
 pgvector 0.8.0 or later (`docs/databases.md` gives the versions tested and pgvector's bounds), and `DjangoTable` over
 it, on SQLite with the sqlite-vec extension, which the app loads on each connection, over a BLOB column of
 `dimensions` float32 values, and on DuckDB 1.1 or later over a list or an array of FLOAT or DOUBLE (`FLOAT[]`,
@@ -694,6 +694,10 @@ declares such fields (a row deleted or left without a vector between the two sho
 distance), is no declared column (it is never searched or ordered by, PRD-D6), and a name a
 declared column has raises `SchemaError` when the table is built; `DjangoTable` takes it as `SQLTable` does, and
 `SearchTable` as the paragraph on the engines below says.
+A declaration can set how many neighbours OpenSearch is asked for in a nearest-documents search; unset, the library
+chooses (PRD-C21). `candidates` is a whole number from `top_k` to 10,000, and `None` by default: it is the `k` of every such
+search, which each shard answers, with a filter and without. `SQLTable` and `DjangoTable` raise `ValueError` for it when they are built, and on
+Elasticsearch a request with a query vector raises `SchemaError` before any query, and the declaration check lists it.
 A declaration that breaks one of these rules, or names an empty `field` or `extension_schema`, raises `TypeError` or
 `ValueError` when it is built. A `fetch` with a query vector on another dialect raises `SchemaError` before any query,
 naming PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB, Oracle, MariaDB and SQL Server 2025, after the app's mistakes of PRD-F49, so that an app's own
@@ -834,6 +838,8 @@ Elasticsearch, which answers either way, each logs a WARNING. A nested field ins
 supported and raises. With `nested_vectors` on OpenSearch the check reads the server's version through the client's
 `info()` and logs a WARNING before 3.5.0 (section 5), and one naming why when it cannot read it: a client without
 `info()`, a server that does not serve it, a refusal (naming `cluster:monitor/main`) or an answer without a version.
+On OpenSearch, while `candidates` is unset, an index whose mapping of the field can have full vectors read again (`mode: on_disk` but at `1x` or `2x`, or a
+`compression_level` of `4x` or more but `4x` under `mode: in_memory`, or `faiss`'s `sq` encoder at 1, 2 or 4 bits) is named at `INFO`, as `datatables_vector_search_candidates`, which changes neither the result nor what is raised.
 
 - **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters inside
   the neighbour search, where a list of keys from outside (PRD-F48) can leave a short page while more rows match further
@@ -2250,7 +2256,7 @@ measures the whole table, a filtered one too (decision 041).
 On the search engines the nearest rows are the engine's answer at every size: one nearest-rows query, the request's
 filters inside it, sorted by the score and then the unique key, whose first `top_k` hits are the rows kept. OpenSearch is
 asked for more neighbours than that, as an engine asked for `top_k` can fill the page with others than the nearest: a `k`
-of 10,000 with a filter, else twice `top_k` and at least 500 (decision 042). Elasticsearch is asked for a `k` of `top_k`
+of the declaration's `candidates`, or where it sets none of 10,000 with a filter, else twice `top_k` and at least 500 (decision 042). Elasticsearch is asked for a `k` of `top_k`
 and considers `min(max(2 × top_k, 100), 10,000)` candidates (`num_candidates`, measured in decision 029), which can miss
 some of the nearest (decision 042). An answer of
 fewer than `top_k` hits is not told from fewer matching documents, so it raises nothing and logs nothing. Two copies of

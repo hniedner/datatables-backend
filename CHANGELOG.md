@@ -5,6 +5,15 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Added
+
+- `VectorSearch(candidates=...)`: how many neighbours OpenSearch is asked for in each search of the nearest documents (PRD-D25,
+  #722). Set it on a disk-based field, which 2.6.0 made slow: at a `top_k` of 10 over 1,000,000 documents, 300 found all of
+  the nearest 10 in 15 to 56 ms, without a filter, under a category and under one that keeps 70%, where the default takes 22 to 307. Under a
+  filter whose documents lie far from the query fewer neighbours lose more. Unset, no request changes. A SQL table and Elasticsearch refuse it.
+- `check_vector_search` names each disk-based or compressed OpenSearch index at `INFO` while `candidates` is unset, as
+  `datatables_vector_search_candidates`, a new log event; its result is unchanged.
+
 ### Fixed
 
 - PostgreSQL: the WARNING `datatables_nearest_rows_approximate` no longer says that an index answered where the column may
@@ -27,7 +36,7 @@ says today, with a `compression_level` of `4x` or more. A search by meaning find
 OpenSearch reads up to 10,000 full vectors a shard for it. Measured with `on_disk` on OpenSearch 3.10 over 1,000,000 documents
 that memory did not hold, at a `top_k` of 10: a request without a filter took 70 ms for 21, one under a category 795 ms for 117,
 and one under a filter that keeps 70% of the documents 577 ms for 29. On 2.19 it was 140 to 286 ms for 21 to 90 over 140,000
-documents; 1,000,000 were not measured there. Map the field without either setting, or stay on 2.5.0; a fix is planned for 2.6.1.
+documents; 1,000,000 were not measured there. Map the field without either setting, or set `candidates`, which came with 2.7.0.
 No default is disk-based.
 [The entry](docs/databases.md#opensearch-is-asked-for-more-neighbours-than-the-page-holds) has every figure.
 

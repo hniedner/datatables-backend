@@ -104,6 +104,7 @@ from ._opensearch.vector import Nearest
 from ._opensearch.vector import Vector
 from ._opensearch.vector import check_nested
 from ._opensearch.vector import draw_of
+from ._opensearch.vector import elastic_refusal
 from ._opensearch.vector import engine_full_text
 from ._opensearch.vector import engine_vector
 from ._opensearch.vector import text_query
@@ -150,6 +151,7 @@ from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import InvalidFilterError
 from .protocol import PartialResultError
+from .protocol import SchemaError
 from .rows import RowHooks
 from .rows import check_row_hooks
 
@@ -416,7 +418,8 @@ class SearchTable:
             search of the page's documents after the page's (#681), so the cluster must allow inline scripts; a name a
             declared column has raises ``SchemaError``. ``TypeError`` unless a ``VectorSearch`` or None;
             ``ValueError`` when it sets ``max_exact_rows`` or ``extension_schema``, sets ``vector_type='halfvec'``,
-            names ``_id``, or has a ``top_k`` above ``max_result_window``.
+            names ``_id``, or has a ``top_k`` above ``max_result_window``. Its ``candidates`` is for OpenSearch alone:
+            with an Elasticsearch client a ``query_vector`` then raises ``SchemaError``.
         full_text_search: The index's full-text ranking, a ``FullTextSearch``, which ranks a ``query_text`` passed to
             ``fetch`` alone, or fused with the nearest documents beside a query vector (PRD-F50). Its ``query`` takes
             the text and returns a query, which the text half puts in ``bool.must`` beside the request's filters in
@@ -547,6 +550,7 @@ class SearchTable:
                 ``max_result_window``; or the table's unique key has several columns; or ``query_vector`` holds a value
                 ``SQLTable.fetch`` refuses (another length than ``dimensions``, an element that is NaN, infinite or
                 too large, the zero vector under cosine).
+            SchemaError: ``query_vector`` is given to an Elasticsearch client, and the table declares ``candidates``.
         """
         text = self._query_text(query_text, ranked)
         vector = self._query_vector(query_vector, ranked, client)
@@ -701,6 +705,7 @@ class SearchTable:
             TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await, or as
                 ``fetch`` raises it.
             ValueError: as ``fetch`` raises it.
+            SchemaError: as ``fetch`` raises it.
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
@@ -722,7 +727,10 @@ class SearchTable:
         if vector is None:
             return None
         declaration, floats = query_vector(vector, self._vector_search, ranked=ranked is not None)
-        return Vector(declaration, floats, elastic=is_elastic(client), nested=self._nested)
+        elastic = is_elastic(client)
+        if elastic and (refusal := elastic_refusal(declaration)) is not None:
+            raise SchemaError(refusal)
+        return Vector(declaration, floats, elastic=elastic, nested=self._nested)
 
     # -- the start-up check -----------------------------------------------------------------------------------------
 
@@ -775,7 +783,9 @@ class SearchTable:
         one ``field_caps`` call, when the client has it, reads the types of the object fields on its path against
         ``nested_vectors`` (PRD-D26); with ``nested_vectors`` on OpenSearch one ``info()`` call reads the server's
         version, as before 3.5.0 a nested search finds no row under a filter other than exact values. A WARNING is
-        logged for each finding that leaves something unchecked, before any raise.
+        logged for each finding that leaves something unchecked, before any raise, and an INFO record, which is no
+        finding, for each OpenSearch index whose mapping can have full vectors read again, while the declaration sets no
+        ``candidates``.
 
         Returns:
             False when it logged a WARNING (the server refused a call with a 403, a mapping reports no space or no
@@ -790,8 +800,8 @@ class SearchTable:
                 other dimensions, holds no floats, is indexed by ``nmslib`` (which refuses a filter inside the ``knn``
                 clause) or mapped ``index: false``, is ranked by another space or similarity than ``distance`` names,
                 or is mapped two ways across the indices; and on OpenSearch a nested field on the path that
-                ``nested_vectors`` does not name, or ``nested_vectors`` naming an object field, and on either engine a
-                nested field inside another.
+                ``nested_vectors`` does not name, or ``nested_vectors`` naming an object field, on Elasticsearch
+                ``candidates``, and on either engine a nested field inside another.
         """
         check = self._vector_check(client)
         try:

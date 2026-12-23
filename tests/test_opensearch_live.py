@@ -3339,3 +3339,28 @@ async def test_a_stored_vector_of_no_length_under_cosine_shows_none_and_the_page
     for response in await edge_answers(field, 'cosine', edge_client, async_client):
         expected = {'q': near(0.0), 'z': None, 'o': near(reckoned('cosine', [0, 1, 0], EDGE_QUERY))}
         assert distances(response) == expected
+
+
+@pytest.mark.skipif(ELASTIC, reason="#722: `candidates` and `mode: on_disk` are OpenSearch's")
+def test_a_disk_based_field_takes_candidates_and_the_check_names_the_setting_on_opensearch(
+    caplog: pytest.LogCaptureFixture,
+):
+    """PRD-D25, #722 on the cluster: over a field mapped `mode: on_disk`, `candidates` of `top_k` and of 10,000 are both
+    answered with a full page, and with none set `check_vector_search_sync` returns True and names the setting once.
+    Catches a bound the cluster does not share, and a mapping read under keys the cluster's answer does not have, which
+    a recorded mapping cannot show."""
+    disk = {'type': 'knn_vector', 'dimension': FAR_DIMENSIONS, 'space_type': 'cosinesimil', 'mode': 'on_disk'}
+    query, documents = quantized_documents()
+    caplog.set_level('INFO', logger='datatables_backend')
+    with one_segment(QUANTIZED_INDEX, disk, documents) as client:
+        for candidates in (FAR_TOP_K, 10_000):
+            declared = VectorSearch('embedding', FAR_DIMENSIONS, top_k=FAR_TOP_K, candidates=candidates)
+            table = SearchTable(
+                QUANTIZED_INDEX, [IndexColumn('id', text='keyword')], unique_key='id', vector_search=declared
+            )
+            response = table.fetch_sync(request('id', order=[]), client, **nearest(query))
+            assert len(full_page(response, len(documents))) == FAR_TOP_K
+        assert far_table(QUANTIZED_INDEX).check_vector_search_sync(client) is True
+    told = [record.getMessage() for record in caplog.records if 'candidates' in record.getMessage()]
+    assert len(told) == 1, told
+    assert QUANTIZED_INDEX in told[0]

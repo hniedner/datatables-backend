@@ -398,8 +398,9 @@ class SQLTable:
             unless None or a whole number of at least 1.
         vector_search: The table's vector column, a ``VectorSearch``, which a ``query_vector`` passed to ``fetch`` is
             compared with, on a database that runs a search by meaning (PRD-D25 names them, and docs/databases.md gives
-            each one's rules). Raises ``TypeError`` unless a ``VectorSearch`` or None, and ``SchemaError`` when the
-            source has no column of its ``field``.
+            each one's rules). Raises ``TypeError`` unless a ``VectorSearch`` or None, ``ValueError`` when it sets
+            ``candidates``, which only OpenSearch takes, and ``SchemaError`` when the source has no column of its
+            ``field``.
         full_text_search: The table's full-text ranking, a ``FullTextSearch``, which ranks a ``query_text`` passed to
             ``fetch`` alone, or fused with the nearest rows beside a query vector (PRD-F50). Its ``query`` is called
             here, once, with a bind parameter in place of the text, and returns a pair of SQL expressions over the

@@ -382,24 +382,40 @@ DECLARATION_MISTAKES = [
         ('v', 3), {'distance_column': 5}, TypeError, 'distance_column must be a str', id='a distance column of no str'
     ),
     pytest.param(('v', 3), {'distance_column': ''}, ValueError, 'distance_column', id='an empty distance column'),
+    # #722. The value too: Python's own TypeError for an unknown keyword names `candidates`. A bool and a float in the
+    # range, which every comparison takes
+    pytest.param(
+        ('v', 3), {'top_k': 1, 'candidates': True}, TypeError, ('candidates', 'True'), id='candidates as a bool'
+    ),
+    pytest.param(('v', 3), {'candidates': 500.0}, TypeError, ('candidates', '500.0'), id='candidates as a float'),
+    pytest.param(
+        ('v', 3), {'candidates': 99}, ValueError, ('candidates', '99', 'top_k'), id='candidates below the default top_k'
+    ),
+    pytest.param(('v', 3), {'candidates': 0}, ValueError, ('candidates', '0', 'top_k 100'), id='candidates of 0'),
+    pytest.param(
+        ('v', 3), {'candidates': 10_001}, ValueError, ('candidates', '10001', '10000'), id='candidates above 10,000'
+    ),
 ]
 
 
 @pytest.mark.parametrize(('args', 'options', 'error', 'named'), DECLARATION_MISTAKES)
 def test_a_vector_declaration_that_breaks_a_rule_raises_when_it_is_built(
-    args: tuple[Any, ...], options: dict[str, Any], error: type[Exception], named: str
+    args: tuple[Any, ...], options: dict[str, Any], error: type[Exception], named: str | tuple[str, ...]
 ):
     """PRD-D25: `VectorSearch` refuses each broken rule when it is built, a wrong type with `TypeError` and a wrong
     value with `ValueError`, naming the argument (and `top_k` where `max_exact_rows` is below it; for a `vector_type`
     that is no str, the values it takes): a field that is no
     name or empty, dimensions that are no whole number from 1 to 16,000, a distance outside the library's three
     names, a `top_k` outside 1 to 1,000, a `max_exact_rows` that is no whole number or below `top_k`, a schema that is
-    no name or empty, a `vector_type` other than `'vector'` or `'halfvec'` (`TypeError` for one that is no str).
-    Catches a rule left to the first request (or to the database), a bool taken as a number, and a bound off by one;
-    the test below holds each bound's other side."""
+    no name or empty, a `vector_type` other than `'vector'` or `'halfvec'` (`TypeError` for one that is no str), and
+    `candidates` (#722) that is no whole number, below `top_k` or above 10,000, whose message also names the value and
+    the bound it broke. Catches a rule left to the first request (or to the database or the cluster, which refuses a
+    `k` above 10,000), a bool taken as a number, and a bound off by one; the test below holds each bound's other side,
+    and `candidates`' is held by the draws of tests/test_opensearch_vector.py, as `SQLTable` takes none."""
     with pytest.raises(error) as raised:
         VectorSearch(*args, **options)
-    assert named in str(raised.value), str(raised.value)
+    message = str(raised.value).replace(',', '')  # a number is named with its thousands separated or not
+    assert [name for name in ([named] if isinstance(named, str) else named) if name not in message] == [], message
 
 
 @pytest.mark.parametrize(
@@ -931,6 +947,28 @@ def test_a_djangotable_vector_search_that_is_no_declaration_raises_type_error_na
     error = raised(lambda: DjangoTable(VecItem, ITEM_COLUMNS, vector_search=cast('Any', 'v')))
     assert isinstance(error, TypeError), repr(error)
     assert 'VectorSearch(' in str(error), error
+
+
+@pytest.mark.parametrize('kind', ['SQLTable', 'DjangoTable'])
+def test_candidates_is_refused_when_a_sql_table_is_built(kind: str, django_configured: None):
+    """PRD-D25, #722: `candidates` is what OpenSearch is asked for, and no SQL database has it, so `SQLTable` and
+    `DjangoTable` raise `ValueError` when they are built with it, before any dialect is known, naming it and saying to
+    remove it; the same declaration without it is taken. Catches the setting taken and ignored, one refused at the
+    first request only, and a `DjangoTable` that hands its declaration on without its being checked when it is
+    built."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    def built(**options: Any) -> object:
+        declaration = VectorSearch('v', 3, **options)
+        if kind == 'SQLTable':
+            return SQLTable(items, ITEM_COLUMNS, vector_search=declaration)
+        return DjangoTable(VecItem, ITEM_COLUMNS, vector_search=declaration)
+
+    assert raised(built) is None
+    error = raised(lambda: built(candidates=500))
+    assert isinstance(error, ValueError), repr(error)
+    assert ['candidates' in str(error), 'remove' in str(error).lower()] == [True, True], error
 
 
 # -- DjangoTable's nearest child's columns and filter, when the table is built (#682) --------------------------------

@@ -130,9 +130,23 @@ two requests in turn, the first of two passes:
 | 100 | 0.924, 0.75, 46 → 0.997, 0.93, 91 | 0.797, 0.45, 269 → 1.000, 1.00, 680 | 0.920, 0.78, 54 → 1.000, 1.00, 586 |
 
 The second pass took 3 to 9 times as long, in both requests; why was not established. The rule is kept all the same,
-as it serves the default, a field in memory, and `on_disk` is a stated limit. #722 looks for a request that costs it less: a
-smaller `k` under a filter was not measured on OpenSearch, and the query's own `rescore` cannot help, as its smallest factor is 1.0 (READ
-in `RescoreContext`).
+as it serves the default, a field in memory. The query's own `rescore` cannot help, as its smallest factor is 1.0 (READ in `RescoreContext`).
+
+**Fewer neighbours, measured for #722** (2026-12-23, the same data; 30 queries for the share kept, exact answers from the
+cluster; the filters are the largest category, a random 70%, and the 70% and 95% of the documents farthest from each query):
+
+- No smaller number serves every mapping. In memory, 140,416 abstracts, merged, `top_k` 100, a `k` of 10,000 → 1,000: `faiss`
+  under the random filter 1.000, 1.00 → 0.943, 0.65; `lucene` on 3.10.0 under the farthest 95% 0.999, 0.99 → 0.969, 0.89. Under
+  `on_disk` at 1,000,000 documents 1,000 is about three times as fast as 10,000 under the random filter and keeps 0.999, 0.96.
+- So the number is the app's to set where the field is not in memory, `VectorSearch(candidates=...)`, one number for every draw; the
+  usage guide has its table. `None` keeps the rule above. Those runs had the server to itself, unlike the ones above,
+  and all of them were faster: 307 ms for 577.
+- `method_parameters.ef_search` is not sent. With a `k` of twice `top_k`, at least 50, and an `ef_search` of 1,000, it did not reach
+  what a `k` of 1,000 keeps under the category in `faiss` or `on_disk`, the mappings it was run on (`top_k` 100: `faiss`, merged, 0.924 for 0.988; `on_disk` on 3.10.0
+  0.945 for 0.998). Under the farthest 95% it helped `faiss` as indexed (`top_k` 10: 0.910, where a `k` of 300 keeps 0.357)
+  and not merged (0.423 for 0.717). At 10,000 it took 80 to 350 ms on 2.19.7.
+- Under the farthest 95% `on_disk` keeps less than a field in memory: 0.937 of the nearest 10 for 0.997, at a `k` of 10,000 over
+  140,416 documents, as indexed; over 1,000,000 it was 0.410, where no field in memory was measured.
 
 ## Child vectors and fusion
 
