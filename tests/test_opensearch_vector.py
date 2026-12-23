@@ -49,8 +49,10 @@ from typing import Any
 from typing import cast
 
 from elastic_transport import ApiResponseMeta
+from elasticsearch import ApiError
 from elasticsearch import AsyncElasticsearch
 from elasticsearch import AuthorizationException as ElasticAuthorizationException
+from elasticsearch import BadRequestError
 from elasticsearch import Elasticsearch
 from opensearchpy import AsyncOpenSearch
 from opensearchpy import OpenSearch
@@ -433,7 +435,12 @@ def close_to(gap: float | None) -> object:
 
 
 def is_fields_search(body: Mapping[str, Any]) -> bool:
-    """Whether a search is the row fields' (#681): the only one that sends a `script_score`."""
+    """Whether a search is the row fields' (#681): a `script_score` of the page's documents, by their ids."""
+    return is_scripted(body) and '"ids"' in json.dumps(body)
+
+
+def is_scripted(body: Mapping[str, Any]) -> bool:
+    """Whether a search scores by a script: the row fields' (#681), or Elasticsearch's exact draw (#727)."""
     return 'script_score' in json.dumps(body)
 
 
@@ -1610,6 +1617,145 @@ def elastic_knn(body: Mapping[str, Any], vector_field: str = FIELD) -> Mapping[s
     return spec
 
 
+#: The most matching vectors Elasticsearch's filtered draw scores one by one (#727), the library's own number: a change
+#: of it changes this line
+CEILING = 200_000
+#: The shards of an answer that one of two did not give
+PARTIAL = {'total': 2, 'successful': 1, 'failed': 1}
+
+
+def elastic_error(status: int, reason: str, kind: str = 'query_shard_exception') -> ApiError:
+    """elasticsearch-py's error for a search every shard failed with ``reason``, shaped as Elasticsearch 8.19.26 and
+    9.5.7 answer it: the reason under `root_cause`, `all shards failed` above it."""
+    cause = {'type': kind, 'reason': reason}
+    error = {
+        'root_cause': [cause],
+        'type': 'search_phase_execution_exception',
+        'reason': 'all shards failed',
+        'phase': 'query',
+        'grouped': True,
+        'failed_shards': [{'shard': 0, 'index': 'docs-1', 'node': 'n', 'reason': cause}],
+    }
+    raised_as = {400: BadRequestError, 403: ElasticAuthorizationException}.get(status, ApiError)
+    meta = elastic_answer({}).meta
+    return raised_as(
+        'search_phase_execution_exception',
+        ApiResponseMeta(status, '1.1', meta.headers, 0.0, meta.node),
+        {'error': error, 'status': status},
+    )
+
+
+#: What a cluster answers that refuses the script (MEASURED on 8.19.26 and 9.5.7, #727 and docs/databases.md): the
+#: reason and a word of the cause the WARNING names
+REFUSALS = [
+    pytest.param(
+        "[script score] queries cannot be executed when 'search.allow_expensive_queries' is set to false.",
+        'search.allow_expensive_queries',
+        id='expensive-queries-not-allowed',
+    ),
+    pytest.param('failed to create query: cannot execute [inline] scripts', 'inline', id='no-inline-scripts'),
+]
+
+
+def kind_of(body: Mapping[str, Any]) -> str:
+    """What a search is for: `count` (the matching vectors, #727), `script` or `knn` (a draw), `text` (a query text's
+    half), `fields` (the row fields), `lists` (option lists) or `page`."""
+    if is_scripted(body):
+        return 'fields' if is_fields_search(body) else 'script'
+    if is_draw(body):
+        return 'knn'
+    if aggregations := aggregations_of(body):
+        return 'count' if any('nested' in each for each in aggregations.values()) else 'lists'
+    return 'text' if is_text_half(body) else {0: 'count'}.get(body.get('size', 10), 'page')
+
+
+def sent(client: Cluster) -> list[str]:
+    """The kinds of the searches sent, in order, the option lists aside."""
+    return [kind for kind in map(kind_of, client.searches) if kind != 'lists']
+
+
+def draws_sent(client: Cluster) -> list[str]:
+    """`sent`, only what a draw of the nearest documents sends."""
+    return [kind for kind in sent(client) if kind in ('count', 'script', 'knn')]
+
+
+def of_kind(client: Cluster, kind: str) -> list[Mapping[str, Any]]:
+    """The searches of ``kind``, in the order sent."""
+    return [body for body in client.searches if kind_of(body) == kind]
+
+
+def without_vector_clause(clauses: Sequence[str], vector_field: str) -> list[str]:
+    """``clauses`` but the one that asks for a vector, which must be there: the script fails on a document without."""
+    has_vector = json.dumps({'exists': {'field': vector_field}})
+    assert list(clauses).count(has_vector) == 1, clauses
+    return [clause for clause in clauses if clause != has_vector]
+
+
+@dataclass(frozen=True)
+class CountRead:
+    """A count of the matching vectors: the filters it is under, whether it counts nested vectors, and where a flat one
+    stops counting."""
+
+    filters: list[str]
+    nested: bool
+    limit: int
+
+
+def read_count(body: Mapping[str, Any], vector_field: str) -> CountRead:
+    """The count ``body`` asks for: of the documents that hold the vector field, or of the nested vectors."""
+    assert body['size'] == 0, body
+    aggregations = aggregations_of(body)
+    if aggregations is None:
+        filters = without_vector_clause(conjuncts(body['query']), vector_field)
+        assert type(body['track_total_hits']) is int, body
+        return CountRead(filters, nested=False, limit=body['track_total_hits'])
+    held_by = {'filter': {'exists': {'field': vector_field}}}
+    assert aggregations == {'vectors': {'nested': {'path': NESTED}, 'aggs': {'held': held_by}}}, aggregations
+    return CountRead(conjuncts(body['query']), nested=True, limit=0)
+
+
+@dataclass(frozen=True)
+class DrawRead:
+    """A draw by script (#727): the filters it is under, the distance its script computes, of which field, with which
+    parameters, and whether it scores a document by its best nested vector."""
+
+    filters: list[str]
+    distance: str
+    vector_field: str
+    params: Mapping[str, Any]
+    nested: bool
+
+
+def read_draw(body: Mapping[str, Any]) -> DrawRead:
+    """The draw ``body`` asks for: a `script_score` over the filters and the vector's `exists`, or a `bool` of the
+    filters and a `nested` query of a `script_score` over the vectors, scored by the best."""
+    query = body['query']
+    if 'script_score' in query:
+        spec, nested = query['script_score'], False
+        clauses = conjuncts(spec['query'])
+    else:
+        assert set(query['bool']) == {'filter', 'must'}, query
+        [clause] = listed(query['bool']['must'])
+        assert (clause['nested']['path'], clause['nested']['score_mode']) == (NESTED, 'max'), clause
+        assert 'inner_hits' not in clause['nested'], clause
+        spec, nested = clause['nested']['query']['script_score'], True
+        clauses = [*conjuncts({'bool': {'filter': query['bool']['filter']}}), *conjuncts(spec['query'])]
+    distance, name = scripted(spec['script'], elastic=True)
+    filters = sorted(without_vector_clause(clauses, name))
+    return DrawRead(filters, distance, name, spec['script']['params'], nested)
+
+
+def vectors_of(document: Stored, vector_field: str) -> list[list[float]]:
+    """The vectors a document holds in ``vector_field``: its own, or its chunks'."""
+    held_by = [document.source] if vector_field == FIELD else document.source.get(NESTED, [])
+    return [each[FIELD] for each in held_by if each.get(FIELD) is not None]
+
+
+def vector_count(document: Stored, vector_field: str) -> int:
+    """How many vectors a document holds: one for a document that has a knn score alone."""
+    return len(vectors_of(document, vector_field)) or int(document.score is not None)
+
+
 class ElasticCluster(Cluster):
     """`Cluster` as Elasticsearch answers (decision 029): a draw is a search with a top-level `knn` {field,
     query_vector, k, num_candidates, filter}, answered with the `k` nearest documents its filter (one query or a list)
@@ -1618,12 +1764,78 @@ class ElasticCluster(Cluster):
     query there), a `query` beside the top-level `knn` (whose matches Elasticsearch adds to the hits), a
     `num_candidates` below `k` or above 10,000, and a `_count` of a knn search. The vector field is ``vector_field``:
     a nested one (`chunks.embedding`, PRD-D26) the top-level `knn` ranks by each document's nearest vector on its own
-    (spike #601), as the stand-in's scores are."""
+    (spike #601), as the stand-in's scores are.
+
+    A filtered request is counted and drawn by a script first (#727): the count (`read_count`) is answered with the
+    vectors its filters leave, or with what ``matching`` makes of that number, so that a few documents stand for as many
+    as a test needs; the script draw (`read_draw`) scores each document from its vectors as `FIELD_SCRIPTS` does, or by
+    its knn score where it holds none, and a script on a document without a vector fails the test. On a nested field a
+    flat `exists` finds nothing; where ``path_is_nested`` is False (a plain object) it does, a `nested` aggregation
+    counts 0 and a `nested` query is refused (MEASURED, #727). ``refusal`` is raised for every search with a script, and
+    a search of a kind in ``partial_kinds`` is answered by one shard of two."""
 
     vector_field: str = FIELD
     elastic = True
+    path_is_nested = True
+
+    def __init__(self, documents: Sequence[Stored] = DOCUMENTS):
+        super().__init__(documents)
+        self.matching: Callable[[int], int] = lambda found: found
+        self.refusal: Exception | None = None
+        self.partial_kinds: set[str] = set()
+
+    def reached(self, *, nested: bool) -> bool:
+        """Whether a clause finds the vector field: a flat one, or one inside a `nested` query or aggregation."""
+        return nested == (self.vector_field == NESTED_FIELD and self.path_is_nested)
+
+    def counted(self, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        read = read_count(body, self.vector_field)
+        kept = [each for each in self.documents if all(matches(json.loads(clause), each) for clause in read.filters)]
+        found = sum(vector_count(each, self.vector_field) for each in kept) if self.reached(nested=read.nested) else 0
+        if self.reached(nested=read.nested):
+            found = self.matching(found)
+        if read.nested:
+            total = {'doc_count': found, 'held': {'doc_count': found}}
+            return answer([], None, aggregations={'vectors': total})
+        limit = read.limit
+        relation = 'gte' if found > limit else 'eq'
+        return answer([], None) | {'hits': {'total': {'value': min(found, limit), 'relation': relation}, 'hits': []}}
+
+    def script_drawn(self, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        read = read_draw(body)
+        assert read.vector_field == self.vector_field, read
+        if read.nested and not self.path_is_nested:
+            raise elastic_error(400, f'[nested] failed to find nested object under path [{NESTED}]')
+        scored: list[Stored] = []
+        for document in self.documents:
+            if not all(matches(json.loads(clause), document) for clause in read.filters):
+                continue
+            vectors = vectors_of(document, self.vector_field)
+            if not vectors and document.score is None:
+                continue
+            scores = [engine_score(read.distance, read.params['q'], vector) for vector in vectors]
+            scored.append(replace(document, score=max(scores, default=document.score)))
+        kept = sorted_by(scored, body['sort'])[: body['size']] if self.reached(nested=read.nested) else []
+        return answer([hit(each, source=body.get('_source') is not False) for each in kept], None)
 
     def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        found = self.answered(index, body)
+        return found | {'_shards': PARTIAL} if kind_of(body) in self.partial_kinds else found
+
+    def answered(self, index: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        """The answer to ``body`` from every shard."""
+        if kind_of(body) in ('count', 'script', 'fields'):
+            assert index == 'docs'
+            json.dumps(body)
+            self.searches.append(body)
+            if is_scripted(body) and self.refusal is not None:
+                raise self.refusal
+            by_kind = {'count': self.counted, 'script': self.script_drawn, 'fields': self.fields}
+            return dict(by_kind[kind_of(body)](body))
+        return dict(self.asked(index, body))
+
+    def asked(self, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        """The answer to a knn draw, or to a search OpenSearch is sent too."""
         if 'knn' not in body:
             assert 'knn' not in body['query'], f'Elasticsearch has no OpenSearch knn query: {body["query"]}'
             return Cluster.search(self, index=index, body=body)
@@ -1710,7 +1922,7 @@ def test_a_client_of_an_apps_class_derived_from_elasticsearch_is_sent_elasticsea
     client = OwnClient(UNREACHABLE)
     vars(client).update(search=recorded.search, count=recorded.count)
     try:
-        response = vector_table().fetch_sync(request(*NAMES), client, **nearest(QUERY))
+        response = vector_table(base_filter=None).fetch_sync(request(*NAMES), client, **nearest(QUERY))
     finally:
         client.close()
     assert response.error is None, response.error
@@ -1728,10 +1940,20 @@ def knn_filters(spec: Mapping[str, Any]) -> list[str]:
 
 
 @THROUGH
-async def test_on_elasticsearch_the_draw_is_one_top_level_knn_search_and_records_filtered_its_hits(through: str):
-    """PRD-D25, PRD-F49, PRD-C21, decision 029: with elasticsearch-py's client the draw takes Elasticsearch's form:
+@pytest.mark.parametrize(
+    ('candidates', 'searched', 'kinds'),
+    [
+        pytest.param(None, 2_000, ['count', 'knn', 'page'], id='above-the-ceiling'),
+        pytest.param(500, 500, ['knn', 'page'], id='candidates-set'),
+    ],
+)
+async def test_on_elasticsearch_the_approximate_draw_is_one_top_level_knn_search_and_records_filtered_its_hits(
+    through: str, candidates: int | None, searched: int, kinds: list[str]
+):
+    """PRD-D25, PRD-F49, PRD-C21, decision 029, #727: with elasticsearch-py's client a filtered draw that is not exact,
+    above the ceiling (after the count) or because the app set `candidates` (alone), takes Elasticsearch's form:
     one search whose top-level `knn` names the field, the app's numbers as floats in `query_vector`, a `k` and
-    `num_candidates` of 2,000 and as `filter` exactly the clauses the request's query holds without a vector (the base
+    `num_candidates` of 2,000, or `candidates`, and as `filter` exactly the clauses the request's query holds without a vector (the base
     filter, the scope, the search for `red`), beside `size` `top_k`, the score then the key as the sort, no `_source`
     and no total; the page finds the 3 hits again by `_id` under the same filters, and `recordsFiltered` is those 3
     hits, not the `k` Elasticsearch reports as `hits.total`. Catches OpenSearch's query-level knn sent to
@@ -1739,18 +1961,23 @@ async def test_on_elasticsearch_the_draw_is_one_top_level_knn_search_and_records
     hits) or dropped, no `num_candidates` (Elasticsearch's own default, 1.5 times k, below the measured recall), and
     `hits.total` read as the filtered count."""
     params = request(*NAMES, search={'value': 'red'})
-    response, client = await elastic_fetched(vector_table(), params, through, scope=SCOPE, **nearest(QUERY))
+    client = elastic_cluster(through)
+    client.matching = lambda _found: CEILING + 1
+    response = await elastic_answered(
+        vector_table(candidates=candidates), params, client, scope=SCOPE, **nearest(QUERY)
+    )
+    assert sent(client) == kinds
     assert row_keys(response) == ['k3', 'k4', 'k1']
     assert (response.recordsTotal, response.recordsFiltered) == (6, 3)
     [draw] = elastic_draws(client)
     spec = elastic_knn(draw)
     assert sorted(spec) == ['field', 'filter', 'k', 'num_candidates', 'query_vector', 'rescore_vector']
-    assert (list(spec['query_vector']), spec['k'], spec['num_candidates']) == (QUERY_FLOATS, 2_000, 2_000)
+    assert (list(spec['query_vector']), spec['k'], spec['num_candidates']) == (QUERY_FLOATS, searched, searched)
     assert spec['rescore_vector'] == {'oversample': 1.0}
     assert knn_filters(spec) == conjuncts(plain_page(params, scope=SCOPE)['query'])
     assert (draw['size'], draw['_source'], draw['track_total_hits']) == (4, False, False)
     assert sort_fields(draw['sort']) == [('_score', 'desc'), ('id', 'asc')]
-    [page] = [body for body in client.searches if 'knn' not in body and not aggregations_of(body)]
+    [page] = of_kind(client, 'page')
     found, filters = split_ids(page['query'])
     assert found == ['doc-1', 'doc-3', 'doc-4']
     assert filters == knn_filters(spec)
@@ -1855,24 +2082,34 @@ def test_the_last_panes_own_draw_asks_for_what_its_own_filters_need():
 
 
 @THROUGH
-async def test_on_elasticsearch_the_last_panes_own_draw_is_a_top_level_knn_search_too(through: str):
-    """PRD-R8, PRD-D25: the pane `searchPanesLast` names takes its own draw, without its own selection, and on
-    Elasticsearch that draw has Elasticsearch's form too: two top-level knn searches, the rows the 3 nearest red
-    documents and the counts those of OpenSearch's test of the same request. Catches the pane's draw left in
-    OpenSearch's form (refused by Elasticsearch: the request fails at the pane), and its filter keeping the selection
-    (blue 0)."""
+@pytest.mark.parametrize(
+    ('base_filter', 'above', 'kinds'),
+    [
+        pytest.param(PUBLISHED, None, ['count', 'script', 'count', 'script'], id='both-few'),
+        pytest.param(PUBLISHED, 6, ['count', 'script', 'count', 'knn'], id='only-the-panes-own-above-the-ceiling'),
+        pytest.param(None, None, ['count', 'script', 'knn'], id='the-panes-selection-the-only-filter'),
+    ],
+)
+async def test_on_elasticsearch_the_last_panes_own_draw_is_decided_under_its_own_filters(
+    through: str, base_filter: dict[str, Any] | None, above: int | None, kinds: list[str]
+):
+    """PRD-R8, PRD-C21, #727: the pane `searchPanesLast` names takes its own draw, without its own selection, and on
+    Elasticsearch that draw is counted and drawn by itself: exact when its own filters leave few enough vectors (6, the
+    request's 3), knn when they are too many though the request's are not, and knn without a count when no filter is
+    left. The rows are the 3 nearest red documents and the counts those of OpenSearch's test of the same request. Catches
+    the pane drawn as the request was (by its count: a script over too many documents), a draw sent uncounted, the
+    pane's filter keeping the selection (blue 0), and OpenSearch's knn form sent for the pane."""
     params = request(*NAMES, searchPanes={'team': ['red']}, searchPanesLast='team', **CASCADE)
-    response, client = await elastic_fetched(
-        vector_table(vector={'top_k': 3}), params, through, PANE_DOCUMENTS, **nearest(QUERY)
-    )
+    client = elastic_cluster(through, PANE_DOCUMENTS)
+    client.matching = lambda found: CEILING + 1 if found == above else found
+    searched = vector_table(vector={'top_k': 3}, base_filter=base_filter)
+    response = await elastic_answered(searched, params, client, **nearest(QUERY))
+    assert draws_sent(client) == kinds
     assert row_keys(response) == ['k1', 'k3', 'k4']
     assert pane_counts(response) == {
         'team': {'blue': (2, 1), 'green': (1, 0), 'red': (3, 2)},
         'active': {'false': (2, 1), 'true': (4, 2)},
     }
-    without, own = sorted((knn_filters(elastic_knn(draw)) for draw in elastic_draws(client)), key=len)
-    assert [clause for clause in without if clause not in own] == []
-    assert len([clause for clause in own if clause not in without]) == 1  # the selection of team `red`
 
 
 def dense_mapping(dims: int = 3, *, similarity: str | None = 'cosine', **extra: Any) -> dict[str, Any]:
@@ -1893,7 +2130,21 @@ def dense_mapping(dims: int = 3, *, similarity: str | None = 'cosine', **extra: 
 @dataclass
 class ElasticIndices(Indices):
     """`Indices` with elasticsearch-py's signature of `get_field_mapping`, which declares `include_defaults` (it keeps
-    that keyword in ``defaults``); its `field_caps` answers come as Elasticsearch's (an `ObjectApiResponse`)."""
+    that keyword in ``defaults``); its `field_caps` answers come as Elasticsearch's (an `ObjectApiResponse`). The
+    check's one search, of a script (#727), is answered with no hit (or raises ``refusal``) and kept in ``searches``; a
+    `nested` query on a path the mappings ``tree`` hold as no nested field is refused, as Elasticsearch does."""
+
+    refusal: Exception | None = None
+    searches: list[Mapping[str, Any]] = field(default_factory=list)
+
+    def probed(self, *, index: str, body: Mapping[str, Any]) -> Any:
+        json.dumps(body)
+        self.searches.append(body)
+        if self.refusal is not None:
+            raise self.refusal
+        if '"nested"' in json.dumps(body) and self.tree is not None and '"nested"' not in json.dumps(self.tree):
+            raise elastic_error(400, f'[nested] failed to find nested object under path [{NESTED}]')
+        return elastic_answer(answer([], 0))
 
     def get_field_mapping(  # type: ignore[override]
         self, *, fields: Any, index: Any = None, include_defaults: Any = None
@@ -1915,10 +2166,14 @@ class AsyncElasticIndices:
 
 
 def elastic_indices(
-    answer: Mapping[str, Any], error: Exception | None, tree: Mapping[str, Any] | None
+    answer: Mapping[str, Any],
+    error: Exception | None,
+    tree: Mapping[str, Any] | None,
+    refusal: Exception | None,
 ) -> ElasticIndices:
-    """`ElasticIndices` answering ``answer`` (and ``tree`` to the client's `field_caps`) as Elasticsearch does."""
-    return ElasticIndices(elastic_answer(answer), error, tree)
+    """`ElasticIndices` answering ``answer`` (and ``tree`` to the client's `field_caps`) as Elasticsearch does, its
+    search refused with ``refusal`` when it is one."""
+    return ElasticIndices(elastic_answer(answer), error, tree, refusal=refusal)
 
 
 def elastic_check_sync(
@@ -1926,13 +2181,15 @@ def elastic_check_sync(
     answer: Mapping[str, Any],
     error: Exception | None = None,
     tree: Mapping[str, Any] | None = None,
+    refusal: Exception | None = None,
 ) -> tuple[bool, ElasticIndices]:
     """`check_vector_search_sync` with elasticsearch-py's client, whose `indices` answers ``answer`` (and ``tree`` to
-    `field_caps`) as Elasticsearch does or raises ``error``, and that `indices`."""
-    indices = elastic_indices(answer, error, tree)
+    `field_caps`) as Elasticsearch does or raises ``error``, its search raising ``refusal``, and that `indices`."""
+    indices = elastic_indices(answer, error, tree, refusal)
     client = Elasticsearch(UNREACHABLE)
     vars(client)['indices'] = indices
     vars(client)['field_caps'] = lambda *, index=None, fields=None, include_unmapped=None: indices.caps(index, fields)
+    vars(client)['search'] = indices.probed
     try:
         return searched.check_vector_search_sync(client), indices
     finally:
@@ -1944,16 +2201,20 @@ async def elastic_check(
     answer: Mapping[str, Any],
     error: Exception | None = None,
     tree: Mapping[str, Any] | None = None,
+    refusal: Exception | None = None,
 ) -> tuple[bool, ElasticIndices]:
     """`elastic_check_sync` through `check_vector_search` with the async client."""
-    indices = elastic_indices(answer, error, tree)
+    indices = elastic_indices(answer, error, tree, refusal)
     client = AsyncElasticsearch(UNREACHABLE)
     vars(client)['indices'] = AsyncElasticIndices(indices)
 
     async def field_caps(*, index: Any = None, fields: Any = None, include_unmapped: Any = None) -> Any:
         return indices.caps(index, fields)
 
-    vars(client)['field_caps'] = field_caps
+    async def search(*, index: str, body: Mapping[str, Any]) -> Any:
+        return indices.probed(index=index, body=body)
+
+    vars(client).update(field_caps=field_caps, search=search)
     try:
         return await searched.check_vector_search(client), indices
     finally:
@@ -1975,9 +2236,8 @@ async def elastic_check(
         pytest.param('cosine', mappings({'docs-1': dense_mapping(), 'docs-2': dense_mapping()}), id='two-indices'),
     ],
 )
-@pytest.mark.parametrize('candidates', [None, 500])
 async def test_on_elasticsearch_a_fitting_dense_vector_returns_true_asked_with_its_defaults(
-    distance: str, answer: dict[str, Any], candidates: int | None, caplog: pytest.LogCaptureFixture
+    distance: str, answer: dict[str, Any], caplog: pytest.LogCaptureFixture
 ):
     """PRD-D25, PRD-F49: with elasticsearch-py's client the check reads the field with one `get_field_mapping` call,
     passing `include_defaults=True` (the keyword its signature declares); an indexed `dense_vector` of the declared
@@ -1986,9 +2246,9 @@ async def test_on_elasticsearch_a_fitting_dense_vector_returns_true_asked_with_i
     quantization, in every index, returns True through both checks and logs nothing: `dot_product`'s unit length is
     Elasticsearch's to refuse, so it is no warning. Catches a `dense_vector` judged as a `knn_vector` (no knn_vector,
     or `dims` read as no dimension), one of the two inner-product similarities refused, `bfloat16` taken for bytes,
-    a warning for `dot_product`, `candidates` refused or told of, and the defaults not asked for (a similarity
-    Elasticsearch sets by default is then not reported)."""
-    searched = vector_table(vector={'distance': distance}, candidates=candidates)
+    a warning for `dot_product`, and the defaults not asked for (a similarity Elasticsearch sets by default is then not
+    reported)."""
+    searched = vector_table(vector={'distance': distance})
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     synced, indices = elastic_check_sync(searched, answer)
     asynced, async_indices = await elastic_check(searched, answer)
@@ -2580,18 +2840,28 @@ def test_a_full_text_top_k_above_max_result_window_raises_value_error_when_the_t
 
 
 @THROUGH
-async def test_on_elasticsearch_the_vector_half_is_a_top_level_knn_search_and_the_text_half_as_on_opensearch(
-    through: str,
+@pytest.mark.parametrize(
+    ('matching', 'kinds'),
+    [
+        pytest.param(CEILING, ['count', 'script'], id='at-the-ceiling'),
+        pytest.param(CEILING + 1, ['count', 'knn'], id='above-it'),
+    ],
+)
+async def test_on_elasticsearch_the_vector_half_is_drawn_as_alone_and_the_text_half_as_on_opensearch(
+    through: str, matching: int, kinds: list[str]
 ):
-    """PRD-F50, PRD-D25: with elasticsearch-py's client the nearest documents are drawn by Elasticsearch's top-level
-    knn search, and the text half is the body OpenSearch is sent for the same request; the rows are the same fused
-    documents. Catches the text half put in the knn search's `query` (whose matches Elasticsearch adds to the hits, or
+    """PRD-F50, PRD-D25, PRD-C21, #727: with elasticsearch-py's client the nearest documents beside a query text are
+    drawn as without one, exactly up to the ceiling and by the top-level knn search above it, and the text half is the
+    body OpenSearch is sent for the same request; the rows are the same fused documents. Catches the vector half left to
+    the graph at any count, the text half counted or scored by the script, the text half put in the knn search's `query` (whose matches Elasticsearch adds to the hits, or
     refused beside a top-level knn), and a text half of another form on Elasticsearch."""
     params = request(*NAMES, column_search={'team': {'value': 'red'}})
     keywords = {'scope': SCOPE, **nearest(QUERY), **fused_text('kiwi')}
-    response, client = await elastic_fetched(fusing(), params, through, FUSION_DOCUMENTS, **keywords)
+    client = elastic_cluster(through, FUSION_DOCUMENTS)
+    client.matching = lambda _found: matching
+    response = await elastic_answered(fusing(), params, client, **keywords)
     assert row_keys(response) == ['k2', 'k5', 'k3']
-    assert len(elastic_draws(client)) == 1
+    assert draws_sent(client) == kinds
     opensearch = Cluster(FUSION_DOCUMENTS)
     fusing().fetch_sync(params, opensearch, **keywords)
     assert text_halves(client) == text_halves(opensearch)
@@ -2742,20 +3012,38 @@ async def test_on_opensearch_nested_vectors_wrap_each_draw_in_a_nested_query_of_
     assert nested.counts == flat.counts
 
 
+def as_read(body: Mapping[str, Any], vector_field: str) -> object:
+    """A search as a flat and a nested table's are compared: a count or a script draw by what it asks for, a knn draw
+    without its field, which must be ``vector_field``, any other as it is."""
+    kind = kind_of(body)
+    if kind == 'count':
+        return kind, read_count(body, vector_field).filters
+    if kind == 'script':
+        read = read_draw(body)
+        assert read.vector_field == vector_field, read
+        rest = {key: value for key, value in body.items() if key != 'query'}
+        return kind, read.filters, read.distance, read.params, rest
+    if kind == 'knn':
+        assert elastic_knn(body, vector_field)
+        return {**body, 'knn': {key: value for key, value in body['knn'].items() if key != 'field'}}
+    return body
+
+
 @THROUGH
 @pytest.mark.parametrize(('table', 'documents', 'params', 'keywords'), AS_FLAT)
-async def test_on_elasticsearch_nested_vectors_change_only_the_knn_field_to_its_path(
+async def test_on_elasticsearch_nested_vectors_change_the_field_and_the_form_of_the_exact_draw_alone(
     through: str,
     table: Callable[..., SearchTable],
     documents: Sequence[Stored],
     params: DTParams,
     keywords: dict[str, Any],
 ):
-    """PRD-D26, PRD-D25: on Elasticsearch, whose top-level `knn` on a nested field's path ranks each document by its
-    nearest vector on its own (spike #601), a nested table answers and sends what a flat table does, with the knn's
-    `field` `chunks.embedding` alone changed: no `nested` query, no `query` beside the knn, the same `k`,
-    `num_candidates`, filter, sort and page. Catches OpenSearch's `nested` query sent to Elasticsearch, and a body
-    that nesting changes otherwise."""
+    """PRD-D26, PRD-D25, #727: on Elasticsearch a nested table answers what a flat table does and sends the same
+    searches: the top-level `knn`, which ranks each document by its nearest vector on its own (spike #601), with the
+    `field` `chunks.embedding` alone changed; the count of a filtered request as a `nested` aggregation of the vectors,
+    and its script draw inside a `nested` query, under the same filters with the same script, parameters, size and sort.
+    Catches OpenSearch's `nested` query around a knn sent to Elasticsearch, filters lost or put inside the `nested`
+    query (where a document's own fields match nothing), and a body that nesting changes otherwise."""
     expected, flat = await elastic_fetched(table(), params, through, documents, **keywords)
     assert row_keys(expected) != []
     answered, nested = await elastic_fetched(
@@ -2767,9 +3055,7 @@ async def test_on_elasticsearch_nested_vectors_change_only_the_knn_field_to_its_
         **keywords,
     )
     assert answered == expected
-    assert nested.searches == [
-        {**body, 'knn': {**body['knn'], 'field': NESTED_FIELD}} if 'knn' in body else body for body in flat.searches
-    ]
+    assert [as_read(body, NESTED_FIELD) for body in nested.searches] == [as_read(body, FIELD) for body in flat.searches]
     assert nested.counts == flat.counts
 
 
@@ -2790,20 +3076,22 @@ async def test_on_elasticsearch_candidates_is_the_k_and_the_num_candidates_of_ev
     keywords: dict[str, Any],
     nested: bool,
 ):
-    """PRD-D25, #721: with elasticsearch-py's client a table that declares `candidates` 77 sends what the same table
-    without it sends, with `k` and `num_candidates` 77 in each knn clause: under filters and under none, in the last
+    """PRD-D25, #721, #727: with elasticsearch-py's client a table that declares `candidates` 77 sends what the same
+    table without it sends above the ceiling, but no count, with `k` and `num_candidates` 77 in each knn clause: under filters and under none, in the last
     pane's own draw, in the nearest half beside a query text, and on a nested field; `size`, the filters, the page and
     the counts stay. Catches the setting ignored on Elasticsearch, or put into one of the two numbers alone, where 8.19
     counts the vectors it scores again by the other."""
     options: dict[str, Any] = {'field': NESTED_FIELD, 'nested_vectors': NESTED} if nested else {}
     field = NESTED_FIELD if nested else FIELD
-    expected, unset = await elastic_fetched(table(**options), params, 'sync', documents, vector_field=field, **keywords)
+    unset = elastic_cluster('sync', documents)
+    unset.vector_field, unset.matching = field, lambda _found: CEILING + 1
+    expected = await elastic_answered(table(**options), params, unset, **keywords)
     assert row_keys(expected) != []
     response, client = await elastic_fetched(
         table(candidates=77, **options), params, 'sync', documents, vector_field=field, **keywords
     )
     assert response == expected
-    assert client.searches == [with_searched(body, 77) for body in unset.searches]
+    assert client.searches == [with_searched(body, 77) for body in unset.searches if kind_of(body) != 'count']
     assert client.counts == unset.counts
 
 
@@ -3550,9 +3838,7 @@ def test_the_fields_are_read_by_one_script_score_search_of_the_pages_documents_a
     )
     assert row_keys(response) == ['k4', 'k1']
     [fields] = fields_searches(client)
-    [page] = [
-        body for body in client.searches if not (is_draw(body) or aggregations_of(body) or is_fields_search(body))
-    ]
+    [page] = of_kind(client, 'page')
     assert client.searches.index(fields) > client.searches.index(page)
     assert (fields['size'], fields['_source']) == (2, False)
     spec = fields['query']['script_score']
@@ -3914,12 +4200,436 @@ ZERO_DOCUMENTS = [
 async def test_a_stored_vector_of_no_length_shows_no_distance_under_cosine_and_the_page_answers(
     engine: str, through: str
 ):
-    """#681, PRD-D25: under cosine a stored vector of no length (an l2 or inner-product mapping takes one) has no
-    distance: the script scores it 0, which reads back as None, beside the row at the query vector, exactly 0.0; the
+    """#681, PRD-D25: under cosine a stored vector of no length (an l2 or inner-product mapping takes one) that an
+    unfiltered draw finds has no distance: the script scores it 0, which reads back as None, beside the row at the query vector, exactly 0.0; the
     page answers, on OpenSearch and on Elasticsearch, through `fetch_sync` and `fetch`. Catches the score of no
     distance read as a distance (3.0 or 2.0), and the query's own row shown below 0."""
-    searched = vector_table(vector={'distance_column': DISTANCE})
+    searched = vector_table(vector={'distance_column': DISTANCE}, base_filter=None)
     response, _ = await answered_on(
-        (engine, through), searched, request(*NAMES, order=[]), ZERO_DOCUMENTS, scope=SCOPE, **nearest(QUERY)
+        (engine, through), searched, request(*NAMES, order=[]), ZERO_DOCUMENTS, **nearest(QUERY)
     )
     assert row_values(response, DISTANCE) == [('k1', 0.0), ('k2', None)]
+
+
+# -- Elasticsearch answers a filtered request exactly, up to a ceiling (#727, PRD-C21, PRD-D25) -----------------------
+
+#: A flat and a nested table of `vector_table`, by its options
+SHAPED = pytest.mark.parametrize(
+    'shaped',
+    [pytest.param({}, id='flat'), pytest.param({'field': NESTED_FIELD, 'nested_vectors': NESTED}, id='nested')],
+)
+
+
+def shaped_cluster(through: str, shaped: Mapping[str, Any], documents: Sequence[Stored] = DOCUMENTS) -> ElasticCluster:
+    """The stand-in for a table of ``shaped``, one of `SHAPED`."""
+    client = elastic_cluster(through, documents)
+    client.vector_field = shaped.get('field', FIELD)
+    return client
+
+
+def told(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str]]:
+    """The level of each record the library logged, and all the record's text, its extra fields included."""
+    return [
+        (record.levelname, repr({**vars(record), 'message': record.getMessage()}))
+        for record in caplog.records
+        if record.name.startswith('datatables_backend')
+    ]
+
+
+@THROUGH
+@SHAPED
+async def test_on_elasticsearch_a_filtered_request_is_counted_and_each_match_scored_by_the_script(
+    through: str, shaped: dict[str, Any]
+):
+    """PRD-C21, PRD-D25, PRD-F49, #727: with a base filter, a scope and a search for `red` the matching vectors are
+    counted first, up to one above the ceiling, then the draw scores each match by the script of the declared distance:
+    count and draw under exactly the clauses the request's query holds without a vector and the vector's own `exists`,
+    the draw of `size` `top_k`, by the score then the key, no `_source` and no total; no knn search is sent. The rows
+    and counts are those of the knn draw's test. Catches a filter missing from the count (the ceiling judged by other
+    documents) or from the draw (a document outside the scope on the page), an unbounded count, the app's numbers sent as
+    they came (Fractions, which no JSON encoder writes), ties left to the index, and the total or the source read."""
+    params = request(*NAMES, search={'value': 'red'})
+    client = shaped_cluster(through, shaped)
+    response = await elastic_answered(vector_table(**shaped), params, client, scope=SCOPE, **nearest(QUERY))
+    assert sent(client) == ['count', 'script', 'page']
+    assert row_keys(response) == ['k3', 'k4', 'k1']
+    assert (response.recordsTotal, response.recordsFiltered) == (6, 3)
+    filters = conjuncts(plain_page(params, scope=SCOPE)['query'])
+    [count], [draw] = of_kind(client, 'count'), of_kind(client, 'script')
+    counted, drawn = read_count(count, client.vector_field), read_draw(draw)
+    assert (counted.filters, drawn.filters) == (filters, filters)
+    assert counted.nested or counted.limit == CEILING + 1
+    length = math.sqrt(dot(QUERY_FLOATS, QUERY_FLOATS))
+    unit = {'q': pytest.approx([x / length for x in QUERY_FLOATS], rel=1e-12), 'z': [0.0, 0.0, 0.0]}
+    assert (drawn.distance, drawn.params) == ('cosine', unit)
+    assert (draw['size'], draw['_source'], draw['track_total_hits']) == (4, False, False)
+    assert sort_fields(draw['sort']) == [('_score', 'desc'), ('id', 'asc')]
+
+
+@SHAPED
+@pytest.mark.parametrize('one_filter', ONE_FILTER)
+@pytest.mark.parametrize(
+    ('matching', 'draw'),
+    [pytest.param(CEILING, 'script', id='at-the-ceiling'), pytest.param(CEILING + 1, 'knn', id='one-above-it')],
+)
+def test_on_elasticsearch_the_ceiling_decides_between_the_exact_draw_and_the_graphs_and_only_the_graphs_warns(
+    matching: int,
+    draw: str,
+    one_filter: tuple[dict[str, Any], dict[str, Any], dict[str, Any], int],
+    shaped: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+):
+    """PRD-C21, #727: under any one filter, the base filter, a scope or the request's own, as many matching vectors as
+    the ceiling are still scored one by one and nothing is logged; one more, and today's knn draw answers and one
+    WARNING `datatables_nearest_rows_approximate` tells of it with SQL's fields: the vector field, `top_k`, the rows
+    kept, the `cause` `filtered` and a `fix`, and no number of the query vector. Catches the bound off by one, a kind of
+    filter not taken for one (its requests stay approximate, unnoticed), a warning for an exact answer, and none where
+    rows can be missing."""
+    options, asked_for, keywords, passing = one_filter
+    client = shaped_cluster('sync', shaped)
+    client.matching = lambda _found: matching
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    searched = vector_table(vector={'top_k': 3}, **options, **shaped)
+    response = asyncio.run(
+        elastic_answered(searched, request(*NAMES, **asked_for), client, **keywords, **nearest(SECRET))
+    )
+    assert draws_sent(client) == ['count', draw]
+    assert (len(response.data), response.recordsFiltered) == (3, 3)
+    assert passing > 3  # else the page would be full with less than top_k
+    if draw == 'script':
+        assert told(caplog) == []
+        return
+    [record] = caplog.records
+    assert (record.levelname, record.getMessage()) == ('WARNING', 'datatables_nearest_rows_approximate')
+    extra = vars(record)
+    assert [extra.get(name) for name in ('vector_field', 'top_k', 'rows', 'cause')] == [
+        client.vector_field, 3, 3, 'filtered'
+    ]  # fmt: skip
+    assert isinstance(extra.get('fix'), str)
+    assert [number for number in ('0.123456789', '0.987654321') if number in logged_text(caplog)] == []
+
+
+def misled(key: str, vector: list[float], score: float, **fields: Any) -> Stored:
+    """A document holding ``vector`` flat and as the second of two chunks, after the query's opposite; ``score`` is what
+    the index's graph makes of it, which is not what the vector says."""
+    chunks = [chunk(OPPOSITE, f'far {key}', 1), chunk(vector, f'near {key}', 2)]
+    return vectored(f'm-{key}', key, 'a', vector, score, chunks=chunks, **fields)
+
+
+#: Documents each distance ranks otherwise, and the graph otherwise than any: k4, the farthest, first. By cosine k1, k2,
+#: k3, k4 (0, 0.01, 0.31, 1.7); by L2 k2, k1, k4, k3 (0.51, 2.29, 3.54, 5.61); by the inner product k3, k2, k1, k4 (12.5,
+#: 5.55, 0.65, -2). k5, at the query, is outside the base filter
+MISLED_DOCUMENTS = [
+    misled('k1', [0.05, 0.2, -0.15], 0.1),
+    misled('k2', [0.5, 1.9, -1.0], 0.2),
+    misled('k3', [5.0, 5.0, 0.0], 0.3),
+    misled('k4', [-1.0, 0.0, 1.0], 0.9),
+    misled('k5', [0.5, 2.0, -1.5], 0.95, published=False),
+]
+
+
+@THROUGH
+@SHAPED
+@pytest.mark.parametrize(
+    ('distance', 'expected'),
+    [('cosine', ['k1', 'k2', 'k3']), ('l2', ['k2', 'k1', 'k4']), ('inner_product', ['k3', 'k2', 'k1'])],
+)
+async def test_on_elasticsearch_a_filtered_page_holds_the_nearest_though_the_graph_finds_others(
+    through: str, distance: str, expected: list[str], shaped: dict[str, Any]
+):
+    """PRD-C21, PRD-D25, #727, the defect itself: over documents the graph ranks wrong, the 3 rows of a filtered request
+    are the 3 nearest by the declared distance, reckoned by hand, nearest first, each with its distance (on nested
+    vectors the nearest chunk's); the pages of 2 are cut from those 3 and the last holds the third. Catches the graph's
+    answer (`k4` first), the script of another distance, the first chunk scored or the chunks' mean instead of the
+    nearest, `recordsFiltered` counting every match (4), and a last page filled from beyond `top_k`."""
+    vector = {'top_k': 3, 'distance': distance, 'distance_column': DISTANCE}
+    searched = vector_table(vector=vector, **shaped)
+    vectors = {each.source['id']: each.source[FIELD] for each in MISLED_DOCUMENTS}
+    rows = [(key, close_to(reference_distance(distance, vectors[key]))) for key in expected]
+    for start, length, page in ((0, 10, rows), (0, 2, rows[:2]), (2, 2, rows[2:])):
+        client = shaped_cluster(through, shaped, MISLED_DOCUMENTS)
+        params = request(*NAMES, order=[], start=start, length=length)
+        response = await elastic_answered(searched, params, client, **nearest(QUERY))
+        assert row_values(response, DISTANCE) == page
+        assert (response.recordsTotal, response.recordsFiltered) == (4, 3)
+
+
+@THROUGH
+@SHAPED
+async def test_on_elasticsearch_a_filtered_draw_leaves_out_a_document_without_a_distance(
+    through: str, shaped: dict[str, Any]
+):
+    """PRD-C21, PRD-D25, #727: under cosine a stored vector of no length has no distance, which the script scores 0: it
+    is not among the nearest, so the page holds the other document alone and `recordsFiltered` is 1. Catches such a
+    document kept as the farthest row, or counted and then missing from the pages."""
+    searched = vector_table(vector={'distance_column': DISTANCE}, **shaped)
+    documents = [
+        replace(each, source={**each.source, NESTED: [chunk(each.source[FIELD], 'only', 1)]}) for each in ZERO_DOCUMENTS
+    ]
+    client = shaped_cluster(through, shaped, documents)
+    response = await elastic_answered(searched, request(*NAMES, order=[]), client, **nearest(QUERY))
+    assert row_values(response, DISTANCE) == [('k1', 0.0)]
+    assert response.recordsFiltered == 1
+
+
+@THROUGH
+@pytest.mark.parametrize(
+    'contradicting',
+    [
+        pytest.param({'field': NESTED_FIELD}, id='a-nested-field-nested_vectors-does-not-name'),
+        pytest.param({'field': NESTED_FIELD, 'nested_vectors': NESTED}, id='nested_vectors-names-an-object'),
+    ],
+)
+async def test_on_elasticsearch_a_table_whose_nested_vectors_contradicts_the_mapping_still_answers_by_the_knn_draw(
+    through: str, contradicting: dict[str, Any], caplog: pytest.LogCaptureFixture
+):
+    """PRD-C21, PRD-D26, #727: where `nested_vectors` leaves out a nested field, or names a plain object, the count
+    cannot see the vectors and finds none, and the filtered request is answered by the knn draw, as Elasticsearch's knn
+    answers either way, without a WARNING. Catches a count of 0 answered as an empty page, which hides every row of such
+    a table without an error, and a `nested` query sent on a plain object, which Elasticsearch refuses."""
+    client = shaped_cluster(through, contradicting)
+    client.path_is_nested = 'nested_vectors' not in contradicting
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    response = await elastic_answered(
+        vector_table(**contradicting), request(*NAMES), client, scope=SCOPE, **nearest(QUERY)
+    )
+    assert draws_sent(client) == ['count', 'knn']
+    assert (row_keys(response), response.recordsFiltered) == (DRAWN, 4)
+    assert told(caplog) == []
+
+
+@SHAPED
+def test_on_elasticsearch_a_filter_nothing_matches_answers_the_empty_page(
+    shaped: dict[str, Any], caplog: pytest.LogCaptureFixture
+):
+    """PRD-C21, PRD-C3, #727: a filter no document passes is counted, drawn by the knn search (a count of 0 is not told
+    from a contradicted mapping) and answered as the empty page, `recordsTotal` standing, without a WARNING. Catches a
+    draw of no hit reported as approximate, and a script sent for nothing."""
+    client = shaped_cluster('sync', shaped)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    params = request(*NAMES, column_search={'team': {'value': 'green'}})
+    response = asyncio.run(elastic_answered(vector_table(**shaped), params, client, scope=SCOPE, **nearest(QUERY)))
+    assert draws_sent(client) == ['count', 'knn']
+    assert (row_keys(response), response.recordsTotal, response.recordsFiltered) == ([], 6, 0)
+    assert told(caplog) == []
+
+
+def test_on_elasticsearch_a_plain_object_on_the_vector_fields_path_is_drawn_exactly():
+    """PRD-C21, PRD-D26, #727: a vector field inside a plain object (`chunks.embedding` with no `nested_vectors`, which
+    fits the mapping) is counted and drawn as a flat field is. Catches every dotted field taken for a nested one."""
+    client = shaped_cluster('sync', {'field': NESTED_FIELD})
+    client.path_is_nested = False
+    response = asyncio.run(
+        elastic_answered(vector_table(field=NESTED_FIELD), request(*NAMES), client, scope=SCOPE, **nearest(QUERY))
+    )
+    assert draws_sent(client) == ['count', 'script']
+    assert row_keys(response) == DRAWN
+
+
+def test_on_elasticsearch_nested_vectors_are_counted_and_not_their_documents():
+    """PRD-C21, PRD-D26, #727: the ceiling bounds the vectors the script reads: 4 documents of 2 chunks each hold 8,
+    which the stand-in answers as one above the ceiling, so the knn draw answers, where the same documents' 4 flat
+    vectors are scored one by one. Catches documents counted, so that many chunks each make a request read far more than the
+    ceiling."""
+
+    def drawn(shaped: dict[str, Any]) -> list[str]:
+        client = shaped_cluster('sync', shaped, MISLED_DOCUMENTS)
+        client.matching = lambda found: CEILING - 7 + found
+        params = request(*NAMES)
+        asyncio.run(elastic_answered(vector_table(**shaped), params, client, **nearest(QUERY)))
+        return draws_sent(client)
+
+    assert drawn({}) == ['count', 'script']
+    assert drawn({'field': NESTED_FIELD, 'nested_vectors': NESTED}) == ['count', 'knn']
+
+
+@THROUGH
+@pytest.mark.parametrize(('reason', 'cause'), REFUSALS)
+async def test_a_cluster_that_refuses_the_script_is_answered_by_the_knn_draw_told_once_and_not_asked_again(
+    through: str, reason: str, cause: str, caplog: pytest.LogCaptureFixture
+):
+    """PRD-C21, #727: on a cluster that refuses the script, as expensive queries or inline scripts are not allowed, a
+    filtered request is answered by the knn draw, and one WARNING names the cause and `candidates`, the setting that asks
+    for that draw alone; the table's next requests send the knn draw at once and log nothing. Another table asks for
+    itself. Catches the refusal raised, where such a cluster answered every request without row fields before, a warning
+    for each request, a count and a refused search before each draw, and a refusal kept for every table of the process,
+    whatever cluster each asks."""
+    searched = vector_table()
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    kinds: list[list[str]] = []
+    for table in (searched, searched, vector_table()):
+        client = elastic_cluster(through)
+        client.refusal = elastic_error(400, reason)
+        response = await elastic_answered(table, request(*NAMES), client, scope=SCOPE, **nearest(QUERY))
+        assert (row_keys(response), response.recordsFiltered) == (DRAWN, 4)
+        kinds.append(sent(client))
+        if table is searched:
+            assert [level for level, _ in told(caplog)] == ['WARNING']
+    assert kinds == [['count', 'script', 'knn', 'page'], ['knn', 'page'], ['count', 'script', 'knn', 'page']]
+    text = told(caplog)[0][1]
+    assert [name for name in (cause, 'candidates') if name not in text] == []
+
+
+def test_a_refusal_met_by_the_requests_draw_holds_for_the_last_panes_own():
+    """PRD-C21, PRD-R8, #727: where the request's draw meets the refusal, the last pane's own draw in the same request is
+    the knn draw at once. Catches the refusal remembered only once the request is answered."""
+    client = elastic_cluster('sync', PANE_DOCUMENTS)
+    client.refusal = elastic_error(
+        400, "queries cannot be executed when 'search.allow_expensive_queries' is set to false."
+    )
+    params = request(*NAMES, searchPanes={'team': ['red']}, searchPanesLast='team', **CASCADE)
+    response = asyncio.run(elastic_answered(vector_table(vector={'top_k': 3}), params, client, **nearest(QUERY)))
+    assert draws_sent(client) == ['count', 'script', 'knn', 'knn']
+    assert pane_counts(response)['team'] == {'blue': (2, 1), 'green': (1, 0), 'red': (3, 2)}
+
+
+@THROUGH
+@pytest.mark.parametrize(
+    ('status', 'reason'),
+    [
+        pytest.param(400, 'The query vector has a different number of dimensions [3] than the document vectors [4].',
+                     id='another-400'),
+        pytest.param(403, 'action [indices:data/read/search] is unauthorized', id='403'),
+        pytest.param(500, 'the shard failed', id='500'),
+    ],
+)  # fmt: skip
+async def test_any_other_error_of_the_exact_draw_raises_and_is_not_taken_for_a_refusal(
+    through: str, status: int, reason: str, caplog: pytest.LogCaptureFixture
+):
+    """PRD-C21, #727: an error of the script draw that names neither refusal, a 400 among them, raises as it came, logs
+    no WARNING and is not remembered: the next request is counted and drawn by the script again. Catches a refusal told
+    by its status alone, which answers a wrong declaration's requests approximately for good and hides its cause."""
+    searched = vector_table()
+    failure = elastic_error(status, reason)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    client = elastic_cluster(through)
+    client.refusal = failure
+    params = request(*NAMES)
+    assert await raised_async(lambda: elastic_answered(searched, params, client, **nearest(QUERY))) is failure
+    assert sent(client) == ['count', 'script']
+    assert told(caplog) == []
+    again = elastic_cluster(through)
+    await elastic_answered(searched, params, again, **nearest(QUERY))
+    assert draws_sent(again) == ['count', 'script']
+
+
+@THROUGH
+@SHAPED
+@pytest.mark.parametrize('kind', ['count', 'script'])
+async def test_a_count_or_an_exact_draw_that_does_not_cover_every_shard_raises_partial_result_error(
+    through: str, shaped: dict[str, Any], kind: str
+):
+    """PRD-C21, PRD-F49, #727: a count or a script draw answered by one shard of two raises `PartialResultError`, as
+    every partial search does, and the message holds no number of the query vector. Catches a partial count taken for
+    few matches (a script over far more than the ceiling), and a page without the missing shard's nearest, unnoticed."""
+    client = shaped_cluster(through, shaped)
+    client.partial_kinds = {kind}
+    error = await raised_async(
+        lambda: elastic_answered(vector_table(**shaped), request(*NAMES), client, **nearest(SECRET))
+    )
+    assert isinstance(error, PartialResultError), repr(error)
+    assert sent(client)[-1] == kind
+    assert [number for number in ('0.123456789', '0.987654321') if number in str(error)] == []
+
+
+@pytest.mark.parametrize(
+    ('table', 'keywords', 'kinds'),
+    [
+        pytest.param(lambda: vector_table(base_filter=None), nearest(QUERY), ['knn', 'page'], id='no-filter'),
+        pytest.param(lambda: vector_table(candidates=500), nearest(QUERY), ['knn', 'page'], id='candidates-set'),
+        pytest.param(fusing, fused_text('b'), ['text', 'page'], id='a-query-text-alone'),
+        pytest.param(vector_table, ranking(['k5', 'k2']), ['page'], id='a-ranked-list'),
+        pytest.param(vector_table, {}, ['page'], id='neither'),
+    ],
+)
+def test_on_elasticsearch_every_other_request_is_sent_without_a_count_or_a_script(
+    table: Callable[[], SearchTable], keywords: dict[str, Any], kinds: list[str]
+):
+    """PRD-C21, #727: a query vector under no filter, a table that sets `candidates`, a query text alone, a ranked list
+    and a plain request send what they sent before. Catches a count or a script sent where nothing is to decide: a whole
+    index scored for an unfiltered request, and `candidates` no longer the way to the knn draw alone."""
+    client = elastic_cluster('sync')
+    response = asyncio.run(elastic_answered(table(), request(*NAMES), client, **keywords))
+    assert response.error is None, response.error
+    assert sent(client) == kinds
+
+
+def test_on_opensearch_a_filtered_request_is_drawn_by_the_knn_search_alone():
+    """PRD-C21, #727: OpenSearch finds the nearest under a filter at 10,000 neighbours, so a filtered request there sends
+    its knn draw and its page, no count and no script. Catches the exact side sent to both engines."""
+    client = Cluster()
+    response = vector_table().fetch_sync(request(*NAMES), client, scope=SCOPE, **nearest(QUERY))
+    assert (sent(client), row_keys(response)) == (['knn', 'page'], DRAWN)
+
+
+# -- the check of the exact side (PRD-D25, #727) ---
+
+
+async def both_checks(searched: SearchTable, refusal: Exception | None = None) -> list[tuple[object, ElasticIndices]]:
+    """The results of `check_vector_search_sync` and `check_vector_search` on a fitting mapping, each with the `indices`
+    it asked: the check's search raises ``refusal`` when it is one."""
+    fitting = mappings({'docs-1': dense_mapping()})
+    return [
+        elastic_check_sync(searched, fitting, refusal=refusal),
+        await elastic_check(searched, fitting, refusal=refusal),
+    ]
+
+
+async def test_on_elasticsearch_the_check_tries_the_script_with_one_search_of_no_hit(
+    caplog: pytest.LogCaptureFixture,
+):
+    """PRD-D25, #727: with `candidates` unset both checks send one `script_score` search of the table's index and of
+    `size` 0, and where it is answered return True and log nothing. Catches a cluster that refuses the script found
+    only by the first filtered request, and a check that reads documents."""
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    for result, indices in await both_checks(vector_table()):
+        assert result is True
+        assert [(is_scripted(body), body['size']) for body in indices.searches] == [(True, 0)]
+    assert told(caplog) == []
+
+
+@pytest.mark.parametrize(('reason', 'cause'), REFUSALS)
+async def test_on_elasticsearch_the_check_warns_where_the_cluster_refuses_the_script(
+    reason: str, cause: str, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25, #727: where the cluster refuses the script, both checks return False with one WARNING each that names the
+    cause and `candidates`. Catches the refusal raised, though every request is answered, or passed as a fit."""
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    checked = await both_checks(vector_table(), elastic_error(400, reason))
+    assert [result for result, _ in checked] == [False, False]
+    assert [level for level, _ in told(caplog)] == ['WARNING', 'WARNING']
+    for _, text in told(caplog):
+        assert [name for name in (cause, 'candidates') if name not in text] == []
+
+
+async def test_on_elasticsearch_the_check_treats_another_failure_of_the_script_search_as_of_its_other_calls(
+    caplog: pytest.LogCaptureFixture,
+):
+    """PRD-D25, #727: a 403 of the check's search (the user may read the mapping and not the documents) returns False
+    with one WARNING each, which never quotes the server's reason, as it holds the user's name; any other failure
+    raises as it came. Catches the check failing an app's start-up for a missing privilege, and a server's failure taken
+    for a refusal."""
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    forbidden = elastic_error(403, 'action [indices:data/read/search] is unauthorized for user [secret-user]')
+    checked = await both_checks(vector_table(), forbidden)
+    assert [result for result, _ in checked] == [False, False]
+    assert [level for level, _ in told(caplog)] == ['WARNING', 'WARNING']
+    assert 'secret-user' not in logged_text(caplog)
+    failure = elastic_error(400, 'an unknown failure')
+    fitting = mappings({'docs-1': dense_mapping()})
+    assert raised(lambda: elastic_check_sync(vector_table(), fitting, refusal=failure)) is failure
+    assert await raised_async(lambda: elastic_check(vector_table(), fitting, refusal=failure)) is failure
+
+
+async def test_on_elasticsearch_the_check_tells_that_candidates_makes_filtered_requests_approximate(
+    caplog: pytest.LogCaptureFixture,
+):
+    """PRD-D25, #727: with `candidates` set both checks return True, send no search, and log one INFO each naming
+    `candidates`, whose removal brings the exact answers. Catches a setting left from an earlier release that keeps
+    filtered requests approximate without a word, a WARNING or a False for a choice of the app's, and a script tried
+    that no request will send."""
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    checked = await both_checks(vector_table(candidates=500))
+    assert [(result, indices.searches) for result, indices in checked] == [(True, []), (True, [])]
+    assert [level for level, _ in told(caplog)] == ['INFO', 'INFO']
+    assert [text for _, text in told(caplog) if 'candidates' not in text] == []

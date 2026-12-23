@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from ..columns import VectorSearch
     from .clients import Hit
     from .query import Query
-    from .vector import Vector
+    from .query_vector import Vector
 
 #: A document of the page: its index and its ``_id``, as ``_id`` is unique within an index only
 type Document = tuple[str | None, str]
@@ -144,10 +144,7 @@ def fields_body(fields: RowFields, vector: Vector, hits: Sequence[Hit]) -> Query
     size 1 reads the nested columns from ``_source`` (none without columns: the inner hits cost most of the search,
     MEASURED). No ``_source`` of the documents, and no total."""
     declaration = vector.declaration
-    script = {
-        'source': _script(declaration.distance, declaration.field, elastic=vector.elastic),
-        'params': _script_params(vector),
-    }
+    script = exact_script(vector)
     has_vector: Query = {'exists': {'field': declaration.field}}
     page = _page_ids(hits)
     if vector.nested is None:
@@ -162,6 +159,13 @@ def fields_body(fields: RowFields, vector: Vector, hits: Sequence[Hit]) -> Query
             nested['inner_hits'] = {'size': 1, '_source': {'includes': [column.source for column in fields.columns]}}
         query = {'bool': {'filter': [page], 'must': [{'nested': nested}]}}
     return {'size': len(hits), 'query': query, '_source': False, 'track_total_hits': False}
+
+
+def exact_script(vector: Vector) -> Query:
+    """The script that scores a document by its distance to ``vector``, the best highest, 0 for none (``_script``)."""
+    declaration = vector.declaration
+    source = _script(declaration.distance, declaration.field, elastic=vector.elastic)
+    return {'source': source, 'params': _script_params(vector)}
 
 
 def _script(distance: str, vector_field: str, *, elastic: bool) -> str:

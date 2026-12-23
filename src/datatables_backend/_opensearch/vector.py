@@ -13,16 +13,16 @@ from .._meaning import text_top_k
 from .._meaning import vector_declaration
 from ..columns import MOST_CANDIDATES
 from .columns import DOCUMENT_ID
+from .exact import exact_draw
 from .query import Query
 from .query import all_of
 
 if TYPE_CHECKING:
     from ..columns import FullTextSearch
     from ..columns import VectorSearch
+    from .exact import Exact
+    from .query_vector import Vector
 
-#: A draw: the search of the nearest documents, and with a query text the search of its matches, whose ids are fused
-#: with the nearest ones (PRD-F50)
-type Draw = tuple[Query | None, Query | None]
 #: The neighbours a draw under a filter asks OpenSearch for, the most it takes (#704, decision 042): it walks its graph
 #: from the query and keeps what passes the filter, so where the documents that pass lie far from the query a search of
 #: few neighbours stops before it has met the nearest of them, and fills the page with others
@@ -36,15 +36,14 @@ LEAST_SCORED_AGAIN = 2_000
 
 
 @dataclass(frozen=True)
-class Vector:
-    """A query vector as floats, with the table's declaration (``query_vector``)."""
+class Draw:
+    """The search of the nearest documents, and with a query text the search of its matches, whose ids are fused with
+    the nearest ones (PRD-F50)."""
 
-    declaration: VectorSearch
-    floats: tuple[float, ...]
-    #: The client is elasticsearch-py's: the draw takes Elasticsearch's form (``_knn``)
-    elastic: bool
-    #: The nested field that holds the vectors (PRD-D26), else None
-    nested: str | None = None
+    nearest: Query | None
+    matched: Query | None
+    #: The exact side, which answers first where there is one (``exact_draw``)
+    exact: Exact | None = None
 
 
 @dataclass(frozen=True)
@@ -109,9 +108,12 @@ def _draw_body(vector: Vector, query: Query, key: list[Query]) -> Query:
     many neighbours the clause asks for (``_neighbours``), sorted by the score and then the key, which orders ties
     (measured in 219 of 219 runs); no ``_source``, as only the ids are read, and no total, which counts about ``k`` per
     shard."""
+    return {**_sizes(vector, key), **_knn(vector, query)}
+
+
+def _sizes(vector: Vector, key: list[Query]) -> Query:
     return {
         'size': vector.declaration.top_k,
-        **_knn(vector, query),
         'sort': [{'_score': {'order': 'desc'}}, *key],
         '_source': False,
         'track_total_hits': False,
@@ -240,8 +242,10 @@ def draw_of(vector: Vector | None, matched: Query | None, query: Query, key: lis
     """The draw under ``query``: the nearest documents' search, none for a query text alone, and with the app's query
     of a text (``matched``) the search of its matches (``_text_body``), its best ``top_k``, built from one call of the
     app's callable per request."""
-    nearest = None if vector is None else _draw_body(vector, query, key)
-    return nearest, None if matched is None else _text_body(matched, query, key, top_k)
+    text = None if matched is None else _text_body(matched, query, key, top_k)
+    if vector is None:
+        return Draw(None, text)
+    return Draw(_draw_body(vector, query, key), text, exact_draw(vector, query, _sizes(vector, key)))
 
 
 def _text_body(matched: Query, query: Query, key: list[Query], top_k: int) -> Query:

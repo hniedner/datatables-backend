@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import logging
 import re
 from typing import TYPE_CHECKING
+from typing import Protocol
 from typing import cast
 
 from ..protocol import SchemaError
@@ -18,6 +19,8 @@ from .clients import answer_body
 from .clients import ask_field_caps
 from .clients import forbidden
 from .clients import is_elastic
+from .exact import REFUSED
+from .exact import scripts_refused
 from .mapping import ELASTIC_FIELD_CAPS_PRIVILEGE
 from .mapping import FIELD_CAPS_PRIVILEGE
 from .mapping import unfit
@@ -167,6 +170,12 @@ class VectorCheck:
     engine: Engine
 
     @property
+    def asks_script(self) -> bool:
+        """Whether the check asks for a script's score: on Elasticsearch, where a filtered draw needs one (#727) unless
+        ``candidates`` is set."""
+        return self.engine is ELASTICSEARCH and self.declaration.candidates is None
+
+    @property
     def asks_version(self) -> bool:
         """Whether the check reads the server's version: under ``nested_vectors`` on OpenSearch, as before 3.5.0 a
         nested search finds no row under a filter other than exact values (``version_warning``)."""
@@ -253,6 +262,52 @@ def _path_refused(error: Exception, check: VectorCheck) -> object:
     return UNCHECKED
 
 
+#: A search of no hits scored by a script, over one id no document need have, which a cluster that refuses scripts
+#: refuses
+_SCRIPT_ASKED: dict[str, object] = {
+    'size': 0,
+    'query': {'script_score': {'query': {'ids': {'values': ['datatables_backend']}}, 'script': {'source': '1.0'}}},
+}
+
+
+class _Searches(Protocol):
+    def search(self, *, index: str, body: dict[str, object]) -> object: ...
+
+
+def scripts_answered(client: _Searches, check: VectorCheck) -> bool:
+    """Whether the cluster scores by a script (``asks_script``), by one search of no hits; False after a WARNING."""
+    if check.asks_script:
+        try:
+            _ = client.search(index=check.index, body=_SCRIPT_ASKED)
+        except Exception as error:
+            return _script_failed(error, check)
+    return True
+
+
+async def scripts_answered_async(client: _Searches, check: VectorCheck) -> bool:
+    """``scripts_answered`` with an async client."""
+    if check.asks_script:
+        try:
+            _ = await cast('Awaitable[object]', client.search(index=check.index, body=_SCRIPT_ASKED))
+        except Exception as error:
+            return _script_failed(error, check)
+    return True
+
+
+def _script_failed(error: Exception, check: VectorCheck) -> bool:
+    """False, after a WARNING, for a cluster that refuses scripts and for a search the user may not run (403); any
+    other ``error`` is raised."""
+    if not (refused := scripts_refused(error)) and not forbidden(error):
+        raise error
+    unknown = 'the server refused (403) a search, so it is not checked whether the cluster scores by a script.'
+    log.warning(
+        'datatables_vector_search_check: %s',
+        REFUSED if refused else unknown,
+        extra={'vector_field': check.declaration.field, 'index': check.index},
+    )
+    return False
+
+
 def vector_fits(check: VectorCheck, read: VectorRead) -> bool:
     """Log each WARNING of the mapping's ``answer``, of a dotted field's path (``path_findings``) and under
     ``nested_vectors`` on OpenSearch of the server's ``version`` (``version_warning``), then raise ``SchemaError``
@@ -330,6 +385,7 @@ def _tell_rescored(check: VectorCheck, mappings: Mapping[str, Mapping[str, objec
     """Log at INFO each index of OpenSearch that keeps the field's vectors compressed, where the declaration leaves
     ``candidates`` to the library: no finding, as every request answers, but slower than it may have to (#722)."""
     if check.declaration.candidates is not None:
+        _tell_approximate(check)
         return
     for index in filter(lambda name: _rescored(mappings[name]), mappings):
         log.info(
@@ -339,6 +395,18 @@ def _tell_rescored(check: VectorCheck, mappings: Mapping[str, Mapping[str, objec
             check.declaration.field,
             index,
             extra={'vector_field': check.declaration.field, 'index': index},
+        )
+
+
+def _tell_approximate(check: VectorCheck) -> None:
+    """Log at INFO that ``candidates`` turns the exact answers under a filter off on Elasticsearch (#727)."""
+    if check.engine is ELASTICSEARCH:
+        log.info(
+            'datatables_vector_search_candidates: candidates is set, so a filtered search by meaning on "%s" asks '
+            'Elasticsearch for that many neighbours and can miss most of the nearest under a filter whose documents '
+            'lie far from the query. Without candidates it is answered exactly where few enough documents match.',
+            check.index,
+            extra={'vector_field': check.declaration.field, 'index': check.index},
         )
 
 
