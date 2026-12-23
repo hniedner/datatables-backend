@@ -1616,23 +1616,27 @@ async def test_on_elasticsearch_the_draw_is_one_top_level_knn_search_and_records
     ('top_k', 'neighbours', 'candidates'),
     [
         pytest.param(1, 100, 1000, id='at-least-100-of-1000'),
-        pytest.param(100, 100, 1000, id='the-largest-top_k-on-the-floor-of-the-neighbours'),
-        pytest.param(101, 101, 1000, id='top_k-just-past-the-floor-of-the-neighbours'),
-        pytest.param(500, 500, 1000, id='the-largest-top_k-on-the-floor-of-the-candidates'),
-        pytest.param(501, 501, 1002, id='twice-top_k-just-past-the-floor-of-the-candidates'),
+        pytest.param(33, 100, 1000, id='the-largest-top_k-on-the-floor-of-the-neighbours'),
+        pytest.param(34, 102, 1000, id='three-times-top_k-just-past-the-floor-of-the-neighbours'),
+        pytest.param(100, 300, 1000, id='three-times-the-default-top_k'),
+        pytest.param(166, 498, 1000, id='three-times-top_k-just-below-500'),
+        pytest.param(167, 500, 1000, id='three-times-top_k-cut-at-500'),
+        pytest.param(500, 500, 1000, id='the-largest-top_k-on-both-500-neighbours-and-the-floor-of-the-candidates'),
+        pytest.param(501, 501, 1002, id='top_k-itself-past-500-and-twice-it-candidates'),
         pytest.param(1000, 1000, 2000, id='the-largest-top_k'),
     ],
 )
-def test_on_elasticsearch_a_draw_without_a_filter_asks_for_at_least_100_neighbours_of_at_least_1000_candidates(
+def test_on_elasticsearch_a_draw_without_a_filter_asks_for_three_times_top_k_neighbours_from_100_to_500(
     top_k: int, neighbours: int, candidates: int
 ):
-    """PRD-F49, PRD-C21, #704: under no filter at all Elasticsearch is asked for `max(100, top_k)` neighbours of
-    `max(1,000, 2 * top_k)` candidates, three times the neighbours scored again from the stored floats
-    (`rescore_vector`); `size` stays `top_k` and the whole body is pinned, so that the rows and `recordsFiltered` are at
-    most `top_k` though the engine finds more. Catches `k` left at a small `top_k` (30 candidates scored again at 10
-    miss documents the rounded vectors rank lower), OpenSearch's `k` sent (each neighbour costs three stored vectors
-    read), either floor or the factor off, the rescore left out, the filtered draw's 10,000 candidates considered
-    without a filter, `num_candidates` below `k` (refused), an empty filter sent, and `size` raised with `k`."""
+    """PRD-F49, PRD-C21, #704: under no filter at all Elasticsearch is asked for three times `top_k` neighbours, at least
+    100 and at most 500, or `top_k` where that is more, of `max(1,000, 2 * top_k)` candidates, and three times the
+    neighbours are scored again from the stored floats (`rescore_vector`); `size` stays `top_k` and the whole body is
+    pinned, so that the rows and `recordsFiltered` are at most `top_k` though the engine finds more. Catches `k` left at
+    `top_k` (too few candidates scored again to hold what the rounded vectors rank lower), a `k` cut at 500 below a
+    larger `top_k` (a short page) or not cut (each neighbour costs three stored vectors read), a floor or a factor off,
+    the rescore left out, the filtered draw's 10,000 candidates considered without a filter, `num_candidates` below `k`
+    (refused), an empty filter sent, and `size` raised with `k`."""
     searched = vector_table(vector={'top_k': top_k}, base_filter=None)
     response, client = asyncio.run(elastic_fetched(searched, request(*NAMES), 'sync', **nearest(QUERY)))
     [draw] = elastic_draws(client)
@@ -1664,8 +1668,7 @@ ONE_FILTER = [
         ('opensearch', 1, FILTERED_K),
         ('opensearch', 1000, FILTERED_K),
         ('elasticsearch', 1, 100),
-        ('elasticsearch', 100, 100),
-        ('elasticsearch', 101, 101),
+        ('elasticsearch', 100, 300),
         ('elasticsearch', 1000, 1000),
     ],
 )
@@ -1674,7 +1677,8 @@ def test_a_draw_under_any_filter_searches_ten_thousand_documents_deep_and_return
     engine: str, top_k: int, neighbours: int, one_filter: tuple[dict[str, Any], dict[str, Any], dict[str, Any], int]
 ):
     """PRD-F49, #704: a draw under one filter, wherever it comes from, asks OpenSearch for `k` 10,000, and Elasticsearch
-    for `num_candidates` 10,000, whose `k` is `max(100, top_k)`, as without a filter, and rescored; `size` stays `top_k`,
+    for `num_candidates` 10,000, whose `k` is that without a filter (100 at the smallest `top_k`, 300 at the default,
+    1,000 at the largest), and rescored; `size` stays `top_k`,
     and the rest of the body is the unfiltered draw's with the `filter` inside the knn clause. So the rows and
     `recordsFiltered` are at most `top_k`, though more documents pass the filter. Catches a search only as deep as
     `top_k` or a multiple of it (the page fills with wrong documents where the filter's lie far from the query), one

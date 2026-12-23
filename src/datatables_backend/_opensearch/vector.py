@@ -30,10 +30,12 @@ WIDEST_SEARCH = 10_000
 #: The least width without a filter, by engine: with 10 OpenSearch 2.19 missed all of the 10 nearest for some queries
 LEAST_OPENSEARCH = 500
 LEAST_ELASTICSEARCH = 1_000
-#: Elasticsearch's least ``k``, and how many times ``k`` candidates it scores again from the stored floats, as its
-#: default mappings search rounded vectors: its ``bbq`` mappings' own default. Each is a read that can miss the memory
-LEAST_K = 100
+#: How many times ``k`` candidates Elasticsearch scores again from the stored floats, as its default mappings search
+#: rounded vectors: its ``bbq`` mappings' own default. Each is a read that can miss the memory, so ``k`` is three times
+#: ``top_k`` only between these two (decision 042)
 RESCORED = 3.0
+LEAST_K = 100
+MOST_K = 500
 
 
 @dataclass(frozen=True)
@@ -147,7 +149,8 @@ def _neighbours(vector: Vector, *, filtered: bool) -> Query:
     width = WIDEST_SEARCH if filtered else max(2 * top_k, least)
     if not vector.elastic:
         return {'k': width}
-    return {'k': max(top_k, LEAST_K), 'num_candidates': width, 'rescore_vector': {'oversample': RESCORED}}
+    k = max(top_k, LEAST_K, min(3 * top_k, MOST_K))
+    return {'k': k, 'num_candidates': width, 'rescore_vector': {'oversample': RESCORED}}
 
 
 def check_nested(nested_vectors: object, vector_search: VectorSearch | None) -> str | None:
