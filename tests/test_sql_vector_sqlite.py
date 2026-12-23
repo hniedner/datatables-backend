@@ -406,12 +406,13 @@ async def test_the_check_counts_every_stored_value_that_is_no_vector_over_the_wh
     sqlite_vec: VecEngines, caplog: pytest.LogCaptureFixture
 ):
     """PRD-D25 on SQLite (decision 030, point 3): `check_vector_search_sync` and `check_vector_search` return True for
-    a table whose every vector is a BLOB of `dimensions` float32 values or NULL, and once 13 values that are not (texts
+    a table whose every vector is a BLOB of `dimensions` float32 values or NULL, with `max_exact_rows` set too, which
+    asks for no index on SQLite (#691), and once 13 values that are not (texts
     included, a JSON text of the right length too) are added, 4 of them in rows the base filter leaves out, raise
     `SchemaError` with their count over the whole table, the vector column and the condition that finds them, naming
     no key in the message or a log line. Catches a sample read instead of the table (one row aborts every request that
-    keeps it), the count taken under the base filter, NULL counted, a JSON text of the right length passed, and a key
-    named."""
+    keeps it), the count taken under the base filter, NULL counted, a JSON text of the right length passed, a key
+    named, and a check that fails where it looks for an index SQLite does not have."""
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     rows = [row(1, 'blue', [1, 0, 0]), row(2, 'blue', None), row(3, 'crimson', [4, 2, 0]), row(4, 'blue', None)]
     stored(sqlite_vec, rows)
@@ -419,6 +420,8 @@ async def test_the_check_counts_every_stored_value_that_is_no_vector_over_the_wh
         vectors, COLUMNS, base_filter=vectors.c.active.is_(True), vector_search=VectorSearch('embedding', 3)
     )
     assert await checked(table, sqlite_vec) == [True, True]
+    bounded = SQLTable(vectors, COLUMNS, vector_search=VectorSearch('embedding', 3, max_exact_rows=100))
+    assert await checked(bounded, sqlite_vec) == [True, True]
     with sqlite_vec.engine.begin() as connection:
         connection.exec_driver_sql(INSERT, MALFORMED_ROWS)
     for outcome in await checked(table, sqlite_vec):

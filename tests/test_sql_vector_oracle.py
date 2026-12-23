@@ -28,8 +28,10 @@ The leg: DTB_SQL_URL and DTB_SQL_ASYNC_URL naming an Oracle database (`oracle+or
 refusal of SQLAlchemy's cx_Oracle dialect, which runs on a stand-in in memory on every leg. The tests own the tables
 `dtb_test_vec_items` (and, quoted in lowercase, `"dtb_test_vec_items"`), `dtb_test_vec_keys`, `dtb_test_vec_chunks` and
 `dtb_test_vec_passages` in the user's schema, each dropped before each test, the indexes on them, and one test's
-private synonym `dtb_test_vec_items` and one's view `dtb_test_vec_view` (CREATE SYNONYM and CREATE VIEW, which the
-image's APP_USER holds). The tests on an HNSW
+private synonyms `dtb_test_vec_items` and `dtb_test_vec_s1` to `dtb_test_vec_s9` and two's view `dtb_test_vec_view`
+(CREATE SYNONYM and CREATE VIEW, which the image's APP_USER holds). The test of another schema's table needs a second
+user, `dtb_test_other`, with the leg user's password (`OTHER_USER_NEEDED`), in whose schema it owns objects of the same
+names, dropped before and after it; without that user it fails its precondition, saying what to run. The tests on an HNSW
 index need the instance's vector memory, which Oracle Database Free leaves at 0: as SYSDBA, `ALTER SYSTEM SET
 vector_memory_size=400M SCOPE=SPFILE`, then restart the instance (`SHUTDOWN IMMEDIATE`, `STARTUP`, `ALTER PLUGGABLE
 DATABASE ALL OPEN`), as CI's `oracle` job does before the tests; without it they fail their precondition, saying
@@ -45,11 +47,13 @@ from collections.abc import AsyncIterator
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
+from itertools import pairwise
 import logging
 import math
 import os
@@ -180,8 +184,17 @@ OWNED = (
 )
 #: The private synonym one test creates, `dtb_test_vec_items` naming `dtb_test_vec_chunks`, dropped before each test
 SYNONYM = 'dtb_test_vec_items'
-#: The view one test creates over `dtb_test_vec_items`, dropped before each test
+#: A chain of private synonyms, one longer than the library follows, from `SYNONYM` to the table, dropped before each test
+CHAIN = [SYNONYM, *(f'dtb_test_vec_s{number}' for number in range(1, 10))]
+#: The view two tests create over `dtb_test_vec_items`, dropped before each test
 VIEW = 'dtb_test_vec_view'
+#: The second user, whose schema holds tables of the same names; its name sorts after the leg user's
+OTHER_USER = 'dtb_test_other'
+OTHER_USER_NEEDED = (
+    f"this test needs a second user, with the password of DTB_SQL_URL's: as SYSDBA, ALTER SESSION SET "
+    f'CONTAINER=FREEPDB1, CREATE USER {OTHER_USER} IDENTIFIED BY "<the password>" QUOTA UNLIMITED ON users, GRANT '
+    f"CREATE SESSION, CREATE TABLE, CREATE VIEW TO {OTHER_USER}, as CI's oracle job does"
+)
 
 #: The column types a vector of 3 dimensions is stored in, each answered alike without a change of schema: fixed, and
 #: flexible in its dimensions, its format or both
@@ -285,17 +298,20 @@ class Ora:
         return [each[0] for each in self.rows(query, **binds)]
 
 
-@pytest.fixture
-async def ora() -> AsyncIterator[Ora]:
-    """`Ora` on the leg's Oracle database, the tables the tests own dropped first; on any other leg the test skips,
-    saying so (`NO_ORACLE`)."""
-    if not ORACLE_LEG:
-        pytest.skip(NO_ORACLE)
-    ora = Ora(create_engine(SQL_URLS[0]), async_engine(SQL_URLS[1]))
-    ora.run(f'DROP SYNONYM IF EXISTS {SYNONYM}')
+def cleared(ora: Ora) -> None:
+    """What the tests own in ``ora``'s schema, dropped."""
+    for name in CHAIN:
+        ora.run(f'DROP SYNONYM IF EXISTS {name}')
     ora.run(f'DROP VIEW IF EXISTS {VIEW}')
-    for name in OWNED:
+    for name in (*OWNED, VIEW):  # a table of the view's name is what one test's other schema holds
         ora.run(f'DROP TABLE IF EXISTS {name} PURGE')
+
+
+@asynccontextmanager
+async def connected(urls: Sequence[str]) -> AsyncIterator[Ora]:
+    """`Ora` on the sync and the async one of ``urls``, the tables the tests own dropped first."""
+    ora = Ora(create_engine(urls[0]), async_engine(urls[1]))
+    cleared(ora)
 
     def record(_conn: object, _cursor: object, statement: str, parameters: Any, _context: object, _many: bool) -> None:
         ora.sent.append((statement, parameters))
@@ -307,6 +323,28 @@ async def ora() -> AsyncIterator[Ora]:
     finally:
         ora.engine.dispose()
         await ora.async_engine.dispose()
+
+
+@pytest.fixture
+async def ora() -> AsyncIterator[Ora]:
+    """`Ora` on the leg's Oracle database (`connected`); on any other leg the test skips, saying so (`NO_ORACLE`)."""
+    if not ORACLE_LEG:
+        pytest.skip(NO_ORACLE)
+    async with connected(SQL_URLS) as ora:
+        yield ora
+
+
+@pytest.fixture
+async def other(ora: Ora) -> AsyncIterator[Ora]:
+    """`ora`'s twin as the second user (`OTHER_USER`), its tables dropped at the end too, as no other test drops them."""
+    urls = [make_url(url).set(username=OTHER_USER).render_as_string(hide_password=False) for url in SQL_URLS]
+    engine = create_engine(urls[0])
+    missing = raised(lambda: engine.connect().close())
+    engine.dispose()
+    precondition(missing is None, f'{OTHER_USER_NEEDED} ({str(missing).splitlines()[:1]})')
+    async with connected(urls) as other:
+        yield other
+        cleared(other)
 
 
 def row(key: int, team: str, vector: object, *, active: bool = True, label: str | None = None) -> Stored:
@@ -884,14 +922,14 @@ CREATE_INDEXED_CHUNKS = (
 )
 
 
-def vector_index(ora: Ora, on: str, index: str) -> None:
-    """A vector index ``index`` on ``on``, a table and its column, named by the table, unquoted. On an instance without vector
+def vector_index(ora: Ora, on: str, index: str, suffix: str = 'index') -> None:
+    """A vector index ``index`` on ``on``, a table and its column, named by the table, unquoted, and ``suffix``. On an instance without vector
     memory an HNSW index cannot be built: the precondition says what to set. A `LOCAL` one needs its table partitioned,
     which it is first."""
     name = on.split(maxsplit=1)[0].strip('"')
     if index.endswith('LOCAL'):
         ora.run(f'ALTER TABLE {name} MODIFY PARTITION BY HASH (id) PARTITIONS 2')
-    built = raised(lambda: ora.run(f'CREATE VECTOR INDEX {name}_index ON {on} {index}'))
+    built = raised(lambda: ora.run(f'CREATE VECTOR INDEX {name}_{suffix} ON {on} {index}'))
     precondition(
         built is None,
         f'the index cannot be built ({str(built).splitlines()[:1]}); an HNSW index needs the vector memory: as SYSDBA, ALTER SYSTEM SET '
@@ -1041,6 +1079,7 @@ async def test_an_unset_max_exact_rows_answers_exactly_at_every_size_and_asks_no
 @pytest.mark.parametrize(
     ('matching', 'taken'),
     [
+        pytest.param(4, ['count 6', 'exact'], id='below the bound'),
         pytest.param(5, ['count 6', 'exact'], id='at the bound'),
         pytest.param(6, ['count 6', 'approx 3'], id='one row more'),
     ],
@@ -1048,7 +1087,7 @@ async def test_an_unset_max_exact_rows_answers_exactly_at_every_size_and_asks_no
 async def test_above_an_explicit_bound_the_index_answers_an_unfiltered_request_in_the_exact_order(
     ora: Ora, caplog: pytest.LogCaptureFixture, matching: int, taken: list[str]
 ):
-    """PRD-C21, PRD-O10 on Oracle (#691): with `max_exact_rows` 5, the rows that have a vector are counted up to 6: 5
+    """PRD-C21, PRD-O10 on Oracle (#691): with `max_exact_rows` 5, the rows that have a vector are counted up to 6: 4 and 5
     (beside one without a vector) are answered by `FETCH EXACT`, 6 by `FETCH APPROX FIRST` of `top_k` (3) rows, in four
     statements (total, count, draw, page) and with nothing logged; both answers are ordered by the distance and then
     the key (2 and 3 tie, and 3 is stored first). Catches the bound with no effect, the bound off by one, a row without
@@ -1119,23 +1158,32 @@ async def test_the_probe_answers_only_when_top_k_of_its_thousand_rows_survive_th
     assert warned(caplog) == []
 
 
+#: `vectors` under a computed key, which no stored column holds, so that a probe could find no row again
+COMPUTED_KEY = select((vectors.c.id + 0).label('id'), vectors.c.team, vectors.c.embedding).subquery('dtb_computed')
+
+
 @pytest.mark.parametrize(
-    ('top_k', 'taken'),
+    ('source', 'top_k', 'searched', 'taken'),
     [
-        pytest.param(100, ['count 121', 'catalogue', 'approx 1000'], id='top_k 100 probes'),
-        pytest.param(101, ['exact'], id='top_k 101 does not'),
+        pytest.param(vectors, 100, CRIMSON, ['count 301', 'catalogue', 'approx 1000'], id='top_k 100 under a filter'),
+        pytest.param(vectors, 101, CRIMSON, ['exact'], id='top_k 101 under a filter'),
+        pytest.param(COMPUTED_KEY, 100, CRIMSON, ['exact'], id='a computed key under a filter'),
+        pytest.param(vectors, 300, None, ['count 301', 'approx 300'], id='top_k 300 without a filter'),
     ],
 )
-async def test_above_a_top_k_of_one_hundred_a_filtered_request_is_answered_exactly_without_a_probe(
-    ora: Ora, top_k: int, taken: list[str]
+async def test_the_index_is_asked_for_any_top_k_without_a_filter_and_with_one_only_where_a_probe_can_answer(
+    ora: Ora, source: Any, top_k: int, searched: dict[str, dict[str, Any]] | None, taken: list[str]
 ):
-    """PRD-C21 on Oracle (#691): 150 rows match above a bound of 120: `top_k` 100 is probed, 101 goes straight to
-    `FETCH EXACT`, with no count and the catalogue unread, as neither could change the answer. Catches the limit off by
-    one, and the index left to answer a large `top_k` under a filter."""
-    lined(ora, 180, lambda key: key <= 150)
+    """PRD-C21 on Oracle (#691): 350 rows match above a bound of 300. Under a filter `top_k` 100 is probed, 101 goes
+    straight to `FETCH EXACT`, and so does a source whose key is computed, with no count and the catalogue unread, as
+    neither could change the answer; without a filter a `top_k` of 300 is the index's, drawn once. Catches the limit off
+    by one or applied to an unfiltered request, the index left to answer a large `top_k` under a filter, and a request
+    that fails for a source no probe can read."""
+    lined(ora, 400, lambda key: key <= 350)
     index_that_serves_nothing(ora)
-    table = searching(distance='l2', top_k=top_k, max_exact_rows=120)
-    params = request(*NAMES, column_search=CRIMSON, length=top_k)
+    search = VectorSearch('embedding', 3, distance='l2', top_k=top_k, max_exact_rows=300)
+    table = SQLTable(source, [Column('id'), Column('team')], unique_key='id', vector_search=search)
+    params = request('id', 'team', column_search=searched, length=top_k)
     for response, sent in await statements_of_one_request(table, ora, params, **nearest(ORIGIN)):
         assert ids(response) == list(range(1, top_k + 1))
         assert steps(sent) == taken, sent
@@ -1213,9 +1261,20 @@ def crimson_of(source: Table) -> SQLTable:
             True,
             id='a primary key over a partitioned index',
         ),
-        pytest.param([], False, id='nothing'),
+        pytest.param(
+            [
+                'CREATE TABLE dtb_test_vec_chunks (id NUMBER(10) PRIMARY KEY)',
+                'CREATE TABLE dtb_test_vec_keys (id NUMBER(10) PRIMARY KEY)',
+            ],
+            False,
+            id='nothing, beside tables of a unique id named before and after it',
+        ),
         pytest.param(['ALTER TABLE {t} ADD UNIQUE (id, team)'], False, id='unique with another column'),
-        pytest.param(['ALTER TABLE {t} ADD UNIQUE (label)'], False, id='another column unique'),
+        pytest.param(
+            ['ALTER TABLE {t} ADD UNIQUE (label)', 'ALTER TABLE {t} ADD (code NUMBER(10) UNIQUE)'],
+            False,
+            id='other columns unique, named before and after it',
+        ),
         pytest.param(['ALTER TABLE {t} ADD UNIQUE (id) DEFERRABLE'], False, id='a deferrable constraint'),
         pytest.param(['ALTER TABLE {t} ADD PRIMARY KEY (id) DISABLE'], False, id='a disabled constraint'),
         pytest.param(
@@ -1240,7 +1299,7 @@ async def test_a_probe_needs_a_key_oracle_holds_unique_whatever_the_table_declar
     partitioned one included, whose status Oracle gives as `N/A`, and else answered exactly, beside an HNSW index in
     each case; the `Table` declares the opposite. The answer is the true one either way. Catches the metadata believed,
     unique constraints or indexes left unread, a partitioned index taken for an invalid one, and a wider, deferrable,
-    disabled, unvalidated, computed or unusable one, or one of another column, taken for the key's."""
+    disabled, unvalidated, computed or unusable one, or one of another column or another table, taken for the key's."""
     ora.run(KEYLESS)
     ora.run(
         INSERT, [row(each['id'], each['team'], each['v']) for each in on_a_line(200, lambda key: 101 <= key <= 130)]
@@ -1258,7 +1317,7 @@ INSERT_ITEMS = 'INSERT INTO dtb_test_vec_items (id, label, team, embedding) VALU
 
 
 @pytest.mark.parametrize(
-    ('creates', 'insert', 'on', 'options'),
+    ('creates', 'insert', 'on', 'options', 'taken'),
     [
         pytest.param(
             [
@@ -1268,26 +1327,43 @@ INSERT_ITEMS = 'INSERT INTO dtb_test_vec_items (id, label, team, embedding) VALU
             INSERT_ITEMS,
             'dtb_test_vec_chunks (embedding)',
             {},
+            PROBED,
             id='a private synonym',
+        ),
+        pytest.param(
+            [
+                CREATE_ITEMS.replace('dtb_test_vec_items', 'dtb_test_vec_chunks'),
+                *(f'CREATE SYNONYM {name} FOR {named}' for name, named in pairwise([*CHAIN, 'dtb_test_vec_chunks'])),
+            ],
+            INSERT_ITEMS,
+            'dtb_test_vec_chunks (embedding)',
+            {},
+            UNPROBED,
+            id='more synonyms than are followed',
         ),
         pytest.param(
             [QUOTED_LOWERCASE[0]],
             QUOTED_LOWERCASE[1],
             '"dtb_test_vec_items" ("embedding")',
             {'quote': True},
+            PROBED,
             id='quoted in lowercase',
         ),
-        pytest.param([CREATE_ITEMS], INSERT_ITEMS, EMBEDDING, {'schema': 'its own'}, id="its owner's schema"),
-        pytest.param([CREATE_ITEMS], INSERT_ITEMS, EMBEDDING, {'schema': 'elsewhere'}, id='a translated schema'),
+        pytest.param([CREATE_ITEMS], INSERT_ITEMS, EMBEDDING, {'schema': 'its own'}, PROBED, id="its owner's schema"),
+        pytest.param(
+            [CREATE_ITEMS], INSERT_ITEMS, EMBEDDING, {'schema': 'elsewhere'}, PROBED, id='a translated schema'
+        ),
     ],
 )
-async def test_the_key_and_the_index_of_a_probe_are_looked_up_on_the_table_a_request_reads(
-    ora: Ora, creates: list[str], insert: str, on: str, options: dict[str, Any]
+async def test_the_key_and_the_index_of_a_probe_are_looked_up_on_the_table_a_request_reads(  # noqa: PLR0913, PLR0917  # fixtures and the cases of the table
+    ora: Ora, creates: list[str], insert: str, on: str, options: dict[str, Any], taken: list[str]
 ):
     """PRD-C21 on Oracle (#691): the unique key and the HNSW index are found where the table's name is a private
     synonym, where the names are quoted in lowercase, under the owner's schema, and under a schema the `schema_translate_map` gives, so the
     request is probed. Catches a lookup by the name as written, in one case or in the user's own schema alone, after
-    which every filtered request is answered exactly and the bound the app set does nothing for it."""
+    which every filtered request is answered exactly and the bound the app set does nothing for it. Behind more synonyms
+    than the library follows, though Oracle reads them all, nothing is found, and the answer is exact: catches a request
+    that fails there, or is probed unseen."""
     owner = cast('str', make_url(SQL_URLS[0]).username).lower()
     for create in creates:
         ora.run(create)
@@ -1305,7 +1381,53 @@ async def test_the_key_and_the_index_of_a_probe_are_looked_up_on_the_table_a_req
         source = light(declared=True, schema=owner)
     for response, sent in await statements_of_one_request(crimson_of(source), mapped, request('id'), **nearest(ORIGIN)):
         assert ids(response) == [101, 102, 103]
-        assert steps(sent) == PROBED, sent
+        assert steps(sent) == taken, sent
+
+
+@pytest.mark.parametrize('reads', ["the leg's user", 'the second user'])
+async def test_another_schemas_objects_of_the_same_names_decide_nothing(
+    ora: Ora, other: Ora, caplog: pytest.LogCaptureFixture, reads: str
+):
+    """PRD-C21, PRD-D25 on Oracle (#691): another schema's `dtb_test_vec_items`, which the user may read, has a unique
+    `id`, an HNSW index on `embedding`, and indexes of the names this schema's have, on other columns. This schema's
+    table is probed neither with a unique `id` and an HNSW index on another column alone, nor with the HNSW index and two
+    rows an `id` (the filter keeps the farther), and is with both; its view of a name that is the other's table is
+    reported as a view. Each user in turn reads its own, so that the other schema's name sorts after and before. Catches
+    a catalogue condition without the owner: the other's key taken for this table's gives rows 20, 19 and 18, a full
+    page of wrong rows."""
+    own, neighbour = (ora, other) if reads == "the leg's user" else (other, ora)
+    neighbour.run(CREATE_ITEMS)
+    neighbour.run('CREATE UNIQUE INDEX dtb_test_vec_items_u ON dtb_test_vec_items (label)')
+    index_that_serves_nothing(neighbour)
+    neighbour.run('CREATE TABLE dtb_test_vec_view (id NUMBER(10) PRIMARY KEY, embedding VECTOR(3, FLOAT32))')
+    for name in ('dtb_test_vec_items', VIEW):
+        neighbour.run(f'GRANT SELECT ON {name} TO {own.engine.url.username}')
+
+    own.run(KEYLESS)
+    own.run('ALTER TABLE dtb_test_vec_items ADD (other VECTOR(3, FLOAT32))')
+    own.run(INSERT, [row(key, 'crimson', [100 + key, 0, 0]) for key in range(1, 21)])
+    own.run('CREATE UNIQUE INDEX dtb_test_vec_items_u ON dtb_test_vec_items (id)')
+    index_that_serves_nothing(own, 'dtb_test_vec_items (other)')
+    table = crimson_of(light(declared=True))
+
+    async def taken() -> list[tuple[list[int], list[str]]]:
+        outcomes = await statements_of_one_request(table, own, request('id'), **nearest(ORIGIN))
+        return [(ids(response), steps(sent)) for response, sent in outcomes]
+
+    assert await taken() == [([1, 2, 3], UNPROBED)] * 2, 'without an HNSW index on the column'
+    own.run('DROP INDEX dtb_test_vec_items_index')
+    index_that_serves_nothing(own)
+    assert await taken() == [([1, 2, 3], PROBED)] * 2, 'with both indexes'
+    own.run('DROP INDEX dtb_test_vec_items_u')
+    own.run(INSERT, [row(key, 'blue', [21 - key, 0, 0]) for key in range(1, 21)])
+    assert await taken() == [([1, 2, 3], UNPROBED)] * 2, 'without a unique key'
+
+    own.run('CREATE VIEW dtb_test_vec_view AS SELECT * FROM dtb_test_vec_items')
+    viewed = vectors.to_metadata(MetaData(), name=VIEW)
+    search = VectorSearch('embedding', 3, distance='l2', max_exact_rows=100)
+    assert await checked(SQLTable(viewed, COLUMNS, vector_search=search), own) == [False, False]
+    told = [each.getMessage() for each in warned(caplog)]
+    assert [named_in(message, 'view') for message in told] == [[], []], told
 
 
 async def test_a_key_that_several_stored_rows_share_is_answered_exactly_and_never_probed(ora: Ora):
@@ -1484,13 +1606,34 @@ async def test_a_filter_that_leaves_out_vectors_of_another_length_is_answered_wi
             assert (ids(response), response.recordsFiltered) == ([1, 2, 3], 3), most
 
 
+def hnsw_elsewhere(ora: Ora) -> None:
+    """HNSW indexes everywhere but on `embedding` of `dtb_test_vec_items`: on two more vector columns of it, whose names,
+    and their indexes', sort before and after that column's and its index's, and on `embedding` of a table named after
+    it."""
+    for column, suffix in (('another', 'a'), ('other', 'z')):
+        ora.run(f'ALTER TABLE dtb_test_vec_items ADD ({column} VECTOR(3, FLOAT32))')
+        vector_index(ora, f'dtb_test_vec_items ({column})', HNSW.format('EUCLIDEAN'), suffix)
+    ora.run('CREATE TABLE dtb_test_vec_keys (id NUMBER(10) PRIMARY KEY, embedding VECTOR(3, FLOAT32))')
+    vector_index(ora, 'dtb_test_vec_keys (embedding)', HNSW.format('EUCLIDEAN'))
+
+
+def an_index(ora: Ora, owned: str, index: str) -> None:
+    """The index of a case of the check on `embedding` of the table ``owned``: an IVF one beside `hnsw_elsewhere`'s, or
+    an HNSW one, `local` to each partition, `UNUSABLE`, `INVISIBLE` or valid."""
+    if index == 'elsewhere':
+        hnsw_elsewhere(ora)
+    kinds = {'elsewhere': IVF, 'local': f'{HNSW} LOCAL'}
+    vector_index(ora, f'{owned} (embedding)', kinds.get(index, HNSW).format('EUCLIDEAN'))
+    if index in {'UNUSABLE', 'INVISIBLE'}:
+        ora.run(f'ALTER INDEX {owned}_index {index}')
+
+
 @pytest.mark.parametrize(
     ('index', 'kind', 'most', 'warns'),
     [
         pytest.param(None, 'VECTOR(3, FLOAT32)', 100, True, id='no index'),
         pytest.param(None, 'VECTOR(*, *)', 100, True, id='no index on a flexible column'),
-        pytest.param('ivf', 'VECTOR(3, FLOAT32)', 100, True, id='an IVF index alone'),
-        pytest.param('elsewhere', 'VECTOR(3, FLOAT32)', 100, True, id='an HNSW index on another vector column'),
+        pytest.param('elsewhere', 'VECTOR(3, FLOAT32)', 100, True, id='an IVF index beside HNSW ones elsewhere'),
         pytest.param('UNUSABLE', 'VECTOR(3, FLOAT32)', 100, True, id='an unusable HNSW index'),
         pytest.param('INVISIBLE', 'VECTOR(3, FLOAT32)', 100, True, id='an invisible HNSW index'),
         pytest.param('hnsw', 'VECTOR(3, FLOAT32)', 100, False, id='a valid HNSW index'),
@@ -1506,47 +1649,47 @@ async def test_the_check_warns_once_of_an_explicit_bound_without_a_valid_hnsw_in
     log one WARNING and return False where the catalogue shows no valid, visible HNSW index on the vector column, naming the
     column and saying what the check cannot see, the index's distance and whether it is loaded into memory; with such
     an index, or with `max_exact_rows` unset, they log nothing and return True. Catches an app that chose the index and
-    is not told that every request reads the whole table, an IVF index, one on another column, an unusable or an invisible one taken
+    is not told that every request reads the whole table, an IVF index, one on another column (named before or after the
+    vector column, in an index named before or after its own) or in another table, an unusable or an invisible one taken
     for it, the index of the table a synonym names or a partitioned table's local one
     not found, and a WARNING on a table that never asked for one."""
     owned = 'dtb_test_vec_chunks' if index == 'synonym' else 'dtb_test_vec_items'
     ora.run(CREATE.format(kind=kind).replace('dtb_test_vec_items', owned))
-    ora.run(f'ALTER TABLE {owned} ADD (other VECTOR(3, FLOAT32))')
     if index == 'synonym':
         ora.run(f'CREATE SYNONYM {SYNONYM} FOR {owned}')
     ora.run(INSERT, [row(key, 'blue', [key, 1, 0]) for key in range(1, 11)])
     if index is not None:
-        column = 'other' if index == 'elsewhere' else 'embedding'
-        kinds = {'ivf': IVF, 'local': f'{HNSW} LOCAL'}
-        vector_index(ora, f'{owned} ({column})', kinds.get(index, HNSW).format('EUCLIDEAN'))
-    if index in {'UNUSABLE', 'INVISIBLE'}:
-        ora.run(f'ALTER INDEX {owned}_index {index}')
+        an_index(ora, owned, index)
     assert await checked(searching(distance='l2', max_exact_rows=most), ora) == [not warns] * 2
     told = [each.getMessage() for each in warned(caplog)]
     assert len(told) == 2 * warns, told
     for message in told:
         assert message.startswith('datatables_vector_search_check'), message
         assert named_in(message, 'embedding', 'HNSW', 'distance', 'memory') == [], message
+    assert [vars(each).get('vector_field') for each in warned(caplog)] == ['embedding'] * len(told)
 
 
-async def test_the_check_warns_once_that_the_index_of_a_views_table_is_not_checked(
-    ora: Ora, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize('named', ['view', 'select'])
+async def test_the_check_warns_once_that_an_index_behind_a_view_or_a_select_is_not_checked(
+    ora: Ora, caplog: pytest.LogCaptureFixture, named: str
 ):
-    """PRD-D25 on Oracle (#691): a `Table` that names a database view, over a table whose vector column has a valid
-    HNSW index, with `max_exact_rows` set: `check_vector_search_sync` and `check_vector_search` each log one WARNING
-    that says it is a view, and return False. Catches a view passed as checked, and one reported as a column without an
-    index, which sends the app to create what the table has."""
+    """PRD-D25 on Oracle (#691): a `Table` that names a database view, or a select, over a table whose vector column has
+    a valid HNSW index, with `max_exact_rows` set: `check_vector_search_sync` and `check_vector_search` each log one
+    WARNING that says which it is, and return False. Catches either passed as checked, a select warned of and then
+    returned True, and a view reported as a column without an index, which sends the app to create what the table
+    has."""
     stored(ora, [row(key, 'blue', [key, 1, 0]) for key in range(1, 11)])
     vector_index(ora, EMBEDDING, HNSW.format('EUCLIDEAN'))
     ora.run('CREATE VIEW dtb_test_vec_view AS SELECT * FROM dtb_test_vec_items')
-    viewed = vectors.to_metadata(MetaData(), name=VIEW)
-    table = SQLTable(viewed, COLUMNS, vector_search=VectorSearch('embedding', 3, distance='l2', max_exact_rows=100))
-    assert await checked(table, ora) == [False, False]
-    told = [each.getMessage() for each in warned(caplog)]
+    source = vectors.to_metadata(MetaData(), name=VIEW) if named == 'view' else select(vectors).subquery('dtb_selected')
+    search = VectorSearch('embedding', 3, distance='l2', max_exact_rows=100)
+    assert await checked(SQLTable(source, COLUMNS, unique_key='id', vector_search=search), ora) == [False, False]
+    told = warned(caplog)
     assert len(told) == 2, told
-    for message in told:
-        assert message.startswith('datatables_vector_search_check'), message
-        assert named_in(message, 'embedding', 'view', 'index') == [], message
+    for each in told:
+        assert each.getMessage().startswith('datatables_vector_search_check'), each.getMessage()
+        assert named_in(each.getMessage(), named) == [], each.getMessage()
+        assert vars(each).get('vector_field') == 'embedding'
 
 
 # -- the page's keys (PRD-F49) ------------------------------------------------------------------------------------------
@@ -1980,18 +2123,21 @@ async def test_child_vectors_rank_each_parent_once_by_its_nearest_usable_child_u
     ],
 )
 async def test_the_check_under_child_vectors_reads_the_childs_table(
-    ora: Ora, tables: tuple[str, str], children: list[Child], named: tuple[str, ...]
+    ora: Ora, caplog: pytest.LogCaptureFixture, tables: tuple[str, str], children: list[Child], named: tuple[str, ...]
 ):
     """PRD-D26, PRD-D25 on Oracle (#646): under child vectors, `check_vector_search_sync` and `check_vector_search`
     read the vector column in the child's table (a flexible `VECTOR(*, *)`): a fitting child (a vector and a NULL)
     beside a parent without the column returns True; four values in the child of other dimensions or another format,
     beside a parent whose own column holds only NULL, raise `SchemaError` with their count and the column; a child
-    without the column, beside a parent with it, raises `SchemaError` naming the column and the child's table. Catches
-    Oracle's refusal kept (today's `SchemaError`, which names none of these), and the parent's table checked in place
-    of the child's."""
+    without the column, beside a parent with it, raises `SchemaError` naming the column and the child's table; each the same
+    with `max_exact_rows` set, which has no effect under child vectors, so that no index is asked for (#691). Catches
+    Oracle's refusal kept (today's `SchemaError`, which names none of these), the parent's table checked in place
+    of the child's, and a WARNING that sends the app to build an index no request takes."""
     two = [(1, 'item 1', 'crimson', True), (2, 'item 2', 'crimson', True)]
     family(ora, two, children, kind='VECTOR(*, *)', tables=tables)
-    for outcome in await checked(by_children(), ora):
+    outcomes = [*await checked(by_children(), ora), *await checked(by_children(max_exact_rows=100), ora)]
+    assert warned(caplog) == []
+    for outcome in outcomes:
         if not named:
             assert outcome is True, repr(outcome)
             continue
