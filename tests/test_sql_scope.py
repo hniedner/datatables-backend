@@ -17,7 +17,6 @@ from typing import cast as typing_cast
 from typing import override
 import warnings
 
-from pydantic import ValidationError
 import pytest
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
@@ -1824,14 +1823,15 @@ def test_a_cache_that_keeps_nothing_is_told_once(db: Databases, caplog: pytest.L
     assert 'Zoe' not in caplog.text
 
 
-def test_an_error_of_a_shape_hook_holds_no_value_of_the_row(db: Databases):
-    """PRD-E8: a `shape` that returns something other than a dict, as a model without its `model_dump()`, fails when
-    the answer is built. Catches the row's values in the message, which an app's log keeps."""
-    table = table_of(people, row_hooks=RowHooks(shape=lambda row: typing_cast('Any', [('name', 'Ann')])))
-    with pytest.raises(ValidationError) as refused:
+@pytest.mark.parametrize('shaped', [[('name', 'Ann')], {7391: 'Ann'}], ids=['no-dict', 'a-key-that-is-a-value'])
+def test_an_error_of_a_shape_hook_holds_no_value_of_the_row(db: Databases, shaped: Any):
+    """PRD-E8: a `shape` that returns something other than a dict of names, as a model without its `model_dump()`.
+    Catches the row's values in the message or in the error's parts, which an app's log keeps."""
+    table = table_of(people, row_hooks=RowHooks(shape=lambda row: shaped))
+    with pytest.raises(TypeError, match=r'^RowHooks\(shape=\.\.\.\) returned a ') as refused:
         table.fetch_sync(request('id', 'name'), db.session)
-    assert 'data.0' in str(refused.value)
-    assert 'Ann' not in str(refused.value)
+    assert 'Ann' not in repr(refused.value)
+    assert '7391' not in repr(refused.value)
 
 
 @pytest.mark.filterwarnings('ignore:Invoking or_')

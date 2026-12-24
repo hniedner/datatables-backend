@@ -93,7 +93,16 @@ _ANY: dict[str, list[dict[str, Any]]] = {
         {'$and': [{}, {'$comment': 'x'}]},
         {'$or': [{'tenant': 1}, {'$and': [{}]}]},
     ],
-    'search': [{}, {'bool': {}}, {'bool': {'must': [], 'filter': []}}, {'bool': {'boost': 2}}],
+    'search': [
+        {},
+        {'bool': {}},
+        {'bool': {'must': [], 'filter': []}},
+        {'bool': {'boost': 2}},
+        {'bool': {'filter': [{'bool': {'filter': []}}]}},
+        {'bool': {'must': {'bool': {}}}},
+        {'constant_score': {'filter': {'bool': {}}}},
+        {'bool': {'should': [{'term': {'a': 1}}, {'bool': {'filter': []}}]}},
+    ],
 }
 
 
@@ -120,6 +129,7 @@ async def test_a_limit_that_asks_for_nothing_is_refused_before_anything_is_sent(
         {'$comment': 'x', 'tenant': 1},
         {'$expr': {'$eq': ['$tenant', 1]}},
         {'$expr': '$visible'},
+        {'$expr': False},
         {'$or': [{'tenant': 1}, {'$and': [{}, {'tenant': 2}]}]},
         {'$nor': [{}]},
         {'$jsonSchema': {}},
@@ -213,8 +223,26 @@ NO_LIMIT: list[tuple[dict[str, Any], str]] = [
         {'bool': {'filter': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': 0}},
         'limits nothing',
     ),
-    ({'bool': {'should': [{'term': {'b': 1}}], 'minimum_should_match': '-100%'}}, 'limits nothing'),
-    ({'bool': {'should': [{'term': {'b': 1}}], 'minimum_should_match': -1}}, 'limits nothing'),
+    (
+        {'bool': {'must': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': '-100%'}},
+        'limits nothing',
+    ),
+    (
+        {'bool': {'must': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': -1}},
+        'limits nothing',
+    ),
+    (
+        {'bool': {'must': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': '50%'}},
+        'limits nothing',
+    ),
+    (
+        {'bool': {'must': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': '0<0'}},
+        'limits nothing',
+    ),
+    (
+        {'bool': {'must': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': '3<1 0<-1'}},
+        'limits nothing',
+    ),
     ({'range': {'level': {'format': 'yyyy'}}}, 'no bound at all'),
     ({'bool': {'filter': [{'range': {'level': {'gte': 1, 'lt': None}}}]}}, 'None for a bound'),
     ({'wrapper': {'query': 'eyJtYXRjaF9hbGwiOnt9fQ=='}}, 'wrapper'),
@@ -254,6 +282,12 @@ async def test_a_query_that_only_reads_as_a_limit_is_refused(entry: str, limit: 
         {'geo_shape': {'range': {'shape': {'type': 'point', 'coordinates': [1, 2]}}}},
         {'percolate': {'field': 'q', 'document': {'range': {'min': 1}}}},
         {'bool': {'filter': [{'term': {'a': 1}}], 'minimum_should_match': 0}},
+        # without a must or a filter the engines ask for one clause all the same
+        {'bool': {'should': [{'term': {'b': 1}}], 'minimum_should_match': 0}},
+        {'bool': {'should': [{'term': {'b': 1}}], 'must_not': [{'term': {'c': 1}}], 'minimum_should_match': '50%'}},
+        {'bool': {'filter': [{'term': {'a': 1}}, {'bool': {}}]}},
+        {'match_all': {}},
+        {'bool': {'should': [{'term': {'b': 1}}, {'match_all': {}}]}},
         {'bool': {'filter': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': '1<75%'}},
         # read from the app's settings, so each key is a text of its own
         json.loads('{"script": {"script": {"source": "1", "params": {"bool": {"should": []}}}}}'),

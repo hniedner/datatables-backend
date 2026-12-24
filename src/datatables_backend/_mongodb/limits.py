@@ -40,7 +40,7 @@ def _admits_all(query: object) -> bool:
 def _holds_for_all(name: str, asked: object) -> bool:
     if name in _JOINING:
         return _JOINING[name](map(_admits_all, cast('list[object]', asked)))
-    return name == '$comment' or (name == '$expr' and not _reads(asked))
+    return name == '$comment' or (name == '$expr' and bool(asked) and not _reads(asked))
 
 
 def _reads(expression: object) -> bool:

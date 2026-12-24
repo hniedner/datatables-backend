@@ -11,7 +11,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 found. The advisory [GHSA-5gm9-f46w-397w](https://github.com/hniedner/datatables-backend/security/advisories/GHSA-5gm9-f46w-397w) lists each case with its first version; its fix in 2.8.0 was incomplete. There is no fixed
 0.x or 1.x. Write `datatables-backend>=2.8.2,<3`: an exact pin or a lock file keeps the version it names.
 
-**From 2.7.0 or older, read "When you upgrade", "Two more limits that showed everything are refused" and "Upgrade impact" of 2.8.0 too:** what it refuses, this release refuses, and an app may not start until a limit is
+**`{}` raises `SchemaError` now,** where the notes of 2.8.0 still say it means no limit. **From 2.7.0 or older, read "When you upgrade", "Two more limits that showed everything are refused" and "Upgrade impact" of 2.8.0 too:** what it refuses, this release refuses, and an app may not start until a limit is
 corrected.
 
 ### Are you affected?
@@ -35,7 +35,7 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 
 Then try each table as two users with different rows: compare the rows, `recordsTotal`, `recordsFiltered` and the option lists, and do it twice where the table has a cache.
 
-**What the library cannot see, before and after this release:** a view, row-level security, a temporary table, a role or a search path that decides by user (use no cache on such a table); a limit in SQL text that compares
+**What the library cannot see, before and after this release:** `scope=user.tenant and {...}`, which is `None` for a user whose tenant is `None`, and shows every row; a view, row-level security, a temporary table, a role or a search path that decides by user (use no cache on such a table); a limit in SQL text that compares
 nothing; an `exists()` that compares with no column of the source; a `unique_key` that two tenants share, by which a chunk table still finds the other tenant's chunks.
 
 ### Security
@@ -68,7 +68,8 @@ nothing; an `exists()` that compares with no column of the source; a `unique_key
 
 - `SearchTable` refuses with `SchemaError` a limit that holds a `should` that limits nothing (an empty one, one beside a `must` or `filter` without `minimum_should_match`, or one whose `minimum_should_match`
   asks for none), a `range` without a bound or with `None` for one, `None` in place of clauses, and a `wrapper` query. It cannot judge every query: test a limit with two users.
-- A limit is copied when you pass it.
+- A limit is copied when a table is built with it, and a `scope` when the request starts to run. Give each request a mapping of its own: `asyncio.gather` starts its coroutines later, when a mapping you reuse in a loop holds the
+  last user's value.
 
 **`None` is the one way to pass no limit** (PRD-F31). `True` (`user.is_admin or docs.c.tenant == user.tenant`) and an `and_()` of no conditions on `SQLTable`, and on `SearchTable` and `MongoTable` a mapping that asks for nothing
 (`{}`, `{'bool': {}}`, a `$comment` alone) raise `SchemaError`. Before, each showed every row. Write `None if user.is_admin else ...`.

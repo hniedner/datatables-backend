@@ -56,7 +56,7 @@ def query_limit(limit: object, argument: str) -> dict[str, object] | None:
     query = document_limit(limit, argument)
     if (wrong := next(_wrong(query), None)) is not None:
         raise SchemaError(f'{argument} holds {wrong}')
-    if query is not None and _is_empty_bool(query):
+    if query is not None and _admits_all(query):
         raise asks_for_nothing(argument)
     return query
 
@@ -91,12 +91,27 @@ def _wrong_as(name: str, asked: object) -> Iterable[str]:
     return check(cast('Query', asked)) if check is not None and isinstance(asked, dict) else ()
 
 
-def _is_empty_bool(query: Query) -> bool:
-    """Whether ``query`` is a ``bool`` query without a clause: ``{'bool': {}}``, or one of empty lists."""
-    clauses = query.get('bool')
-    if set(query) != {'bool'} or not isinstance(clauses, dict):
+def _admits_all(query: object) -> bool:
+    """Whether ``query`` is made of ``bool`` queries that ask for nothing: ``{'bool': {}}``, one of empty lists, or one
+    that has such a query for its only clause or in its ``should``. A ``match_all`` is somebody's word, and passes."""
+    named = cast('Query', query) if isinstance(query, dict) else {}
+    held, clauses = named.get('constant_score'), named.get('bool')
+    if isinstance(held, dict):
+        return _admits_all(cast('Query', held).get('filter'))
+    return len(named) == 1 and isinstance(clauses, dict) and _asks_nothing(cast('Query', clauses))
+
+
+def _asks_nothing(clauses: Query) -> bool:
+    if not _KEYS.issuperset(clauses) or any(map(clauses.get, ('must_not', 'mustNot'))):
         return False
-    return _KEYS.issuperset(cast('Query', clauses)) and not any(map(cast('Query', clauses).get, _CLAUSES))
+    all_of = chain.from_iterable(map(_listed, map(clauses.get, _MUST)))
+    one_of = _listed(clauses.get('should'))
+    return all(map(_admits_all, all_of)) and (not one_of or any(map(_admits_all, one_of)))
+
+
+def _listed(clauses: object) -> list[object]:
+    """The queries of a clause: a list, one query, or none."""
+    return cast('list[object]', clauses) if isinstance(clauses, list) else [clauses] if clauses else []
 
 
 def _in_bool(clauses: Query) -> Iterator[str]:
@@ -106,11 +121,12 @@ def _in_bool(clauses: Query) -> Iterator[str]:
 
 
 def _of_should(clauses: Query, *, asked: object) -> Iterator[str]:
-    """What is wrong with the ``should``, of which ``asked`` is the ``minimum_should_match`` that is not 0."""
-    must = any(map(clauses.get, _MUST))
-    if not clauses.get('should'):
+    """What is wrong with the ``should``, of which ``asked`` is the ``minimum_should_match`` that is not 0. Without a
+    ``must`` or a ``filter`` the engines ask for one of its clauses, whatever it says (MEASURED on both)."""
+    among = len(_listed(clauses.get('should')))
+    if not among:
         yield from _of_none(empty='should' in clauses, asks=asked is not None)
-    elif _needed(asked, _among(clauses['should']), default=int(not must and _AT_LEAST.isdisjoint(clauses))) <= 0:
+    elif any(map(clauses.get, _MUST)) and _needed(str(asked or 0), among) <= 0:
         yield _SCORES_ONLY
 
 
@@ -119,17 +135,20 @@ def _of_none(*, empty: bool, asks: bool) -> Iterator[str]:
         yield _NONE_OF
 
 
-def _among(should: object) -> int:
-    return len(cast('list[object]', should)) if isinstance(should, list) else 1
-
-
-def _needed(asked: object, among: int, *, default: int) -> int:
-    """How many of ``among`` clauses a document must match, as the engines read it; ``default`` where none is
-    ``asked``, and 1 for a rule by the number of clauses (``2<75%``)."""
-    if asked is None:
-        return default
-    found = _COUNT.fullmatch(str(asked))
+def _needed(asked: str, among: int) -> int:
+    """How many of ``among`` clauses ``asked`` wants, as the engines read it; 1 for what they refuse."""
+    found = _COUNT.fullmatch(_rule_for(among, asked) if '<' in asked else asked.strip())
     return 1 if found is None else _counted(int(found[1]), among, share=bool(found[2]))
+
+
+def _rule_for(among: int, asked: str) -> str:
+    """What ``asked``, rules by the number of clauses (``2<75% 9<-3``), wants of ``among``: by the last rule that they
+    are over, and all of them where they are over none."""
+    wanted = str(among)
+    for over, _, rule in (each.partition('<') for each in asked.split()):
+        if over.isdigit() and among > int(over):
+            wanted = rule
+    return wanted
 
 
 def _counted(number: int, among: int, *, share: bool) -> int:

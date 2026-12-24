@@ -560,6 +560,7 @@ field `term` compares with single words, so a scope of `acme` also shows the row
 mapped by itself has the whole value in `owner.keyword`. `None` is the one way to pass no limit. An empty mapping on OpenSearch and MongoDB, and
 `True` or an `and_()` of nothing on SQL, raise `SchemaError`: each is more often a mistake that shows every row.
 
+- Give each request a mapping of its own on OpenSearch and MongoDB. A scope is copied when the request starts to run, and `asyncio.gather` starts later than the loop that filled one mapping for each user.
 - Build the scope on the server, from the authenticated user, never from the request's parameters: a scope taken from
   the request lets a client choose another user's rows. A DataTables fixed search (`search.fixed()`) is no scope
   either: the page sets it in the browser and the request carries it, so a user can change or drop it. The library

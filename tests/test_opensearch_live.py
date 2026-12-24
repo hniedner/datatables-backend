@@ -388,6 +388,50 @@ def test_the_cluster_reads_a_bool_of_an_empty_should_as_every_document(client: S
     assert (found(nobody), nobody.recordsTotal) == ([], 0)
 
 
+SHOULD = 'dtb-test-docs-should'
+#: `minimum_should_match` as nobody writes it, as a number, a share and a rule by the number of clauses
+LEAST = [None, 0, '0', 1, 3, -1, -3, '50%', '-50%', '-100%', '34%', '0<0', '1<0', '2<75%', '1<-1 2<50%', '0<-1']
+
+
+@pytest.fixture
+def meeting(client: SearchClient) -> Iterator[SearchTable]:
+    """A table over documents that hold none to four of the numbers 0 to 3."""
+    if client.indices.exists(index=SHOULD):
+        client.indices.delete(index=SHOULD)
+    properties = {'id': {'type': 'keyword'}, 'holds': {'type': 'integer'}}
+    client.indices.create(index=SHOULD, body={'mappings': {'properties': properties}, 'settings': SETTINGS})
+    for met in range(5):
+        client.index(index=SHOULD, id=str(met), body={'id': str(met), 'holds': list(range(met))})
+    client.indices.refresh(index=SHOULD)
+    yield SearchTable(SHOULD, [IndexColumn('id', text='keyword')], unique_key='id')
+    client.indices.delete(index=SHOULD)
+
+
+def refuses(table: SearchTable, client: SearchClient, scope: dict[str, Any]) -> bool:
+    try:
+        _ = table.fetch_sync(request('id'), client, scope=scope)
+    except SchemaError:
+        return True
+    return False
+
+
+@pytest.mark.parametrize('beside', [{}, {'filter': [{'match_all': {}}]}], ids=['alone', 'beside-a-filter'])
+@pytest.mark.parametrize('clauses', range(1, 5))
+def test_a_should_is_refused_where_the_engine_reads_it_as_no_limit(
+    client: SearchClient, meeting: SearchTable, beside: dict[str, Any], clauses: int
+):
+    """PRD-F31: a `should` is refused where the engine shows every document for it, and nowhere else. Catches the check
+    reading the number, the share or the rule by the number of clauses otherwise than the engine does, either way."""
+    wrong = []
+    for least in LEAST:
+        asked = {} if least is None else {'minimum_should_match': least}
+        query = {'bool': {'should': [{'term': {'holds': each}} for each in range(clauses)], **beside, **asked}}
+        everything = client.count(index=SHOULD, body={'query': query})['count'] == 5
+        if refuses(meeting, client, query) != everything:
+            wrong.append((least, everything))
+    assert wrong == []
+
+
 def test_a_page_sorted_by_a_date_nanos_field_ends_on_a_document_without_one(client: SearchClient):
     """PRD-O2: OpenSearch never answers such a page when it compares nanoseconds, so one click on a header would hold a
     request until the client's timeout. Catches a date sorted without `numeric_type`."""

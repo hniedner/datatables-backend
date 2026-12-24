@@ -610,6 +610,7 @@ class SearchTable:
     ) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each call to the cluster goes through ``waits``. Beside the
         request come the app's ranked list and its query vector, either or neither."""
+        scope = query_limit(scope, 'scope')  # once, as the app may change its own while the request waits
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
         try:
             request = self._request(params, (scope, *beside), lists)
