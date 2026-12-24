@@ -11,10 +11,13 @@ import time
 from typing import Any
 
 import pytest
+from sqlalchemy import case
 from sqlalchemy import create_engine
 from sqlalchemy import event
+from sqlalchemy import false
 from sqlalchemy import select
 from sqlalchemy import text
+from sqlalchemy import true
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -102,6 +105,27 @@ def test_the_order_by_of_a_string_column_holds_no_collate_clause(session: Sessio
     order_by = [statement for statement in statements if 'ORDER BY' in statement]
     assert order_by
     assert all('COLLATE' not in statement.upper() for statement in order_by)
+
+
+LIMITS: dict[str, tuple[Any, list[int]]] = {
+    'a boolean column': (people.c.active, [1, 4]),
+    'a case': (case((people.c.team == 'red', True), else_=False), [1, 3]),
+    'an "or" in SQL text': (text("id = 2 OR team = 'red'"), [1, 2, 3]),
+    'true': (true(), [1, 2, 3, 4, 5]),
+    'false': (false(), []),
+}
+
+
+@pytest.mark.parametrize(('limit', 'kept'), LIMITS.values(), ids=LIMITS)
+def test_every_database_takes_a_limit_in_parentheses(session: Session, limit: Any, kept: list[int]):
+    """PRD-F31: each kind of limit alone, and as either of two. SQL Server and Oracle take no bare value for a
+    condition. Catches `(active)` or `(1)` sent to them, and an OR in SQL text that lets a row past the other limit."""
+    params, beyond = request('id'), people.c.id > 1
+    alone = table.fetch_sync(params, session, scope=limit)
+    assert (sorted(ids(alone)), alone.recordsTotal) == (kept, len(kept))
+    for base, scope in ((limit, beyond), (beyond, limit)):
+        answer = SQLTable(people, COLUMNS, base_filter=base).fetch_sync(params, session, scope=scope)
+        assert (sorted(ids(answer)), answer.recordsTotal) == ([key for key in kept if key > 1], len(set(kept) - {1}))
 
 
 def test_one_table_answers_the_same_request_the_same_after_another(session: Session):
