@@ -448,7 +448,7 @@ SEARCH: Kinds = {
     'a level': LimitKind(lambda _: {'range': {'level': {'gte': 2, 'lt': 5}}}, lambda row: 2 <= row['level'] < 5),
     'a missing field': LimitKind(lambda _: _bool(must_not=[{'exists': {'field': 'tenant'}}]), lambda row: row['tenant'] is None),
     'a filter': LimitKind(lambda _: _bool(filter=[_NORTH, _TENANT_1]), lambda row: _north(row) and _has(row, 1)),
-    'a must of one': LimitKind(lambda _: _bool(must=_NORTH, should=[]), _north),
+    'a must of one': LimitKind(lambda _: _bool(must=_NORTH, must_not=[]), _north),
     'a must_not': LimitKind(lambda _: _bool(must_not=[_TENANT_1, _OWNER_3]), lambda row: not _has(row, 1) and row['owner'] < 3),
     'a should': LimitKind(lambda _: _bool(should=[_TENANT_1, _OWNER_3]), lambda row: _has(row, 1) or row['owner'] == 3),
     'a should beside a must_not': LimitKind(

@@ -18,6 +18,7 @@ from typing import override
 import warnings
 
 import pytest
+from sqlalchemy import JSON
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import ColumnElement
@@ -36,6 +37,7 @@ from sqlalchemy import column
 from sqlalchemy import create_engine
 from sqlalchemy import event
 from sqlalchemy import exists
+from sqlalchemy import extract
 from sqlalchemy import false
 from sqlalchemy import func
 from sqlalchemy import literal
@@ -1389,6 +1391,9 @@ def test_a_value_as_a_limit_is_still_compared_with_true(db: Databases, limit: An
         case((people.c.id == 1, 2), else_=1),
         type_coerce(people.c.tenant, Integer),
         people.c.tenant.label('mine'),
+        type_coerce(people.c.tags, JSON)[0],
+        type_coerce(people.c.tags, JSON)[0].as_integer(),
+        extract('year', func.now()),
         and_(people.c.tenant, people.c.id > 0),
         or_(people.c.id == 1, and_(people.c.active, people.c.tenant)),
         not_(people.c.tenant),
@@ -1411,6 +1416,39 @@ class Flag(TypeDecorator[bool]):
 class Twice(TypeDecorator[bool]):
     impl = Flag
     cache_ok = True
+
+
+def test_a_bound_true_is_no_limit_and_refused(db: Databases):
+    """PRD-F31: `literal(user.is_admin)` and `or_(literal(True), ...)` show every row as `True` itself does. A bound
+    `False` shows none."""
+    for limit in (literal(True), or_(people.c.id == 1, literal(True))):
+        with pytest.raises(SchemaError, match='bound True'):
+            table_of(people).fetch_sync(request('id'), db.session, scope=limit)
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=literal(False))) == []
+
+
+class Upto(ColumnElement[bool]):
+    """A condition of the app's that makes its value as it is written, so that nothing shows it before."""
+
+    type = Boolean()
+    inherit_cache = False
+
+    def __init__(self, last: int) -> None:
+        self.last = last
+
+
+@compiles(Upto)
+def _upto(element: Upto, compiler: Any, **kw: Any) -> str:
+    return f'people.id <= {compiler.process(bindparam("id", element.last), **kw)}'
+
+
+def test_a_value_only_a_construct_of_the_apps_knows_is_not_sent_for_another(db: Databases):
+    """PRD-F31: SQLAlchemy sends one value for a name, so the base filter's 1 would be the scope's 4. Catches rows the
+    base filter leaves out. One such construct, or two of one value, answer."""
+    with pytest.raises(SchemaError, match='Two values of the limits and the source are named "id"'):
+        table_of(people, base_filter=Upto(1)).fetch_sync(request('id'), db.session, scope=Upto(4))
+    assert ids(table_of(people, base_filter=Upto(2)).fetch_sync(request('id'), db.session, scope=Upto(2))) == [1, 2]
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=Upto(3))) == [1, 2, 3]
 
 
 @pytest.mark.parametrize(

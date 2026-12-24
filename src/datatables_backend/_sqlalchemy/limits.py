@@ -14,15 +14,13 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
 from itertools import chain
+from itertools import filterfalse
 from typing import cast
 
 from sqlalchemy import BinaryExpression
 from sqlalchemy import BindParameter
 from sqlalchemy import Boolean
-from sqlalchemy import Case
-from sqlalchemy import Cast
 from sqlalchemy import ColumnClause
-from sqlalchemy import ColumnElement
 from sqlalchemy import FromClause
 from sqlalchemy import Join
 from sqlalchemy import Label
@@ -33,7 +31,6 @@ from sqlalchemy import SelectBase
 from sqlalchemy import SQLColumnExpression
 from sqlalchemy import TableValuedAlias
 from sqlalchemy import TextClause
-from sqlalchemy import TypeCoerce
 from sqlalchemy import UnaryExpression
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import BooleanClauseList
@@ -43,6 +40,7 @@ from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.sql.selectable import FromGrouping
 from sqlalchemy.sql.visitors import iterate
 from sqlalchemy.types import NullType
+from sqlalchemy.types import TypeEngine
 
 from ..protocol import SchemaError
 from .stored import impl_of
@@ -181,28 +179,36 @@ def _condition(limit: object, argument: str) -> ClauseElement:
     return condition
 
 
-#: What computes a value from others. Not the bitwise and an app's own operators, whose value may stand for a condition
-_COMPUTES = frozenset(
-    (
-        *(operators.add, operators.sub, operators.mul, operators.truediv, operators.floordiv, operators.mod),
-        *(operators.neg, operators.concat_op, operators.collate),
-    )
-)
+#: The operators of a number that may stand for a condition, a flag among its bits
+_BITS = frozenset((operators.bitwise_and_op, operators.bitwise_or_op, operators.bitwise_xor_op))
 #: What takes a condition and gives another: ``not_()``, and SQLAlchemy's reading of a value as one
 _OF_A_CONDITION = frozenset((operators.inv, operators.is_true, operators.is_false))
 
 
 def _refuse_a_bare_value(limit: ClauseElement, argument: str) -> None:
-    """Raise ``SchemaError`` for a value that is no boolean where a condition stands, in the limit or in a subquery of
-    it: a comparison somebody left out, for which SQLite, DuckDB and MySQL show every row whose value is not 0."""
-    kinds = (impl_of(cast('ColumnElement[object]', each).type) for each in filter(_is_a_value, _all_conditions(limit)))
-    wrong = next((kind for kind in kinds if not isinstance(kind, Boolean | NullType)), None)
-    if wrong is not None:
-        raise SchemaError(
-            f'{argument} is or holds a value of type {type(wrong).__name__} in place of a condition: a database may '
-            'show every row whose value is not 0. Compare it with what it must be, as in people.c.tenant == 7, '
-            'and a number that stands for true or false with 1.'
-        )
+    """Raise ``SchemaError`` for a value where a condition stands, in the limit or in a subquery of it: one of a type
+    known to be no boolean, a comparison somebody left out, for which SQLite, DuckDB and MySQL show every row whose
+    value is not 0; or a bound ``True``."""
+    for part in filterfalse(_may_be_a_flag, _all_conditions(limit)):
+        kind = impl_of(cast('TypeEngine[object]', getattr(part, 'type', _UNKNOWN)))
+        if not isinstance(kind, Boolean | NullType):
+            raise SchemaError(
+                f'{argument} is or holds a value of type {type(kind).__name__} in place of a condition: a database may '
+                'show every row whose value is not 0. Compare it with what it must be, as in people.c.tenant == 7, '
+                'and a number that stands for true or false with 1.'
+            )
+        if isinstance(part, BindParameter) and cast('object', part.effective_value) is True:
+            raise _shows_all(argument, 'is or holds a bound True')
+
+
+#: The type of what SQLAlchemy knows none of, such as SQL text
+_UNKNOWN = NullType()
+
+
+def _may_be_a_flag(part: ClauseElement) -> bool:
+    """Whether ``part`` is one of bits, or an operator of the app's, which has the type of its left side."""
+    operator = cast('object', getattr(part, 'operator', None))
+    return isinstance(operator, operators.custom_op) or operator in _BITS
 
 
 def _all_conditions(limit: ClauseElement) -> Iterator[ClauseElement]:
@@ -232,14 +238,6 @@ def _joined_in(limit: ClauseElement) -> Iterable[ClauseElement] | None:
     ):
         return (cast('ClauseElement', limit.element),)
     return None
-
-
-def _is_a_value(part: ClauseElement) -> bool:
-    """Whether ``part`` is a column, a bound value, a function, a ``case()``, a ``cast()`` or a computation, whose type
-    says what it is."""
-    if isinstance(part, BinaryExpression | UnaryExpression):
-        return part.operator in _COMPUTES
-    return isinstance(part, ColumnClause | BindParameter | FunctionElement | Case | Cast | TypeCoerce)
 
 
 def _no_condition(given: object, argument: str) -> TypeError:

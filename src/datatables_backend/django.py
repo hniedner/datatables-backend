@@ -48,6 +48,7 @@ from ._django.declaration import queryset_rows
 from ._django.declaration import reads_across
 from ._django.declaration import selected_text
 from ._django.declaration import stored_under
+from ._django.declaration import under_other_names
 from ._django.declaration import vector_location
 from ._django.nearest import NearestChild
 from ._django.nearest import nearest_child
@@ -59,6 +60,8 @@ from ._django.source import DjangoQuery
 from ._django.source import StoredVector
 from ._django.source import selectable
 from ._django.source import selected
+from ._django.sql_text import expression_holds_text
+from ._django.sql_text import holds_sql_text
 from ._lists import MAX_OPTIONS
 from ._meaning import query_vector as checked_query_vector
 from ._meaning import read_query_text
@@ -168,6 +171,8 @@ class DjangoTable:
         selected = annotated_fields(model, self._annotations)
         #: Whether an annotation aggregates, so that the table groups each row's related values
         self._grouped: bool = annotations_group(model, self._annotations)
+        #: Whether an annotation holds SQL text, which names the tables of the rows' own statement
+        self._written: bool = any(map(expression_holds_text, self._annotations.values()))
         self._windowed: bool = annotations_window(model, self._annotations)
         for column in self._columns:
             check_path(model, column, selected)
@@ -401,7 +406,9 @@ class DjangoTable:
             sources[VECTOR] = vector
         rows = queryset_rows(queryset, grouped=self._grouped, windowed=self._windowed)
         expressions = selected(cast('DjangoQuery', cast('object', rows.query)), sources)
-        return cast('QuerySet[Model]', rows.annotate(**self._annotations).values(**expressions))
+        values = cast('QuerySet[Model]', rows.annotate(**self._annotations).values(**expressions))
+        text = holds_sql_text(cast('DjangoQuery', cast('object', queryset.query)))
+        return under_other_names(values) if text and not self._written else values
 
 
 def _check_vector_database(alias: str) -> None:

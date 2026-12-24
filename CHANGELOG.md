@@ -35,7 +35,11 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 
 Then try each table as two users with different rows: compare the rows, `recordsTotal`, `recordsFiltered` and the option lists, and do it twice where the table has a cache.
 
-**What the library cannot see, before and after this release:** `scope=user.tenant and {...}`, which is `None` for a user whose tenant is `None`, and shows every row; a view, row-level security, a temporary table, a role or a search path that decides by user (use no cache on such a table); a limit in SQL text that compares
+**What this release settles, and what it does not.** How two limits stand beside each other is settled for good: each means what it means alone. **What a limit made of your own SQL text or construct means, the library cannot
+judge**, before or after this release: write it with SQLAlchemy's or Django's own expressions where you can, and test it with two users where you cannot. SQL text beside an operator (`text(...) == x`) is written as it is, so
+put your own parentheses in it.
+
+**It also cannot see:** `scope=user.tenant and {...}`, which is `None` for a user whose tenant is `None`, and shows every row; a view, row-level security, a temporary table, a role or a search path that decides by user (use no cache on such a table); a limit in SQL text that compares
 nothing; an `exists()` that compares with no column of the source; a `unique_key` that two tenants share, by which a chunk table still finds the other tenant's chunks.
 
 ### Security
@@ -52,23 +56,26 @@ nothing; an `exists()` that compares with no column of the source; a `unique_key
 - Each limit stands in parentheses. With `base_filter=docs.c.deleted == false()` and `scope=text("tenant = :t OR owner = :u")` a user saw deleted documents they own, in any tenant, as `AND` binds before `OR`. With one
   limit alone, an `OR` let rows of the limit past the user's search, and with a `full_text_search` whose condition has one `recordsFiltered` was too high.
 - SQL text, a construct or an operator of your own with an `OR` is one condition inside your own `and_()`, `not_()` or `where()` too. `and_(text("pinned OR public"), docs.c.tenant == 1)` showed the pinned rows of every tenant.
-- Each limit has its own named values. With `text('level <= :id')` and `text('owner = :id')` the last value was sent for both.
+- Each limit has its own named values. With `text('level <= :id')` and `text('owner = :id')` the last value was sent for both. Where a construct of your own makes such a value as it is written, two different ones of one name are
+  refused with `SchemaError`.
 - A subquery over the chunk table of `ChildVectors` or `ChildText` reads all of it beside a `query_vector` or a `query_text`. Before, a `not_in(select(...))` could hide too little and count too much.
 - The distance of a row is read under the limits.
-- A value where a condition should stand is refused with `SchemaError`, in the limit, its `and_()`, `or_()` and `not_()` and the `where()` of its subqueries: a column, a bound value, a computation, a `cast()`, a `case()` or a
-  function whose type is known to be no boolean. Not refused, as they may be right: SQL text (`text('tenant')`), a function whose type SQLAlchemy does not know (`func.abs(...)`), `bitwise_and()` and an operator of your own.
-  So always compare.
+- A value where a condition should stand is refused with `SchemaError`, in the limit, its `and_()`, `or_()` and `not_()` and the `where()` of its subqueries: whatever has a type
+  that is known to be no boolean, such as a column, a computation, a `cast()`, a `case()` of numbers or a JSON value. Not refused, as they may be right: SQL text (`text('tenant')`), a function whose type SQLAlchemy does not know
+  (`func.abs(...)`), `bitwise_and()` and an operator of your own. So always compare.
 
 **`DjangoTable`**
 
-- A QuerySet that holds SQL text (`extra()`, `RawSQL`, a `Func(template=...)`, an expression of your own) is run as Django writes it, with every join it has, and the table reads the rows by the keys it gives. Before, the table left
-  out the joins of `select_related()` and `order_by()`, so a text that names the owner's table could read the creator's, a column of the table, and show the rows of another owner. Name only tables that the QuerySet itself joins.
+- A QuerySet that holds SQL text or anything else Django did not write entirely (`extra()`, `RawSQL`, a `Func()`, a `template=` or `function=` you give, an expression or a lookup of your own) is run as Django writes it, with every join it has, and the table reads the rows by the keys it gives. Before, the table left
+  out the joins of `select_related()` and `order_by()`, so a text that names the owner's table could read the creator's, a column of the table, and show the rows of another owner. Name only tables that the QuerySet itself joins: another is
+  an error of the database now, as in Django alone. Such a QuerySet takes the database longer, as it reads the keys first.
 
 **`SearchTable` and `MongoTable`**
 
-- `SearchTable` refuses with `SchemaError` a limit that holds a `should` that limits nothing (an empty one, one beside a `must` or `filter` without `minimum_should_match`, or one whose `minimum_should_match`
-  asks for none), a `range` without a bound or with `None` for one, `None` in place of clauses, and a `wrapper` query. It cannot judge every query: test a limit with two users.
-- A limit is copied when a table is built with it, and a `scope` when the request starts to run. Give each request a mapping of its own: `asyncio.gather` starts its coroutines later, when a mapping you reuse in a loop holds the
+- `SearchTable` refuses with `SchemaError` these forms of a limit that limits nothing: a `should` that does not (an empty one, one beside a `must` or `filter` without `minimum_should_match`, or one whose `minimum_should_match`
+  asks for none), a `range` without a bound or with `None` for one, `None` in place of clauses, and a `wrapper` query. It checks these known mistakes only: a `function_score`, a
+  `boosting` or a `should` with a `match_all` scores or admits everything and passes. Test a limit with two users.
+- A limit is copied when a table is built with it, a `base_filter` for each request too, so that a hook of your client that changes a body changes no later one, and a `scope` when the request starts to run. Give each request a mapping of its own: `asyncio.gather` starts its coroutines later, when a mapping you reuse in a loop holds the
   last user's value.
 
 **`None` is the one way to pass no limit** (PRD-F31). `True` (`user.is_admin or docs.c.tenant == user.tenant`) and an `and_()` of no conditions on `SQLTable`, and on `SearchTable` and `MongoTable` a mapping that asks for nothing
@@ -93,7 +100,7 @@ nothing; an `exists()` that compares with no column of the source; a `unique_key
   back. The option list of a column whose type is a class of yours that changes a value as it is read is read each time too, without a log line.
 - A `text()` limit that ends in a `--` comment fails at the request with the database's syntax error: take the comment out.
 - A named value of the source is no longer filled by a scope that has a value of the same name.
-- A `case()` or `cast()` that gives 1 or 0 is refused as a limit: compare it, `== 1`. An empty `should` that a template always writes is refused: leave it out.
+- A `case()`, a `cast()`, a JSON value or a scalar subquery that gives 1 or 0 is refused as a limit: compare it, `== 1`, or read a JSON value `.as_boolean()`. An empty `should` that a template always writes is refused: leave it out.
 - The SQL has more parentheses, which matters to a query plan you pinned by its text.
 - A total store that returns text or bytes, which raised `TypeError` or was shown as it is, has its totals counted each time.
 - On OpenSearch and Elasticsearch dates are sorted to the millisecond: `date_nanos` values within one come in the order of the `unique_key`.

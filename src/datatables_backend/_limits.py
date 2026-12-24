@@ -36,6 +36,11 @@ def asks_for_nothing(argument: str) -> SchemaError:
     )
 
 
+def copied(limit: dict[str, object] | None) -> dict[str, object] | None:
+    """A table's own limit for one request: what a client's hook changes in a body it sends stays in that request."""
+    return cast('dict[str, object] | None', _copied(limit))
+
+
 def _copied(part: object) -> object:
     """``part`` with mappings and lists of its own, so that a list the app fills or a mapping it changes while a request
     waits, or after the table is built, changes no limit. A value is kept as it is."""

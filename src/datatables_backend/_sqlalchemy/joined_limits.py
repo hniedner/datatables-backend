@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from collections.abc import Mapping
 from functools import partial
 from itertools import chain
+from typing import TYPE_CHECKING
 from typing import cast
 
 from sqlalchemy import BinaryExpression
@@ -30,10 +31,14 @@ from sqlalchemy.sql.visitors import iterate
 from sqlalchemy.sql.visitors import replacement_traverse
 from sqlalchemy.types import NullType
 
+from ..protocol import SchemaError
 from .limits import conditions_read
 from .limits import own_tables
 from .limits import plain_element
 from .session import has_or
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Dialect
 
 type _Read = Select[tuple[object]]
 type _Condition = ColumnElement[bool]
@@ -208,6 +213,27 @@ def _own_bind(same: list[_Named], given: Mapping[str, object]) -> _Named:
         expanding=last.expanding,
         literal_execute=last.literal_execute,
     )
+
+
+def refuse_shared_names(statement: ClauseElement, dialect: Dialect) -> None:
+    """Raise ``SchemaError`` where two values of ``statement`` have one name: SQLAlchemy sends the last for both. A
+    construct of the app's may write one that it does not show (a ``bindparam()`` made in its ``@compiles``), so what
+    is written is read; only where the statement holds such a construct, as the library names all others apart."""
+    if not any(map(_is_a_construct, iterate(statement))):
+        return
+    sent: dict[str, object] = {}
+    binds = cast('Mapping[_Named, str]', getattr(statement.compile(dialect=dialect), 'bind_names', {}))
+    for bind, name in binds.items():
+        value = cast('object', bind.effective_value)
+        if sent.setdefault(name, value) != value:
+            raise SchemaError(
+                f'Two values of the limits and the source are named "{bind.key}", one of them in a construct of your '
+                'own, and SQLAlchemy sends one value for a name. Give the value there bindparam(..., unique=True).'
+            )
+
+
+def _is_a_construct(element: object) -> bool:
+    return not type(element).__module__.startswith(('sqlalchemy.', 'datatables_backend.'))
 
 
 # -- the tables the library joins ---

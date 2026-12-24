@@ -34,6 +34,7 @@ from bson import Timestamp
 from bson import json_util
 from bson.datetime_ms import DatetimeMS
 
+from ._limits import copied
 from ._lists import MAX_OPTIONS
 from ._lists import Counted
 from ._lists import Listing
@@ -392,7 +393,7 @@ class MongoTable:
         """``fetch`` and ``fetch_sync``, written once: each call to the database goes through ``waits``. The lists come
         after the page and the counts, or after a refusal, which carries ColumnControl's only (PRD-R8)."""
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
-        limits = [limit for limit in (self._base_filter, filter_limit(scope, 'scope')) if limit]
+        limits = [limit for limit in (copied(self._base_filter), filter_limit(scope, 'scope')) if limit]
         try:
             request = self._request(params, (limits, ranked), lists, waits)
         except InvalidFilterError as found:

@@ -10,19 +10,24 @@ from typing import TYPE_CHECKING
 from typing import cast
 
 from django.db.models import Func
+from django.db.models.expressions import CombinedExpression
 from django.db.models.expressions import RawSQL
 from django.db.models.sql.where import ExtraWhere
 
 if TYPE_CHECKING:
     from .source import DjangoQuery
 
-#: Whose expressions name a table by its alias alone: Django's, and pgvector's for Django
+#: Whose classes name a table by its alias alone: Django's, and pgvector's for Django
 _KNOWN = ('django.', 'pgvector.')
+#: What an expression of Django's writes as it is given, where the app gives it
+_GIVEN = frozenset(('template', 'function', 'arg_joiner'))
+_CONNECTORS = frozenset(('+', '-', '*', '/', '^', '%%', '&', '|', '<<', '>>', '#'))
 
 
 def holds_sql_text(query: DjangoQuery) -> bool:
-    """Whether a condition, an annotation or a table of ``query`` is written in SQL text, or by an expression of the
-    app's, which may write some."""
+    """Whether a condition, an annotation or a table of ``query`` is written in SQL text, or by an expression that
+    Django did not write entirely, which may hold some. What is not known to hold none counts as text: the rows are
+    then read by the keys the QuerySet gives, which is right for every one, and slower."""
     extra = cast('object', getattr(query, 'extra', None))
     return bool(extra or query.extra_tables) or any(map(_is_text, _within(query)))
 
@@ -30,7 +35,24 @@ def holds_sql_text(query: DjangoQuery) -> bool:
 def _is_text(node: object) -> bool:
     if isinstance(node, RawSQL | ExtraWhere) or not type(node).__module__.startswith(_KNOWN):
         return True
-    return isinstance(node, Func) and 'template' in cast('dict[str, object]', node.extra)
+    return type(node) is Func or _is_given_text(node) or _is_joined_by_text(node)
+
+
+def _is_given_text(node: object) -> bool:
+    """Whether the app gave ``node`` a part of its SQL: as an argument Django keeps in ``extra``, or in place of the
+    class's own."""
+    given = cast('object', getattr(node, 'extra', None))
+    own = (name for name in _GIVEN & vars(node).keys() if getattr(node, name) != getattr(type(node), name, None))
+    return any(own) or (isinstance(given, dict) and not _GIVEN.isdisjoint(cast('dict[str, object]', given)))
+
+
+def _is_joined_by_text(node: object) -> bool:
+    return isinstance(node, CombinedExpression) and cast('object', node.connector) not in _CONNECTORS
+
+
+def expression_holds_text(expression: object) -> bool:
+    """``holds_sql_text`` of one expression, such as an annotation of the table's."""
+    return any(map(_is_text, _within(expression)))
 
 
 def _within(node: object) -> Iterator[object]:

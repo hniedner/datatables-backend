@@ -533,6 +533,15 @@ def _keys_as_it_stands(queryset: QuerySet[Model]) -> RawSQL:
     return RawSQL(f'SELECT dtb_rows.{name} FROM ({sql}) dtb_rows', params)  # noqa: S608, S611  # Django's own SQL
 
 
+def under_other_names(rows: QuerySet[Model]) -> QuerySet[Model]:
+    """``rows``, a QuerySet nobody else holds, whose tables have names of Django's making (``U0``). SQL text in the keys
+    they are chosen by that names a table its own QuerySet does not join is then an error of the database, as in Django
+    alone, and reads no table of the rows'."""
+    query = cast('DjangoQuery', cast('object', rows.query))
+    query.bump_prefix(query)
+    return rows
+
+
 def _is_the_key(column: object, query: DjangoQuery) -> bool:
     if not isinstance(column, Col):
         return False

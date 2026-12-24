@@ -640,44 +640,113 @@ JOINED = {
     'an order': lambda rows: rows.order_by('owner__name', 'id'),
     'a filter': lambda rows: rows.filter(owner__name__isnull=False),
     'a distinct': lambda rows: rows.select_related('owner').distinct(),
-    'a function of a template': lambda rows: rows.select_related('owner'),
 }
+_OWNER = 'dtb_test_dj_author.name'
 
 
+def _written(rows: Any, name: str, how: str) -> Any:
+    """``rows`` whose owner has ``name``, in each way Django takes a piece of SQL from an app."""
+    from django.db.models import BooleanField
+    from django.db.models import Exists
+    from django.db.models import Func
+    from django.db.models import Subquery
+    from django.db.models import Value
+    from django.db.models.expressions import CombinedExpression
+    from django.db.models.functions import Coalesce
+
+    m, flag = orm(), BooleanField()
+    names = app().Author.objects.filter(name=name)
+    # each as `rows` came, never evaluated: an evaluated QuerySet knows its joins, one a view passes does not
+    return {
+        'extra': lambda: rows.extra(where=[f'{_OWNER} = %s'], params=[name]),  # noqa: S610  # the app's own SQL
+        'raw': lambda: rows.filter(m.RawSQL(f'{_OWNER} = %s', [name], output_field=flag)),
+        'template': lambda: rows.filter(Func(Value(name), template=f'({_OWNER} = %(expressions)s)', output_field=flag)),
+        'function': lambda: rows.filter(Func(Value(name), function=f'{_OWNER} = ', output_field=flag)),
+        'joiner': lambda: rows.filter(
+            Coalesce(Value(1), Value(name), function='', arg_joiner=f' = 1 AND {_OWNER} = ', output_field=flag)
+        ),
+        'connector': lambda: rows.filter(
+            CombinedExpression(Value(1), f'= 1 AND {_OWNER} =', Value(name), output_field=flag)
+        ),
+        'exists': lambda: rows.filter(
+            Exists(names, template=f"({_OWNER} = '{name}' AND EXISTS(%(subquery)s))")  # no quote in a name
+        ),
+        'subquery': lambda: rows.filter(
+            Subquery(names.values('name'), template=f'({_OWNER} IN (%(subquery)s))', output_field=flag)
+        ),
+    }[how]()
+
+
+WRITTEN = ('extra', 'raw', 'template', 'function', 'joiner', 'connector', 'exists', 'subquery')
+
+
+@pytest.mark.parametrize('how', WRITTEN)
 @pytest.mark.parametrize('joined', JOINED)
-@pytest.mark.parametrize('counting', [False, True], ids=['plain', 'counting'])
-def test_sql_text_reads_the_joins_of_the_queryset_it_stands_in(deeds: Any, joined: str, counting: bool):
+def test_sql_text_reads_the_joins_of_the_queryset_it_stands_in(deeds: Any, joined: str, how: str):
     """PRD-J1: a view shows a user the deeds they own, by SQL text that names the owner's table, and the table has a
     column of the creator, also an author. Catches the owner's join left out: the creator's then takes its name, and
     the user sees the deeds they created and others own."""
-    from django.db.models import BooleanField
     from django.db.models import Count
-    from django.db.models import Func
-    from django.db.models import Value
 
-    m = orm()
     name = app().Author.objects.order_by('id')[0].name
-    said = 'dtb_test_dj_author.name = %s'
-    rows = JOINED[joined](deeds.objects.all())
-    if joined == 'a function of a template':
-        rows = rows.filter(Func(Value(name), template=f'({said[:-2]}%(expressions)s)', output_field=BooleanField()))
-        conditions = [rows]
-    else:
-        conditions = [
-            rows.extra(where=[said], params=[name]),  # noqa: S610  # the app's own SQL is the case
-            rows.filter(m.RawSQL(said, [name], output_field=BooleanField())),
-        ]
-    names, options = ['id', 'by'], {}
-    if counting:
-        names, options = [*names, 'n'], {'annotations': {'n': Count('readers')}}
-    columns = [Column('id'), Column('by', field='creator__name'), *map(Column, names[2:])]
-    table = django_table(deeds, columns, **options)
     wanted = sorted(deeds.objects.filter(owner__name=name).values_list('pk', flat=True))
     assert len(wanted) == 2
-    for limited in conditions:
-        answer = table.fetch_sync(every(*names), limited)
+    by = [Column('id'), Column('by', field='creator__name')]
+    plain = django_table(deeds, by)
+    counting = django_table(deeds, [*by, Column('n')], annotations={'n': Count('readers')})
+    for table, names in ((plain, ['id', 'by']), (counting, ['id', 'by', 'n'])):
+        answer = table.fetch_sync(every(*names), _written(JOINED[joined](deeds.objects.all()), name, how))
         assert (sorted(row['id'] for row in answer.data), answer.recordsTotal) == (wanted, 2)
-        assert [row['n'] for row in answer.data if counting] == [2] * 2 * counting
+        assert {row.get('n', 2) for row in answer.data} == {2}
+
+
+def test_sql_text_that_names_a_table_the_queryset_does_not_join_is_an_error_as_in_django(deeds: Any):
+    """PRD-J1: Django alone fails on it. Catches the text answered by a join of the table's own column."""
+    from django.db import DatabaseError
+    from django.db import transaction
+    from sqlalchemy.exc import DBAPIError
+
+    name = app().Author.objects.order_by('id')[0].name
+    rows = _written(deeds.objects.all(), name, 'extra')
+    with pytest.raises(DatabaseError), transaction.atomic():
+        _ = list(rows)
+    table = django_table(deeds, [Column('id'), Column('by', field='creator__name')])
+    with pytest.raises((DBAPIError, DatabaseError)), transaction.atomic():
+        table.fetch_sync(every('id', 'by'), _written(deeds.objects.all(), name, 'extra'))
+
+
+def test_what_django_writes_itself_is_no_sql_text(django_configured: None):
+    """PRD-J1: an ordinary QuerySet keeps its plan. Catches one sent the slower way, by its keys."""
+    from django.db.models import Case
+    from django.db.models import Count
+    from django.db.models import Exists
+    from django.db.models import F
+    from django.db.models import OuterRef
+    from django.db.models import Q
+    from django.db.models import Value
+    from django.db.models import When
+    from django.db.models import Window
+    from django.db.models.functions import Coalesce
+    from django.db.models.functions import Concat
+    from django.db.models.functions import Lower
+    from django.db.models.functions import RowNumber
+    from django.db.models.functions import TruncDate
+
+    from datatables_backend._django.sql_text import holds_sql_text
+
+    books, tags = app().Book.objects, app().Tag.objects
+    ordinary = [
+        books.select_related('author').filter(Q(title__icontains='a') | ~Q(price__gt=1)),
+        books.filter(pk__in=books.filter(author__name='x').values('pk')).order_by(Lower('title').desc()),
+        books.annotate(n=Count('tags', filter=Q(tags__name='t'), distinct=True)).filter(n__gt=0),
+        books.annotate(at=TruncDate('stamped'), both=Concat('title', Value(' '), 'author__name')).filter(at=None),
+        books.filter(Exists(tags.filter(book=OuterRef('pk')))),
+        books.annotate(twice=F('price') * 2 + 1, bits=F('id').bitand(3)).filter(twice__gt=3),
+        books.annotate(rank=Window(RowNumber(), order_by=F('title').asc())).filter(rank__lt=3),
+        books.annotate(kind=Case(When(price=None, then=Value('free')), default=Coalesce('title', Value('')))),
+        books.filter(stamped__date='2024-01-01', stamped__year=2024, title__regex='a'),
+    ]
+    assert [str(rows.query) for rows in ordinary if holds_sql_text(rows.query)] == []
 
 
 def test_what_the_advisory_says_to_write_for_sql_text_on_an_older_version_is_right(books: None):

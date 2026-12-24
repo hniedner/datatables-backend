@@ -116,7 +116,8 @@ users = SQLTable(users_table, columns, total_cache=cache)
   option lists are read on every request, whatever the `cache_namespace`. The first time, it logs the WARNING `datatables_cache_unused` with the word that decided it. The same goes for the option list of a column whose
   type is a class of yours that changes a value as it is read. To keep the cache, write the limit with the user's value, `docs.c.tenant == user.tenant`.
   **It cannot see** a view that asks, a temporary table of each session, a function that is written as a column (Oracle's `app_ctx.tenant`, PostgreSQL's `docs.visible` for `visible(docs)`), or one of yours that has the name
-  of a standard one (`position`): give such a table no cache.
+  of a standard one (`position`): give such a table no cache. Nor does it see the session's time zone or text search configuration, which `created::date` and `to_tsvector(body)` follow: where users' sessions differ in them, name them in a
+  `cache_namespace`.
   Rows scoped by anything the key cannot see share a total, so give each such scope a cache of its own: a database
   session's state (row-level security, a role, a schema search path, the current database), an option a listener sets
   per statement (`do_orm_execute`) or per copy of an engine (an event that reads an option of `execution_options()`;
@@ -597,6 +598,8 @@ mapped by itself has the whole value in `owner.keyword`. `None` is the one way t
 - A scope chooses rows of the table, not chunks. With `ChildVectors` or `ChildText`, a user who may see a document is
   shown its nearest chunk and finds it by the words of every chunk. Where chunks of one document have different readers, make the source and the chunk
   table subqueries over what every user of the table may read, or build a table for each group of readers.
+- **A limit made of your own SQL text or construct is yours to get right.** The library puts it in parentheses beside other limits and cannot judge what it means. SQL text beside an operator (`text(...) == x`) is written as it is: put
+  your own parentheses in it.
 - The check finds a table that nobody joined. It does not judge the join: `archive.c.tenant == docs.c.id * 0 + 7` passes
   and limits nothing. So test a scope with two users. Python's own `and` between
   two conditions keeps only one of them, unseen: write `and_()`. `text()` and the tables a subquery reads are not checked.

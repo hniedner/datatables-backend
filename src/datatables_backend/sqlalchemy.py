@@ -102,6 +102,7 @@ from ._sqlalchemy.inside import Probed
 from ._sqlalchemy.inside import seen_inside
 from ._sqlalchemy.joined_limits import grouped
 from ._sqlalchemy.joined_limits import joined_limit
+from ._sqlalchemy.joined_limits import refuse_shared_names
 from ._sqlalchemy.joined_limits import with_own_binds
 from ._sqlalchemy.limits import check_limit
 from ._sqlalchemy.limits import own_tables
@@ -828,6 +829,7 @@ class SQLTable:
             check_query_text(text)
         mistakes.raise_first()
         total, filtered = self._counted(filters)
+        refuse_shared_names(total, dialect)
         # All rows are asked for at most the maximum: the filtered count, run first, refuses any more (PRD-P13)
         all_rows = params.length == ALL_ROWS
         narrows = bool(filters.conditions) or (vector, text) != (None, None)

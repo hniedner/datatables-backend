@@ -24,6 +24,7 @@ from typing import SupportsFloat
 from typing import TypedDict
 from typing import cast
 
+from ._limits import copied
 from ._lists import MAX_OPTIONS
 from ._lists import Listing
 from ._lists import check_max_options
@@ -1054,7 +1055,7 @@ class SearchTable:
     def _limits(self, scope: Mapping[str, object] | None) -> list[Query]:
         """The base filter and the scope, which limit every count; an empty mapping is no clause, which OpenSearch would
         refuse."""
-        return [limit for limit in (self._base_filter, query_limit(scope, 'scope')) if limit]
+        return [limit for limit in (copied(self._base_filter), query_limit(scope, 'scope')) if limit]
 
     def _limits_query(self, scope: Mapping[str, object] | None) -> Query:
         """The query of the base filter and the scope, the one option lists are read under (PRD-R8)."""

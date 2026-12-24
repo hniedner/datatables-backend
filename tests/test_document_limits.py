@@ -144,6 +144,40 @@ async def test_a_filter_that_asks_for_something_is_sent_as_it_is(limit: dict[str
 
 
 @TABLES
+@ENTRIES
+async def test_what_a_client_changes_in_a_query_it_sends_changes_no_later_request(kind: str, entry: str):
+    """PRD-F31: a hook of the app's client that adds to a body, or empties a part of it, as a tracing one may. Catches
+    the table's own `base_filter` inside the body, which then limits otherwise for everybody after."""
+    limit: dict[str, Any] = {'tenant': {'$in': [1]}} if kind == 'mongodb' else {'terms': {'tenant': [1]}}
+    limited = table(kind, base_filter=limit)
+    _, first = await answer(kind, entry, limited)
+    before = json.dumps(_queries(first), default=str)
+    for query in _queries(first):
+        _emptied(query)
+    _, second = await answer(kind, entry, limited)
+    assert json.dumps(_queries(second), default=str) == before
+
+
+def _queries(sent: Any) -> list[Any]:
+    """The queries of what was sent: a collection's filters and pipelines, or a search's bodies."""
+    return [
+        each
+        if isinstance(each, dict)
+        else {'filters': getattr(each, 'finds', []), 'pipelines': getattr(each, 'aggregates', [])}
+        for each in sent
+    ]
+
+
+def _emptied(part: Any) -> None:
+    """Every list inside ``part`` made empty."""
+    held = part.values() if isinstance(part, dict) else part if isinstance(part, list) else []
+    for each in list(held):
+        _emptied(each)
+    if isinstance(part, list):
+        part.clear()
+
+
+@TABLES
 def test_a_limit_is_the_one_that_was_passed_whatever_the_app_changes_later(kind: str):
     """PRD-F31: a list inside a base filter that grows after the table is built, or a scope that two requests share and
     change while one waits, widens nothing. Catches the limit's inner lists and mappings kept as the app's own."""
