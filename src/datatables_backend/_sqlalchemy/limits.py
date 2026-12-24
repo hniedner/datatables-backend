@@ -106,9 +106,9 @@ def check_limit(own: frozenset[FromClause], limit: object, argument: str, *besid
     Raises:
         TypeError: ``limit`` is no SQL expression, None or bool.
         SchemaError: ``limit`` or one ``beside`` it reads a table that nothing joins, or ``limit`` holds an ``or_()`` of
-            no conditions, or is a value and no condition.
+            no conditions, or is a value and no condition, True or an ``and_()`` of no conditions.
     """
-    if limit is None or isinstance(limit, bool):
+    if _is_a_bool_or_none(limit, argument):
         return own
     condition = _condition(limit, argument)
     read = frozenset(chain(_tables(condition), *(_tables(_element(each, argument)) for each in beside)))
@@ -118,6 +118,12 @@ def check_limit(own: frozenset[FromClause], limit: object, argument: str, *besid
     if apart:
         raise SchemaError(_told(apart, own, argument))
     return own | read
+
+
+def _is_a_bool_or_none(limit: object, argument: str) -> bool:
+    if limit is True:
+        raise _shows_all(argument, 'is True')
+    return limit is None or limit is False
 
 
 def _told(apart: frozenset[FromClause], own: frozenset[FromClause], argument: str) -> str:
@@ -254,8 +260,18 @@ def _is_empty_or(conditions: BooleanClauseList) -> bool:
     return conditions.operator is operators.or_ and not conditions.clauses
 
 
+def _shows_all(argument: str, what: str) -> SchemaError:
+    return SchemaError(
+        f'{argument} {what}, so every row would be shown. Pass None for a user who may see every row, as in '
+        'None if user.is_admin else people.c.tenant == user.tenant, and false() for one who may see none.'
+    )
+
+
 def _refuse_not_of_nothing(limit: ClauseElement, argument: str) -> None:
-    """Raise ``SchemaError`` for a ``not_()`` around no conditions, which SQLAlchemy writes as a syntax error."""
+    """Raise ``SchemaError`` for an ``and_()`` of no conditions, which SQLAlchemy leaves out, and for a ``not_()``
+    around one, which it writes as a syntax error."""
+    if _is_nothing(limit):
+        raise _shows_all(argument, 'is an and_() of no conditions')
     if any(isinstance(each, UnaryExpression) and _is_nothing(each.element) for each in iterate(limit)):
         raise SchemaError(
             f'{argument} holds a not_() around an and_() of no conditions. None is the way to pass no limit.'

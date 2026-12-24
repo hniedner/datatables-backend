@@ -357,11 +357,9 @@ def test_a_scope_and_the_base_filter_apply_together_in_the_search_and_in_the_cou
     assert (found(response), (response.recordsTotal, response.recordsFiltered)) == (expected, counts)
 
 
-def test_an_empty_scope_is_no_scope_on_the_cluster_too(client: SearchClient):
-    """SPEC-F31.3 on the cluster: an empty mapping adds no clause, so it answers as no scope does; an empty clause
-    in `must` is refused by OpenSearch (INFERRED, not run)."""
+def test_a_scope_of_none_is_no_scope_on_the_cluster_too(client: SearchClient):
+    """SPEC-F31.3 on the cluster: None adds no clause, so it answers as no scope does."""
     params = request(*NAMES, search={'value': 'apple'}, order=[{'column': 0, 'dir': 'asc'}])
-    assert table.fetch_sync(params, client, scope={}) == table.fetch_sync(params, client)
     assert table.fetch_sync(params, client, scope=None) == table.fetch_sync(params, client)
 
 

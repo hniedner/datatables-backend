@@ -1236,13 +1236,13 @@ def test_a_join_that_is_no_comparison_of_two_tables_is_refused_and_exists_is_the
 @pytest.mark.parametrize(
     ('scope', 'kept'),
     [
-        pytest.param(True, EVERY, id='True'),
         pytest.param(False, [], id='False'),
-        pytest.param(and_(true(), *[]), EVERY, id='an-and-of-nothing'),
+        pytest.param(true(), EVERY, id='sqlalchemys-true'),
+        pytest.param(false(), [], id='sqlalchemys-false'),
     ],
 )
 def test_a_scope_that_reads_no_table_is_answered(db: Databases, scope: Any, kept: list[int]):
-    """PRD-F31: an app that collects its conditions may pass none or a bool, as SQLAlchemy takes them. Catches the check
+    """PRD-F31: an app may write that a user sees no row, or, in SQLAlchemy's words, every row. Catches the check
     failing on what holds no column."""
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=scope)) == kept
 
@@ -1264,11 +1264,15 @@ def _noted() -> Any:
 
 
 @pytest.mark.filterwarnings('ignore:Invoking and_')
-def test_an_empty_and_still_limits_nothing(db: Databases):
-    """PRD-F31: `and_(*filters)` of an empty list, which SQLAlchemy deprecates and drops, answers every row as a scope
-    and as a base filter: no condition is asked for, as by an admin's list. Catches the check failing on it."""
-    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=and_(*NOTHING))) == EVERY
-    assert ids(table_of(people, base_filter=and_(*NOTHING)).fetch_sync(request('id'), db.session)) == EVERY
+@pytest.mark.parametrize('limit', [lambda: True, lambda: and_(*NOTHING)], ids=['True', 'an-and-of-nothing'])
+def test_what_shows_every_row_by_accident_is_refused(db: Databases, limit: Callable[[], Any]):
+    """PRD-F31: `docs.c.tenant is not None`, `text('tenant') != 1` and `user.is_admin or condition` are Python's `True`,
+    and `and_(*conditions)` of an empty list is dropped by SQLAlchemy. Catches either taken for no limit; None is."""
+    with pytest.raises(SchemaError, match=r'^scope is .*every row would be shown\. Pass None'):
+        table_of(people).fetch_sync(request('id'), db.session, scope=limit())
+    with pytest.raises((SchemaError, TypeError), match=r'^base_filter '):  # a bool is no base filter at all
+        table_of(people, base_filter=limit())
+    assert ids(table_of(people, base_filter=None).fetch_sync(request('id'), db.session, scope=None)) == EVERY
 
 
 #: "Ann, or anybody who is active" (1 and 2), in each way SQL text gets into a limit. Written as it is beside

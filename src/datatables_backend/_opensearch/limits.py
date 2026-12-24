@@ -9,6 +9,7 @@ from itertools import chain
 import re
 from typing import cast
 
+from .._limits import asks_for_nothing
 from .._limits import document_limit
 from ..protocol import SchemaError
 
@@ -50,11 +51,13 @@ def query_limit(limit: object, argument: str) -> dict[str, object] | None:
 
     Raises:
         TypeError: as ``document_limit``.
-        SchemaError: a part of the query limits nothing though it reads as a limit.
+        SchemaError: the query, or a part of it, limits nothing though it reads as a limit.
     """
     query = document_limit(limit, argument)
     if (wrong := next(_wrong(query), None)) is not None:
         raise SchemaError(f'{argument} holds {wrong}')
+    if query is not None and _is_empty_bool(query):
+        raise asks_for_nothing(argument)
     return query
 
 
@@ -86,6 +89,14 @@ def _wrong_as(name: str, asked: object) -> Iterable[str]:
     """What is wrong with ``asked`` as the query ``name``."""
     check = _CHECKS.get(name)
     return check(cast('Query', asked)) if check is not None and isinstance(asked, dict) else ()
+
+
+def _is_empty_bool(query: Query) -> bool:
+    """Whether ``query`` is a ``bool`` query without a clause: ``{'bool': {}}``, or one of empty lists."""
+    clauses = query.get('bool')
+    if set(query) != {'bool'} or not isinstance(clauses, dict):
+        return False
+    return _KEYS.issuperset(cast('Query', clauses)) and not any(map(cast('Query', clauses).get, _CLAUSES))
 
 
 def _in_bool(clauses: Query) -> Iterator[str]:

@@ -75,12 +75,62 @@ def test_a_base_filter_that_is_no_mapping_is_refused_when_the_table_is_built(kin
 
 @TABLES
 @ENTRIES
-@pytest.mark.parametrize('limit', [None, {}], ids=repr)
-async def test_none_and_an_empty_mapping_add_nothing(kind: str, entry: str, limit: object):
-    """PRD-F31: both are sent as a request without a scope is, as documented. Catches a refusal of either."""
+async def test_none_adds_nothing(kind: str, entry: str):
+    """PRD-F31: None, the one way to pass no limit, is sent as a request without a scope is."""
     expected = await answer(kind, entry, table(kind))
-    assert (await answer(kind, entry, table(kind), scope=limit))[1] == expected[1]
+    assert (await answer(kind, entry, table(kind), scope=None))[1] == expected[1]
     assert expected[1]
+
+
+#: What reads as a limit and is met by every document
+_ANY: dict[str, list[dict[str, Any]]] = {
+    'mongodb': [
+        {},
+        {'$comment': 'the tenant'},
+        {'$expr': True},
+        {'$expr': [1, 'yes']},
+        {'$or': [{'tenant': 1}, {}]},
+        {'$and': [{}, {'$comment': 'x'}]},
+        {'$or': [{'tenant': 1}, {'$and': [{}]}]},
+    ],
+    'search': [{}, {'bool': {}}, {'bool': {'must': [], 'filter': []}}, {'bool': {'boost': 2}}],
+}
+
+
+@ENTRIES
+@pytest.mark.parametrize(
+    ('kind', 'limit'), [(kind, limit) for kind, given in _ANY.items() for limit in given], ids=repr
+)
+async def test_a_limit_that_asks_for_nothing_is_refused_before_anything_is_sent(
+    kind: str, entry: str, limit: dict[str, Any]
+):
+    """PRD-F31: a filter that somebody built from parts, none of which was there, shows every document. Catches it
+    taken for no limit, as a scope and as a base filter. The message says that None means so."""
+    refused, sent = await answer(kind, entry, table(kind), scope=limit)
+    assert isinstance(refused, SchemaError), refused
+    assert 'every document would be shown. Pass None' in str(refused)
+    assert sent == []
+    with pytest.raises(SchemaError, match=r'^base_filter holds no condition'):
+        table(kind, base_filter=limit)
+
+
+@pytest.mark.parametrize(
+    'limit',
+    [
+        {'$comment': 'x', 'tenant': 1},
+        {'$expr': {'$eq': ['$tenant', 1]}},
+        {'$expr': '$visible'},
+        {'$or': [{'tenant': 1}, {'$and': [{}, {'tenant': 2}]}]},
+        {'$nor': [{}]},
+        {'$jsonSchema': {}},
+    ],
+    ids=repr,
+)
+async def test_a_filter_that_asks_for_something_is_sent_as_it_is(limit: dict[str, Any]):
+    """PRD-F31: catches a right filter refused for a part of it that asks for nothing."""
+    answered, sent = await answer('mongodb', 'fetch', table('mongodb'), scope=limit)
+    assert not isinstance(answered, Exception), answered
+    assert sent
 
 
 @TABLES
@@ -192,8 +242,6 @@ async def test_a_query_that_only_reads_as_a_limit_is_refused(entry: str, limit: 
         {'bool': {'filter': [{'term': {'tenant': 1}}], 'should': [{'term': {'team': 1}}], 'minimum_should_match': 1}},
         {'range': {'level': {'lte': 3}}},
         {'term': {'range': {'value': None}}},
-        {'bool': {'must': [], 'filter': []}},
-        {'bool': {}},
         {'term': {'bool': {'value': 'a field of that name'}}},
         {'match': {'bool': {'query': 'a field of that name', 'minimum_should_match': 2}}},
         {'script_score': {'query': {'match_all': {}}, 'script': {'source': '1', 'params': {'bool': {'should': []}}}}},

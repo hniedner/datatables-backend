@@ -5,11 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import cast
 
+from .protocol import SchemaError
+
 
 def document_limit(limit: object, argument: str) -> dict[str, object] | None:
-    """``limit``, the app's ``argument``, as a document of its own; None where it is None or empty, which limit nothing.
+    """``limit``, the app's ``argument``, as a document of its own; None where it is None, which limits nothing.
 
     Raises:
+        SchemaError: ``limit`` is an empty mapping, which reads as a limit that somebody forgot to fill.
         TypeError: ``limit`` is anything else, such as the ``''`` or ``False`` of ``user.tenant and {...}``, which
             would show every document if it were taken for no limit.
     """
@@ -21,7 +24,16 @@ def document_limit(limit: object, argument: str) -> dict[str, object] | None:
             'An expression such as `user.tenant and {...}` gives its first part where that is empty or false, and None '
             '(no limit) for a user whose tenant is None: write what such a user sees with an if.'
         )
-    return cast('dict[str, object]', _copied(cast('object', limit))) or None
+    if not limit:
+        raise asks_for_nothing(argument)
+    return cast('dict[str, object]', _copied(cast('object', limit)))
+
+
+def asks_for_nothing(argument: str) -> SchemaError:
+    return SchemaError(
+        f'{argument} holds no condition, so every document would be shown. Pass None for a user who may see every '
+        'document, and for one who may see none write what matches none.'
+    )
 
 
 def _copied(part: object) -> object:

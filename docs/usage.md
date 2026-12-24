@@ -557,8 +557,8 @@ response = await users.fetch(params, session, scope=users_table.c.owner_id == cu
 On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={'term': {'owner': user.id}})`, and
 `fetch_sync` takes the same keyword. Name a field that keeps the whole value: `keyword`, a number or a boolean. On an analysed `text`
 field `term` compares with single words, so a scope of `acme` also shows the rows of `Acme Labs`; a text field the cluster
-mapped by itself has the whole value in `owner.keyword`. `None` is the way to pass no limit; an empty mapping on OpenSearch and MongoDB, and
-an `and_()` of nothing on SQL, add nothing either.
+mapped by itself has the whole value in `owner.keyword`. `None` is the one way to pass no limit. An empty mapping on OpenSearch and MongoDB, and
+`True` or an `and_()` of nothing on SQL, raise `SchemaError`: each is more often a mistake that shows every row.
 
 - Build the scope on the server, from the authenticated user, never from the request's parameters: a scope taken from
   the request lets a client choose another user's rows. A DataTables fixed search (`search.fixed()`) is no scope
@@ -612,7 +612,7 @@ an `and_()` of nothing on SQL, add nothing either.
   `{'tenant': None}` show the rows that have no tenant, and MongoDB those without the field too. `{'term': {'tenant': None}}` is refused by the cluster, and a `range` with `None` for a bound by the table.
 - Write the case without a limit as `None`: `scope=None if user.is_admin else {'tenant': user.tenant}`. **Never write a scope with `and`:** `scope=user.tenant and {...}` is `None` for a user whose tenant is `None`, which is no
   limit and shows every row, on every table. Where the tenant is `''`, it raises `TypeError` on OpenSearch and MongoDB. On SQL a scope
-  of `False` shows no row, and one of `True` every row.
+  of `False` shows no row, and one of `True`, as `user.is_admin or docs.c.tenant == user.tenant` gives, raises `SchemaError`.
 - The total cache keeps a total per scope (the docstring of `TotalCache`), so one shared cache stays right; set its
   `max_entries` to at least the number of users, as above. Pass only values that are the same on each request: a
   `datetime.now()` never finds its total again, and one entry is stored for each request until `max_entries` (the

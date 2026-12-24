@@ -3209,15 +3209,13 @@ def test_a_scope_is_anded_with_the_base_filter_in_the_search_and_in_the_total_co
     assert client.counts == []
 
 
-@pytest.mark.parametrize('scope', [None, {}], ids=['none', 'empty-mapping'])
 @pytest.mark.parametrize('search', ['', 'x'])
-def test_a_scope_of_none_or_an_empty_mapping_sends_what_no_scope_sends(scope: dict[str, Any] | None, search: str):
-    """SPEC-F31.3, recorded: the bodies equal those of a request with no scope. An empty mapping appended to `must`
-    would be an empty clause, which OpenSearch refuses (INFERRED, not run)."""
+def test_a_scope_of_none_sends_what_no_scope_sends(search: str):
+    """SPEC-F31.3, recorded: the bodies equal those of a request with no scope."""
     plain, scoped = Client(total=3, count=40), Client(total=3, count=40)
     params = request(*NAMES, search={'value': search})
     expected = table.fetch_sync(params, plain)
-    assert table.fetch_sync(params, scoped, scope=scope) == expected  # type: ignore[arg-type]
+    assert table.fetch_sync(params, scoped, scope=None) == expected
     assert (scoped.searches, scoped.counts) == (plain.searches, plain.counts)
 
 

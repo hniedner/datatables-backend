@@ -403,7 +403,7 @@ async def test_base_filter_scope_and_search_are_joined_and_only_the_limits_make_
 async def test_no_limits_and_no_search_leave_the_filter_empty(mode: str):
     """SPEC-M1.2: a request with neither adds nothing: `{}`, not `{'$and': []}`, which MongoDB refuses."""
     db = database(mode)
-    await fetch(table, request(*NAMES), db, {})
+    await fetch(table, request(*NAMES), db, None)
     assert db.finds[0]['filter'] == {}
 
 

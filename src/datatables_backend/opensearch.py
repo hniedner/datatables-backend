@@ -526,7 +526,7 @@ class SearchTable:
         ``base_filter``, to ``recordsTotal``, ``recordsFiltered`` and the page alike (PRD-F31). It is written in the
         terms of the stored fields, as ``base_filter`` is, and built by the server from the authenticated user and
         never from the request: a scope taken from the request would let a client choose another user's documents.
-        Column hooks do not apply to it. ``None``, and an empty mapping, add nothing; anything else
+        Column hooks do not apply to it. ``None`` adds nothing; an empty mapping raises ``SchemaError``; anything else
         that is no mapping raises ``TypeError``. Requests with equal scopes may
         share a cached total; those with different ones never do (PRD-C15).
 

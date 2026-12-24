@@ -70,6 +70,9 @@ nothing; an `exists()` that compares with no column of the source; a `unique_key
   asks for none), a `range` without a bound or with `None` for one, `None` in place of clauses, and a `wrapper` query. It cannot judge every query: test a limit with two users.
 - A limit is copied when you pass it.
 
+**`None` is the one way to pass no limit** (PRD-F31). `True` (`user.is_admin or docs.c.tenant == user.tenant`) and an `and_()` of no conditions on `SQLTable`, and on `SearchTable` and `MongoTable` a mapping that asks for nothing
+(`{}`, `{'bool': {}}`, a `$comment` alone) raise `SchemaError`. Before, each showed every row. Write `None if user.is_admin else ...`.
+
 **Caches** (PRD-C15, PRD-C19). With a `total_cache` or an `options_cache`, two users could share an entry where
 
 - the SQL asks the database who the user is (`current_user`, `current_setting('app.tenant')`, a function of your own). Where the SQL shows it, nothing of the statement is kept now, whatever its
