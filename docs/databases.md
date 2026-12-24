@@ -1312,7 +1312,7 @@ documents = SQLTable(documents_table, [Column('id'), Column('title')], full_text
 ### A UUID is searched as the table shows it, however it is stored
 
 - **What you see:** SQLite, MySQL and Oracle have no UUID type, so SQLAlchemy and Django store 32 hexadecimal digits there, as
-  SQLAlchemy does on every database for `Uuid(native_uuid=False)`. A search reads the column as the UUID's text, with its
+  SQLAlchemy does on every database for `Uuid(native_uuid=False)`; MariaDB has a type from 10.7 on, which not every version of either uses. A search reads the column as the UUID's text, with its
   hyphens and in any case, on every database: `1234-5678` finds the row, and `12345678` finds it only where no hyphen
   parts those digits. A UUID without its hyphens finds none; SearchBuilder's `=` takes it in any spelling. Where the
   digits are stored the search puts the hyphens in, so it reads every row, as a search with a wildcard on both sides

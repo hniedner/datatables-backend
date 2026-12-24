@@ -1566,27 +1566,30 @@ def test_a_child_text_beside_a_mistake_of_its_own_raises_when_built(
     assert [name for name in named if name not in str(caught.value)] == [], caught.value
 
 
+@pytest.mark.parametrize('relation', ['chunks', 'proxy_notes'])
 @pytest.mark.parametrize('model', ['VecNumbered', 'VecNumberedSub'])
 @pytest.mark.parametrize(
     'keywords',
     [
         pytest.param(
-            lambda: {'full_text_search': words_search(words_in('body'), 10), **by_child_text('chunks')}, id='child_text'
+            lambda name: {'full_text_search': words_search(words_in('body'), 10), **by_child_text(name)},
+            id='child_text',
         ),
-        pytest.param(lambda: {'vector_search': VectorSearch('chunks__body', 3)}, id='vector_search'),
+        pytest.param(lambda name: {'vector_search': VectorSearch(f'{name}__body', 3)}, id='vector_search'),
     ],
 )
 def test_child_rows_that_name_a_parent_whose_key_the_model_does_not_share_are_refused_when_built(
-    django_configured: None, model: str, keywords: Callable[[], dict[str, Any]]
+    django_configured: None, relation: str, model: str, keywords: Callable[[str], dict[str, Any]]
 ):
     """PRD-D26, PRD-F50: a multi-table subclass inherits its parent's relations, and one that declares a primary key of its
     own beside the pointer to its parent (`VecNumbered`, and `VecNumberedSub`, which is keyed as it is) has other key
     values than the parent's row, which the chunks' foreign key holds. The rows are joined to their chunks on the primary
     key, so the relation is refused as a foreign key to another column is, naming it. Breaks when the relation is taken
     because the foreign key points at a parent's primary key: with the subclass's keys 2 and 1 over the parent's 1 and 2,
-    `kiwi` in the chunk of the row 2 answered the row 1."""
-    with pytest.raises(SchemaError, match='chunks'):
-        django_table(getattr(app(), model), [Column('number')], **keywords())
+    `kiwi` in the chunk of the row 2 answered the row 1; or because it names a proxy of the parent (`proxy_notes`). The
+    message says which model to declare the table over."""
+    with pytest.raises(SchemaError, match=f'{relation}.*declare the table over VecItem'):
+        django_table(getattr(app(), model), [Column('number')], **keywords(relation))
 
 
 #: A query text no message may show (PRD-F50)

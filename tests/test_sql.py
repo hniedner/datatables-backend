@@ -63,6 +63,7 @@ from sqlalchemy import cast
 from sqlalchemy import create_engine
 from sqlalchemy import event
 from sqlalchemy import func
+from sqlalchemy import literal
 from sqlalchemy import literal_column
 from sqlalchemy import select
 from sqlalchemy import text
@@ -2031,6 +2032,37 @@ def test_a_text_search_reads_a_uuid_declared_as_digits_with_its_hyphens(session:
     session.execute(stored.insert(), [{'id': uuid.UUID(ref(1))}, {'id': uuid.UUID(ref(2))}])
     table = SQLTable(stored, [Column('id')])
     assert ids(table.fetch_sync(request('id', search={'value': ref(2)}), session)) == [uuid.UUID(ref(2))]
+
+
+class Prefixed(TypeDecorator[str]):
+    """An app's own type over `Uuid`, which shows `id:` before the UUID."""
+
+    impl = Uuid(as_uuid=False, native_uuid=False)
+    cache_ok = True
+
+    def process_result_value(self, value: str | None, dialect: Dialect) -> str | None:
+        return None if value is None else f'id:{value}'
+
+
+@pytest.mark.parametrize(
+    'declared', [Uuid(as_uuid=False, native_uuid=False), Prefixed()], ids=['Uuid', 'a TypeDecorator over it']
+)
+@pytest.mark.parametrize('length', [32, 36], ids=['digits alone', 'with hyphens'])
+def test_a_text_search_finds_a_uuid_whether_its_text_is_stored_with_hyphens(
+    session: Session, declared: Any, length: int
+):
+    """PRD-F23: what a database stores under a `Uuid` is not always what SQLAlchemy says (Django's `UUIDField` on MariaDB
+    under SQLAlchemy 2.0; text another program wrote), so the search puts the hyphens in from either. Breaks when stored
+    hyphens are taken for digits (`9b7d4e2a--123-4...`), or an app's type over `Uuid` is searched as it is stored."""
+    written = Table('dtb_test_tags', MetaData(), SQLColumn('id', String(36), primary_key=True))
+    written.create(session.connection())
+    texts = [ref(row) if length == 36 else ref(row).replace('-', '') for row in (1, 2)]
+    session.execute(written.insert(), [{'id': text} for text in texts])
+    read = Table('dtb_test_tags', MetaData(), SQLColumn('id', declared, primary_key=True), SQLColumn('one', Integer))
+    rows = select(read.c.id.label('id'), literal(1).label('one')).subquery()
+    table = SQLTable(rows, [Column('one'), Column('id')], unique_key='one')
+    answer = table.fetch_sync(request('one', 'id', search={'value': ref(2)}), session)
+    assert [str(row['id']).removeprefix('id:') for row in answer.data] == [ref(2)]
 
 
 def test_a_value_that_is_no_uuid_comes_after_a_number_outside_its_integer_column(session: Session, tags: Table):

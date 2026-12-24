@@ -26,6 +26,7 @@ from django.db.models import QuerySet
 
 from ..protocol import SchemaError
 from .declaration import check_child_key
+from .declaration import other_key
 from .declaration import shares_key
 from .source import KEY
 from .source import TEXT_MATCH
@@ -117,13 +118,18 @@ def _relation(model: type[Model], name: str) -> tuple[type[Model], str]:
     """The model ``name`` reaches and the path from it back to ``model``.
 
     Raises:
-        SchemaError: ``name`` is a path, no field, no many-valued relation, or a GenericRelation.
+        SchemaError: ``name`` is a path, no field, no many-valued relation, a GenericRelation, or a relation of a parent
+            whose key ``model`` does not share.
     """
     field = _named(model, name)
-    found = _not_a_child(model, field) if '__' not in name else 'a path of several hops'
+    found = _not_a_child(field) if '__' not in name else 'a path of several hops'
     if found is not None:
         raise SchemaError(f'child_text names {name!r}, which is {found} of {model.__name__}: {_SHAPE}.')
     held = cast('Field[object, object] | ForeignObjectRel', field)
+    # an inherited relation holds the parent's key; the rows are joined to their related rows on ``model``'s own
+    owner = cast('type[Model]', held.model)
+    if not shares_key(model, owner):
+        raise SchemaError(f'child_text names {name!r}, which is {other_key(model, owner)}.')
     return cast('type[Model]', held.related_model), _back(held)
 
 
@@ -135,7 +141,7 @@ def _named(model: type[Model], name: str) -> object:
         return None
 
 
-def _not_a_child(model: type[Model], field: object) -> str | None:
+def _not_a_child(field: object) -> str | None:
     """What ``field`` is when it is no relation a child text reads, else None."""
     if field is None:
         return 'no field'
@@ -143,14 +149,7 @@ def _not_a_child(model: type[Model], field: object) -> str | None:
         return 'no many-valued relation'
     if isinstance(field, ForeignObject):
         return 'a GenericRelation, whose join would leave out its content type'
-    return _of_a_parent(model, cast('Field[object, object] | ForeignObjectRel', field))
-
-
-def _of_a_parent(model: type[Model], field: Field[object, object] | ForeignObjectRel) -> str | None:
-    """What ``field`` is when ``model`` inherits it from a parent whose key it does not share (``shares_key``), else
-    None: the relation holds the parent's key, and the rows are joined to their related rows on ``model``'s own."""
-    owner = cast('type[Model]', field.model)
-    return None if shares_key(model, owner) else f'a relation of {owner.__name__}, whose primary key is not the one'
+    return None
 
 
 def _back(field: Field[object, object] | ForeignObjectRel) -> str:

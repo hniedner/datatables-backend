@@ -42,7 +42,7 @@ hexadecimal digits, two searches that found a row no longer do: a whole UUID typ
 `...5678-1234...`). On PostgreSQL neither ever did. A UUID with its hyphens, as copied from the table, is now found everywhere. Only the search box, a column search and SearchBuilder's
 text conditions (`contains`, `starts`, `ends` and their opposites) change: `=`, `!=`, lists and the order are as before, and `=` takes a UUID in any spelling.
 
-**A `DjangoTable` over a multi-table subclass with a primary key of its own** refuses its parent's related rows as `child_text` or as a vector's path, with `SchemaError` when the
+**A `DjangoTable` over a multi-table subclass that does not share its parent's primary key** (it has one of its own, or the parent is its second) refuses that parent's related rows as `child_text` or as a vector's path, with `SchemaError` when the
 table is built (#714). It ranked rows by other rows' texts or vectors. Declare the table over the parent model instead.
 
 ### Added
@@ -71,7 +71,7 @@ table is built (#714). It ranked rows by other rows' texts or vectors. Declare t
 - PostgreSQL: a text search on a column declared `Uuid(as_uuid=False)` answers; it raised the database's error, as PostgreSQL has no `ILIKE` for a UUID (PRD-F23, #714).
 - SQLite, MySQL and Oracle: a search finds a UUID as the table shows it (PRD-F23, #714), a `UUIDField` of Django included. It found none that held a hyphen, but on `as_uuid=False`.
 - `DjangoTable` on MySQL and MariaDB answers a table with a `TimeField` (#714); it raised `AttributeError`.
-- `DjangoTable` no longer joins related rows to the wrong rows for a multi-table subclass with a primary key of its own (PRD-D26, PRD-F50, #714): it refuses the relation.
+- `DjangoTable` no longer joins related rows to the wrong rows for a multi-table subclass that does not share its parent's primary key (PRD-D26, PRD-F50, #714): it refuses the relation.
 - MySQL: a query vector is refused with `SchemaError` also when another request connects the engine at the same moment (PRD-D25, #714); its first request could get
   the database's error for pgvector's SQL.
 

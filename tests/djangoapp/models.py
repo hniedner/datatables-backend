@@ -284,6 +284,20 @@ class VecNote(models.Model):
         db_table = 'dtb_test_vec_chunks'
 
 
+class VecProxyNote(models.Model):
+    """A row that names a `VecItem` through its proxy, over the same table as `VecNote`."""
+
+    id = models.IntegerField(primary_key=True)
+    item = models.ForeignKey(VecItemProxy, models.DO_NOTHING, db_column='parent_id', related_name='proxy_notes')
+    body = models.TextField(null=True)
+
+    objects: ClassVar[models.Manager['VecProxyNote']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_vec_chunks'
+
+
 class VecMention(models.Model):
     """A row that names a `VecItem` by a foreign key that is not null, over the same table as `VecMember` (#704)."""
 

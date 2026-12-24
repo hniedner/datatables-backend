@@ -574,7 +574,7 @@ def _text(column: Expr) -> ColumnElement[str]:
     which has no text functions. A float column
     (``Float``, ``REAL``, ``DOUBLE``, also under a ``TypeDecorator``; a ``Numeric`` is none) is written by
     ``number_text``, so that no database writes it with fewer digits than the table shows (PRD-F23)."""
-    if _is_text(column) and not isinstance(column.type, Enum | Uuid):
+    if _is_text(column) and not isinstance(column.type, Enum) and not isinstance(stored_type(column), Uuid):
         return cast('ColumnElement[str]', column)  # its type's Python type is str or a subclass (`_is_text`)
     if isinstance(stored_type(column), Float):
         return number_text(column)

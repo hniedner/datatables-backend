@@ -1715,7 +1715,7 @@ row, each row is once in the text half, and the fusion is by row; `child_text` n
 many-to-many as a QuerySet filter names it, and the pair is then over the related model's own fields: the related rows
 are those its default manager gives on the request QuerySet's database, without its `Meta.ordering`, and the rules of
 `ChildText` hold. A `child_text` that is no `str` or beside no `full_text_search` raises `TypeError`; one that names
-no reverse foreign key or many-to-many (a field, a forward foreign key, a reverse one-to-one, an unknown name), a
+no reverse foreign key or many-to-many (a field, a forward foreign key, a reverse one-to-one, an unknown name), a relation inherited from a parent whose primary key the model does not share, a
 `GenericRelation` or a path of several hops, one beside a `unique_key` other than the primary key, and a pair that
 aggregates or reads no field of the related model raise `SchemaError`, when the table is built and, for the pair, on
 each request, with a message that never shows the text; a pair across a many-valued relation without `child_text`
