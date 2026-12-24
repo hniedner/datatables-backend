@@ -1039,12 +1039,18 @@ def _by_subquery(words: Any) -> tuple[Any, Any]:
     return found.contains(words), -func.instr(found, words)
 
 
+def _by_score_of_a_subquery(words: Any) -> tuple[Any, Any]:
+    score = select(-func.instr(profiles.c.word, words)).where(profiles.c.person_id == people.c.id).scalar_subquery()
+    return _by_subquery(words)[0], score
+
+
 @pytest.mark.parametrize(
     ('query', 'child', 'expected'),
     [
         pytest.param(by_name, False, ('n', [1]), id='the-sources-columns'),
         pytest.param(_by_profile, False, ('kiwi', [1, 3]), id='a-joined-table'),
         pytest.param(_by_subquery, False, ('kiwi', [1, 3]), id='a-subquery'),
+        pytest.param(_by_score_of_a_subquery, False, ('kiwi', [1, 3]), id='a-score-that-is-a-subquery'),
         pytest.param(_by_note, True, ('kiwi', [2, 3, 1]), id='the-childs-columns'),
         pytest.param(_by_public_note_or_name, True, ('kiwi', [3, 1]), id='the-childs-and-the-sources-columns'),
     ],

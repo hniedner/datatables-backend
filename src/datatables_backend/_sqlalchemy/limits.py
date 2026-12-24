@@ -92,7 +92,7 @@ def check_limit(own: frozenset[FromClause], limit: object, argument: str, *besid
     """
     if limit is None or isinstance(limit, bool):
         return own
-    condition = _element(limit, argument)
+    condition = _condition(limit, argument)
     read = frozenset(chain(_tables(condition), *(_tables(_element(each, argument)) for each in beside)))
     _refuse_one_of_none((condition, *(read - own)), argument)
     apart = _apart(read - own, [*_links(condition), *map(_called, read)])
@@ -119,18 +119,25 @@ def _element(expression: object, argument: str) -> ClauseElement:
     element = expression
     while not isinstance(element, ClauseElement) and hasattr(element, '__clause_element__'):
         element = cast('Callable[[], object]', getattr(element, '__clause_element__', None))()
-    if isinstance(element, SQLColumnExpression | TextClause) and not _is_value(element):
+    if isinstance(element, SQLColumnExpression | TextClause):
         return cast('ClauseElement', element)
-    raise TypeError(
-        f'{argument} must be a SQL expression, not {type(expression).__name__}: build it from the columns '
+    raise _no_condition(expression, argument)
+
+
+def _condition(limit: object, argument: str) -> ClauseElement:
+    """``limit`` as an element, and no subquery's value: a ``select()`` of keys that no ``in_()`` holds."""
+    element = _element(limit, argument)
+    if isinstance(element, ScalarSelect) and not isinstance(cast('ScalarSelect[object]', element).type, Boolean):
+        raise _no_condition(limit, argument)
+    return cast('ClauseElement', element)
+
+
+def _no_condition(given: object, argument: str) -> TypeError:
+    return TypeError(
+        f'{argument} must be a SQL expression, not {type(given).__name__}: build it from the columns '
         '(people.c.active == True), read a select() by column.in_(select(...)), or wrap SQL text in '
         "sqlalchemy.text('...')."
     )
-
-
-def _is_value(element: object) -> bool:
-    """Whether ``element`` is a subquery's value and no condition: a ``select()`` of keys that no ``in_()`` holds."""
-    return isinstance(element, ScalarSelect) and not isinstance(cast('object', element.type), Boolean)
 
 
 def _refuse_one_of_none(parts: Iterable[ClauseElement], argument: str) -> None:
