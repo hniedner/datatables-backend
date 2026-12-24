@@ -1342,11 +1342,13 @@ since SQLAlchemy would refuse it only when a request runs it.
 
 On SQL a scope, a base filter or a full-text pair (PRD-F50) that reads a table which is not the table's source, and
 which no condition joins to it, raises `SchemaError`: a base filter and a pair when the table is built, a scope before
-any statement or cache read. The table inside a subquery source is such a table too. What a subquery in the condition
-reads is its own, and `text()` cannot be read, so both pass.
+any statement or cache read. The table inside a subquery source is such a table too. A condition joins two tables
+where it must hold and compares them, or a function takes both; a join the library cannot read is refused as none. What
+a subquery in the condition reads is its own, and `text()` cannot be read, so both pass. The rule catches a table that
+the query does not join; it does not prove that a condition limits the right rows.
 
-- **Reason:** The database pairs every row with every row of a table that nothing joins, so such a condition limits
-  nothing: every user is shown every row, and SQLAlchemy only warns. Row-level scoping belongs to the server, not the client; a scope that differs per user is passed per
+- **Reason:** The database pairs every row with every row of a table that nothing joins, so where that table has one
+  matching row, every user is shown every row, and SQLAlchemy only warns. Row-level scoping belongs to the server, not the client; a scope that differs per user is passed per
   request so the table can stay shared (PRD-A2). A scope is built by the server from the authenticated user, never from
   the request.
 - **Priority:** must

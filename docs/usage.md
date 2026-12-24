@@ -474,13 +474,18 @@ On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={
   `IndexColumn.text`) do not apply to it. On SQL it is a condition on the source's columns.
 - On SQL, use the columns of the very object the table was built on: of an alias the alias's, of
   `rows = select(...).subquery()` those of `rows.c`, not those of the table inside it. To limit by another table, read
-  it in a subquery, such as `exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == user.id)`, or join it in
-  the condition where it holds one row for each of yours. A scope or `base_filter` on a table that nothing joins to the
-  source raises `SchemaError`, since the database would pair it with every row.
-- `text()` is passed on unread, so none of this is checked for it, and neither is what a subquery reads: join the
-  subquery to the source's own columns, as above.
-- The other tables have no such case: `DjangoTable` takes a QuerySet, which joins through the model's relations,
-  and a query on `SearchTable` or `MongoTable` reads the one index or collection.
+  it in a subquery that compares its column with the source's, such as
+  `exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == user.id)`; an `exists()` that compares nothing with
+  the source is the same for every row.
+- A scope or `base_filter` on another table that no condition joins to the source raises `SchemaError`, since the
+  database would pair each row with every row of that table. A joined one is answered:
+  `and_(profiles.c.user_id == users.c.id, profiles.c.team == 7)`, where the other table holds one row for each of yours.
+  The join must be one that the library can read: a comparison of the two tables that must hold, not one inside an
+  `or_()`, a `not_()`, a `case()` or `coalesce()`, nor in `text()` or `literal_column()`.
+- This check catches a table the query does not join. It does not prove that a scope shows the right rows: test that
+  with two users. `text()` and what a subquery reads are not checked at all.
+- `DjangoTable` takes a QuerySet, which joins through the model's relations; a table named in `extra(tables=...)` is SQL
+  text, not checked either. A query on `SearchTable` or `MongoTable` reads the one index or collection.
 - The total cache keeps a total per scope (the docstring of `TotalCache`), so one shared cache stays right; set its
   `max_entries` to at least the number of users, as above. Pass only values that are the same on each request: a
   `datetime.now()` never finds its total again, and one entry is stored for each request until `max_entries` (the
