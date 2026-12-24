@@ -596,6 +596,17 @@ SINGLE_ROW_QUERYSETS: list[Any] = [
 ]
 
 
+def test_a_path_two_columns_show_is_selected_for_each_under_a_window_filter(relations: None):
+    """SPEC-J1.1: Django wraps a filter on a window function in a select that names each expression once. Breaks when two
+    columns of one path are one expression to it: the second is missing, which the database refuses."""
+    book = app().Book
+    rows = book.objects.annotate(place=place_of_each_author()).filter(place=1)
+    table = django_table(book, [Column('id'), Column('title'), Column('again', field='title')])
+    answer = table.fetch_sync(every('id', 'title', 'again'), rows)
+    expected = [(row.pk, row.title, row.title) for row in rows.order_by('pk')]
+    assert [(row['id'], row['title'], row['again']) for row in answer.data] == expected
+
+
 @pytest.mark.parametrize('queryset', SINGLE_ROW_QUERYSETS)
 def test_a_queryset_across_a_relation_that_gives_each_row_once_is_answered_as_django_evaluates_it(
     relations: None, queryset: Callable[[Any], Any]
@@ -1528,6 +1539,33 @@ def test_a_nearest_childs_column_the_table_cannot_show_is_refused_when_it_is_bui
             vector_search=VectorSearch(path, 3),
             nearest_child_columns=[Column('shown', field=field)],
         )
+
+
+def test_child_vectors_beyond_other_relations_are_refused_by_the_last_of_them(django_configured: None):
+    """PRD-D26: from `Leaf` the path crosses `folder`, `summary` and `source`, each of one row, before the leaves of that
+    folder: the message names `source`, whose model the table is to be built on instead. Catches another part of the
+    path named."""
+    path = 'folder__summary__source__leaves__embedding'
+    with pytest.raises(SchemaError, match='reaches its vectors through source first'):
+        django_table(app().Leaf, [Column('id')], vector_search=VectorSearch(path, 3))
+
+
+@pytest.mark.parametrize('reader', ['vector_search', 'a column'])
+def test_an_unknown_path_is_told_of_child_vectors_only_where_it_names_vectors(django_configured: None, reader: str):
+    """PRD-D10, PRD-D26: `vector_search` on a path the model does not know says how a path to child vectors is written; a
+    column's `field` does not, as it takes none. Catches the advice lost, or given for the wrong argument."""
+    vectors = {'vector_search': VectorSearch('leavez__embedding', 3)} if reader == 'vector_search' else {}
+    columns = [Column('id')] if vectors else [Column('id'), Column('label', field='leavez__embedding')]
+    with pytest.raises(SchemaError, match=r"reads 'leavez__embedding', which is no field path of Folder") as refused:
+        django_table(app().Folder, columns, **vectors)
+    assert ('chunks__embedding' in str(refused.value)) is (reader == 'vector_search'), str(refused.value)
+
+
+def test_an_unknown_vector_field_of_child_vectors_is_told_how_such_a_path_is_written(django_configured: None):
+    """PRD-D26: the relation is right and the field after it is not: the message still says how a path to child vectors is
+    written. Catches the advice lost for the second part of the path."""
+    with pytest.raises(SchemaError, match=r'is no field path of .*chunks__embedding'):
+        django_table(app().Folder, [Column('id')], vector_search=VectorSearch('leaves__nosuch', 3))
 
 
 @pytest.mark.parametrize('name', ['dtb_test_dj_a_leaf', 'dtb_test_dj_z_leaf'])

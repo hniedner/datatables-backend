@@ -34,6 +34,7 @@ from bson import Timestamp
 from bson import json_util
 from bson.datetime_ms import DatetimeMS
 
+from ._limits import document_limit
 from ._lists import MAX_OPTIONS
 from ._lists import Counted
 from ._lists import Listing
@@ -282,7 +283,7 @@ class MongoTable:
         self._bound: int | None = check_max_filtered_count(max_filtered_count)
         self._collection: str = collection
         self._columns: tuple[Column, ...] = tuple(columns)
-        self._base_filter: Query | None = dict(base_filter) if base_filter else None
+        self._base_filter: Query | None = document_limit(base_filter, 'base_filter')
         self._row_hooks: RowHooks = check_row_hooks(row_hooks)
         self._total_cache: TotalStore | AsyncTotalStore | None = check_total_cache(total_cache)
         self._max_options: int = check_max_options(max_options)
@@ -311,7 +312,8 @@ class MongoTable:
         ``base_filter``, to ``recordsTotal``, ``recordsFiltered`` and the page alike (PRD-F31). It is written in the
         terms of the stored fields, as ``base_filter`` is, and built by the server from the authenticated user and
         never from the request: a scope taken from the request would let a client choose another user's documents.
-        Column hooks do not apply to it. ``None``, and an empty mapping, add nothing. Requests with equal scopes may
+        Column hooks do not apply to it. ``None``, and an empty mapping, add nothing; anything else
+        that is no mapping raises ``TypeError``. Requests with equal scopes may
         share a cached total; those with different ones never do (PRD-C15).
 
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once, before
@@ -387,7 +389,7 @@ class MongoTable:
         """``fetch`` and ``fetch_sync``, written once: each call to the database goes through ``waits``. The lists come
         after the page and the counts, or after a refusal, which carries ColumnControl's only (PRD-R8)."""
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
-        limits = [dict(limit) for limit in (self._base_filter, scope) if limit]
+        limits = [limit for limit in (self._base_filter, document_limit(scope, 'scope')) if limit]
         try:
             request = self._request(params, (limits, ranked), lists, waits)
         except InvalidFilterError as found:

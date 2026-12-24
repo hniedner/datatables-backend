@@ -1462,6 +1462,17 @@ async def test_a_fitting_mapping_is_read_with_one_call_and_returns_true(
             ('docs-1', 'docs-2'),
             id='on-two-engines',
         ),
+        pytest.param(  # the mapping that names no engine takes the cluster's own, and is told so
+            'cosine',
+            mappings(
+                {
+                    'docs-1': knn_mapping(),
+                    'docs-2': knn_mapping() | {'method': {'name': 'hnsw', 'space_type': 'cosinesimil'}},
+                }
+            ),
+            ('docs-1', 'docs-2', 'engine default'),
+            id='on-an-engine-and-none-named',
+        ),
         pytest.param(
             'cosine',
             mappings({'docs-1': knn_mapping(), 'docs-2': BY_MODEL}),
@@ -2497,7 +2508,7 @@ async def test_on_elasticsearch_a_fitting_dense_vector_returns_true_asked_with_i
         pytest.param(
             'cosine',
             mappings({'docs-1': dense_mapping(), 'docs-2': dense_mapping(element_type='bfloat16')}),
-            ('docs-1', 'docs-2'),
+            ('docs-1', 'docs-2', 'type dense_vector'),
             id='of-two-precisions',
         ),
         pytest.param(  # an index that holds no vector yet reports no `dims` where its mapping sets none
@@ -3591,6 +3602,19 @@ def test_an_index_that_maps_the_outer_object_alone_is_told_what_its_nested_field
     with pytest.raises(SchemaError, match='"docs-2" does not map') as raised:
         nested_check_table(vector_field).check_vector_search_sync(cast('Any', Mapped(answer, tree=tree)))
     assert "nested_vectors='chunks'" in str(raised.value), str(raised.value)
+
+
+def test_an_index_whose_path_the_answer_leaves_out_is_told_by_its_outermost_field(caplog: pytest.LogCaptureFixture):
+    """PRD-D25, PRD-D26: `docs-1` maps `chunks.parts.embedding`, and `field_caps` gives none of its object fields a type:
+    the check returns False with one WARNING that names `chunks`, the field whose type is missing first, and the index.
+    Catches the inner field named, which sends the adopter past the one to look at."""
+    vector_field = 'chunks.parts.embedding'
+    client = Mapped(field_mappings(vector_field, {'docs-1': knn_mapping()}), tree={'docs-1': {'mappings': {}}})
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    assert nested_check_table(vector_field, NESTED).check_vector_search_sync(cast('Any', client)) is False
+    told = [record.getMessage() for record in caplog.records]
+    assert len(told) == 1, told
+    assert 'no type of chunks in "docs-1"' in told[0], told
 
 
 class FieldMappingOnly:
@@ -5000,6 +5024,18 @@ def test_an_exact_draw_failed_by_an_error_without_a_cause_is_told_by_the_errors_
     response = asyncio.run(elastic_answered(searched, request(*NAMES), client, scope=SCOPE, **nearest(QUERY)))
     assert row_keys(response) == DRAWN
     assert [vars(record)['error'] for record in caplog.records] == ['BadRequestError']
+
+
+def test_an_exact_draw_failed_for_two_causes_is_told_by_the_first(caplog: pytest.LogCaptureFixture):
+    """PRD-C21, #727: shards may fail one search for different reasons; the WARNING names the cause the engine lists first,
+    as its own message does. Catches another of them named."""
+    searched, client = vector_table(), elastic_cluster('sync')
+    refusal = elastic_error(400, 'no such field', kind='script_exception')
+    refusal.body['error']['root_cause'].append({'type': 'circuit_breaking_exception', 'reason': 'too large'})
+    client.refusal = refusal
+    response = asyncio.run(elastic_answered(searched, request(*NAMES), client, scope=SCOPE, **nearest(QUERY)))
+    assert row_keys(response) == DRAWN
+    assert [vars(record)['error'] for record in caplog.records] == ['script_exception']
 
 
 def test_a_refusal_holds_for_the_copies_elasticsearch_py_makes_of_a_client():
