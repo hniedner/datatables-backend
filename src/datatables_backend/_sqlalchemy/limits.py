@@ -25,6 +25,7 @@ from sqlalchemy import Join
 from sqlalchemy import Label
 from sqlalchemy import Lateral
 from sqlalchemy import ScalarSelect
+from sqlalchemy import Select
 from sqlalchemy import SelectBase
 from sqlalchemy import SQLColumnExpression
 from sqlalchemy import TableValuedAlias
@@ -38,6 +39,7 @@ from sqlalchemy.sql.elements import True_
 from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.sql.selectable import FromGrouping
 from sqlalchemy.sql.visitors import iterate
+from sqlalchemy.sql.visitors import replacement_traverse
 
 from ..protocol import SchemaError
 
@@ -122,6 +124,31 @@ def grouped[Limit](limit: Limit) -> Limit:
         return limit  # a bool of either language, which SQLAlchemy writes for each database
     whole = element.self_group(against=operators.and_)  # a column as a condition, `= 1` where a database has no boolean
     return cast('Limit', whole if _stands_alone(whole) else Grouping(cast('ColumnElement[bool]', whole)))
+
+
+def apart_from[Limit](children: Iterable[FromClause], limit: Limit) -> Limit:
+    """``limit`` whose subqueries read all rows of ``children``, the tables the library joins itself (``ChildVectors``,
+    ``ChildText``). SQLAlchemy would tie a subquery's table to the statement's own, and the app cannot know of that
+    join: a ``not_in()`` over the chunks would look at the one chunk of a joined row and hide nothing. A subquery the
+    app ties itself, by ``correlate()``, stays as it is, as does one inside a subquery that reads the child already."""
+    joined = frozenset(children)
+    if not joined or not isinstance(element := _plain(limit), ClauseElement):
+        return limit
+
+    def untied(element: object, **_: object) -> ClauseElement | None:
+        found = _froms(element) & joined
+        return cast('Select[tuple[object]]', element).correlate_except(*found) if found else None
+
+    return cast('Limit', replacement_traverse(element, {}, untied))
+
+
+def _froms(element: object) -> frozenset[FromClause]:
+    """The tables a ``select()`` reads that SQLAlchemy ties by itself; none for another element."""
+    if not isinstance(element, Select):
+        return frozenset()
+    read = cast('Select[tuple[object]]', element)
+    said = read._correlate or read._correlate_except is not None  # pyright: ignore[reportPrivateUsage]  # SQLAlchemy says it nowhere else
+    return frozenset(() if said else read.get_final_froms())
 
 
 def _stands_alone(element: object) -> bool:

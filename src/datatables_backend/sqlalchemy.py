@@ -100,6 +100,7 @@ from ._sqlalchemy.exact import server_unknown
 from ._sqlalchemy.exact import unanswered
 from ._sqlalchemy.inside import Probed
 from ._sqlalchemy.inside import seen_inside
+from ._sqlalchemy.limits import apart_from
 from ._sqlalchemy.limits import check_limit
 from ._sqlalchemy.limits import grouped
 from ._sqlalchemy.limits import own_tables
@@ -1177,8 +1178,10 @@ class SQLTable:
         return self._ordered(keyed, request, dialect), (key, request.ranked, start, length)
 
     def _limits(self, scope: Limit | None) -> list[Limit]:
-        """The base filter and the scope, those that are set, each whole beside the other (``grouped``)."""
-        return [grouped(limit) for limit in (self._base_filter, scope) if limit is not None]
+        """The base filter and the scope, those that are set, each whole beside the other (``grouped``) and with its
+        subqueries apart from the child tables a draw joins (``apart_from``)."""
+        children = [child.source for child in (self._child, self._child_text) if child is not None]
+        return [grouped(apart_from(children, limit)) for limit in (self._base_filter, scope) if limit is not None]
 
     def _plain(self, columns: Sequence[Column], scope: Limit | None, dialect: Dialect) -> dict[str, Listed]:
         """The statements of each column's own list under the base filter and the scope, by the column's name."""

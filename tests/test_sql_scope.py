@@ -959,8 +959,8 @@ ROWS[chunks] = [
 
 async def test_what_a_scope_does_and_does_not_do_to_the_chunks_of_a_table(sqlite_vec: VecEngines):
     """PRD-F31, PRD-D26, each as docs/usage.md says. A scope chooses papers and not chunks, so a paper shows its nearest
-    chunk whoever may read it; a chunk table narrowed for one reader shows theirs. A scope that hides the papers of a
-    chunk reads an alias of the chunk table, and without it hides nothing beside a query vector. A key that two tenants
+    chunk whoever may read it; a chunk table narrowed for one reader shows theirs. A scope that reads the chunks in a
+    subquery means the same though the draw joins them. A key that two tenants
     share shows the one the other's chunk. Catches each of the four going another way than the guide says."""
     with sqlite_vec.engine.begin() as connection:
         Base.metadata.create_all(connection, tables=[papers, chunks])
@@ -976,17 +976,21 @@ async def test_what_a_scope_does_and_does_not_do_to_the_chunks_of_a_table(sqlite
             child_vectors=ChildVectors(children, foreign, columns=[Column('chunk', field='id')], unique_key='id'),
         )
 
-    def hidden(chunk: Any) -> Any:
-        near = papers.alias()
-        secret = select(chunk.c.paper_id).where(near.c.id == chunk.c.paper_id, chunk.c.reader == ANOTHER)
-        return papers.c.id.not_in(secret)
+    def of_another(*tables: Any) -> Any:
+        """The papers with a chunk of another reader's, read in one table or beside a second."""
+        beside = [each.c.id == chunks.c.paper_id for each in tables]
+        return select(chunks.c.paper_id).where(chunks.c.reader == ANOTHER, *beside)
 
+    readers = exists().where(chunks.c.paper_id == papers.c.id, chunks.c.reader == ANOTHER)
     mine, whole = papers.c.tenant == MINE, chunked(chunks, 'id', 'paper_id')
     readable = select(chunks).where(chunks.c.reader == USER).subquery()
     cases = [
         (whole, mine, [(1, 12), (2, 21)]),
         (chunked(readable, 'id', 'paper_id'), mine, [(2, 21), (1, 11)]),
-        (whole, hidden(chunks.alias()), [(2, 21)]),
+        (whole, papers.c.id.not_in(of_another()), [(2, 21)]),
+        (whole, papers.c.id.not_in(of_another(papers.alias())), [(2, 21)]),
+        (whole, ~readers, [(2, 21)]),
+        (whole, and_(readers, mine), [(1, 12)]),
         (chunked(chunks, 'number', 'number'), mine, [(1, 31), (2, 21)]),
     ]
     with Session(sqlite_vec.engine) as session:

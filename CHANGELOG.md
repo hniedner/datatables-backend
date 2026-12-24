@@ -39,6 +39,8 @@ sent, which matters to a plan you pinned by the text of a statement. A `text()` 
 
 ### Fixed
 
+- A `scope` or `base_filter` whose subquery reads the chunk table of `ChildVectors` or `ChildText` means the same beside a `query_vector` or a `query_text` as without one. Before, a
+  `not_in(select(...))` over the chunks and another table counted hidden documents in `recordsFiltered` there, and an `exists()` over the chunks alone raised `InvalidRequestError`.
 - The messages and the guide name `OuterRef('pk')` with `Exists()`, and `pk__in=` with the `.values()` its subquery needs; the message for a mapped class names `select(...).subquery()`.
 - The guide's section "A filter per user" now says what a filter does in cases it left out: a `None` in it shows the rows without a tenant; OpenSearch's `term` on an
   analysed text field matches single words, so `acme` shows `Acme Labs`; a `not_in(select(...))` or `~exists()` over two tables, one of which the source joins, needs an alias, or it can hide too little;
