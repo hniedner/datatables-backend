@@ -651,6 +651,9 @@ PASSING = {
     'a-scalar-subquery': Limiting(
         people, people.c.tenant == select(archive.c.tenant).where(archive.c.id == 1).scalar_subquery(), OWN
     ),
+    'a-scalar-subquery-that-is-a-condition': Limiting(
+        people, select(archive.c.active).where(archive.c.id == 1).scalar_subquery(), EVERY
+    ),
     'a-correlated-scalar-subquery': Limiting(
         people,
         select(profiles.c.user).where(profiles.c.person_id == people.c.id).scalar_subquery() == USER,
@@ -917,15 +920,17 @@ class Unfolding:
 
 @pytest.mark.parametrize(
     'scope',
-    ['tenant = 1', lambda: archive.c.tenant == MINE, 1, of_mine, people],
-    ids=['plain text', 'a function', 'a number', 'a select() that no in_() holds', 'a table'],
+    ['tenant = 1', lambda: archive.c.tenant == MINE, 1, of_mine, of_mine.scalar_subquery(), people],
+    ids=['plain text', 'a function', 'a number', 'a select() that no in_() holds', 'its scalar_subquery()', 'a table'],
 )
 def test_a_scope_that_is_no_expression_is_refused(db: Databases, scope: Any):
     """PRD-F31: `TypeError` as for a base filter, before any statement; SQLAlchemy would call a function, whose condition
     nobody had checked, and read a `select()` of the caller's keys as a value that is true for every row. Catches it
     passed on."""
     db.sent.clear()
-    with pytest.raises(TypeError, match=r'^scope must be a SQL expression, not (str|function|int|Select|Table)'):
+    with pytest.raises(
+        TypeError, match=r'^scope must be a SQL expression, not (str|function|int|Select|ScalarSelect|Table)'
+    ):
         table_of(people).fetch_sync(request('id'), db.session, scope=scope)
     assert db.sent == []
 

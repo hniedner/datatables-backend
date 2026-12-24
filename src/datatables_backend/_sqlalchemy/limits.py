@@ -17,6 +17,7 @@ from itertools import chain
 from typing import cast
 
 from sqlalchemy import BinaryExpression
+from sqlalchemy import Boolean
 from sqlalchemy import ColumnClause
 from sqlalchemy import FromClause
 from sqlalchemy import Join
@@ -118,13 +119,18 @@ def _element(expression: object, argument: str) -> ClauseElement:
     element = expression
     while not isinstance(element, ClauseElement) and hasattr(element, '__clause_element__'):
         element = cast('Callable[[], object]', getattr(element, '__clause_element__', None))()
-    if isinstance(element, SQLColumnExpression | TextClause):
+    if isinstance(element, SQLColumnExpression | TextClause) and not _is_value(element):
         return cast('ClauseElement', element)
     raise TypeError(
         f'{argument} must be a SQL expression, not {type(expression).__name__}: build it from the columns '
         '(people.c.active == True), read a select() by column.in_(select(...)), or wrap SQL text in '
         "sqlalchemy.text('...')."
     )
+
+
+def _is_value(element: object) -> bool:
+    """Whether ``element`` is a subquery's value and no condition: a ``select()`` of keys that no ``in_()`` holds."""
+    return isinstance(element, ScalarSelect) and not isinstance(cast('object', element.type), Boolean)
 
 
 def _refuse_one_of_none(parts: Iterable[ClauseElement], argument: str) -> None:

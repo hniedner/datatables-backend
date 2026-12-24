@@ -483,19 +483,21 @@ an `and_()` of nothing on SQL, add nothing either.
   one comparison (`==`, an order, `between()`, `is_()`, a pattern), each side of which reads exactly one table:
   `and_(profiles.c.user_id == users.c.id, profiles.c.team == 7)`, where the other table holds one row for each of
   yours. An `or_()` joins what each of its parts does, and a table function such as `func.json_each(docs.c.tags)` is
-  joined to what its arguments read. Nothing else is a join: not `!=`, a negation, `in_()`, a function over both tables,
-  `.op(...)` or `text()`. Write such a condition in an `exists()`. Where the `base_filter` joins the table already, a
+  joined to what its arguments read. Nothing else is a join: not `!=`, `not_()` of an equality, `in_()`, a function over both
+  tables, `.op(...)`, PostgreSQL's array, JSONB and range operators, or `text()`. Write such a condition in an
+  `exists()`. Where the `base_filter` joins the table already, a
   scope names its columns directly, as SQLAlchemy refuses an `exists()` over it.
 - The check finds a table that nobody joined. It does not judge the join: `archive.c.tenant == docs.c.id * 0 + 7` passes
-  and limits nothing. So test a scope with two users. `text()` and the tables a subquery reads are not checked.
+  and limits nothing. So test a scope with two users. Python's own `and` between
+  two conditions keeps only one of them, unseen: write `and_()`. `text()` and the tables a subquery reads are not checked.
 - `DjangoTable` takes a QuerySet, which joins through the model's relations; a table named in `extra(tables=...)` is SQL
   text, not checked either. A query on `SearchTable` or `MongoTable` reads the one index or collection.
 - For a list that may be empty, such as a user's teams, use what matches nothing then: `docs.c.team_id.in_(teams)`,
   `team__in=teams` on Django, `{'terms': {'team': teams}}`, `{'team': {'$in': teams}}`. One of no conditions, `or_(*[])`
   or a `bool` query of an empty `should`, shows every row, so it raises `SchemaError` where the library sees it.
 - With a query builder the library cannot see an empty list. The builder removes it, and what is left (`{'bool': {}}`, or
-  the other clauses alone) limits nothing or, inside an "or", admits everything; so do Django's `Q()` objects joined by
-  `|` from an empty list. Test the list before you build "one of" from it, or write it as `terms`, which matches nothing
+  the other clauses alone) limits nothing or, inside an "or", admits everything. On Django an empty list of `Q()` objects
+  joined by `|` is no filter. Test the list before you build "one of" from it, or write it as `terms`, which matches nothing
   for an empty one.
 - Write the case without a limit as `None`: `scope=None if user.is_admin else {'tenant': user.tenant}`. On OpenSearch
   and MongoDB, `scope=user.tenant and {...}` is `''` for a user without a tenant, and raises `TypeError`. On SQL a scope

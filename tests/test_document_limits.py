@@ -99,6 +99,7 @@ ONE_OF_NONE: list[Any] = [
     {'constant_score': {'filter': _NONE}},
     {'nested': {'path': 'teams', 'query': _NONE}},
     {'dis_max': {'queries': (_OWNER, _NONE)}},
+    {'bool': MappingProxyType({'should': []})},
     MappingProxyType({'bool': MappingProxyType({'filter': [MappingProxyType(_NONE)]})}),
 ]
 
