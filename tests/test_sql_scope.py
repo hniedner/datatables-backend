@@ -512,6 +512,9 @@ def test_an_unnamed_alias_is_refused_without_sqlalchemys_placeholder_for_its_nam
     with pytest.raises(SchemaError) as refused:
         table_of(people).fetch_sync(request('id'), db.session, scope=unnamed.c.tenant == MINE)
     checked_message(refused, 'scope', '')
+    with pytest.raises(SchemaError) as refused:
+        table_of(select(people).subquery(), base_filter=archive.alias().c.tenant == MINE)
+    assert 'another table object' not in str(refused.value)
 
 
 @pytest.mark.parametrize(
@@ -792,12 +795,13 @@ REMEDIES = {
         picked, picked.c.id.in_(select(profiles.c.person_id).where(profiles.c.group_id == 1)), [3]
     ),
     'an-exists-in-an-or': Limiting(people, or_(people.c.id == 4, exists().where(_LINKED, _IS_USERS)), [1, 4]),
-    'a-key-in-a-select-that-joins-the-source': Limiting(
+    'a-key-of-two-columns': Limiting(
         people,
-        people.c.id.in_(
-            select(profiles.c.person_id).join(people, people.c.id == profiles.c.person_id).where(_IS_USERS)
-        ),
+        tuple_(people.c.id, people.c.team_id).in_(select(profiles.c.person_id, profiles.c.group_id).where(_IS_USERS)),
         [1],
+    ),
+    'a-relationship-of-a-class-read-from-the-subquery': Limiting(
+        picked, PickedPerson.profile.has(Profile.group_id == 1), [3]
     ),
     'a-key-in-a-select-that-nests-another': Limiting(
         picked,
@@ -841,21 +845,29 @@ async def test_every_way_out_that_is_advised_limits_the_rows(db: Databases, entr
     assert (ids(response), response.recordsTotal, response.recordsFiltered) == (case.kept, count, count)
 
 
-#: An `exists()` that names the source, or the table it is made from, and is tied to none of the source's rows
+#: A subquery that names the source, or the table it is made from, and is tied to none of the source's rows
 UNTIED = {
     'the-table-inside-an-alias': (person, exists().where(_LINKED, _IS_USERS)),
     'the-table-inside-a-subquery': (picked, exists().where(_LINKED, _IS_USERS)),
     'the-table-inside-a-cte': (recent, exists().where(_LINKED, _IS_USERS)),
+    'a-relationship-of-the-class-inside-a-subquery': (picked, Person.profile.has(_IS_USERS)),
     'the-source-in-its-join': (people, exists().select_from(profiles.join(people, _LINKED)).where(_IS_USERS)),
     'the-source-in-a-subquery-inside-it': (
         people,
         exists().where(crews.c.id == 1, exists().where(_LINKED, profiles.c.group_id == crews.c.id, _IS_USERS)),
     ),
+    'the-source-in-a-subquery-inside-an-in': (
+        people,
+        people.c.tenant.in_(
+            select(person.c.tenant).where(exists().where(_LINKED, profiles.c.group_id == person.c.team_id, _IS_USERS))
+        ),
+    ),
+    'a-key-of-the-source-itself-in-an-in': (people, people.c.id.in_(select(people.c.id).where(_IS_USERS))),
 }
 
 
 @pytest.mark.parametrize(('source', 'scope'), UNTIED.values(), ids=list(UNTIED))
-def test_an_exists_that_is_not_tied_to_the_source_is_not_seen(db: Databases, source: Any, scope: Any):
+def test_a_subquery_that_is_not_tied_to_the_source_is_not_seen(db: Databases, source: Any, scope: Any):
     """PRD-F31, today's result: what a subquery reads is not checked, so each of these holds for every row, as docs/usage.md
     warns. "An admin sees every row" can have each of these shapes and is right."""
     assert ids(table_of(source).fetch_sync(request('id'), db.session, scope=scope)) == db.paired(source)

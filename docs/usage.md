@@ -475,14 +475,18 @@ an `and_()` of nothing on SQL, add nothing either.
   `IndexColumn.text`) do not apply to it. On SQL it is a condition on the source's columns.
 - On SQL, use the columns of the very object the table was built on: of an alias the alias's, of
   `rows = select(...).subquery()` those of `rows.c`, not those of the table inside it. To limit by another table, read
-  its keys in a subquery: `docs.c.id.in_(select(shares.c.doc_id).where(shares.c.user_id == user.id))`. The `select()` takes
-  the key from the other table (`shares.c.doc_id`), and may join and nest what it needs.
+  its keys in a subquery: `docs.c.id.in_(select(shares.c.doc_id).where(shares.c.user_id == user.id))`. The `select()` must
+  name the source nowhere, at any depth: run alone, it lists the keys that user may see. For a key of several columns
+  use one `tuple_(...).in_(select(...))`, not an `in_()` for each column (SQL Server has no such form).
 - An `exists()` does the same where its own `where()` compares with a column of the source:
   `exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == user.id)`. **Without that it holds for every row or
-  for none, and nothing refuses it.** So a user with whom one row is shared sees every row where the `exists()` compares
-  with the table inside the source (`docs.c.id` where the source is `rows`), names the source in its `join()` or
-  `select_from()`, compares with it only in another subquery inside it, or reads a `lateral()`, whose tables it must read
-  instead.
+  for none, and nothing refuses it.** A user with whom one row is shared then sees every row. It is so where the
+  `exists()`
+    - compares with the table inside the source (`docs.c.id` where the source is `rows`);
+    - is a relationship's `.any()` or `.has()` over such a source: write `aliased(Doc, rows).shares.any(...)`;
+    - names the source in its `join()` or `select_from()`;
+    - compares with the source only in another subquery inside it;
+    - reads a `lateral()` and compares none of the lateral's columns with the source.
 - A scope or `base_filter` on another table that nothing joins to the source raises `SchemaError`, since the database
   would pair each row with every row of that table. Another table is joined only by a condition that must hold and is
   one comparison (`==`, an order, `between()`, `is_()`, a pattern), each side of which reads exactly one table:

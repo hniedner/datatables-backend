@@ -14,12 +14,15 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 shared, where
 
 - it compares with the table inside the source: with `rows = select(docs).subquery()`, or an alias, as the source it must be `rows.c.id`, not `docs.c.id`;
+- it is a relationship's `.any()` or `.has()` over such a source: `aliased(Doc, rows).shares.any(...)`, not `Doc.shares.any(...)`;
 - it names the source in its `join()` or `select_from()`: `exists().select_from(shares.join(docs, shares.c.doc_id == docs.c.id))`;
 - it compares with the source only in another subquery inside it;
-- it reads a `lateral()`, which loses its tie to the source there: read the lateral's tables instead.
+- it reads a `lateral()` and compares none of the lateral's columns with the source.
 
-**The safest way is `in_()`,** with a column of the source as the key: `rows.c.id.in_(select(shares.c.doc_id).where(shares.c.user_id == me))`. Its `select()` takes the key from the other table and may join and nest what it needs; a key of the table inside the source,
-`docs.c.id.in_(...)`, is refused. Then test the filter with two users.
+**The safest way is `in_()`,** with a column of the source as the key: `rows.c.id.in_(select(shares.c.doc_id).where(shares.c.user_id == me))`.
+The `select()` must name the source nowhere, at any depth: run alone, it lists the keys that user may see. For a key of several columns use one
+`tuple_(...).in_(select(...))`, not an `in_()` for each column (SQL Server has no such form: use `exists()` there). A key of the table inside the source, `docs.c.id.in_(...)`, is refused. Then test the
+filter with two users.
 
 **The message of a refusal now says so,** and names the columns to use where the condition reads a table the source is made from. What is refused is as in 2.8.0: a right filter, such as "an admin sees
 every row", can look like an `exists()` that is not tied. Every way out that the message and the guide name now has a test that counts the rows.
@@ -61,13 +64,19 @@ where the app captures warnings (`logging.captureWarnings(True)`), and an engine
 source's own columns, or a subquery (next paragraph). If one is refused, check who could see the rows before.
 
 **Corrected on 2026-12-24: read the other table by `in_()`, with a column of the table's own source as the key:** `rows.c.id.in_(select(shares.c.doc_id).where(shares.c.user_id == me))`, where the table
-is built on `rows`. These notes first said to put "the same words" into `exists()`. An `exists()` limits the rows only if its own `where()` compares with a column of the source. Otherwise it holds for
+is built on `rows`. The `select()` must name the source nowhere, at any depth: run alone, it lists the keys that user may see. For a key of several columns use one
+`tuple_(...).in_(select(...))`, not an `in_()` for each column (SQL Server has no such form: use `exists()` there).
+
+These notes first said to put "the same words" into `exists()`. An `exists()` limits the rows only if its own `where()` compares with a column of the source. Otherwise it holds for
 every row or for none, and nothing refuses it. If you followed them, check each `exists()`: it shows **every row**, to a user with whom one is shared, where
 
 - it compares with the table inside the source: with `rows = select(docs).subquery()`, or an alias, as the source it must be `rows.c.id`, not `docs.c.id`;
+- it is a relationship's `.any()` or `.has()` over such a source: `aliased(Doc, rows).shares.any(...)`, not `Doc.shares.any(...)`;
 - it names the source in its `join()` or `select_from()`: `exists().select_from(shares.join(docs, shares.c.doc_id == docs.c.id))`;
 - it compares with the source only in another subquery inside it;
-- it reads a `lateral()`, which loses its tie to the source there: read the lateral's tables instead.
+- it reads a `lateral()` and compares none of the lateral's columns with the source.
+
+Then test the filter with two users.
 
 Another table is joined only by a condition that must hold and is one comparison, each side of which reads exactly one table (`shares.c.doc_id == docs.c.id`);
 by an `or_()` each part of which does so; and a table function's rows by what its arguments read.

@@ -69,6 +69,8 @@ _JOINING = frozenset(
 )
 
 
+#: What a message calls a table SQLAlchemy names only in the statement
+_UNNAMED = 'an unnamed subquery or alias'
 #: What a message adds to a table named as the source is, as one made from another ``MetaData``
 _ANOTHER = ' (another table object of that name than the source)'
 #: What it adds to a ``lateral()``. In an ``exists()`` SQLAlchemy writes one without its tie to the source, so it
@@ -115,9 +117,9 @@ def _told(apart: frozenset[FromClause], own: frozenset[FromClause], argument: st
         f'{argument} reads {names}, which is not the source of this table and which no comparison that this check can '
         'read joins to it. A table that nothing joins is paired with every row of the source, so rows the condition is '
         "to leave out are shown. Use the columns of the source itself (of a subquery, the subquery's: rows.c.tenant), "
-        'or read the other table in a subquery: key.in_(select(...)) with a column of the source as the key, a '
-        'scalar_subquery() for one value, or an exists() whose own where(), not a join or a subquery inside it, '
-        'compares with a column of the source.'
+        'or read the other table in a subquery: key.in_(select(...)) with a column of the source as the key and a '
+        'select() that names the source nowhere, a scalar_subquery() for one value, or an exists() whose own where(), '
+        'not a join or a subquery inside it, compares with a column of the source.'
     )
 
 
@@ -128,7 +130,7 @@ def _hint(table: FromClause, own: frozenset[FromClause]) -> str:
         return f" (which the source is made from: for the source's own rows use the columns of {' or '.join(made)})"
     if isinstance(table, Lateral):
         return _LATERAL
-    return _ANOTHER * (_name(table) in map(_name, own))
+    return _ANOTHER * (_name(table) in set(map(_name, own)) - {_UNNAMED})
 
 
 def _shows(source: FromClause, table: FromClause) -> bool:
@@ -248,4 +250,4 @@ def _unwrapped(condition: ClauseElement) -> ClauseElement:
 def _name(table: FromClause) -> str:
     """The table's name, with its schema; one SQLAlchemy names only in the statement has none yet."""
     name = str(getattr(table, 'fullname', None) or getattr(table, 'name', '%('))
-    return 'an unnamed subquery or alias' if name.startswith('%(') else name
+    return _UNNAMED if name.startswith('%(') else name
