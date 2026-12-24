@@ -218,6 +218,12 @@ NO_LIMIT: list[tuple[dict[str, Any], str]] = [
         'None in place of clauses',
     ),
     ({'range': {'level': {'lte': None}}}, 'None for a bound'),
+    ({'range': {'level': {'from': 1, 'to': None}}}, 'None for a bound'),
+    ({'range': {'level': {'from': None, 'to': 3}}}, 'None for a bound'),
+    (
+        {'bool': {'filter': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimumShouldMatch': 0}},
+        'limits nothing',
+    ),
     ({'range': {'level': {}}}, 'no bound at all'),
     (
         {'bool': {'filter': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': 0}},
@@ -287,6 +293,7 @@ async def test_a_query_that_only_reads_as_a_limit_is_refused(entry: str, limit: 
         {'bool': {'should': [{'term': {'b': 1}}], 'must_not': [{'term': {'c': 1}}], 'minimum_should_match': '50%'}},
         {'bool': {'filter': [{'term': {'a': 1}}, {'bool': {}}]}},
         {'match_all': {}},
+        {'rank_feature': {'field': 'range', 'range': {}}},
         {'bool': {'should': [{'term': {'b': 1}}, {'match_all': {}}]}},
         {'bool': {'filter': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': '1<75%'}},
         # read from the app's settings, so each key is a text of its own

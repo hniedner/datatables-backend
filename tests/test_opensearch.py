@@ -3490,6 +3490,38 @@ def test_a_user_error_never_sends_a_page_search_and_only_a_refused_page_sends_co
     assert bool(client.counts) == (code == 'page_out_of_range')
 
 
+class DatesAsText(Client):
+    """A cluster whose date field is mapped as `keyword`, which refuses a sort with a `numeric_type`."""
+
+    def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        answer = super().search(index=index, body=body)
+        if any('numeric_type' in placed for entry in body['sort'] for placed in entry.values()):
+            told = '[numeric_type] option cannot be set on a non-numeric field, got keyword'
+            raise RequestError(400, 'search_phase_execution_exception', {'error': {'root_cause': [{'reason': told}]}})
+        return answer
+
+
+class AsyncDatesAsText(DatesAsText):
+    async def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return DatesAsText.search(self, index=index, body=body)
+
+    async def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return DatesAsText.count(self, index=index, body=body)
+
+
+@pytest.mark.parametrize('through', ['sync', 'async'])
+async def test_dates_held_as_text_are_sorted_without_a_numeric_type(through: str):
+    """PRD-O2: the same search is sent again without the `numeric_type` alone. Catches the refusal raised, and a part of
+    the search lost on the way."""
+    client: Any = AsyncDatesAsText(total=3) if through == 'async' else DatesAsText(total=3)
+    params = request('id', 'created', order=[{'column': 1, 'dir': 'desc'}])
+    answer = await table.fetch(params, client) if through == 'async' else table.fetch_sync(params, client)
+    assert answer.recordsFiltered == 3
+    first, second = client.searches[:2]
+    assert first['sort'][0]['created'].pop('numeric_type') == 'date'
+    assert second == first
+
+
 @pytest.mark.parametrize('through', ['sync', 'async'])
 async def test_a_search_the_cluster_finds_too_large_is_the_users_mistake(through: str):
     """PRD-C17, PRD-E2: OpenSearch counts more clauses than the budget does (two for a word on a text+keyword column)

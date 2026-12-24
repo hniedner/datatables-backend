@@ -153,6 +153,34 @@ def test_a_cache_follows_a_session_that_chooses_the_database_by_what_it_is_asked
     assert totals == [5, 1, 5, 1]
 
 
+def _filled(path: Path, held: int) -> Any:
+    """An async engine of a SQLite file that holds the first ``held`` people."""
+    engine = create_engine(f'sqlite:///{path}')
+    with engine.begin() as connection:
+        people.metadata.create_all(connection)
+        connection.execute(people.insert(), ROWS[:held])
+    engine.dispose()
+    return create_async_engine(f'sqlite+aiosqlite:///{path}')
+
+
+async def test_a_cache_follows_an_async_session_that_chooses_the_database(tmp_path: Path):
+    """PRD-C15: as above, through an `AsyncSession` over two databases. Catches the key read from the shared one."""
+    engines = {name: _filled(tmp_path / f'{name}.db', held) for name, held in (('shared', 1), ('one', 3), ('two', 2))}
+
+    class Routed(Session):
+        def get_bind(self, mapper: Any = None, *, clause: Any = None, **_kw: Any) -> Any:
+            return engines[self.info['tenant'] if isinstance(clause, Select) else 'shared'].sync_engine
+
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60), options_cache=OptionsCache(ttl=60))
+    totals = []
+    for tenant in ('one', 'two', 'one'):
+        async with AsyncSession(sync_session_class=Routed, info={'tenant': tenant}) as session:
+            totals.append((await cached.fetch(request('id', search={'value': '1'}), session)).recordsTotal)
+    for engine in engines.values():
+        await engine.dispose()
+    assert totals == [3, 2, 3]
+
+
 @asynccontextmanager
 async def _async_source(tmp_path: Path, kind: str, mapped: bool, ran: list[str] | None = None) -> AsyncIterator[Any]:
     async def attached() -> Any:

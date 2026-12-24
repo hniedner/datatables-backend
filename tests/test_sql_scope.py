@@ -61,7 +61,9 @@ from sqlalchemy.orm import mapped_column
 from sqlalchemy.orm import relationship
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.sql.functions import FunctionElement
+from sqlalchemy.types import ARRAY
 from sqlalchemy.types import TypeDecorator
+from sqlalchemy.types import UserDefinedType
 
 from datatables_backend import Column
 from datatables_backend import DTParams
@@ -1424,6 +1426,7 @@ def test_a_value_that_may_stand_for_a_condition_is_not_refused(db: Databases, li
         (and_(text(_OPEN), people.c.tenant == THEIRS), [2]),
         (or_(and_(text(_OPEN), people.c.tenant == THEIRS), people.c.id == 3), [2, 3]),
         (and_(not_(literal_column(_OPEN, Boolean)), people.c.tenant == THEIRS), [4]),
+        (not_(literal_column('people.active AND people.id = 1', Boolean)), [2, 3, 4]),
         (
             and_(
                 (people.c.id == 1).op('OR', precedence=10, return_type=Boolean())(people.c.active),
@@ -1434,7 +1437,7 @@ def test_a_value_that_may_stand_for_a_condition_is_not_refused(db: Databases, li
         (people.c.id.in_(select(profiles.c.person_id).where(text('user = 1 OR group_id = 1'), _IS_USERS)), [1]),
         (exists().where(_LINKED, text('group_id = 1 OR group_id = 2'), _IS_USERS), [1]),
     ],
-    ids=['and', 'and-in-an-or', 'not', 'an-own-operator', 'in-a-subquery', 'in-an-exists'],
+    ids=['and', 'and-in-an-or', 'not', 'not-of-an-and', 'an-own-operator', 'in-a-subquery', 'in-an-exists'],
 )
 def test_sql_text_inside_a_limit_ends_no_condition_around_it(db: Databases, scope: Any, kept: list[int]):
     """PRD-F31: text with an OR inside an `and_()`, a `not_()` or a subquery of the app's is one condition of it. Catches
@@ -1659,7 +1662,7 @@ def test_two_limits_that_give_two_names_their_values_the_other_way_round_share_n
     other: the names were sorted, and the places not told."""
 
     def between(first: str, second: str) -> Any:
-        given = {'me': 1, 'other': 2}
+        given = {'me': 1, 'other': 4}  # Dee is number 4 of team 1, and there is no team 4
         if written == 'text':
             return text(f'people.team_id = :{first} AND people.id = :{second}').bindparams(**given)
         return and_(people.c.team_id == bindparam(first, given[first]), people.c.id == bindparam(second, given[second]))
@@ -1735,6 +1738,49 @@ def test_a_value_a_type_of_the_apps_changes_is_in_the_cache_key(
         assert _shown(table, db.session, scope=limit()) == (2, names)
 
 
+def test_a_list_given_to_sql_text_by_name_stays_a_list(db: Databases):
+    """PRD-F31: `IN :ids` with an expanding value, in a limit whose names are made its own. Catches the list sent as
+    one value, an error of the driver, and one written into the SQL (`literal_execute`) sent beside it."""
+    ways: list[dict[str, Any]] = [{'expanding': True}, {'expanding': True, 'literal_execute': True}]
+    for how in ways:
+        listed = text('people.id IN :ids').bindparams(bindparam('ids', [1, 3], **how))
+        assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=listed)) == [1, 3]
+        assert any('IN (1, 3)' in sent for sent in db.sent) == ('literal_execute' in how)
+        db.sent.clear()
+
+
+class Asked(TypeDecorator[int]):
+    """A type of the app's that writes the driver's processor itself."""
+
+    impl = Integer
+    cache_ok = True
+    asking = MINE
+
+    @override
+    def bind_processor(self, dialect: Any) -> Any:
+        return lambda value: self.asking
+
+
+def test_a_processor_of_the_apps_own_is_asked_for_the_cache_key(db: Databases, monkeypatch: pytest.MonkeyPatch):
+    """PRD-C15: as above, for a type that overrides `bind_processor()`. Catches the value written in place of the sent."""
+    table, limit = _cached(), people.c.tenant == literal(0, Asked())
+    for tenant, names in ((MINE, ['Ann', 'Cy']), (THEIRS, ['Bob', 'Dee'])):
+        monkeypatch.setattr(Asked, 'asking', tenant)
+        assert _shown(table, db.session, scope=limit) == (2, names)
+
+
+def test_a_value_the_driver_takes_as_an_object_of_its_own_is_in_the_cache_key(db: Databases):
+    """PRD-C15: SQLite's driver takes bytes as a `memoryview`, which has no text: the bytes stand for it. Catches two
+    values that share an entry, and one that is kept by none."""
+    table = _cached()
+    for given, total in ((b'a', len(EVERY)), (b'b', 0), (b'a', len(EVERY))):
+        limit = literal(b'a', LargeBinary) == literal(given, LargeBinary)
+        assert _shown(table, db.session, scope=limit)[0] == total
+    db.sent.clear()
+    _ = _shown(table, db.session, scope=literal(b'a', LargeBinary) == literal(b'a', LargeBinary))
+    assert sum('count(' in each for each in db.sent) == 1  # the filtered count alone
+
+
 def test_a_value_that_is_a_tuple_keeps_its_cache(db: Databases):
     """PRD-C15: a tuple as one value of the app's type, as a point or a vector is. Catches each of its parts handed to
     the type, which raises, and the entry lost."""
@@ -1777,6 +1823,50 @@ class Masked(TypeDecorator[str]):
         return value if self.shown else '***'
 
 
+class Shouted(UserDefinedType[str]):
+    """A type of the app's with a processor of its own for what it reads."""
+
+    cache_ok = True
+
+    @override
+    def result_processor(self, dialect: Any, coltype: object) -> Any:
+        return lambda value: value
+
+
+class Wrapping(TypeDecorator[str]):
+    impl = Masked
+    cache_ok = True
+
+
+@pytest.mark.parametrize(
+    ('kind', 'alike'),
+    [
+        (String(), True),
+        (Place(), True),
+        (Masked(), False),
+        (Shouted(), False),
+        (Wrapping(), False),
+        (ARRAY(Masked()), False),
+        (ARRAY(String()), True),
+        (String().with_variant(Masked(), 'postgresql'), False),
+    ],
+    ids=[
+        'sqlalchemys',
+        'sends-only',
+        'reads',
+        'reads-by-a-processor',
+        'over-another',
+        'in-an-array',
+        'array',
+        'variant',
+    ],
+)
+def test_the_types_whose_lists_a_cache_may_keep(kind: Any, alike: bool):
+    """PRD-C19: a type that changes what it reads, at any depth, may read who asks. Not through the public API: an array
+    needs PostgreSQL. Catches a type inside another passed over, and the cache lost to one that only sends."""
+    assert running.is_shown_alike(column('name', kind)) is alike
+
+
 @pytest.mark.parametrize('kind', [Masked(), String().with_variant(Masked(), 'sqlite')], ids=['a-type', 'a-variant'])
 def test_a_list_that_a_type_of_the_apps_reads_is_kept_for_nobody(
     db: Databases, monkeypatch: pytest.MonkeyPatch, kind: Any
@@ -1809,7 +1899,9 @@ def test_a_stored_total_that_is_no_count_is_counted_again(db: Databases, stored:
     assert table.fetch_sync(request('id', column={'id': '1'}), db.session).recordsTotal == len(EVERY)
 
 
-def test_a_cache_that_keeps_nothing_is_told_once(db: Databases, caplog: pytest.LogCaptureFixture):
+def test_a_cache_that_keeps_nothing_is_told_once(
+    db: Databases, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
     """PRD-C15: an app that passes a cache and finds each total counted again is told why, once and without the SQL,
     whose text may hold a value. Catches no word at all, and one on every request."""
     raw: Any = db.session.connection().connection.driver_connection
@@ -1819,6 +1911,10 @@ def test_a_cache_that_keeps_nothing_is_told_once(db: Databases, caplog: pytest.L
         assert _shown(table, db.session)[0] == 2
     told = [record for record in caplog.records if record.getMessage().startswith('datatables_cache_unused')]
     assert 1 <= len(told) <= 3  # the total's statement and the list's two
+    assert {record.__dict__['asked'] for record in told} == {'the function of_nobody_known'}
+    monkeypatch.setattr(running, '_MOST_TOLD', len(running._uncached_logged))  # pyright: ignore[reportPrivateUsage]
+    _ = _shown(_cached(base_filter=text('tenant = of_nobody_known() AND id > 0')), db.session)
+    assert sum('datatables_cache_unused' in line for line in caplog.text.splitlines()) == len(told)
     assert 'of_nobody_known' in told[0].getMessage()
     assert 'Zoe' not in caplog.text
 
