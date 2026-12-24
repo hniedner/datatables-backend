@@ -19,10 +19,12 @@ log.
 **When you upgrade:** search your code for `scope=` and `base_filter=` on `SQLTable`, and correct any that reads another table without joining it: use the
 source's own columns, or `exists().where(...)` with a comparison of the two. If one is refused, check who could see the rows before.
 
-Another table is joined only by a condition that must hold and is one comparison, each side of which reads exactly one table (`shares.c.doc_id == docs.c.id`).
+Another table is joined only by a condition that must hold and is one comparison, each side of which reads exactly one table (`shares.c.doc_id == docs.c.id`);
+by an `or_()` each part of which does so; and a table function's rows by what its arguments read.
 **Some scopes that limited the rows rightly are refused too,** as their join is written another way. Put the same words into `exists().where(...)`:
 
-- a function over both tables (`func.ST_DWithin(zones.c.geom, places.c.geom, 5)`), an operator of your own (`.op('@>')`), a difference of the two, `in_()` over the other's columns, a `case()`, or a condition in `cast()` or
+- a function over both tables (`func.ST_DWithin(zones.c.geom, places.c.geom, 5)`), an operator of your own (`.op('@>')`) or of PostgreSQL's arrays,
+  JSONB and ranges (`.contains()`, `.contained_by()`, `.overlap()`, `.has_key()`), a difference of the two, `in_()` over the other's columns, a `case()`, or a condition in `cast()` or
   compared with true;
 - a join in `text()` or `literal_column()`, or inside a `not_()`, beside a condition on the other table's column;
 - a join in one part of an `or_()`: `or_(docs.c.owner == me, exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == me))`;
@@ -32,7 +34,7 @@ Another table is joined only by a condition that must hold and is one comparison
 A condition on a table of one row, such as a table of settings, is read by `select(settings.c.year).scalar_subquery()`.
 
 The check finds a table that nobody joined. It does not judge the join, which may still hold for every pair of rows, and it does not read `text()`, a subquery
-or Django's `extra(tables=...)`. It concerns `SQLTable` alone. A scope that is no SQL expression, such as plain text, a function or a `select()` without its `in_()`, now raises `TypeError`, as a
+or Django's `extra(tables=...)`. It concerns `SQLTable` alone. A scope that is no SQL expression, such as plain text, a function or a `select()` (or its `scalar_subquery()`) without its `in_()`, now raises `TypeError`, as a
 `base_filter` does.
 
 **Two more limits that showed everything are refused:**
