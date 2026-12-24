@@ -1336,7 +1336,8 @@ request, limit the rows the table shows at all, for `recordsTotal`, `recordsFilt
 together.
 
 A scope is written in the terms of the stored fields, as the base filter is, so column hooks do not apply to it. A scope
-of `None`, and on OpenSearch an empty mapping, adds nothing. On SQL either may be SQL text in `text()`; a base filter
+of `None`, and on OpenSearch and MongoDB an empty mapping, adds nothing; there any other value that is no mapping, `''`
+and `False` too, raises `TypeError`. On SQL either may be SQL text in `text()`; a base filter
 that is not a SQL expression, such as plain text, a table or a `select()`, raises `TypeError` when the table is built,
 since SQLAlchemy would refuse it only when a request runs it.
 
@@ -1346,6 +1347,10 @@ any statement or cache read. The table inside a subquery source is such a table 
 where it must hold and compares them, or a function takes both; a join the library cannot read is refused as none. What
 a subquery in the condition reads is its own, and `text()` cannot be read, so both pass. The rule catches a table that
 the query does not join; it does not prove that a condition limits the right rows.
+
+One of no conditions raises `SchemaError` too, on SQL an `or_()` and on OpenSearch a `bool` query of an empty `should`
+alone, as the whole limit or as a part that must hold (inside an `and_()`, a `must` or a `filter`): no row meets it, but
+the query reads as no condition.
 
 - **Reason:** The database pairs every row with every row of a table that nothing joins, so where that table has one
   matching row, every user is shown every row, and SQLAlchemy only warns. Row-level scoping belongs to the server, not the client; a scope that differs per user is passed per

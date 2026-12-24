@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import field
+import re
 import struct
 from typing import Any
 from typing import cast as typing_cast
@@ -261,6 +262,7 @@ def checked_message(refused: pytest.ExceptionInfo[SchemaError], argument: str, n
     """The refusal names the argument, the other table, what would be shown and both ways out, and holds no value of
     the condition nor SQLAlchemy's placeholder for an unnamed alias."""
     message = str(refused.value)
+    assert re.match(rf"{argument}('s query)? reads ", message), message
     for part in (argument, name, 'every row', 'source', 'exists()'):
         assert part in message, f'{part!r} is not in {message!r}'
     for unsaid in (MINE, THEIRS, USER, ANOTHER, 'maroon', 'sailing', 'kiwi', '%('):
@@ -320,7 +322,7 @@ REFUSED = {
     'another-mapped-class': Unlimited(Person.__table__, Archive.tenant == MINE, 'archive', EVERY),
     'another-mapped-classs-attribute': Unlimited(Person.__table__, Archive.active, 'archive', EVERY),
     'an-alias-of-the-source': Unlimited(people, person.c.tenant == MINE, 'person', twice(EVERY)),
-    'a-table-of-the-same-name-in-another-schema': Unlimited(people, old_people.c.tenant == MINE, 'people', EVERY),
+    'a-table-of-the-same-name-in-another-schema': Unlimited(people, old_people.c.tenant == MINE, 'old.people', EVERY),
     'the-table-the-source-is-an-alias-of': Unlimited(person, people.c.tenant == MINE, 'people', twice(EVERY)),
     'the-table-inside-a-subquery-source': Unlimited(picked, people.c.tenant == MINE, 'people', twice([2, 3, 4])),
     'the-mapped-class-inside-a-subquery-source': Unlimited(picked, Person.tenant == MINE, 'people', twice([2, 3, 4])),
@@ -354,6 +356,9 @@ REFUSED = {
     ),
     'a-value-chosen-from-two-tables': Unlimited(
         people, func.coalesce(func.nullif(people.c.tenant, THEIRS), archive.c.tenant) == MINE, 'archive', EVERY
+    ),
+    'a-condition-chosen-from-two-tables': Unlimited(
+        people, func.coalesce(func.nullif(people.c.active, False), archive.c.active), 'archive', EVERY
     ),
     'a-list-of-the-columns-of-two-tables': Unlimited(
         people, literal(MINE).in_([people.c.tenant, archive.c.tenant]), 'archive', EVERY
@@ -432,6 +437,18 @@ def test_an_unnamed_alias_is_refused_without_sqlalchemys_placeholder_for_its_nam
     with pytest.raises(SchemaError) as refused:
         table_of(people).fetch_sync(request('id'), db.session, scope=unnamed.c.tenant == MINE)
     checked_message(refused, 'scope', '')
+
+
+@pytest.mark.parametrize(
+    'name', ['coalesce', 'ifnull', 'isnull', 'nvl', 'nvl2', 'iif', 'if', 'decode', 'greatest', 'least', 'COALESCE']
+)
+def test_a_function_that_answers_one_of_its_arguments_joins_nothing(name: str):
+    """PRD-F31: each database names such functions its own way, and `f(own, other) == value` holds by either column
+    alone. The table is only built, as no database has them all. Catches one left out of the list."""
+    chosen = getattr(func, name)(people.c.tenant, archive.c.tenant) == MINE
+    with pytest.raises(SchemaError) as refused:
+        table_of(people, base_filter=chosen)
+    checked_message(refused, 'base_filter', 'archive')
 
 
 # -- a refused scope on every request, through both entry points ---
@@ -632,6 +649,12 @@ PASSING = {
         and_(func.instr(cast(people.c.id, String), profiles.c.person_id, type_=Boolean), profiles.c.user == USER),
         [1],
     ),
+    'joined-by-an-operator-of-the-apps-own': Limiting(
+        people, and_(profiles.c.person_id.op('IS NOT DISTINCT FROM')(people.c.id), profiles.c.user == USER), [1]
+    ),
+    'joined-by-a-case-over-no-table': Limiting(
+        people, and_(profiles.c.person_id == people.c.id + case((true(), 0), else_=1), profiles.c.user == USER), [1]
+    ),
     'joined-by-a-list': Limiting(people, and_(people.c.id.in_([profiles.c.person_id]), profiles.c.user == USER), [1]),
     'joined-by-a-case-over-one-table': Limiting(
         people,
@@ -729,13 +752,41 @@ def test_a_scope_that_reads_no_table_is_answered(db: Databases, scope: Any, kept
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=scope)) == kept
 
 
-@pytest.mark.filterwarnings('ignore:Invoking (and|or)_\\(\\) without arguments')
-@pytest.mark.parametrize('empty', [and_, or_])
-def test_an_empty_and_or_or_still_limits_nothing(db: Databases, empty: Any):
+#: The conditions an app collected, none of them
+NOTHING: list[Any] = []
+
+
+@pytest.mark.filterwarnings('ignore:Invoking and_')
+def test_an_empty_and_still_limits_nothing(db: Databases):
     """PRD-F31: `and_(*filters)` of an empty list, which SQLAlchemy deprecates and drops, answers every row as a scope
-    and as a base filter. Catches the check failing on a list of no parts."""
-    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=empty())) == EVERY
-    assert ids(table_of(people, base_filter=empty()).fetch_sync(request('id'), db.session)) == EVERY
+    and as a base filter: no condition is asked for, as by an admin's list. Catches the check failing on it."""
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=and_(*NOTHING))) == EVERY
+    assert ids(table_of(people, base_filter=and_(*NOTHING)).fetch_sync(request('id'), db.session)) == EVERY
+
+
+@pytest.mark.filterwarnings('ignore:Invoking or_')
+@pytest.mark.parametrize(
+    'limit',
+    [
+        pytest.param(lambda: or_(*NOTHING), id='alone'),
+        pytest.param(lambda: and_(people.c.active, or_(*NOTHING)), id='in-an-and'),
+        pytest.param(lambda: and_(people.c.id > 0, and_(people.c.id > 0, or_(*NOTHING).label('x'))), id='deep-in-ands'),
+    ],
+)
+def test_an_or_of_nothing_is_refused(db: Databases, limit: Callable[[], Any]):
+    """PRD-F31: `or_(*(people.c.team_id == team for team in teams))` for a user of no team asks for one of no
+    conditions, which no row meets, but SQLAlchemy leaves it out and shows every row the rest allows, asserted first.
+    The message names `in_()`, whose empty list matches no row. Catches it taken for no limit, alone or as a part that
+    must hold."""
+    shown = db.paired(people, limit())
+    assert set(shown) - set(OWN), shown
+    for refused in (
+        lambda: table_of(people).fetch_sync(request('id'), db.session, scope=limit()),
+        lambda: table_of(people, base_filter=limit()),
+    ):
+        with pytest.raises(SchemaError, match=r'or_\(\) of no conditions.*in_\(values\)'):
+            refused()
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=people.c.team_id.in_([]))) == []
 
 
 def test_a_scope_that_is_no_expression_is_refused_by_sqlalchemy_itself(db: Databases):

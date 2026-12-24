@@ -1495,6 +1495,17 @@ values, and it sees nothing else.
   https://www.elastic.co/docs/reference/query-languages/query-dsl/query-dsl-terms-query, both opened 2026-12-23).
 - **Requirement:** PRD-F31.
 
+### A `bool` query of an empty `should` matches every document
+
+- **What you see:** `SchemaError` for a `scope` or `base_filter` that is such a query, or holds one in a `must` or a
+  `filter`. The engine reads "one of no clauses" as no clause, inside a `filter` and with `minimum_should_match: 1` too.
+  Beside another clause, `minimum_should_match: 1` makes it match nothing.
+- **Example:** `{'bool': {'should': [{'term': {'team': team}} for team in teams]}}` for a user of no team. Write
+  `{'terms': {'team': teams}}`, whose empty list matches no document.
+- **How it is known:** MEASURED 2026-12-23 on OpenSearch 3.10.0 and 2.19.7 and Elasticsearch 9.5.7 and 8.19.26, and run
+  by `test_the_cluster_reads_a_bool_of_an_empty_should_as_every_document` (`tests/test_opensearch_live.py`).
+- **Requirement:** PRD-F31.
+
 ### A search by meaning counts its hits, and its filters go inside the `knn` clause
 
 - **What you see:** with a query vector (PRD-F49), `SearchTable` sends one search whose query is a query-level `knn`

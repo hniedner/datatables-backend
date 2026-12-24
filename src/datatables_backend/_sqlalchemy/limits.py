@@ -72,9 +72,10 @@ def check_limits(
     sources: tuple[FromClause, ...], conditions: tuple[_Condition | None, ...], argument: str, *beside: _Condition
 ) -> None:
     """Raise ``SchemaError`` for the app's ``argument`` where one of ``conditions``, which apply together, or an
-    expression ``beside`` them reads a table that is none of ``sources`` and that no condition joins to them. What a
-    subquery reads is its own, and ``text()`` cannot be read."""
+    expression ``beside`` them reads a table that is none of ``sources`` and that no condition joins to them, or where
+    one is an ``or_()`` of nothing. What a subquery reads is its own, and ``text()`` cannot be read."""
     given = list(_elements(conditions))
+    _refuse_one_of_none(given, argument)
     read = dict.fromkeys(chain.from_iterable(map(_tables, (*given, *_elements(beside)))))
     own = frozenset(chain.from_iterable(map(_sides, sources)))
     links = [*chain.from_iterable(map(_links, given)), *(_lateral(table) & (own | read.keys()) for table in read)]
@@ -87,6 +88,25 @@ def check_limits(
             'rows.c.tenant), or read the other table in a subquery tied to the source: key.in_(select(...)), an '
             "exists() whose where() compares its column with the source's, or a scalar_subquery() for one value."
         )
+
+
+def _refuse_one_of_none(conditions: list[ClauseElement], argument: str) -> None:
+    if any(map(_one_of_none, conditions)):
+        raise SchemaError(
+            f'{argument} holds an or_() of no conditions, which SQLAlchemy leaves out: every row would be shown. For a '
+            'list that may be empty use column.in_(values): an empty list then matches no row. None is the way to pass '
+            'no limit.'
+        )
+
+
+def _one_of_none(condition: ClauseElement) -> bool:
+    """Whether ``condition``, or a part of an ``and_()`` in it, is an ``or_()`` of no conditions."""
+    condition = _unwrapped(condition)
+    if not isinstance(condition, BooleanClauseList):
+        return False
+    if condition.operator is operators.or_:
+        return not condition.clauses
+    return any(map(_one_of_none, condition.clauses))
 
 
 def _apart(others: list[FromClause], links: list[_Link]) -> list[FromClause]:

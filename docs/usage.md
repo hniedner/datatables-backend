@@ -464,7 +464,8 @@ response = await users.fetch(params, session, scope=users_table.c.owner_id == cu
 ```
 
 On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={'term': {'owner': user.id}})`, and
-`fetch_sync` takes the same keyword. `None` adds nothing, and on OpenSearch neither does an empty mapping.
+`fetch_sync` takes the same keyword. `None` is the way to pass no limit; an empty mapping on OpenSearch and MongoDB, and
+an `and_()` of nothing on SQL, add nothing either.
 
 - Build the scope on the server, from the authenticated user, never from the request's parameters: a scope taken from
   the request lets a client choose another user's rows. A DataTables fixed search (`search.fixed()`) is no scope
@@ -486,6 +487,12 @@ On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={
   with two users. `text()` and what a subquery reads are not checked at all.
 - `DjangoTable` takes a QuerySet, which joins through the model's relations; a table named in `extra(tables=...)` is SQL
   text, not checked either. A query on `SearchTable` or `MongoTable` reads the one index or collection.
+- For a list that may be empty, such as a user's teams, use what matches nothing then: `docs.c.team_id.in_(teams)`,
+  `{'terms': {'team': teams}}`, `{'team': {'$in': teams}}`. One of no conditions, `or_(*[])` or a `bool` query of an empty
+  `should`, would show every row and raises `SchemaError`; MongoDB refuses an empty `$or` itself.
+- Write the case without a limit as `None`: `scope=None if user.is_admin else {'tenant': user.tenant}`. On OpenSearch
+  and MongoDB, `scope=user.tenant and {...}` is `''` for a user without a tenant, and raises `TypeError`. On SQL SQLAlchemy
+  reads a scope of `False` as a condition that no row meets, and one of `True` as none.
 - The total cache keeps a total per scope (the docstring of `TotalCache`), so one shared cache stays right; set its
   `max_entries` to at least the number of users, as above. Pass only values that are the same on each request: a
   `datetime.now()` never finds its total again, and one entry is stored for each request until `max_entries` (the
