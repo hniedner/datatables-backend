@@ -3,6 +3,7 @@ or None for no limit. A limit that comes out as something else, or as one of no 
 
 It runs against clients that record what they are sent; tests/test_opensearch_live.py holds what the engines answer."""
 
+import json
 from types import MappingProxyType
 from typing import Any
 
@@ -134,6 +135,8 @@ async def test_a_bool_query_of_an_empty_should_is_refused_before_anything_is_sen
         {'bool': {'should': [{'term': {'tenant': 1}}]}},
         {'bool': {'should': {'term': {'tenant': 1}}}},
         {'terms': {'tenant': []}},
+        # read from the app's settings, so each key is a text of its own
+        json.loads('{"script": {"script": {"source": "1", "params": {"bool": {"should": []}}}}}'),
     ],
     ids=repr,
 )
