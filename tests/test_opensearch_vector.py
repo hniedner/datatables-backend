@@ -33,6 +33,7 @@ from collections import Counter
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
+from dataclasses import FrozenInstanceError
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
@@ -134,6 +135,12 @@ def vector_table(
     return SearchTable(
         index, COLUMNS, unique_key=unique_key, vector_search=VectorSearch(field, 3, **declared), **options
     )
+
+
+def decoded(value: Any) -> Any:
+    """``value`` as JSON is read, from a server's answer or an app's settings file: equal to the source's own texts and
+    numbers, and none of them the same object."""
+    return json.loads(json.dumps(value))
 
 
 def plain_table(**options: Any) -> SearchTable:
@@ -710,6 +717,7 @@ def row_keys(response: DTResponse) -> list[Any]:
             {'top_k': 6}, {'max_result_window': 5}, ('top_k', 'max_result_window'), id='top_k-above-the-window'
         ),
         pytest.param({'field': '_id'}, {}, ('_id',), id='the-document-id'),
+        pytest.param({'field': decoded('_id')}, {}, ('_id',), id='the-document-id-from-settings'),
     ],
 )
 def test_a_vector_declaration_the_search_engine_cannot_answer_raises_value_error_when_the_table_is_built(
@@ -720,7 +728,9 @@ def test_a_vector_declaration_the_search_engine_cannot_answer_raises_value_error
     engines have no extension and no half precision, a draw past the window fails on the cluster, and `_id` is no vector
     field. Catches a declaration taken and ignored, and one left to fail at the first request. A `distance_column` is
     taken (#681, the row fields' section), and `max_exact_rows`, which Elasticsearch answers by (#727): which engine a
-    table serves is known by its client alone."""
+    table serves is known by its client alone. A field named with a capital is taken, and `_id` is refused also where
+    its text was read from an app's settings."""
+    vector_table(field='Embedding')
     vector = {'field': FIELD, 'dimensions': 3, **declared}
     declaration = VectorSearch(vector.pop('field'), vector.pop('dimensions'), **vector)
     with pytest.raises(ValueError) as raised:
@@ -952,8 +962,9 @@ async def test_with_an_applied_order_the_page_sorts_every_hit_by_it_and_cuts_its
     """PRD-O10: with an applied order the query vector only filters: the page searches every hit of the draw by `_id`
     beside its filters, sorted as the request without a vector is (the label descending, then the key), from
     `start` for `length`, and the rows come as the cluster sorted them: k5, k3, k2, k4 by label, so k3 and k2 from
-    `start` 1. Catches the nearest-first order kept under the user's order (k5, k3), the window's hits alone sorted
-    (k3, k5 of the nearest-first window), and the window cut twice."""
+    `start` 1. The draw itself is sorted by the score and then the key alone, and the page asks for no total, which
+    nothing reads. Catches the nearest-first order kept under the user's order (k5, k3), the window's hits alone sorted
+    (k3, k5 of the nearest-first window), the window cut twice, and a tie of the draw broken by the user's order."""
     params = request(*NAMES, order=[{'column': 2, 'dir': 'desc'}], start=1, length=2)
     client = cluster(through)
     response = await fetched(vector_table(), params, client, scope=SCOPE, **nearest(QUERY))
@@ -963,7 +974,9 @@ async def test_with_an_applied_order_the_page_sorts_every_hit_by_it_and_cuts_its
     found, _ = split_ids(page['query'])
     assert found == sorted(DRAWN_IDS)
     assert page['sort'] == plain_page(params, scope=SCOPE)['sort']
-    assert (page.get('from', 0), page['size']) == (1, 2)
+    assert (page.get('from', 0), page['size'], page['track_total_hits']) == (1, 2, False)
+    [draw] = draws(client)
+    assert draw['sort'] == BY_SCORE_THEN_KEY
 
 
 def test_a_document_outside_the_scope_never_comes_back_for_a_hit_that_shares_its_id():
@@ -1032,6 +1045,30 @@ def test_a_hit_the_page_cannot_find_again_is_logged_and_still_counted(caplog: py
     assert [number for number in ('0.123456789', '0.987654321') if number in logged_text(caplog)] == []
 
 
+def test_a_page_whose_every_hit_is_gone_is_empty_told_once_and_reads_no_row_fields(caplog: pytest.LogCaptureFixture):
+    """PRD-F49, #681: every document the draw found deleted before the page leaves a page of no row: it is answered with
+    the draw's count, one WARNING gives the 4 lost, and no search of the row fields is sent, which would name no
+    document. Catches a count of the lost rows that fails for a page of none."""
+    client = Cluster([replace(each, gone=True) for each in DOCUMENTS])
+    searched = vector_table(vector={'distance_column': 'distance'})
+    response = searched.fetch_sync(request(*NAMES), client, scope=SCOPE, **nearest(QUERY))
+    assert (response.error, response.data, response.recordsFiltered) == (None, [], 4)
+    assert [getattr(record, 'lost', None) for record in caplog.records] == [4]
+    assert not any(is_scripted(body) for body in client.searches)
+
+
+def test_a_page_of_300_hits_all_found_again_logs_nothing(caplog: pytest.LogCaptureFixture):
+    """PRD-F49: a page that holds every row of its window has lost none, however long it is. Catches a WARNING of 0 rows
+    lost on every page, and the two lengths compared by identity, which holds up to 256 rows."""
+    documents = [stored(f'doc-{n}', f'k{n:03}', 'red', 'a', 1 - n / 1000) for n in range(300)]
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    response = vector_table(vector={'top_k': 300}).fetch_sync(
+        asked(300, length=300), Cluster(documents), scope=SCOPE, **nearest(QUERY)
+    )
+    assert len(row_keys(response)) == 300
+    assert caplog.records == []
+
+
 @THROUGH
 async def test_a_users_mistake_beside_a_query_vector_is_answered_before_any_draw(through: str):
     """PRD-A6, PRD-C11, PRD-E3: a mistake the plan finds is answered with its code before the draw, a query vector
@@ -1085,8 +1122,9 @@ async def test_searchpanes_counts_are_read_within_the_nearest_rows_and_the_last_
     is its total. Catches counts read without the vector (active true 3), the counts of an aggregation attached to
     the knn search (doubled), the last pane counted within the request's draw (blue 0) or over every document its
     filters leave (red 3), the other panes counted within the last pane's draw (active false 2), totals cut by the
-    vector, and a second draw in the default mode, where PRD-R8 reads no count."""
-    params = request(*NAMES, searchPanes={'team': ['red']}, searchPanesLast='team', **CASCADE)
+    vector, and a second draw in the default mode, where PRD-R8 reads no count. The pane is named by a text of its own,
+    as a request's body does."""
+    params = request(*NAMES, searchPanes={'team': ['red']}, searchPanesLast=decoded('team'), **CASCADE)
     client = cluster(through, PANE_DOCUMENTS)
     response = await fetched(vector_table(vector={'top_k': 3}), params, client, **nearest(QUERY))
     assert row_keys(response) == ['k1', 'k3', 'k4']
@@ -1095,6 +1133,12 @@ async def test_searchpanes_counts_are_read_within_the_nearest_rows_and_the_last_
         'active': {'false': (2, 1), 'true': (4, 2)},
     }
     assert len(draws(client)) == 2
+    *_, others, last = (
+        {spec['terms']['field'] for spec in aggregations.values() if 'terms' in spec}
+        for body in client.searches
+        if (aggregations := aggregations_of(body))
+    )
+    assert (others, last) == ({'active'}, {'team'})  # each column is counted once, within its own draw
     without, own = sorted((conjuncts(knn_of(draw).get('filter', {'match_all': {}})) for draw in draws(client)), key=len)
     assert [clause for clause in without if clause not in own] == []
     assert len([clause for clause in own if clause not in without]) == 1  # the selection of team `red`
@@ -1223,7 +1267,7 @@ class Indices:
         if self.caps_error is not None:
             raise self.caps_error
         assert self.tree is not None, 'the test gave field_caps no mappings'
-        return field_caps_of(self.tree, fields.split(',') if isinstance(fields, str) else list(fields))
+        return decoded(field_caps_of(self.tree, fields.split(',') if isinstance(fields, str) else list(fields)))
 
 
 @dataclass
@@ -1324,6 +1368,8 @@ def check(answer: Mapping[str, Any], *, distance: str = 'cosine', **options: Any
 
 
 FITTING = mappings({'docs-1': knn_mapping()})
+#: A `knn_vector` mapped by a trained model, which reports no `dimension` of its own
+BY_MODEL = {key: value for key, value in knn_mapping().items() if key != 'dimension'} | {'model_id': 'trained'}
 
 
 @pytest.mark.parametrize(
@@ -1336,6 +1382,11 @@ FITTING = mappings({'docs-1': knn_mapping()})
         pytest.param('cosine', mappings({'docs-1': knn_mapping(engine='faiss')}), id='faiss'),
         pytest.param('cosine', mappings({'docs-1': knn_mapping(data_type='float')}), id='data_type-float'),
         pytest.param('cosine', mappings({'docs-1': knn_mapping(), 'docs-2': knn_mapping()}), id='two-indices'),
+        pytest.param(  # OpenSearch reports a type in capitals, and none where the mapping sets none
+            'cosine',
+            mappings({'docs-1': knn_mapping(), 'docs-2': knn_mapping(data_type='FLOAT')}),
+            id='float-named-in-one-index',
+        ),
     ],
 )
 async def test_a_fitting_mapping_is_read_with_one_call_and_returns_true(
@@ -1367,8 +1418,15 @@ async def test_a_fitting_mapping_is_read_with_one_call_and_returns_true(
         pytest.param('cosine', mappings({'docs-2': None}), ('docs-2', 'knn_vector'), id='not-mapped'),
         pytest.param('cosine', mappings({'docs-1': {'type': 'float'}}), ('float', 'knn_vector'), id='no-knn-vector'),
         pytest.param('cosine', mappings({'docs-1': knn_mapping(4)}), ('4', 'dimension'), id='other-dimensions'),
+        pytest.param('cosine', mappings({'docs-1': knn_mapping(2)}), ('dimensions=2',), id='fewer-dimensions'),
         pytest.param('cosine', mappings({'docs-1': knn_mapping(data_type='byte')}), ('byte', 'float'), id='byte'),
         pytest.param('cosine', mappings({'docs-1': knn_mapping(data_type='binary')}), ('binary', 'float'), id='binary'),
+        pytest.param(  # any type but float, one of a later server's too
+            'cosine',
+            mappings({'docs-1': knn_mapping(data_type='half_float')}),
+            ('half_float', 'map it as float'),
+            id='half_float',
+        ),
         pytest.param('cosine', mappings({'docs-1': knn_mapping(engine='nmslib')}), ('nmslib',), id='nmslib'),
         pytest.param('cosine', mappings({'docs-1': knn_mapping(space='l2')}), ("distance='l2'",), id='l2-under-cosine'),
         pytest.param(
@@ -1387,6 +1445,25 @@ async def test_a_fitting_mapping_is_read_with_one_call_and_returns_true(
             ('docs-1', 'docs-2'),
             id='mapped-two-ways',
         ),
+        # each index alone holds no other finding: only the comparison of the two tells
+        pytest.param(
+            'cosine',
+            mappings({'docs-1': knn_mapping(), 'docs-2': knn_mapping(engine='faiss')}),
+            ('docs-1', 'docs-2'),
+            id='on-two-engines',
+        ),
+        pytest.param(
+            'cosine',
+            mappings({'docs-1': knn_mapping(), 'docs-2': BY_MODEL}),
+            ('docs-1', 'docs-2'),
+            id='by-a-model-in-one-index',
+        ),
+        pytest.param(
+            'cosine',
+            mappings({'docs-1': knn_mapping(), 'docs-2': None}),
+            ('"docs-2" does not map', 'docs-1'),
+            id='mapped-in-one-index-of-two',
+        ),
     ],
 )
 def test_each_finding_is_a_schema_error_naming_the_declaration_that_fits(
@@ -1396,9 +1473,10 @@ def test_each_finding_is_a_schema_error_naming_the_declaration_that_fits(
     declaration raises `SchemaError` that names it and what fits: an `index` that matches no index, a field an index
     does not map, a field that is no `knn_vector`, other dimensions, a `data_type` other than `float`, the `nmslib`
     engine (which refuses a filter inside the knn query), another space than `distance` names (with the `distance=`
-    that fits), and a field mapped two ways across the indices. Catches a finding passed as a fit (a `distance` the
-    mapping contradicts goes unnoticed otherwise: no request names it), and a message without the fix."""
-    searched = vector_table(vector={'distance': distance})
+    that fits), and a field mapped two ways across the indices, or not in each. Catches a finding passed as a fit (a
+    `distance` the mapping contradicts goes unnoticed otherwise: no request names it), a message without the fix, and a
+    text of the server's compared by identity."""
+    searched, answer = vector_table(vector={'distance': distance}), decoded(answer)
     for raising in (
         lambda: searched.check_vector_search_sync(cast('Any', Mapped(answer))),
         lambda: asyncio.run(searched.check_vector_search(cast('Any', AsyncMapped(answer)))),
@@ -1407,6 +1485,39 @@ def test_each_finding_is_a_schema_error_naming_the_declaration_that_fits(
             raising()
         message = str(raised.value)
         assert [name for name in named if name.lower() not in message.lower()] == [], message
+
+
+@pytest.mark.parametrize('kind', ['float', 'text'])
+def test_a_field_that_is_no_vector_is_a_schema_error_alone(kind: str, caplog: pytest.LogCaptureFixture):
+    """PRD-D25: a field of another type has no space and no dimension to report, so the check raises and logs no WARNING
+    that they are not checked. Catches that WARNING beside the error, which sends the adopter after a space the field
+    cannot have."""
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    with pytest.raises(SchemaError, match=f'is a {kind}, no knn_vector'):
+        check(mappings({'docs-1': {'type': kind}}))
+    assert caplog.records == []
+
+
+async def test_a_vector_declaration_read_from_an_apps_settings_answers_and_checks_as_the_same_written_in_code():
+    """PRD-D25, #681: an app may keep its model's settings in a file, whose distance is a text equal to the library's and
+    whose dimensions a number, neither the same object as the source's or the server's. The table sends what the one
+    written in code sends (Elasticsearch's cosine scales the query vector), and a mapping of its 768 dimensions fits it.
+    Catches either compared by identity."""
+    settings = {'field': FIELD, 'dimensions': 768, 'distance': 'cosine', 'vector_type': 'vector', 'top_k': 4}
+    written, read = (
+        SearchTable('docs', COLUMNS, unique_key='id', vector_search=VectorSearch(**each, distance_column='distance'))
+        for each in (settings, decoded(settings))
+    )
+    query_floats = [float(n + 1) for n in range(768)]
+    documents = [
+        replace(each, source={**each.source, FIELD: [1.0] * 768}) for each in DOCUMENTS if each.score is not None
+    ]
+    expected, code = await elastic_fetched(written, request(*NAMES), 'sync', documents, **nearest(query_floats))
+    answered, client = await elastic_fetched(read, request(*NAMES), 'sync', documents, **nearest(query_floats))
+    assert expected.error is None, expected.error
+    assert (answered, client.searches) == (expected, code.searches)
+    mapped = Mapped(decoded(mappings({'docs-1': knn_mapping(768)})))
+    assert read.check_vector_search_sync(cast('Any', mapped)) is True
 
 
 def test_every_finding_is_listed_in_one_schema_error():
@@ -1568,8 +1679,8 @@ REFUSAL = AuthorizationException(
 
 async def test_a_refused_call_returns_false_and_logs_one_warning_naming_the_index(caplog: pytest.LogCaptureFixture):
     """PRD-D25: a 403 of `get_field_mapping` does not fail start-up: each check returns False and logs one WARNING
-    `datatables_vector_search_check` that names the index, never the server's reason, which holds the user's name.
-    Catches the refusal raised, swallowed without a word, or logged with the user's name."""
+    `datatables_vector_search_check` that names the index and the privilege a role must be granted, never the server's
+    reason, which holds the user's name. Catches the refusal raised, swallowed without a word, or logged with the user's name."""
     searched = vector_table(index='vector-docs-alias')
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     assert searched.check_vector_search_sync(cast('Any', Mapped({}, error=REFUSAL))) is False
@@ -1579,6 +1690,7 @@ async def test_a_refused_call_returns_false_and_logs_one_warning_naming_the_inde
     ] * 2
     for record in caplog.records:
         assert 'vector-docs-alias' in record.getMessage(), record.getMessage()
+        assert re.search(r'indices:admin/mappings/fields/get\b', record.getMessage()), record.getMessage()
         assert 'secret-user' not in repr(vars(record))
 
 
@@ -1602,8 +1714,7 @@ def test_a_mapping_of_a_trained_model_returns_false_and_warns_that_dimensions_is
     returns False and logs one WARNING `datatables_vector_search_check` that `dimensions` is not checked. Catches the
     missing dimension raised as other dimensions, whose fix would read `dimensions=None`."""
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
-    model = {key: value for key, value in knn_mapping().items() if key != 'dimension'} | {'model_id': 'trained'}
-    assert check(mappings({'docs-1': model})) is False
+    assert check(mappings({'docs-1': BY_MODEL})) is False
     [record] = caplog.records
     assert (record.levelname, record.getMessage().split(':')[0]) == ('WARNING', 'datatables_vector_search_check')
     assert 'dimensions' in record.getMessage(), record.getMessage()
@@ -2167,6 +2278,11 @@ def dense_mapping(dims: int = 3, *, similarity: str | None = 'cosine', **extra: 
     return mapping | extra
 
 
+def unnamed(mapping: Mapping[str, Any], *keys: str) -> dict[str, Any]:
+    """``mapping`` without ``keys``."""
+    return {key: value for key, value in mapping.items() if key not in keys}
+
+
 @dataclass
 class ElasticIndices(Indices):
     """`Indices` with elasticsearch-py's signature of `get_field_mapping`, which declares `include_defaults` (it keeps
@@ -2274,6 +2390,11 @@ async def elastic_check(
         pytest.param('inner_product', mappings({'docs-1': dense_mapping(similarity='dot_product')}), id='dot_product'),
         pytest.param('cosine', mappings({'docs-1': dense_mapping(element_type='bfloat16')}), id='bfloat16'),
         pytest.param('cosine', mappings({'docs-1': dense_mapping(), 'docs-2': dense_mapping()}), id='two-indices'),
+        pytest.param(  # `float` and `index: true` are what a mapping that names neither is
+            'cosine',
+            mappings({'docs-1': dense_mapping(), 'docs-2': unnamed(dense_mapping(), 'element_type', 'index')}),
+            id='the-defaults-named-in-one-index',
+        ),
     ],
 )
 async def test_on_elasticsearch_a_fitting_dense_vector_returns_true_asked_with_its_defaults(
@@ -2337,6 +2458,18 @@ async def test_on_elasticsearch_a_fitting_dense_vector_returns_true_asked_with_i
             ('docs-1', 'docs-2'),
             id='mapped-two-ways',
         ),
+        pytest.param(
+            'cosine',
+            mappings({'docs-1': dense_mapping(), 'docs-2': dense_mapping(element_type='bfloat16')}),
+            ('docs-1', 'docs-2'),
+            id='of-two-precisions',
+        ),
+        pytest.param(  # an index that holds no vector yet reports no `dims` where its mapping sets none
+            'cosine',
+            mappings({'docs-1': dense_mapping(), 'docs-2': unnamed(dense_mapping(), 'dims')}),
+            ('docs-1', 'docs-2'),
+            id='dims-in-one-index',
+        ),
     ],
 )
 async def test_on_elasticsearch_each_dense_vector_finding_is_a_schema_error_naming_the_declaration_that_fits(
@@ -2399,7 +2532,8 @@ async def test_on_elasticsearch_a_refused_call_returns_false_and_warns_naming_vi
     ] * 2
     for record in caplog.records:
         message = record.getMessage()
-        assert ['vector-docs-alias' in message, 'view_index_metadata' in message] == [True, True], message
+        assert 'vector-docs-alias' in message, message
+        assert re.search(r'view_index_metadata\b', message), message
         assert 'indices:admin/mappings/fields/get' not in message, message
         assert 'secret-user' not in repr(vars(record))
 
@@ -3358,7 +3492,7 @@ async def test_on_elasticsearch_a_path_that_contradicts_nested_vectors_returns_f
 def test_a_nested_field_inside_another_on_the_path_is_a_schema_error_on_both_engines(engine: str, nested_vectors: str):
     """PRD-D25, PRD-D26: `chunks.parts.embedding` under a nested `chunks.parts` inside a nested `chunks` is not
     supported: through both checks, on OpenSearch and on Elasticsearch, `SchemaError` says so, whichever of the two
-    `nested_vectors` names. Catches a nested field inside another taken for one level (its draw would rank by the
+    `nested_vectors` names, and which lies inside which. Catches a nested field inside another taken for one level (its draw would rank by the
     inner level alone), and an Elasticsearch WARNING where the declaration cannot be served."""
     vector_field = 'chunks.parts.embedding'
     mapping = knn_mapping() if engine == 'opensearch' else dense_mapping()
@@ -3376,8 +3510,45 @@ def test_a_nested_field_inside_another_on_the_path_is_a_schema_error_on_both_eng
             lambda: asyncio.run(elastic_check(searched, answer, tree=tree)),
         ]
     for raising in checks:
-        with pytest.raises(SchemaError, match='supported'):
+        with pytest.raises(SchemaError, match='supported') as raised:
             raising()
+        # which of the two is the inner one
+        assert re.search(r'\bchunks\.parts\b.*\binside\b.*\bchunks,', str(raised.value)), str(raised.value)
+
+
+def test_an_index_without_the_nested_field_is_told_as_one_that_does_not_map_the_vector_and_nothing_else(
+    caplog: pytest.LogCaptureFixture,
+):
+    """PRD-D25, PRD-D26: under `nested_vectors` an index of the pattern that maps neither `chunks` nor the vector in it is
+    one finding, that it does not map the vector field. Catches `chunks` told as an object there, whose fix (map it as
+    nested) is another, and a WARNING that its path is not checked."""
+    answer = {**field_mappings(NESTED_FIELD, {'docs-1': knn_mapping()}), 'docs-2': {'mappings': {}}}
+    tree = {
+        'docs-1': mapping_tree(NESTED_FIELD, (NESTED,), knn_mapping()),
+        'docs-2': {'mappings': {'properties': {'id': {'type': 'keyword'}}}},
+    }
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    with pytest.raises(SchemaError, match='"docs-2" does not map') as raised:
+        nested_check_table(nested_vectors=NESTED).check_vector_search_sync(cast('Any', Mapped(answer, tree=tree)))
+    assert 'as an object' not in str(raised.value)
+    assert caplog.records == []
+
+
+def test_an_index_that_maps_the_outer_object_alone_is_told_what_its_nested_field_contradicts():
+    """PRD-D25, PRD-D26: `docs-2` maps a nested `chunks` without the `parts` that holds the vectors in `docs-1`. The one
+    `SchemaError` lists that it does not map the vector field and that its nested `chunks` is not the `nested_vectors` of
+    the table. Catches a path read only where the index maps the whole of it, and a part it does not map failing the
+    check."""
+    vector_field = 'chunks.parts.embedding'
+    answer = {**field_mappings(vector_field, {'docs-1': knn_mapping()}), 'docs-2': {'mappings': {}}}
+    outer = {'type': 'nested', 'properties': {'text': {'type': 'text'}}}
+    tree = {
+        'docs-1': mapping_tree(vector_field, (), knn_mapping()),
+        'docs-2': {'mappings': {'properties': {'chunks': outer}}},
+    }
+    with pytest.raises(SchemaError, match='"docs-2" does not map') as raised:
+        nested_check_table(vector_field).check_vector_search_sync(cast('Any', Mapped(answer, tree=tree)))
+    assert "nested_vectors='chunks'" in str(raised.value), str(raised.value)
 
 
 class FieldMappingOnly:
@@ -3461,6 +3632,9 @@ FITTING_TREE = {'docs-1': mapping_tree(NESTED_FIELD, (NESTED,), knn_mapping())}
             ('not read', '3.5.0'),
             id='an-unreadable-number',
         ),
+        pytest.param({'version': {'distribution': 'opensearch'}}, False, ('not read', '3.5.0'), id='no-number'),
+        # a number alone may be another engine's, whose versions the limit says nothing about
+        pytest.param({'version': {'number': '9.5.7'}}, False, ('not read', '3.5.0'), id='no-distribution'),
         pytest.param(opensearch_info('3.5-SNAPSHOT'), True, None, id='a-version-without-a-patch'),
     ],
 )
@@ -3483,7 +3657,8 @@ async def test_nested_vectors_on_opensearch_before_3_5_logs_that_a_filter_finds_
         assert told == []
     else:
         assert len(told) == 2, told
-        assert [message for message in told for name in named if name not in message] == [], told
+        whole = [re.compile(rf'{re.escape(name)}(?!\w)') for name in named]
+        assert [message for message in told for name in whole if not name.search(message)] == [], told
 
 
 def test_the_version_is_read_only_for_nested_vectors_on_opensearch():
@@ -3497,11 +3672,12 @@ def test_the_version_is_read_only_for_nested_vectors_on_opensearch():
     assert (plain.infos, dotted.infos) == (0, 0)
 
 
-def test_another_error_of_info_is_raised():
+@pytest.mark.parametrize('status', [401, 500])
+def test_another_error_of_info_is_raised(status: int):
     """PRD-D26 (#615's re-review): only a refusal (403) or an `info()` the server does not serve (404) is "not read";
     any other failure raises, as every other call of the check does. Catches every error of `info()` swallowed."""
     searched = nested_check_table(nested_vectors=NESTED)
-    failing = Mapped(FITTING, tree=FITTING_TREE, info=TransportError(500, 'boom', {}))
+    failing = Mapped(FITTING, tree=FITTING_TREE, info=TransportError(status, 'boom', {}))
     with pytest.raises(TransportError):
         searched.check_vector_search_sync(cast('Any', failing))
 
@@ -3512,10 +3688,13 @@ def test_nested_vectors_whose_path_field_caps_does_not_answer_is_unchecked_and_s
     """PRD-D26 (#615's re-review): an index that maps the vector field maps its path, so a `field_caps` answer
     without an entry for the outermost object field (as OpenSearch 3.10.0 answers `fields=chunks` asked without a
     pattern) leaves the path unchecked under `nested_vectors`: False with one WARNING naming the index, not True.
-    Catches a path the answer leaves out passed as a fit."""
+    Without `nested_vectors` nothing is declared of the path, so the same answer leaves nothing to say. Catches a path
+    the answer leaves out passed as a fit, and one told to a table that declares nothing of it."""
     searched = nested_check_table(nested_vectors=NESTED)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     unanswered = Mapped(FITTING, tree={'docs-1': {'mappings': {'properties': {}}}})
+    assert nested_check_table().check_vector_search_sync(cast('Any', unanswered)) is True
+    assert caplog.records == []
     assert searched.check_vector_search_sync(cast('Any', unanswered)) is False
     told = [record.getMessage() for record in caplog.records]
     assert len(told) == 1, told
@@ -3747,8 +3926,13 @@ def branch_ids(should: object) -> dict[str | None, list[str]]:
             'chunk_text',
             id='two nested columns of one name',
         ),
-        pytest.param(lambda: declared_fields('chunks.text'), TypeError, 'Column', id='columns as a str'),
-        pytest.param(lambda: declared_fields(['chunks.text']), TypeError, 'Column', id='a column that is no Column'),
+        # the declaration the app wrote is the one the message names
+        pytest.param(lambda: declared_fields('chunks.text'), TypeError, 'NestedVectors', id='columns as a str'),
+        pytest.param(lambda: declared_fields(''), TypeError, 'NestedVectors', id='columns as an empty str'),
+        pytest.param(lambda: declared_fields({CHUNK_TEXT}), TypeError, 'NestedVectors', id='columns as a set'),
+        pytest.param(
+            lambda: declared_fields(['chunks.text']), TypeError, 'NestedVectors', id='a column that is no Column'
+        ),
         pytest.param(
             lambda: declared_fields([Column('chunk_text', field='chunks.text', options=True)]),
             ValueError,
@@ -3806,7 +3990,7 @@ def test_a_row_field_declaration_that_breaks_a_rule_raises_when_the_table_is_bui
     """#681, PRD-D25, PRD-D26: `SearchTable` takes `distance_column` and `NestedVectors(path, columns=...)`, the same
     object from `datatables_backend.elasticsearch`; a plain `str` is still taken. The declarations that are taken are
     built first, so that each error is the mistake's own. A row field named as a declared column, a nested column or the
-    distance column raises `SchemaError` naming it; `columns` as a `str` or holding no `Column` `TypeError`; a nested
+    distance column raises `SchemaError` naming it; `columns` as a `str`, in no order or holding no `Column` `TypeError`; a nested
     column with `options`, `search_value`, `many` or `orderable=True` `ValueError` naming it (it is shown, never
     searched or ordered by); an empty path, and a field that is not a full path under it (its name inside the nested
     object, a longer first name, the nested field itself, `_id`) `ValueError` naming the column; a path that is no
@@ -3826,6 +4010,20 @@ def test_a_row_field_declaration_that_breaks_a_rule_raises_when_the_table_is_bui
     found = raised(table)
     assert isinstance(found, error), repr(found)
     assert named in str(found), found
+
+
+def test_a_nested_vectors_declaration_is_kept_as_it_was_checked():
+    """PRD-D26: `NestedVectors` checks its path and columns when it is built, so it holds the columns as a tuple of its
+    own and takes no change afterwards; and it takes the columns by name alone. Catches a list the app changes later
+    carried into the table unchecked, and a declaration changed after its check."""
+    columns = [CHUNK_TEXT]
+    declared = nested_vectors(NESTED, columns)
+    columns.append(Column('chunk_text', field='elsewhere'))
+    assert declared.columns == (CHUNK_TEXT,)
+    with pytest.raises(FrozenInstanceError):
+        declared.path = 'elsewhere'
+    with pytest.raises(TypeError):
+        cast('Any', opensearch_module).NestedVectors(NESTED, [CHUNK_TEXT])
 
 
 def declared_fields(columns: object = (CHUNK_TEXT,), *, path: object = NESTED, **declared: Any) -> SearchTable:
@@ -3870,8 +4068,8 @@ async def test_each_row_carries_its_distance_to_the_query_vector_as_the_declared
 @ENGINES
 def test_the_fields_are_read_by_one_script_score_search_of_the_pages_documents_after_the_page(engine: str):
     """#681, PRD-D25: the row fields are read by one more search after the page's, of the page's documents alone: a
-    `script_score` over the page's ids that hold the vector field (`exists`), of `size` the page's length and no
-    `_source`, the app's numbers as floats in `params.q` (Fractions here, which no JSON encoder writes); for
+    `script_score` over the page's ids that hold the vector field (`exists`), of `size` the page's length, no
+    `_source` and no total, the app's numbers as floats in `params.q` (Fractions here, which no JSON encoder writes); for
     Elasticsearch's cosine scaled to unit length, with the zero vector in `params.z` (`FIELD_SCRIPTS`). Catches a search
     per row, one of the whole draw (4 ids for a page of 2) or sized by `top_k` or the engine's default of 10 (a page
     longer than 10 left short), the vector sent as the app passed it, a search that reads every document's source, a
@@ -3886,7 +4084,7 @@ def test_the_fields_are_read_by_one_script_score_search_of_the_pages_documents_a
     [fields] = fields_searches(client)
     [page] = of_kind(client, 'page')
     assert client.searches.index(fields) > client.searches.index(page)
-    assert (fields['size'], fields['_source']) == (2, False)
+    assert (fields['size'], fields['_source'], fields['track_total_hits']) == (2, False, False)
     spec = fields['query']['script_score']
     length = math.sqrt(dot(QUERY_FLOATS, QUERY_FLOATS))
     unit = {'q': pytest.approx([x / length for x in QUERY_FLOATS], rel=1e-12), 'z': [0.0, 0.0, 0.0]}
@@ -3931,6 +4129,44 @@ def test_each_score_of_the_fields_search_is_read_back_into_the_distance_it_stand
     assert row_values(response, DISTANCE) == [('k1', close_to(expected))]
     assert expected is None or type(response.data[0][DISTANCE]) is float
     assert expected != 0.0 or response.data[0][DISTANCE] == 0.0
+
+
+def test_a_row_whose_score_is_null_carries_no_distance():
+    """#681, PRD-D25: JSON has no NaN, so an engine that scores one answers `null`: the row's distance is None as for any
+    score that stands for no distance, and the page answers. Catches the `null` read as a number, which fails the
+    request."""
+
+    class Unscored(Cluster):
+        def fields(self, body: Mapping[str, Any]) -> Mapping[str, Any]:
+            found = super().fields(body)
+            for each in found['hits']['hits']:
+                each['_score'] = None
+            return found
+
+    searched = vector_table(vector={'top_k': 1, 'distance_column': DISTANCE})
+    response = searched.fetch_sync(request(*NAMES), Unscored(FIELD_DOCUMENTS), scope=SCOPE, **nearest(QUERY))
+    assert row_values(response, DISTANCE) == [('k1', None)]
+
+
+def test_an_index_that_keeps_no_source_answers_rows_of_none_with_their_distance():
+    """PRD-R1, #681: an index mapped `_source: {enabled: false}` answers its hits, and a nested hit's inner ones, without
+    a `_source`: every column reads None, the nested ones too, and the distance, which is no field of the document, is
+    shown. Catches the missing `_source` read as an object, which fails the request."""
+
+    class Sourceless(NestedCluster):
+        def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+            found = decoded(super().search(index=index, body=body))
+            for each in found['hits']['hits']:
+                each.pop('_source', None)
+                for inner in each.get('inner_hits', {}).values():
+                    for nearest_chunk in inner['hits']['hits']:
+                        del nearest_chunk['_source']
+            return found
+
+    client = Sourceless(NESTED_FIELD_DOCUMENTS[:1])
+    response = chunk_table().fetch_sync(request(*NAMES), client, scope=SCOPE, **nearest(QUERY))
+    gap = close_to(reference_distance('cosine', NEAREST_CHUNKS['k1'][0]))
+    assert response.data == [{**dict.fromkeys(NAMES), DISTANCE: gap, 'chunk_text': None, 'chunk_page': None}]
 
 
 def row_fields_table(shape: str, *, declared: bool = True) -> SearchTable:

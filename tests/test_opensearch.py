@@ -124,6 +124,12 @@ def query(client: Client) -> list[dict[str, Any]]:
     return must[1:]
 
 
+def decoded(value: Any) -> Any:
+    """``value`` as JSON is read, from a server's answer or an app's settings file: equal to the source's own texts and
+    numbers, and none of them the same object, as a comparison by identity would need."""
+    return json.loads(json.dumps(value))
+
+
 def refused(response: DTResponse, code: str = 'invalid_filter') -> str:
     """The text of an answered user error; SPEC-E2.1: a case that expects a code outside the eight fails here."""
     assert code in ERROR_CODES
@@ -174,18 +180,21 @@ async def test_the_async_fetch_fills_the_total_cache_with_an_unfiltered_request_
 
 def test_an_unfiltered_draw_answers_its_own_count_and_not_a_cached_total():
     """PRD-C8: when nothing filters, `recordsTotal` is the search's own count. A filtered draw cached 40, and the
-    index has 41 documents since: the unfiltered draw answers 41 of 41, never 41 of 40."""
+    index has 41 documents since: the unfiltered draw answers 41 of 41, never 41 of 40. The namespace makes the two
+    clients one cluster's, so that the cached 40 is the second one's to read."""
     cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(60))
-    cached.fetch_sync(request(*NAMES, search={'value': 'x'}), Client(total=3, count=40))
-    response = cached.fetch_sync(request(*NAMES), Client(total=41))
+    filtered = request(*NAMES, search={'value': 'x'})
+    cached.fetch_sync(filtered, Client(total=3, count=40), cache_namespace='cluster')
+    response = cached.fetch_sync(request(*NAMES), Client(total=41), cache_namespace='cluster')
     assert (response.recordsTotal, response.recordsFiltered) == (41, 41)
 
 
 async def test_the_async_fetch_answers_an_unfiltered_draw_by_its_own_count_and_not_a_cached_total():
     """PRD-C8 through `fetch`, which reads the cache in a copy of its own."""
     cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(60))
-    await cached.fetch(request(*NAMES, search={'value': 'x'}), AsyncClient(total=3, count=40))
-    response = await cached.fetch(request(*NAMES), AsyncClient(total=41))
+    filtered = request(*NAMES, search={'value': 'x'})
+    await cached.fetch(filtered, AsyncClient(total=3, count=40), cache_namespace='cluster')
+    response = await cached.fetch(request(*NAMES), AsyncClient(total=41), cache_namespace='cluster')
     assert (response.recordsTotal, response.recordsFiltered) == (41, 41)
 
 
@@ -238,6 +247,10 @@ NOT_COVERED = [
     {'_clusters': {'total': 2, 'successful': 1, 'skipped': 0, 'running': 1, 'partial': 0, 'failed': 0}},
     # SPEC-E9.6: a cluster not counted as successful, under a name of a later server's
     {'_clusters': {'total': 2, 'successful': 1, 'skipped': 0}},
+    # SPEC-L1.4: each count that names a lost cluster tells so by itself, where `successful` is not reported
+    {'_clusters': {'total': 2, 'failed': 1}},
+    {'_clusters': {'total': 2, 'partial': 1}},
+    {'_clusters': {'total': 2, 'running': 1}},
 ]
 
 
@@ -332,6 +345,23 @@ def test_a_cross_cluster_answer_that_skipped_no_cluster_is_answered(
         response = table.fetch_sync(request(*NAMES), client)
     assert [row['id'] for row in response.data] == ['a']
     assert logged(caplog) == []
+
+
+def test_an_answer_of_more_than_256_shards_is_complete_when_each_answered():
+    """PRD-E9: a pattern over many indices searches hundreds of shards; the two counts, read from JSON, are equal numbers
+    and not one object. Catches them compared by identity, which holds up to 256 shards and fails every request of a
+    larger index."""
+    client = Client(total=7, _shards=decoded({'total': 300, 'successful': 300, 'failed': 0}))
+    assert table.fetch_sync(request(*NAMES), client).recordsFiltered == 7
+
+
+def test_a_total_answered_as_a_bare_number_is_the_exact_count():
+    """PRD-C9: an engine or a proxy that answers `hits.total` as a number, the form before OpenSearch, says no
+    `relation`: the number is the count and nothing is counted again. Catches the number read as an object."""
+    client = Client()
+    client.answer['hits']['total'] = 7
+    response = table.fetch_sync(request(*NAMES), client)
+    assert (response.recordsTotal, response.recordsFiltered, client.counts) == (7, 7, [])
 
 
 def test_a_partial_count_raises_too():
@@ -624,7 +654,7 @@ def test_a_lower_bound_is_replaced_by_an_exact_count(filtering: dict[str, Any], 
     """SPEC-C9.1, SPEC-C9.2: a search that answers `gte` 10,000 says only that there are at least that many. The
     recount sends the search's query alone, not the whole search body."""
     client = Counting(total=total, filtered=23456)
-    client.answer['hits']['total'] = {'value': 10000, 'relation': 'gte'}
+    client.answer['hits']['total'] = decoded({'value': 10000, 'relation': 'gte'})
     response = SearchTable('docs', COLUMNS, unique_key='id').fetch_sync(request(*NAMES, **filtering), client)
     assert (response.recordsTotal, response.recordsFiltered) == (total, 23456)
     assert len(client.counts) == counts
@@ -1006,6 +1036,9 @@ def test_a_hook_result_that_is_no_string_is_sent_as_it_is_by_every_exact_match(r
         # Whitespace, here a space and an ideographic space: a normalizer that trims would leave a backslash at the
         # end of the pattern
         ('=', f'ä {chr(0x3000)}', f'ä {chr(0x3000)}'),
+        # A small letter whose capital has a higher code point, and that capital
+        ('=', 'ÿ', 'ÿ'),
+        ('=', 'Ÿ', 'Ÿ'),
     ],
 )
 def test_a_value_with_a_cased_letter_outside_ascii_is_a_regexp_in_any_case(condition: str, value: str, pattern: str):
@@ -1072,12 +1105,14 @@ def test_a_symbol_no_normalizer_makes_a_wildcard_mark_keeps_its_wildcard(value: 
 
 
 def test_a_regexp_gives_no_backslash_to_what_a_normalizer_makes_a_letter_or_drops():
-    """SPEC-F9.19: a cased letter outside ASCII makes the search a regexp. `™` (NFKC `TM`) and a combining accent or
-    variation selector (which a normalizer composes or drops) go in bare: a backslash before them would become a
-    class (`\\t`) or land on the next character. Another symbol (`❤`, `…`) keeps its backslash."""
+    """SPEC-F9.19: a cased letter outside ASCII makes the search a regexp. `™` (NFKC `TM`), `℀` (`a/c`) and a combining
+    accent or variation selector (which a normalizer composes or drops) go in bare: a backslash before them would become
+    a class (`\\t`) or land on the next character; so do a spacing mark, an enclosing one and a joiner. Another symbol
+    (`❤`, `…`) keeps its backslash."""
     client = Client()
-    table.fetch_sync(request(*NAMES, **criterion('id', 'contains', 'Ä™❤\ufe0fe\u0301…')), client)
-    pattern = '.*Ä™\\❤\ufe0fe\u0301\\….*'
+    marks = '\u0903\u20dd\u200d'
+    table.fetch_sync(request(*NAMES, **criterion('id', 'contains', f'Ä™℀❤\ufe0fe\u0301…{marks}')), client)
+    pattern = f'.*Ä™℀\\❤\ufe0fe\u0301\\…{marks}.*'
     assert query(client) == [{'regexp': {'id': {'value': pattern, 'case_insensitive': True}}}]
 
 
@@ -1536,20 +1571,22 @@ def every_row(max_length: int = 1000, **body: Any) -> DTParams:
 
 
 @pytest.mark.parametrize(
-    ('max_length', 'start', 'from_', 'size'),
-    [(1000, 0, 0, 5), (5, 0, 0, 5), (3, 2, 2, 3)],
-    ids=['fits', 'exactly-the-maximum', 'from-start'],
+    ('window', 'max_length', 'start', 'from_', 'size'),
+    [(10, 1000, 0, 0, 5), (10, 5, 0, 0, 5), (10, 3, 2, 2, 3), (5, 1000, 0, 0, 5)],
+    ids=['fits', 'exactly-the-maximum', 'from-start', 'exactly-the-window'],
 )
 def test_all_rows_are_one_search_sized_by_the_count_that_ran_before_it(
-    max_length: int, start: int, from_: int, size: int
+    window: int, max_length: int, start: int, from_: int, size: int
 ):
     """SPEC-C11.2: the filtered count runs first and sizes the search (`size` -1 is no body a cluster
-    takes); the rows are every one from `start`, and the counts are the count's."""
+    takes); the rows are every one from `start`, and the counts are the count's. As many rows as the result window holds
+    are still searched in the order asked, not reversed."""
     client = Docs(5)
-    response = bounded(10).fetch_sync(every_row(max_length, start=start), client)
+    response = bounded(window).fetch_sync(every_row(max_length, start=start), client)
     assert (response.errorCode, response.recordsTotal, response.recordsFiltered) == (None, 5, 5)
     assert row_ids(response) == [str(number) for number in range(start + 1, 6)]
     assert [(body['from'], body['size']) for body in client.searches] == [(from_, size)]
+    assert client.searches[0]['sort'] == [ID_ASC]
     assert client.counts == [EVERYTHING]
 
 
@@ -1690,15 +1727,19 @@ async def test_an_answer_object_is_read_from_its_body_by_both_fetches(start: int
     assert await bounded(3).fetch(params, AsyncElastic(Docs(10))) == expected
 
 
-def test_partial_answer_reads_an_answer_object_from_its_body():
-    """SPEC-L1.1: `partial_answer` judges an `ObjectApiResponse` by its `body`, the complete one and the partial one,
-    and an object with no `body` to read stays unverifiable. Catches the object taken for unverifiable, and its body
-    taken for complete without being read."""
+def test_partial_answer_reads_an_answer_object_from_its_body(caplog: pytest.LogCaptureFixture):
+    """SPEC-L1.1, SPEC-E14.2: `partial_answer` judges an `ObjectApiResponse` by its `body`, the complete one and the
+    partial one, and an object with no `body` to read stays unverifiable, and is logged as any unverifiable answer is.
+    Catches the object taken for unverifiable, and its body taken for complete without being read."""
     complete = {'timed_out': False, '_shards': SHARDS}
     assert partial_answer(elastic_answer(complete), index='docs') is False
     assert partial_answer(elastic_answer({**complete, '_shards': PARTIAL}), index='docs') is True
+    caplog.clear()
     assert partial_answer(SimpleNamespace(body=None), index='docs') is True
     assert partial_answer(object(), index='docs') is True
+    assert [(record.levelname, record.msg) for record in logged(caplog)] == [
+        ('ERROR', 'opensearch_answer_unverifiable')
+    ] * 2
 
 
 # -- the document id: shown, never searched, sorted or used as the key (PRD-D11, issue #96) ---
@@ -1795,6 +1836,99 @@ def test_a_column_that_reads_the_document_id_by_its_field_is_held_the_same_way()
     ordered = request('docid', 'title', order=[{'column': 0, 'dir': 'asc'}])
     refused(keyed('title', columns).fetch_sync(ordered, client))
     assert len(client.searches) == 1
+
+
+def test_a_field_whose_name_starts_with_a_capital_is_a_field_as_any_other():
+    """PRD-D11, PRD-R1: only the field `_id` is the document id. A capital letter sorts before the underscore and a small
+    one after it, so a table of capitals tells an order of names taken for that test: its columns are searched, listed,
+    sorted, keyed and read from `_source`, and a kind that does not fit is told with the declaration that does."""
+    columns: list[Column] = [
+        IndexColumn('Key', text='keyword'),
+        IndexColumn('Colour', text='keyword', options=True),
+        IndexColumn('Shown', text='keyword', searchable=False),
+    ]
+    source = {'Key': 'a', 'Colour': 'red', 'Shown': 's'}
+    buckets, empty = {'Colour': [bucket('red')]}, {'Colour': 0}
+    client = PanesClient(buckets, empty, hits=[{'_id': 'x7', '_source': source}])
+    response = keyed('Key', columns).fetch_sync(request('Key', 'Colour', 'Shown'), client)
+    assert response.data == [source]
+    assert client.searches[0]['_source'] == ['Key', 'Colour', 'Shown']
+    assert column_control(response) == {'Colour': [list_entry('red')]}
+    with pytest.raises(SchemaError, match=r'text=\'keyword\' but is not a string column'):
+        keyed('Key', [*columns, IndexColumn('Made', type='date', text='keyword')])
+    with pytest.raises(SchemaError, match=r'IndexColumn\("Pages", type="number", number="long"\)'):
+        keyed('Key', [*columns, IndexColumn('Pages', number='long')])
+
+
+def test_the_document_id_read_from_an_apps_settings_is_the_document_id():
+    """PRD-D11, SPEC-D11.6: an app that builds its columns from a settings file names the id by a text of its own, equal
+    to `_id` and not the same object. It is shown from the hit, kept out of `_source`, neither ordered by nor the key,
+    and each declaration nothing reads is told as for `_id` written in code."""
+    field = decoded('_id')
+    columns = [Column('docid', field=field), IndexColumn('title')]
+    client = Client(hits=[{'_id': 'x7', '_source': {'title': 'T'}}])
+    response = keyed('title', columns).fetch_sync(request('docid', 'title'), client)
+    assert response.data == [{'docid': 'x7', 'title': 'T'}]
+    assert client.searches[0]['_source'] == ['title']
+    ordered = request('docid', 'title', order=[{'column': 0, 'dir': 'asc'}])
+    refused(keyed('title', columns).fetch_sync(ordered, client))
+    with pytest.raises(SchemaError, match='deprecates sorting on `_id`'):
+        keyed('docid', columns)
+    told: dict[str, IndexColumn] = {
+        'document id': IndexColumn('docid', field=field, options=True),
+        'Drop text=': IndexColumn('docid', field=field, type='number', text='keyword'),
+        'document id.*Drop number=': IndexColumn('docid', field=field, type='number', number='long'),
+        'Drop number=': IndexColumn('docid', field=field, number='long'),
+    }
+    for message, column in told.items():
+        with pytest.raises(SchemaError, match=message) as raised:
+            keyed('title', [column, IndexColumn('title')])
+        assert 'Declare it' not in str(raised.value)
+        assert 'declare the column' not in str(raised.value)
+
+
+def test_columns_read_from_an_apps_settings_send_and_answer_what_the_same_columns_written_in_code_do():
+    """PRD-D1, PRD-D23: an app may keep its columns in a settings file, whose types and kinds are texts equal to the
+    library's and not the same objects. The table built from them sends the same searches and gives the same answer: the
+    global search, an order on each type, a filter on a scaled number, the option lists and a ranked list of either kind
+    of key. Catches a declared type or kind compared by identity: a string column taken for no string, a boolean's list
+    of 1 and 0, a number's order without its type."""
+    settings: list[dict[str, Any]] = [
+        {'name': 'id', 'type': 'string', 'text': 'keyword'},
+        {'name': 'body', 'type': 'string', 'text': 'text'},
+        {'name': 'colour', 'type': 'string', 'text': 'text+keyword', 'options': True},
+        {'name': 'active', 'type': 'boolean', 'options': True},
+        {'name': 'pages', 'type': 'number', 'number': 'long'},
+        {'name': 'weight', 'type': 'number', 'number': 'scaled_float', 'scaling_factor': 100},
+        {'name': 'made', 'type': 'date'},
+    ]
+    names = [column['name'] for column in settings]
+    order = [{'column': index, 'dir': 'asc'} for index in range(2, len(names))]
+    cases = [
+        ('id', {'search': {'value': 'x'}, 'order': order, **PANE_OPTIONS}, {}),
+        ('id', criterion('weight', '=', '2.5'), {}),
+        ('id', {}, ranking(['a', 'b'])),
+        ('pages', {}, ranking([1, 2])),
+    ]
+    for key, body, keywords in cases:
+        written, read = PanesClient(), PanesClient()
+        expected = keyed(key, [IndexColumn(**column) for column in settings]).fetch_sync(
+            request(*names, **body), written, **keywords
+        )
+        answered = keyed(key, [IndexColumn(**column) for column in decoded(settings)]).fetch_sync(
+            request(*names, **body), read, **keywords
+        )
+        assert expected.error is None, expected.error
+        assert (answered, read.searches) == (expected, written.searches)
+    with pytest.raises(SchemaError, match='declares no number kind'):
+        keyed('id', [IndexColumn('id'), Column('n', type=decoded('number'))])
+
+
+def test_an_index_column_takes_its_name_alone_by_position():
+    """PRD-D1: every option is a keyword, as `Column`'s are, `text`, `number` and `scaling_factor` too. Catches one taken by
+    position, which an app would then rely on and an option added later would move."""
+    parameters = inspect.signature(IndexColumn).parameters.values()
+    assert [each.name for each in parameters if each.kind is not each.KEYWORD_ONLY] == ['name']
 
 
 # -- a boolean column ---
@@ -3472,9 +3606,10 @@ def broken(**answer: Any) -> Client:
     [
         (lambda: broken(_shards=None), ['_shards']),
         (lambda: broken(_shards={'total': 'MARKER_TOTAL', 'successful': 2, 'failed': 0}), ['_shards.total']),
+        (lambda: broken(_shards={'total': -1, 'successful': 0, 'failed': 0}), ['_shards.total']),
         (lambda: broken(timed_out='MARKER_TIMED'), ['timed_out']),
     ],
-    ids=['no-shards', 'total-not-an-integer', 'timed-out-not-a-boolean'],
+    ids=['no-shards', 'total-not-an-integer', 'total-below-0', 'timed-out-not-a-boolean'],
 )
 def test_an_unreadable_answer_raises_and_is_logged_once_naming_the_fields_never_their_values(
     caplog: pytest.LogCaptureFixture, client: Callable[[], Client], unreadable: list[str]
@@ -3936,7 +4071,8 @@ def test_a_number_is_refused_exactly_where_opensearch_refuses_it_for_the_declare
     response, client = asked(kind, **criterion('n', '=', first))
     text = refused(response, 'invalid_number')
     assert (client.searches, client.counts) == ([], [])
-    assert f'{kind} field' in text
+    article = 'an' if kind in {'integer', 'unsigned_long'} else 'a'  # the user reads the text
+    assert f' {article} {kind} field' in text
     assert KIND_BOUNDS[kind] in text
 
 
@@ -4222,15 +4358,16 @@ def scaled(factor: float, **body: Any) -> tuple[DTResponse, Client]:
     return table.fetch_sync(request('id', 'n', **body), client), client
 
 
-@pytest.mark.parametrize('factor', [100, 0.5])
+@pytest.mark.parametrize('factor', [100, 0.5, 2.0**64])
 def test_a_declared_scaling_factor_refuses_a_number_the_field_would_clamp(factor: float):
     """SPEC-D23.21: the field stores a number times its factor as a long and reads a query's number so too, clamping
     one whose scaled value passes 2^63 to the largest value it holds (MEASURED, decision 011). So the scaled value
     2^63 itself, which the largest stored value scales to, is sent, and the next double beyond it either way is
-    `invalid_number`, as are 1e300 and -1e300, with nothing sent. The two factors catch a factor applied the wrong
-    way round. A bound and a list reach the same check."""
+    `invalid_number`, as are 1e300 and -1e300, with nothing sent. The first two factors catch a factor applied the
+    wrong way round, the third, whose edge is 0.5, a bound the text gives rounded to a whole number. A bound and a list
+    reach the same check."""
     edge = 2.0**63 / factor
-    for text in (repr(edge), repr(-edge)):
+    for text in (repr(edge), repr(-edge), '0'):
         assert scaled(factor, **criterion('n', '=', text))[0].error is None
     for text in (repr(math.nextafter(edge, math.inf)), repr(-math.nextafter(edge, math.inf)), '1e300', '-1e300'):
         response, client = scaled(factor, **criterion('n', '=', text))
@@ -4261,7 +4398,9 @@ def test_a_scaling_factor_is_a_positive_number_on_a_scaled_float_column_or_a_sch
 ):
     """SPEC-D23.22: a factor on another kind would refuse by a rule the field does not have, and one that is no
     positive finite number would refuse every number or none; each is the server's mistake, found when the table is
-    built."""
+    built. The largest finite number there is is one."""
+    largest = IndexColumn('n', type='number', number='scaled_float', scaling_factor=sys.float_info.max)
+    SearchTable('docs', [IndexColumn('id', text='keyword'), largest], unique_key='id')
     with pytest.raises(SchemaError, match=message):
         SearchTable('docs', [IndexColumn('id', text='keyword'), column], unique_key='id')
 
@@ -4552,6 +4691,11 @@ def test_a_number_kind_on_an_unsearchable_column_is_a_schema_error_that_says_no_
             id='a column of a key of two',
         ),
         pytest.param([IndexColumn('a', type='number', number='double', searchable=False)], 'a', id='a double key'),
+        pytest.param(
+            [IndexColumn('a', type='number', number='long', searchable=False), IndexColumn('b', text='keyword')],
+            'b',
+            id='a column that is not the key',
+        ),
     ],
 )
 def test_a_number_kind_no_ranked_list_reads_on_an_unsearchable_key_is_still_a_schema_error(
@@ -4860,7 +5004,7 @@ def test_a_column_over_max_options_on_opensearch_gets_no_list_and_one_warning(
 ):
     """SPEC-R8.10, SPEC-R8.7: with `max_options` 3 a `terms` aggregation asks for 4 buckets; 4 buckets, or documents
     in no bucket (`sum_other_doc_count`), mean more values than the bound, and the list is never cut. `active` (2
-    buckets and its empty entry) is listed."""
+    buckets and its empty entry) is listed. With `max_options` 4 the same 4 buckets are the whole list of `colour`."""
     # `colour` and `active` listed, as in the SQL test: `price` (3 values and an empty entry) would be over 3 too
     columns = [replace(column, options=column.name in {'colour', 'active'}) for column in PANE_COLUMNS]
     capped = SearchTable('docs', columns, unique_key='id', max_options=3)
@@ -4877,16 +5021,20 @@ def test_a_column_over_max_options_on_opensearch_gets_no_list_and_one_warning(
         'colour',
         3,
     )
+    roomy = SearchTable('docs', columns, unique_key='id', max_options=4)
+    lists = pane_lists(roomy.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), PanesClient()))
+    assert [entry['value'] for entry in lists['colour']] == ['RED', 'blue', 'red', 'reddish']
 
 
 @pytest.mark.parametrize(
     'answer',
     [
         {'error_bound': 1},
+        {'error_bound': -1},  # what the engines answer where they cannot tell the error
         {'list_shards': {'total': 2, 'successful': 1, 'failed': 1}},
         {'list_shards': None},
     ],
-    ids=['error-bound', 'failed-shard', 'unreadable-shards'],
+    ids=['error-bound', 'unknown-error-bound', 'failed-shard', 'unreadable-shards'],
 )
 def test_option_lists_not_known_to_be_whole_raise(answer: dict[str, Any]):
     """SPEC-R8.10, PRD-E9: a count that may be wrong, or that misses a shard, would offer an option whose count is not
@@ -4895,12 +5043,16 @@ def test_option_lists_not_known_to_be_whole_raise(answer: dict[str, Any]):
         panes_table.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), PanesClient(**answer))
 
 
-def test_a_list_over_the_bound_is_left_out_even_when_its_counts_are_inexact(caplog: pytest.LogCaptureFixture):
+@pytest.mark.parametrize('other', [{'colour.keyword': 9}, {}], ids=['more-than-the-buckets', 'one-bucket-more'])
+def test_a_list_over_the_bound_is_left_out_even_when_its_counts_are_inexact(
+    other: dict[str, int], caplog: pytest.LogCaptureFixture
+):
     """SPEC-R8.10, SPEC-R8.7: a column with more values than one shard returns has an inexact count on a multi-shard
-    index; it gets no list, so its counts are never shown, and the table answers instead of failing the page."""
+    index; it gets no list, so its counts are never shown, and the table answers instead of failing the page, also where
+    the one bucket asked for beyond the bound is all that tells."""
     only_colour = [replace(column, options=column.name == 'colour') for column in PANE_COLUMNS]
     capped = SearchTable('docs', only_colour, unique_key='id', max_options=3)
-    client = PanesClient(other={'colour.keyword': 9}, error_bound=4)
+    client = PanesClient(other=other, error_bound=4)
     with caplog.at_level(logging.WARNING, logger='datatables_backend'):
         response = capped.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), client)
     assert (response.error, response.searchPanes) == (None, None)
@@ -5031,7 +5183,10 @@ def test_options_on_a_keyword_whole_number_or_boolean_column_builds():
     accepted = [
         IndexColumn('code', text='keyword', options=True),
         IndexColumn('title', options=True),
-        IndexColumn('count', type='number', number='long', options=True),
+        *(
+            IndexColumn(kind, type='number', number=kind, options=True)
+            for kind in cast('tuple[NumberKind, ...]', ('long', 'integer', 'short', 'byte'))
+        ),
         Column('flag', type='boolean', options=True),
     ]
     SearchTable('docs', [IndexColumn('id', text='keyword'), *accepted], unique_key='id')
@@ -5608,9 +5763,10 @@ def test_the_counts_search_holds_the_last_panes_selection_once_in_a_filter_aggre
     wraps the others' aggregations once instead of being copied into each (a selection of 256 values per column would
     count against PRD-C17's clauses). Catches the selection kept in the query (`active` would count only `true`), left
     out of every column, wrapped around `active` itself, or counts read from the lists' search; the answer's buckets
-    are attached to the cached or searched lists' entries, a value with no bucket counting 0."""
+    are attached to the cached or searched lists' entries, a value with no bucket counting 0. The pane is named by a
+    text of its own, as a request's body does, so a pane known only by the same object is caught too."""
     client = SequencedPanesClient(PanesClient(), PanesClient(COUNT_BUCKETS, COUNT_EMPTY))
-    params = request(*PANE_NAMES, **ACTIVE_CHANGED_LAST, **PANE_CASCADE)
+    params = request(*PANE_NAMES, **decoded(ACTIVE_CHANGED_LAST), **PANE_CASCADE)
     response = panes_table.fetch_sync(params, client, scope=PANE_SCOPE)
     assert_counts_search_holds_the_last_selection_once(client)
     assert counted_entries(response) == ACTIVE_CHANGED_LAST_COUNTS
@@ -5867,6 +6023,32 @@ def test_column_control_lists_on_opensearch_are_keyed_by_name_else_data_and_the_
         over = capped.fetch_sync(request(*PANE_NAMES), PanesClient(other={'colour.keyword': 1}))
     assert (over.columnControl, over.to_dict()['columnControl']) == ({}, {})
     assert [record.msg for record in caplog.records] == ['datatables_too_many_options']
+
+
+def test_panes_of_two_request_columns_of_one_name_are_both_listed_and_a_refusal_reads_columncontrols_alone():
+    """SPEC-R8.1, SPEC-R8.19, SPEC-R8.20: two request columns of one `name` share one ColumnControl list, the first
+    one's, but each is a pane of its own by its `data`: an answer lists both, and a refusal, before the page or by the
+    counts, reads ColumnControl's one list alone. Catches the lists of a refusal read for an answer (a pane without its
+    list fails the request), and an answer's read for a refusal, which carries no pane."""
+    both = cached_panes_table(None, options=('colour', 'note'), max_result_window=3)
+    named_x = {'note': {'name': 'x'}, 'colour': {'name': 'x'}}
+
+    def answered(**body: Any) -> tuple[DTResponse, Mapping[str, Any]]:
+        client = PanesClient()
+        params = request('id', 'note', 'colour', flags=named_x, **{'length': 3, **PANE_OPTIONS, **body})
+        response = both.fetch_sync(params, client)
+        [lists] = list_searches(client)
+        return response, lists
+
+    assert set(pane_lists(answered()[0])) == {'note', 'colour'}
+    for body, code in (
+        ({'searchPanes': {'nope': ['x']}}, 'invalid_filter'),
+        ({'start': 4}, 'page_out_of_range'),
+    ):
+        response, lists = answered(**body)
+        refused(response, code)
+        assert column_control(response) == {'x': CC_NOTE}
+        assert terms_of(lists) == {('note.keyword', 1001)}, code
 
 
 @pytest.mark.parametrize(
