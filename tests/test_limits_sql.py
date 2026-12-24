@@ -1,0 +1,944 @@
+"""The limits' invariant on SQL (PRD-F31, PRD-C15, PRD-C19): with a base filter and a scope, each absent or any kind of
+limit, `SQLTable` answers a request exactly as a table without limits answers it over a store that holds only the rows
+both let through. The rows, their order, both counts, every option list with its totals and counts, and an error's code
+are compared as they are sent.
+
+The oracle is the library itself without a limit, whose answers tests/test_reference_properties.py holds against the
+PRD: the store is filled, the limited tables answer, the rows a Python predicate of each limit leaves out are deleted,
+and a table without limits answers the same request. What stays in the store beside the rows (their chunks, shares and
+profiles) stays for the deleted ones too, as it would in the app's database.
+
+The first property runs on the database of DTB_SQL_URL too, with the kinds every database can read; the second, search
+by meaning, on SQLite with sqlite-vec alone. The tables are this module's own (``dtb_test_limits_...``).
+"""
+
+from collections.abc import Callable
+from collections.abc import Iterable
+from collections.abc import Iterator
+from contextlib import AbstractContextManager
+from contextlib import contextmanager
+from dataclasses import dataclass
+from dataclasses import replace
+from itertools import product
+import os
+import sqlite3
+from typing import Any
+from typing import Literal
+from typing import NamedTuple
+
+from hypothesis import example
+from hypothesis import given
+from hypothesis import strategies as st
+import pytest
+from sqlalchemy import BigInteger
+from sqlalchemy import Boolean
+from sqlalchemy import Column as SQLColumn
+from sqlalchemy import Connection
+from sqlalchemy import Date
+from sqlalchemy import Engine
+from sqlalchemy import Integer
+from sqlalchemy import LargeBinary
+from sqlalchemy import MetaData
+from sqlalchemy import String
+from sqlalchemy import Table
+from sqlalchemy import TextClause
+from sqlalchemy import and_
+from sqlalchemy import bindparam
+from sqlalchemy import case
+from sqlalchemy import create_engine
+from sqlalchemy import event as sql_event
+from sqlalchemy import exists
+from sqlalchemy import false
+from sqlalchemy import func
+from sqlalchemy import literal
+from sqlalchemy import literal_column
+from sqlalchemy import not_
+from sqlalchemy import or_
+from sqlalchemy import select
+from sqlalchemy import text
+from sqlalchemy import true
+from sqlalchemy import tuple_
+from sqlalchemy import type_coerce
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.functions import FunctionElement
+
+from datatables_backend import Column
+from datatables_backend import FullTextSearch
+from datatables_backend import OptionsCache
+from datatables_backend import TotalCache
+from datatables_backend import VectorSearch
+from datatables_backend.sqlalchemy import ChildText
+from datatables_backend.sqlalchemy import ChildVectors
+from datatables_backend.sqlalchemy import SQLTable
+
+from .conftest import NO_LOADABLE_EXTENSIONS
+from .conftest import SQL_URLS
+from .conftest import guide_listeners
+from .conftest import request
+from .conftest import server_examples
+from .limit_kinds import EACH_PART
+from .limit_kinds import LIKE
+from .limit_kinds import Asked
+from .limit_kinds import Kinds
+from .limit_kinds import Limit
+from .limit_kinds import LimitKind
+from .limit_kinds import Reached
+from .limit_kinds import Row
+from .limit_kinds import allowed
+from .limit_kinds import ask
+from .limit_kinds import asked
+from .limit_kinds import equal
+from .limit_kinds import every
+from .limit_kinds import limits
+from .limit_kinds import names_of
+from .limit_kinds import negated
+from .limit_kinds import some
+from .limit_kinds import spread
+from .limit_kinds import with_likes
+from .limit_kinds import written
+from .test_reference_properties import M_TYPE
+from .test_sql_vector import precondition
+from .test_sql_vector_sqlite import blob
+
+# -- the store ---
+
+metadata = MetaData()
+docs = Table(
+    'dtb_test_limits_docs',
+    metadata,
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('ref', Integer),
+    SQLColumn('s', String(20)),
+    SQLColumn('t', String(20)),
+    SQLColumn('n', BigInteger),
+    SQLColumn('d', Date),
+    SQLColumn('b', Boolean),
+    SQLColumn('m', M_TYPE),
+    SQLColumn('tenant', Integer),
+    SQLColumn('owner', Integer),
+    SQLColumn('pinned', Boolean),
+    SQLColumn('tags', String(20)),
+    SQLColumn('embedding', LargeBinary),
+)
+users = Table(
+    'dtb_test_limits_users',
+    metadata,
+    SQLColumn('user_id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('realm', Integer),
+)
+shares = Table(
+    'dtb_test_limits_shares',
+    metadata,
+    SQLColumn('share_id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('shared_id', Integer),
+    SQLColumn('reader', Integer),
+    SQLColumn('level', Integer),
+)
+profiles = Table(
+    'dtb_test_limits_profiles',
+    metadata,
+    SQLColumn('profile_id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('team', Integer),
+)
+chunks = Table(
+    'dtb_test_limits_chunks',
+    metadata,
+    SQLColumn('chunk_id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('doc_id', Integer),
+    SQLColumn('author', Integer),
+    SQLColumn('body', String(20)),
+    SQLColumn('model', Integer),
+    SQLColumn('vector', LargeBinary),
+)
+models = Table(
+    'dtb_test_limits_models',
+    metadata,
+    SQLColumn('model_id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('maker', Integer),
+)
+#: The realm of each user
+REALMS = {1: 1, 2: 1, 3: 2}
+VECTORS: list[list[int] | None] = [[1, 0, 0], [0, 1, 0], [1, 1, 0], None, [0, 1, 2], [-1, 0, 1], [0, 0, 0]]
+
+
+def owned(row: Row, seed: int) -> Row:
+    """``row`` with what it belongs to and what belongs to it, all read off one number (0 to 419), so that Hypothesis
+    draws and shrinks one: a tenant, an owner, tags, a team, shares and chunks."""
+    tenant, tag = (1, 2, 1, None)[seed % 4], seed % 7
+    return {
+        **row,
+        'ref': row['id'] % LIKE,
+        'tenant': tenant,
+        'owner': 1 + seed % 3,
+        'pinned': seed % 5 < 2,
+        'tags': [tag, tag + 1],
+        'team': 1 + seed // 3 % 3,
+        'embedding': VECTORS[seed % len(VECTORS)],
+        'shares': [(reader, 1 + (seed + reader) % 3) for reader in (1, 2, 3) if seed // reader % 3 == 0],
+        'chunks': [
+            (1 + (seed + place) % 3, ('red', 'a red', 'b')[(seed // 2 + place) % 3], 1 + place % 2,
+             VECTORS[(seed + 2 * place) % len(VECTORS)])
+            for place in range(seed % 4)
+        ],
+    }  # fmt: skip
+
+
+def store_of(rows: list[Row], seeds: list[int]) -> list[Row]:
+    """Each row and its like of another tenant, and whether its owner has any row with a chunk of the author 1's."""
+    store = [owned(row, seeds[place % len(seeds)] + 5 * place) for place, row in enumerate(with_likes(rows))]
+    writers = {row['owner'] for row in store if any(author == 1 for author, *_ in row['chunks'])}
+    return [{**row, 'owner_wrote': row['owner'] in writers} for row in store]
+
+
+def stored(vector: list[int] | None) -> bytes | None:
+    return None if vector is None else blob(vector)
+
+
+def filled(connection: Connection, rows: list[Row]) -> None:
+    """The store holding ``rows`` and what belongs to them."""
+    held: dict[Table, list[dict[str, Any]]] = {
+        docs: [
+            {
+                **{column.name: row.get(column.name) for column in docs.c},
+                'tags': f'[{row["tags"][0]}, {row["tags"][1]}]',
+                'embedding': stored(row['embedding']),
+            }
+            for row in rows
+        ],
+        profiles: [{'profile_id': row['id'], 'team': row['team']} for row in rows],
+        shares: [
+            {'shared_id': row['id'], 'reader': reader, 'level': level}
+            for row in rows
+            for reader, level in row['shares']
+        ],
+        chunks: [
+            {'doc_id': row['id'], 'author': author, 'body': body, 'model': model, 'vector': stored(vector)}
+            for row in rows
+            for author, body, model, vector in row['chunks']
+        ],
+    }
+    for table, numbered in ((shares, 'share_id'), (chunks, 'chunk_id')):
+        held[table] = [{numbered: number, **each} for number, each in enumerate(held[table], 1)]
+    for table, values in held.items():
+        connection.execute(table.delete())
+        if values:
+            connection.execute(table.insert(), values)
+
+
+# -- the limits, each with the rows it keeps ---
+
+type Reach = Callable[[str], Any]
+
+
+class EitherOwner(FunctionElement[bool]):
+    """A construct of the app's own that writes an OR, without parentheses."""
+
+    type = Boolean()
+    inherit_cache = True
+
+
+@compiles(EitherOwner)
+def _either_owner(element: EitherOwner, compiler: Any, **kw: Any) -> str:
+    owner = compiler.process(next(iter(element.clauses)), **kw)
+    return f'{owner} = 1 OR {owner} = 3'
+
+
+def _truth(expression: Any) -> Any:
+    return type_coerce(expression, Boolean)
+
+
+def _readers(*conditions: Any) -> Any:
+    """The rows shared under ``conditions``."""
+    return select(shares.c.shared_id).where(*conditions)
+
+
+def _authors(*conditions: Any) -> Any:
+    """The rows with a chunk under ``conditions``."""
+    return select(chunks.c.doc_id).where(*conditions)
+
+
+def _of_realm_2(c: Reach) -> Any:
+    """The rows but those with a chunk whose author is of realm 2: a subquery over the chunks and another table."""
+    user = users.alias()
+    return c('id').not_in(_authors(chunks.c.author == user.c.user_id, user.c.realm == 2))
+
+
+def _unlike_the_first(c: Reach, correlate: Callable[[Any], Any]) -> Any:
+    """The rows but those with a chunk whose words are among those of the author 1's: a subquery in a subquery."""
+    twin = chunks.alias()
+    words = select(chunks.c.body).where(chunks.c.author == 1, chunks.c.doc_id == c('id'))
+    return c('id').not_in(select(twin.c.doc_id).where(twin.c.doc_id == c('id'), twin.c.body.in_(correlate(words))))
+
+
+def _in_a_cte(c: Reach) -> Any:
+    read = _authors(chunks.c.author == 2).cte('dtb_test_read')
+    return c('id').in_(select(read.c.doc_id))
+
+
+def _own_profile(c: Reach) -> Any:
+    team = select(profiles).where(profiles.c.team < 3).subquery()
+    return and_(team.c.profile_id == c('id'), team.c.team == 1)
+
+
+def _own_user(c: Reach) -> Any:
+    user = users.alias()
+    return and_(user.c.user_id == c('owner'), user.c.realm == 1)
+
+
+def _tagged(c: Reach, *, joins: bool) -> Any:
+    tags = func.json_each(c('tags')).table_valued('value')
+    return tags.c.value == 3 if joins else exists().select_from(tags).where(tags.c.value == 3)
+
+
+def _reads(row: Row, reader: int) -> bool:
+    return any(each == reader for each, _ in row['shares'])
+
+
+def _wrote(row: Row, *authors: int) -> bool:
+    return any(chunk[0] in authors for chunk in row['chunks'])
+
+
+def _likes_the_first(row: Row) -> bool:
+    firsts = {body for author, body, *_ in row['chunks'] if author == 1}
+    return any(body in firsts for _, body, *_ in row['chunks'])
+
+
+_SHARED = shares.c.shared_id
+_TENANT_1: Callable[[Row], Any] = lambda row: equal(row['tenant'], 1)  # noqa: E731
+_TENANT_2_OR_OWNER_1: Callable[[Row], Any] = lambda row: some(equal(row['tenant'], 2), row['owner'] == 1)  # noqa: E731
+_OPEN = 'tenant = 2 OR owner = 1'
+
+#: The kinds every database reads
+PORTABLE: Kinds = {
+    # columns
+    'tenant 1': LimitKind(lambda c: c('tenant') == 1, _TENANT_1),
+    'tenant 2': LimitKind(lambda c: c('tenant') == 2, lambda row: equal(row['tenant'], 2)),
+    'not tenant 1': LimitKind(lambda c: c('tenant') != 1, lambda row: negated(_TENANT_1(row))),
+    'no tenant': LimitKind(lambda c: c('tenant').is_(None), lambda row: row['tenant'] is None),
+    'not distinct': LimitKind(lambda c: c('tenant').is_not_distinct_from(1), lambda row: row['tenant'] == 1),
+    'a boolean': LimitKind(lambda c: c('pinned'), lambda row: row['pinned']),
+    'a boolean compared': LimitKind(lambda c: c('pinned') == false(), lambda row: not row['pinned']),
+    'between': LimitKind(lambda c: c('owner').between(2, 3), lambda row: row['owner'] > 1),
+    'two columns': LimitKind(lambda c: c('tenant') <= c('owner'), lambda row: _at_most(row['tenant'], row['owner'])),
+    'in': LimitKind(lambda c: c('owner').in_([1, 3]), lambda row: row['owner'] != 2),
+    'in, tenants': LimitKind(lambda c: c('tenant').not_in([2]), lambda row: negated(equal(row['tenant'], 2))),
+    'in nothing': LimitKind(lambda c: c('owner').in_([]), lambda row: False),
+    'not in nothing': LimitKind(lambda c: c('owner').not_in([]), lambda row: True),
+    'true': LimitKind(lambda c: true(), lambda row: True),
+    'false': LimitKind(lambda c: false(), lambda row: False),
+    'a case': LimitKind(
+        lambda c: case((c('owner') == 1, c('tenant')), else_=2) == 2,
+        lambda row: equal(row['tenant'], 2) if row['owner'] == 1 else True,
+    ),
+    'a function': LimitKind(lambda c: func.coalesce(c('tenant'), 1) == 1, lambda row: row['tenant'] != 2),
+    'a label': LimitKind(lambda c: or_(c('tenant') == 2, c('owner') == 1).label('mine'), _TENANT_2_OR_OWNER_1),
+    # `alone` for the faults that `STILL_OPEN` below holds
+    'a type': LimitKind(lambda c: _truth(or_(c('tenant') == 2, c('owner') == 1)), _TENANT_2_OR_OWNER_1, alone=True),
+    # SQL text
+    'text': LimitKind(lambda c: text('tenant = 1'), _TENANT_1),
+    'text with an or': LimitKind(lambda c: text(_OPEN), _TENANT_2_OR_OWNER_1),
+    'a literal column': LimitKind(lambda c: literal_column(_OPEN, Boolean), _TENANT_2_OR_OWNER_1),
+    'a literal column of no type': LimitKind(lambda c: literal_column(f'({_OPEN})').is_(None), lambda row: (
+        _TENANT_2_OR_OWNER_1(row) is None)),
+    # `alone` for the faults that `STILL_OPEN` below holds
+    'a literal column with a label': LimitKind(
+        lambda c: literal_column(_OPEN, Boolean).label('open'), _TENANT_2_OR_OWNER_1, alone=True),
+    'a literal column with a type': LimitKind(lambda c: _truth(literal_column(_OPEN)), _TENANT_2_OR_OWNER_1, alone=True),
+    'text in a subquery': LimitKind(
+        lambda c: c('id').in_(_readers(shares.c.level > 1, text('reader = 1 OR reader = 2'))),
+        lambda row: any(level > 1 and reader < 3 for reader, level in row['shares']),
+    ),
+    # named values: each `:id` is a value of its own. `.params()` gives its value to every `:id` of the limit it is in
+    'a named value': LimitKind(lambda c: c('owner') <= bindparam('id', 2), lambda row: row['owner'] <= 2),
+    'the same name in text': LimitKind(
+        lambda c: text('owner >= :id').bindparams(id=2), lambda row: row['owner'] >= 2),
+    'a value by params': LimitKind(
+        lambda c: text('tenant = :id').bindparams(id=0).params(id=1), _TENANT_1, alone=True),
+    'a list by name': LimitKind(
+        lambda c: c('owner').in_(bindparam('id', [2, 3], expanding=True)), lambda row: row['owner'] > 1),
+    'a value in a subquery': LimitKind(
+        lambda c: c('id').in_(_readers(shares.c.reader == bindparam('id', 0)).params(id=3)), lambda row: _reads(row, 3), alone=True),
+    # an operator and a construct of the app's own: what they mean inside another condition is the app's to say
+    'an own operator': LimitKind(
+        lambda c: (c('tenant') == 2).op('OR', precedence=20, return_type=Boolean())(c('owner') == 1),
+        _TENANT_2_OR_OWNER_1, alone=True),
+    'an own operator of booleans': LimitKind(
+        lambda c: (c('tenant') == 2).bool_op('OR')(c('owner') == 1), _TENANT_2_OR_OWNER_1, alone=True),
+    'an own construct': LimitKind(lambda c: EitherOwner(c('owner')), lambda row: row['owner'] != 2, alone=True),
+    # subqueries
+    'in a select': LimitKind(lambda c: c('id').in_(_readers(shares.c.reader == 2)), lambda row: _reads(row, 2)),
+    'not in a select': LimitKind(
+        lambda c: c('id').not_in(_readers(shares.c.reader == 2)), lambda row: not _reads(row, 2)),
+    'in a joined select': LimitKind(
+        lambda c: c('id').in_(_readers(users.c.realm == 2).join(users, users.c.user_id == shares.c.reader)),
+        lambda row: _reads(row, 3),
+    ),
+    'in the table itself': LimitKind(
+        lambda c: c('id').in_(select(docs.c.id).where(docs.c.owner == 2)), lambda row: row['owner'] == 2),
+    'exists': LimitKind(
+        lambda c: exists().where(c('id') == _SHARED, shares.c.reader == 1), lambda row: _reads(row, 1)),
+    'not exists': LimitKind(
+        lambda c: ~exists().where(c('id') == _SHARED, shares.c.reader == 1), lambda row: not _reads(row, 1)),
+    'exists over a row': LimitKind(
+        lambda c: select(literal(1)).select_from(shares).where(c('id') == _SHARED).exists(),
+        lambda row: bool(row['shares']),
+    ),
+    'in an except': LimitKind(
+        lambda c: c('id').in_(_readers(shares.c.level > 1).except_(_readers(shares.c.reader == 3))),
+        lambda row: any(level > 1 for _, level in row['shares']) and not _reads(row, 3),
+    ),
+    'a count': LimitKind(
+        lambda c: select(func.count()).select_from(shares).where(c('id') == _SHARED).scalar_subquery() >= 2,
+        lambda row: len(row['shares']) >= 2,
+    ),
+    'a scalar': LimitKind(
+        lambda c: c('tenant') == select(users.c.realm).where(users.c.user_id == 3).scalar_subquery(),
+        lambda row: equal(row['tenant'], 2),
+    ),
+    # subqueries over the chunks, which a search by meaning joins
+    'exists over chunks': LimitKind(
+        lambda c: exists().where(chunks.c.doc_id == c('id'), chunks.c.author == 2), lambda row: _wrote(row, 2)),
+    'not exists over chunks': LimitKind(
+        lambda c: ~exists().where(chunks.c.doc_id == c('id'), chunks.c.author == 2), lambda row: not _wrote(row, 2)),
+    'not in chunks and users': LimitKind(_of_realm_2, lambda row: not _wrote(row, 3)),
+    'not in chunks of chunks': LimitKind(
+        lambda c: _unlike_the_first(c, lambda words: words.correlate_except(chunks)),
+        lambda row: not _likes_the_first(row),
+    ),
+    'not in chunks the app ties': LimitKind(
+        lambda c: c('id').not_in(_authors(chunks.c.author == 1).correlate(None)), lambda row: not _wrote(row, 1)),
+    'in the owners of chunks, tied to nothing': LimitKind(
+        lambda c: c('owner').in_(select(docs.c.owner).where(docs.c.id == chunks.c.doc_id, chunks.c.author == 1)
+                                 .correlate(None)),
+        lambda row: row['owner_wrote']),
+    'a count of chunks': LimitKind(
+        lambda c: select(func.count(chunks.c.chunk_id)).where(chunks.c.doc_id == c('id')).scalar_subquery() < 2,
+        lambda row: len(row['chunks']) < 2,
+    ),
+    'in a cte over chunks': LimitKind(_in_a_cte, lambda row: _wrote(row, 2)),
+    # joined tables, one row each
+    'a joined table': LimitKind(
+        lambda c: and_(profiles.c.profile_id == c('id'), profiles.c.team == 2), lambda row: row['team'] == 2, alone=True),
+    'a table joined by each arm': LimitKind(
+        lambda c: or_(and_(profiles.c.profile_id == c('id'), profiles.c.team == 2),
+                      and_(c('id') == profiles.c.profile_id, c('owner') == 1)),
+        lambda row: row['team'] == 2 or row['owner'] == 1, alone=True,
+    ),
+    'a joined subquery': LimitKind(_own_profile, lambda row: row['team'] == 1, alone=True),
+    'a joined alias': LimitKind(_own_user, lambda row: REALMS[row['owner']] == 1, alone=True),
+}  # fmt: skip
+
+
+def _at_most(value: int | None, most: int) -> bool | None:
+    return None if value is None else value <= most
+
+
+#: What SQLite alone reads: a list of two columns, the rows of a function, and a function that says who asks (`asking`)
+OF_SQLITE: Kinds = {
+    'a pair in a list': LimitKind(
+        lambda c: tuple_(c('tenant'), c('owner')).in_([(1, 1), (2, 2), (1, 3)]),
+        lambda row: some(*(every(equal(row['tenant'], one), row['owner'] == other) for one, other in ((1, 1), (2, 2), (1, 3)))),
+    ),
+    'exists over a function': LimitKind(lambda c: _tagged(c, joins=False), lambda row: 3 in row['tags']),
+    'a joined function': LimitKind(lambda c: _tagged(c, joins=True), lambda row: 3 in row['tags'], alone=True),
+    'who asks': LimitKind(lambda c: c('tenant') == func.asking(), lambda row: equal(row['tenant'], row['asks'])),
+    'who asks, in text': LimitKind(
+        lambda c: text('tenant = asking() OR owner = 3'),
+        lambda row: some(equal(row['tenant'], row['asks']), row['owner'] == 3),
+    ),
+    'who asks, in a subquery': LimitKind(
+        lambda c: c('id').in_(_readers(shares.c.reader == func.asking())), lambda row: _reads(row, row['asks'])),
+}  # fmt: skip
+ON_SQLITE = not SQL_URLS[0]
+KINDS: Kinds = {**PORTABLE, **OF_SQLITE} if ON_SQLITE else PORTABLE
+
+
+def _not(condition: Any) -> Any:
+    """SQLAlchemy negates no bare `text()` (2.1 fails an assertion), so an app writes it beside something."""
+    return not_(and_(literal(1) == 1, condition) if isinstance(condition, TextClause) else condition)
+
+
+JOINS: dict[str, Callable[..., Any]] = {'and': and_, 'or': or_, 'not': _not}
+
+
+#: Conditions whose OR SQLAlchemy writes without parentheses inside the app's own limit, and the library too: a
+#: `type_coerce()` in a `not_()`, a `literal_column()` that is one of two conditions of a subquery's `where()`, text
+#: that is one of two of its `having()`. Each shows rows the limit leaves out
+STILL_OPEN: Kinds = {
+    'a type in a not': LimitKind(
+        lambda c: not_(_truth(or_(c('tenant') == 2, c('owner') == 1))), lambda row: negated(_TENANT_2_OR_OWNER_1(row))),
+    'a literal column with a type in a not': LimitKind(
+        lambda c: not_(_truth(literal_column(_OPEN))), lambda row: negated(_TENANT_2_OR_OWNER_1(row))),
+    'a literal column in a where': LimitKind(
+        lambda c: exists().where(literal_column('reader = 1 OR reader = 2', Boolean), c('id') == _SHARED),
+        lambda row: any(reader < 3 for reader, _ in row['shares'])),
+    'a literal column with a label in a where': LimitKind(
+        lambda c: exists().where(literal_column('reader = 1 OR reader = 2', Boolean).label('x'), c('id') == _SHARED),
+        lambda row: any(reader < 3 for reader, _ in row['shares'])),
+    'text in a having': LimitKind(
+        lambda c: c('id').in_(_readers().group_by(_SHARED).having(text('min(reader) = 1 OR max(reader) = 3'))
+                              .having(func.count() == 2)),
+        lambda row: len(row['shares']) == 2 and (_reads(row, 1) or _reads(row, 3))),
+}  # fmt: skip
+
+
+# -- the sources ---
+
+
+def _joined() -> Any:
+    return docs.join(users, users.c.user_id == docs.c.owner)
+
+
+#: What a table is built on, and what it calls the column ``id`` of the documents. The subquery holds a named value too
+SOURCES: dict[str, Callable[[], tuple[Any, str]]] = {
+    'table': lambda: (docs, ''),
+    'alias': lambda: (docs.alias('shown'), ''),
+    'subquery': lambda: (select(docs).where(docs.c.id < bindparam('id', 1000)).subquery('kept'), ''),
+    'cte': lambda: (select(docs).cte('kept'), ''),
+    'join': lambda: (_joined(), f'{docs.name}_'),
+}
+
+# -- search by meaning ---
+
+type Children = Literal['none', 'chunks', 'joined chunks', 'some chunks']
+CHILDREN: list[Children] = ['none', 'chunks', 'joined chunks', 'some chunks']
+
+
+class Search(NamedTuple):
+    """A search by meaning beside the request: over the row's own vector and text or its chunks', by a query
+    ``vector``, a query ``text`` or both."""
+
+    children: Children
+    vector: list[int] | None
+    text: str | None
+    distance: Literal['cosine', 'l2'] = 'l2'
+    top_k: int = 3
+
+
+def _children(kind: Children) -> tuple[Any, str]:
+    """The chunks as a source, and what it puts before a column's name."""
+    if kind == 'joined chunks':
+        return chunks.join(models, models.c.model_id == chunks.c.model), f'{chunks.name}_'
+    return (chunks, '') if kind == 'chunks' else (select(chunks).where(chunks.c.model == 1).subquery('some'), '')
+
+
+def _pair(body: Any, other: Any) -> FullTextSearch[Any]:
+    """A match written with an OR and no parentheses, by an operator of the app's own, and a score with a value named as
+    the limits' are."""
+
+    def query(words: Any) -> tuple[Any, Any]:
+        found = func.instr(func.lower(body), words)
+        return (found > 0).op('OR', precedence=20, return_type=Boolean())(other == 2), bindparam('id', 30) - found
+
+    return FullTextSearch(query)
+
+
+def searching(search: Search | None, source: Any, prefix: str) -> dict[str, Any]:
+    """The declarations of ``search`` over ``source``."""
+    if search is None:
+        return {}
+    options = {'distance': search.distance, 'top_k': search.top_k, 'distance_column': 'distance'}
+    if search.children == 'none':
+        c = source.c
+        return {
+            'vector_search': VectorSearch(f'{prefix}embedding', 3, **options),
+            'full_text_search': _pair(c[f'{prefix}s'], c[f'{prefix}owner']),
+        }
+    child, before = _children(search.children)
+    shown = [Column('chunk', field=f'{before}body')]
+    return {
+        'vector_search': VectorSearch(f'{before}vector', 3, **options),
+        'child_vectors': ChildVectors(child, f'{before}doc_id', columns=shown, unique_key=f'{before}chunk_id'),
+        'full_text_search': _pair(child.c[f'{before}body'], child.c[f'{before}author']),
+        'child_text': ChildText(child, f'{before}doc_id'),
+    }
+
+
+def searched_for(search: Search | None) -> dict[str, Any]:
+    """The keywords of `fetch_sync` for ``search``."""
+    if search is None:
+        return {}
+    given = {'query_vector': search.vector, 'query_text': search.text}
+    return {name: value for name, value in given.items() if value is not None}
+
+
+# -- a case ---
+
+
+@dataclass(frozen=True)
+class Case:
+    """A request to one table under ``base`` by two users, each under a scope of their own, who share its caches.
+    ``by_ref``: the rows' key is a number each tenant counts for itself, where no user is shown two rows of one."""
+
+    asked: Asked
+    seeds: list[int]
+    source: str
+    base: Limit | None
+    scopes: tuple[Limit | None, Limit | None]
+    search: Search | None = None
+    by_ref: bool = False
+
+
+SEARCHES = st.builds(
+    Search,
+    spread(CHILDREN),
+    spread([None, [1, 0, 0], [1, 2, 0], [0, 1, 1]]),
+    spread(['red', 'a', 'b', None]),
+    spread(['cosine', 'l2']),
+    spread([2, 5, 30]),
+).filter(lambda search: search.vector is not None or search.text is not None)
+
+
+@st.composite
+def limited(draw: st.DrawFn, *, searches: bool) -> Case:
+    base, first, second = (draw(limits(KINDS)) for _ in range(3))
+    source = draw(spread(list(SOURCES)))
+    search = draw(SEARCHES) if searches else None
+    seeds = draw(st.lists(st.integers(0, 419), min_size=1, max_size=5))
+    by_ref = draw(st.booleans())
+    return Case(draw(asked(ranks=searches)), seeds, source, base, (first, second), search, by_ref)
+
+
+class View(NamedTuple):
+    """What one user is shown: the limits, who asks, and the rows both limits let through."""
+
+    base: Limit | None
+    scope: Limit | None
+    asks: int
+    rows: list[Row]
+
+
+def views_of(given: Case, rows: list[Row]) -> list[View]:
+    views: list[View] = []
+    for asks, scope in enumerate(given.scopes, 1):
+        asking = [{**row, 'asks': asks} for row in rows]
+        views.append(View(given.base, scope, asks, allowed(asking, (given.base, scope), KINDS)))
+    return views
+
+
+def shared_key(given: Case, views: list[View]) -> bool:
+    """Whether the rows' key is `ref`: no user is shown two rows of one, and no chunk belongs to a row by it."""
+    refs = [[row['ref'] for row in view.rows] for view in views]
+    own = given.search is None or given.search.children == 'none'
+    return given.by_ref and own and all(len(set(each)) == len(each) for each in refs)
+
+
+# -- the database ---
+
+
+@dataclass
+class Leg:
+    engine: Engine
+    #: Who asks, as the database's function `asking()` says
+    asks: list[int]
+
+
+@contextmanager
+def _leg(url: str, asks: list[int], *listeners: Callable[..., None]) -> Iterator[Leg]:
+    engine = create_engine(url)
+    for each in listeners:
+        sql_event.listen(engine, 'connect', each)
+    try:
+        with engine.begin() as connection:
+            metadata.drop_all(connection)
+            metadata.create_all(connection)
+            connection.execute(users.insert(), [{'user_id': key, 'realm': realm} for key, realm in REALMS.items()])
+            connection.execute(models.insert(), [{'model_id': 1, 'maker': 1}, {'model_id': 2, 'maker': 1}])
+        yield Leg(engine, asks)
+        with engine.begin() as connection:
+            metadata.drop_all(connection)
+    finally:
+        engine.dispose()
+
+
+def memory_leg(*listeners: Callable[..., None]) -> AbstractContextManager[Leg]:
+    """SQLite in memory with a function `asking()`."""
+    asks = [1]
+    return _leg('sqlite://', asks, _with_asking(asks), *listeners)
+
+
+@pytest.fixture(scope='module')
+def leg() -> Iterator[Leg]:
+    """The database of DTB_SQL_URL, else SQLite in memory with a function `asking()`."""
+    with memory_leg() if ON_SQLITE else _leg(SQL_URLS[0], [1]) as opened:
+        yield opened
+
+
+@pytest.fixture(scope='module')
+def sqlite_vec_leg() -> Iterator[Leg]:
+    """SQLite in memory with sqlite-vec too, on every leg; skipped, saying so, where Python cannot load it."""
+    if not hasattr(sqlite3.Connection, 'enable_load_extension'):
+        assert os.environ.get('DTB_REQUIRE_SQLITE_VEC') != '1', NO_LOADABLE_EXTENSIONS
+        pytest.skip(NO_LOADABLE_EXTENSIONS)
+    with memory_leg(guide_listeners()[0]) as opened:
+        yield opened
+
+
+def _with_asking(asks: list[int]) -> Callable[..., None]:
+    def listener(connection: Any, _record: object) -> None:
+        connection.create_function('asking', 0, lambda: asks[0])
+
+    return listener
+
+
+# -- the property ---
+
+
+def built(given: Case, base: Limit | None, *, by_ref: bool, caches: dict[str, Any]) -> tuple[SQLTable, Reach]:
+    """The table under ``base``, and how a limit names a column of its source."""
+    source, prefix = SOURCES[given.source]()
+
+    def reach(name: str) -> Any:
+        return source.c[f'{prefix}{name}']
+
+    table = SQLTable(
+        source,
+        given.asked.columns(lambda name: prefix + ('ref' if by_ref and name == 'id' else name)),
+        unique_key='id',
+        base_filter=written(base, KINDS, JOINS, reach),
+        max_filtered_count=given.asked.bound,
+        searchbuilder_options=True,
+        **searching(given.search, source, prefix),
+        **caches,
+    )
+    return table, reach
+
+
+def limited_answers(leg: Leg, given: Case, views: list[View], *, by_ref: bool) -> list[tuple[View, dict[str, Any]]]:
+    """What each user is answered, the first of them twice, through one table and its caches; then the second by a table
+    of the same caches whose base filter and scope have changed places."""
+    caches: dict[str, Any] = {'total_cache': TotalCache(600), 'options_cache': OptionsCache(600)}
+    table, reach = built(given, given.base, by_ref=by_ref, caches=caches)
+    first, second = views
+    swapped = second._replace(base=second.scope, scope=second.base)
+    turned = built(given, swapped.base, by_ref=by_ref, caches=caches)
+    answers: list[tuple[View, dict[str, Any]]] = []
+    asking = ((table, reach, first), (table, reach, second), (*turned, swapped), (table, reach, first))
+    for on, named, view in asking:
+        leg.asks[0] = view.asks
+        scope = written(view.scope, KINDS, JOINS, named)
+        with leg.engine.connect() as connection:
+            answers.append((view, sent(on, connection, given, scope=scope)))
+    return answers
+
+
+def sent(table: SQLTable, connection: Connection, given: Case, **options: Any) -> dict[str, Any]:
+    listing = {} if given.asked.ranked is None else {'ranked': given.asked.ranked}
+    response = table.fetch_sync(given.asked.params, connection, **options, **listing, **searched_for(given.search))
+    return response.to_dict()
+
+
+def oracle_answers(leg: Leg, given: Case, views: list[View], *, by_ref: bool) -> dict[int, dict[str, Any]]:
+    """What a table without limits answers over a store of each user's rows, by who asks."""
+    table, _ = built(given, None, by_ref=by_ref, caches={})
+    answers: dict[int, dict[str, Any]] = {}
+    for view in views:
+        with leg.engine.connect() as connection:
+            hidden = docs.c.id.not_in([row['id'] for row in view.rows])
+            connection.execute(docs.delete().where(hidden))
+            answers[view.asks] = sent(table, connection, given)
+            connection.rollback()
+    return answers
+
+
+def check(leg: Leg, given: Case, reached: Reached) -> None:
+    rows = store_of(given.asked.rows, given.seeds)
+    with leg.engine.begin() as connection:
+        filled(connection, rows)
+    views = views_of(given, rows)
+    by_ref = shared_key(given, views)
+    expected = oracle_answers(leg, given, views, by_ref=by_ref)
+    for view, answer in limited_answers(leg, given, views, by_ref=by_ref):
+        assert answer == expected[view.asks], f'base filter {view.base}, scope {view.scope}, asked by {view.asks}'
+    for view in views:
+        if expected[view.asks].get('error') is None and len(view.rows) < len(rows):
+            reached.see('answered with rows left out')
+            reached.see(*changed_by(given, view, expected[view.asks], by_ref=by_ref))
+
+
+def changed_by(given: Case, view: View, answer: dict[str, Any], *, by_ref: bool) -> Iterator[str]:
+    """What an answer that the limits changed was made of."""
+    if view.rows:
+        yield from sorted({f'limit: {name}' for limit in (view.base, view.scope) for name in names_of(limit)})
+        yield f'source: {given.source}'
+        yield from ('key: ref',) if by_ref else ()
+    yield from _asked_for(given.asked, answer)
+    if given.search is not None and answer['data']:
+        vector, words = given.search.vector is not None, given.search.text is not None
+        yield f'search: {given.search.children}, vector {vector}, text {words}'
+
+
+def _asked_for(asked_for: Asked, answer: dict[str, Any]) -> Iterator[str]:
+    body = asked_for.body
+    parts = {
+        'a filter': 0 < answer['recordsFiltered'] < answer['recordsTotal'],
+        'pages': 0 < len(answer['data']) < answer['recordsFiltered'],
+        'all rows': body['length'] == -1,
+        'a tree': 'searchBuilder' in body,
+        'panes': bool(answer.get('searchPanes')),
+        'cascade': bool(body.get('searchPanes_options', {}).get('cascade')) and bool(body.get('searchPanes')),
+        'the last pane': 'searchPanesLast' in body,
+        'lists': any((answer.get('columnControl') or {}).values()),
+        'ranked': bool(asked_for.ranked),
+        'a bound': asked_for.bound is not None,
+    }
+    return (f'asked: {name}' for name, given in parts.items() if given)
+
+
+#: What each property must have reached, in an answer that the limits changed
+ASKED = ['a filter', 'pages', 'all rows', 'a tree', 'panes', 'cascade', 'the last pane', 'lists', 'a bound']
+KEEP_NONE = {'false', 'in nothing'}
+CHANGED_BY = [*(f'limit: {name}' for name in KINDS if name not in KEEP_NONE), *(f'source: {name}' for name in SOURCES),
+              *(f'asked: {name}' for name in ASKED)]  # fmt: skip
+
+
+def pinned(cases: Iterable[Case]) -> Callable[[Callable[..., None]], Callable[..., None]]:
+    def decorate(test: Callable[..., None]) -> Callable[..., None]:
+        for each in reversed(list(cases)):
+            test = example(each)(test)
+        return test
+
+    return decorate
+
+
+SEEDS = [0, 7, 14, 33, 58]
+_LISTS = {'searchPanes_options': {'viewCount': True, 'viewTotal': True}, 'searchPanes': {'b': ['true']}}
+SEARCHED = ask('id', 's', 'n', 'b', search={'value': 'red'}, **_LISTS)
+UNFILTERED = ask('id', 's', 'n', 'b')
+#: The faults of 2.8.2, each a case of the property
+FAULTS = {
+    'text beside a limit': Case(SEARCHED, SEEDS, 'table', 'tenant 1', ('text with an or', 'an own operator')),
+    'a search beside text': Case(SEARCHED, SEEDS, 'join', None, ('a literal column', 'an own construct')),
+    'ranked beside text': Case(replace(UNFILTERED, ranked=[2, 1, 13]), SEEDS, 'alias', None, ('text with an or', None)),
+    'text inside a limit': Case(
+        UNFILTERED, SEEDS, 'table', None, (('and', 'text with an or', 'a boolean'), ('not', 'a literal column'))
+    ),
+    'one name in two limits': Case(
+        UNFILTERED, SEEDS, 'subquery', 'a named value', ('the same name in text', 'a value by params')
+    ),
+}
+if ON_SQLITE:
+    FAULTS['who asks'] = Case(SEARCHED, SEEDS, 'table', None, ('who asks', 'who asks'))
+    FAULTS['who asks, in text'] = Case(SEARCHED, SEEDS, 'table', None, ('who asks, in text', 'who asks, in text'))
+
+
+def each_kind(*, searches: bool) -> Iterator[Case]:
+    """Each kind of limit as the base filter once, alone and beside a scope, over each source in turn, so that none waits
+    for a draw."""
+    places, wanted = list(SOURCES), [([1, 2, 0], None), (None, 'red'), ([1, 2, 0], 'red')]
+    for turn, name in enumerate(KINDS):
+        search = Search(CHILDREN[turn % 4], *wanted[turn % 3]) if searches else None
+        scopes = (None, ('or', 'not tenant 1', 'text in a subquery'))
+        yield Case(UNFILTERED if searches else SEARCHED, SEEDS, places[turn % len(places)], name, scopes, search)
+    for part in EACH_PART:
+        if part.ranked is None or not searches:
+            search = Search('none', [1, 2, 0], None, top_k=30) if searches else None
+            yield Case(part, SEEDS, 'table', None, ('not tenant 1', 'text with an or'), search)
+    # each source and each kind of search with rows to show, and rows whose key two tenants share
+    for turn, (place, children) in enumerate(product(places, CHILDREN)):
+        search = Search(children, *wanted[turn % 3]) if searches else None
+        yield Case(UNFILTERED, SEEDS, place, None, ('a boolean compared', 'a function'), search)
+    yield Case(UNFILTERED, SEEDS, 'table', 'tenant 1', ('a boolean', 'between'), None, by_ref=True)
+
+
+@pytest.mark.filterwarnings('ignore::sqlalchemy.exc.SAWarning')
+def test_a_limited_table_answers_as_one_over_the_allowed_rows_alone(leg: Leg):
+    """PRD-F31, PRD-C15, PRD-C19: the invariant of the module's docstring for searches, SearchBuilder trees, panes,
+    ColumnControl, ranked lists, a bound of the count, orders and pages, over every kind of source, through a total
+    and an options cache two users and two tables share. Catches a limit written beside another without parentheses, one
+    whose named value another takes, one left out of a count or a list, and an entry of a cache shown to another user."""
+    reached = Reached()
+
+    @server_examples(350 if ON_SQLITE else 150)
+    @given(limited(searches=False))
+    @pinned([*FAULTS.values(), *each_kind(searches=False)])
+    def holds(case: Case) -> None:
+        check(leg, case, reached)
+
+    holds()
+    assert reached.lacks([*CHANGED_BY, 'asked: ranked', 'key: ref']) == []
+    assert reached.lacks(['answered with rows left out'], least=100) == []
+
+
+BY_VECTOR = Search('chunks', [1, 0, 0], None)
+SEARCH_FAULTS = {
+    'chunks and another table': Case(
+        UNFILTERED, SEEDS, 'table', None, ('not in chunks and users', 'exists over chunks'), BY_VECTOR
+    ),
+    'nested chunks': Case(UNFILTERED, SEEDS, 'alias', None, ('not in chunks of chunks', None), BY_VECTOR),
+    'chunks the app ties to nothing': Case(
+        UNFILTERED, SEEDS, 'table', None, ('in the owners of chunks, tied to nothing', None), BY_VECTOR
+    ),
+    'child texts': Case(
+        UNFILTERED, SEEDS, 'table', None, ('not in chunks and users', 'not exists over chunks'),
+        Search('chunks', None, 'red'),
+    ),
+    'a match with an or': Case(
+        UNFILTERED, SEEDS, 'table', 'tenant 1', ('a boolean', 'between'), Search('none', None, 'red', top_k=30)
+    ),
+    'a name in the score and in a limit': Case(
+        UNFILTERED, SEEDS, 'table', 'a named value', ('the same name in text', None), Search('none', None, 'red')
+    ),
+    'a distance by a key of two tenants': Case(
+        UNFILTERED, SEEDS, 'table', 'tenant 1', ('a boolean', 'between'),
+        Search('none', [1, 2, 0], None, top_k=30), by_ref=True,
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.filterwarnings('ignore::sqlalchemy.exc.SAWarning')
+def test_a_limited_search_by_meaning_answers_as_one_over_the_allowed_rows_alone(sqlite_vec_leg: Leg):
+    """PRD-F31, PRD-D26, PRD-F49, PRD-F50: the same with a query vector, a query text or both, over the rows' own vectors
+    and texts and over their chunks', a table, a join or a subquery. Catches a limit that a joined chunk changes, a match
+    condition that ends the limits beside it, a hidden row that takes a place among the nearest, and a distance or a
+    chunk read from a hidden row."""
+    reached = Reached()
+
+    @server_examples(200)
+    @given(limited(searches=True))
+    @pinned([*SEARCH_FAULTS.values(), *each_kind(searches=True)])
+    def holds(case: Case) -> None:
+        check(sqlite_vec_leg, case, reached)
+
+    holds()
+    kinds = [f'search: {children}, vector {vector}, text {words}'
+             for children in CHILDREN
+             for vector, words in ((True, False), (False, True), (True, True))]  # fmt: skip
+    assert reached.lacks([*CHANGED_BY, *kinds]) == []
+    assert reached.lacks(['answered with rows left out'], least=100) == []
+
+
+# -- what does not hold yet ---
+
+
+def shown(leg: Leg, *scopes: Any) -> list[list[int]]:
+    """The ids a table over the documents shows under each scope, one after the other."""
+    table, params = SQLTable(docs, [Column('id')]), request('id', length=50)
+    with leg.engine.connect() as connection:
+        return [[int(row['id']) for row in table.fetch_sync(params, connection, scope=scope).data] for scope in scopes]
+
+
+@pytest.mark.xfail(raises=AssertionError, strict=True, reason='#282: an OR in a wrapped condition ends the limit')
+@pytest.mark.parametrize('name', STILL_OPEN)
+def test_a_wrapped_condition_with_an_or_ends_no_condition_around_it(leg: Leg, name: str):
+    """PRD-F31: the condition means inside `not_()`, `where()` and `having()` what it reads as. Catches rows shown that
+    the limit leaves out."""
+    rows = store_of(UNFILTERED.rows, SEEDS)
+    with leg.engine.begin() as connection:
+        filled(connection, rows)
+    kept = [row['id'] for row in allowed(rows, (name,), STILL_OPEN)]
+    precondition(0 < len(kept) < len(rows), 'the limit leaves out every row or none')
+    assert shown(leg, STILL_OPEN[name].write(lambda column: docs.c[column])) == [kept]
+
+
+def test_a_value_given_by_a_callable_is_read_after_a_plain_one(leg: Leg):
+    """PRD-F31: `bindparam('id', callable_=...)` limits as the value it gives, also where the same condition with a plain
+    value was sent before. Catches the callable passed on: SQLAlchemy then sends NULL for it, and `is_distinct_from`
+    shows every tenant's rows."""
+    rows = store_of(UNFILTERED.rows, SEEDS)
+    with leg.engine.begin() as connection:
+        filled(connection, rows)
+    kept = [row['id'] for row in rows if row['tenant'] != 1]
+    plain = docs.c.tenant.is_distinct_from(bindparam('id', 1))
+    called = docs.c.tenant.is_distinct_from(bindparam('id', callable_=lambda: 1, type_=Integer))
+    assert shown(leg, plain, called) == [kept, kept]

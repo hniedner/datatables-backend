@@ -67,10 +67,12 @@ requirements and milestones. Notes about the application this was derived from l
   allowed to alter the database's scoped configuration;
   DuckDB
   needs no server: `uv sync --group duckdb`, `DTB_SQL_URL=duckdb:///<dir>/dtb_test.duckdb` alone (it has no async
-  driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; the pgvector search-by-meaning tests that need a database run on PostgreSQL only,
+  driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`, where `tests/test_limits_sql.py` runs too, owning the tables `dtb_test_limits_docs`,
+  `dtb_test_limits_users`, `dtb_test_limits_shares`, `dtb_test_limits_profiles`, `dtb_test_limits_chunks` and `dtb_test_limits_models`; the pgvector search-by-meaning tests that need a database run on PostgreSQL only,
   on a server with pgvector (CI uses `pgvector/pgvector:1.0.0-pg18`, and `0.8.7-pg18` for the vector tests alone) and `CREATE EXTENSION vector` run in the
   database; or
-  `uv run pytest tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py` with
+  `uv run pytest tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py
+  tests/test_limits_documents_live.py` with
   `DTB_OPENSEARCH_URL` naming an OpenSearch or an Elasticsearch cluster (the tests pick the client from its answer; an
   8.x Elasticsearch needs `uv pip install 'elasticsearch[async]<9'` and `uv run --no-sync`). SQL Server also needs
   Microsoft's ODBC Driver 18. The SQL tests own the tables `dtb_test_people`, `dtb_test_tags`, `dtb_test_stamps`,
@@ -84,10 +86,10 @@ requirements and milestones. Notes about the application this was derived from l
   named `dtb_test_dj_...` and Django's `django_content_type` (on PostgreSQL also in the database
   `dtb_test_django_other`, which it creates when it is missing), and the live OpenSearch tests own the indices
   `dtb-test-docs`, `dtb-test-docs-phrases`, `dtb-test-docs-lines`, `dtb-test-docs-panes`, `dtb-test-docs-oracle`,
-  `dtb-test-docs-ranked`, `dtb-test-docs-graph`, `dtb-test-docs-sveltedt`, `dtb-test-docs-vector`, `dtb-test-docs-vector-twin`, `dtb-test-docs-vector-edge`, `dtb-test-docs-vector-far`, `dtb-test-docs-vector-quantized`, `dtb-test-docs-nested`, `dtb-test-docs-nested-plain` and `dtb-test-docs-nanos`: each run drops them first. MongoDB: `uv run pytest tests/test_mongodb_live.py
-  tests/test_reference_mongodb.py` with `DTB_MONGODB_URL` naming a server (e.g. `mongodb://localhost:27017`; the tests use its database `dtb_test`;
-  CI runs 9.0.9 and 8.0.40 and also sets `DTB_MONGODB_VERSION`, which a test compares with the server's); the tests own the collections `dtb_test_live`, `dtb_test_live_folded` and
-  `dtb_test_oracle`, each dropped first.
+  `dtb-test-docs-ranked`, `dtb-test-docs-graph`, `dtb-test-docs-sveltedt`, `dtb-test-docs-vector`, `dtb-test-docs-vector-twin`, `dtb-test-docs-vector-edge`, `dtb-test-docs-vector-far`, `dtb-test-docs-vector-quantized`, `dtb-test-docs-nested`, `dtb-test-docs-nested-plain`, `dtb-test-docs-nanos`, `dtb-test-docs-limits`, `dtb-test-docs-limits-one` and `dtb-test-docs-limits-two`: each run drops them first. MongoDB: `uv run pytest tests/test_mongodb_live.py
+  tests/test_reference_mongodb.py tests/test_limits_documents_live.py` with `DTB_MONGODB_URL` naming a server (e.g. `mongodb://localhost:27017`; the tests use its database `dtb_test`;
+  CI runs 9.0.9 and 8.0.40 and also sets `DTB_MONGODB_VERSION`, which a test compares with the server's); the tests own the collections `dtb_test_live`, `dtb_test_live_folded`,
+  `dtb_test_oracle`, `dtb_test_limits`, `dtb_test_limits_one` and `dtb_test_limits_two`, each dropped first.
 
 The supported range is Python 3.12+ (tested on 3.12–3.15), Pydantic 2.10+ (2.12+ on 3.14 and 2.14+ on 3.15, the first
 with a wheel for each), SQLAlchemy 2.0.31+ (2.0.30 fails to import on 3.13), opensearch-py 2.6+, elasticsearch-py 8.19+, PyMongo 4.13+,
