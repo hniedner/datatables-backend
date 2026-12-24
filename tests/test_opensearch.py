@@ -283,6 +283,11 @@ NO_SHARD = {'total': 0, 'successful': 0, 'skipped': 0, 'failed': 0}
         pytest.param(
             IndexColumn('id', type='number', searchable=False), 'declares no number kind:', id='a number of no kind'
         ),
+        pytest.param(  # the type as an app reads it from its settings, a text of its own
+            IndexColumn('id', type=json.loads('"number"'), searchable=False),
+            'declares no number kind:',
+            id='a number of no kind, from settings',
+        ),
         pytest.param(IndexColumn('id', type='number', number='double'), 'declares number="double":', id='a double'),
         pytest.param(IndexColumn('id', type='date'), 'declares type="date":', id='a date'),
     ],

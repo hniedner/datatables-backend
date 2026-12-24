@@ -1561,6 +1561,13 @@ def test_an_unknown_path_is_told_of_child_vectors_only_where_it_names_vectors(dj
     assert ('chunks__embedding' in str(refused.value)) is (reader == 'vector_search'), str(refused.value)
 
 
+def test_an_unknown_vector_field_of_child_vectors_is_told_how_such_a_path_is_written(django_configured: None):
+    """PRD-D26: the relation is right and the field after it is not: the message still says how a path to child vectors is
+    written. Catches the advice lost for the second part of the path."""
+    with pytest.raises(SchemaError, match=r'is no field path of .*chunks__embedding'):
+        django_table(app().Folder, [Column('id')], vector_search=VectorSearch('leaves__nosuch', 3))
+
+
 @pytest.mark.parametrize('name', ['dtb_test_dj_a_leaf', 'dtb_test_dj_z_leaf'])
 def test_a_vector_field_of_a_parents_table_is_refused_whatever_the_tables_are_named(
     django_configured: None, monkeypatch: pytest.MonkeyPatch, name: str

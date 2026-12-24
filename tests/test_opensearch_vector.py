@@ -2508,7 +2508,7 @@ async def test_on_elasticsearch_a_fitting_dense_vector_returns_true_asked_with_i
         pytest.param(
             'cosine',
             mappings({'docs-1': dense_mapping(), 'docs-2': dense_mapping(element_type='bfloat16')}),
-            ('docs-1', 'docs-2'),
+            ('docs-1', 'docs-2', 'type dense_vector'),
             id='of-two-precisions',
         ),
         pytest.param(  # an index that holds no vector yet reports no `dims` where its mapping sets none
@@ -5024,6 +5024,18 @@ def test_an_exact_draw_failed_by_an_error_without_a_cause_is_told_by_the_errors_
     response = asyncio.run(elastic_answered(searched, request(*NAMES), client, scope=SCOPE, **nearest(QUERY)))
     assert row_keys(response) == DRAWN
     assert [vars(record)['error'] for record in caplog.records] == ['BadRequestError']
+
+
+def test_an_exact_draw_failed_for_two_causes_is_told_by_the_first(caplog: pytest.LogCaptureFixture):
+    """PRD-C21, #727: shards may fail one search for different reasons; the WARNING names the cause the engine lists first,
+    as its own message does. Catches another of them named."""
+    searched, client = vector_table(), elastic_cluster('sync')
+    refusal = elastic_error(400, 'no such field', kind='script_exception')
+    refusal.body['error']['root_cause'].append({'type': 'circuit_breaking_exception', 'reason': 'too large'})
+    client.refusal = refusal
+    response = asyncio.run(elastic_answered(searched, request(*NAMES), client, scope=SCOPE, **nearest(QUERY)))
+    assert row_keys(response) == DRAWN
+    assert [vars(record)['error'] for record in caplog.records] == ['script_exception']
 
 
 def test_a_refusal_holds_for_the_copies_elasticsearch_py_makes_of_a_client():

@@ -92,6 +92,7 @@ from ._opensearch.fields import fields_body
 from ._opensearch.fields import found_fields
 from ._opensearch.fields import nested_path
 from ._opensearch.fields import row_fields
+from ._opensearch.limits import query_limit
 from ._opensearch.lists import counts_body
 from ._opensearch.lists import list_body
 from ._opensearch.lists import pane_apart
@@ -468,7 +469,7 @@ class SearchTable:
         self._searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
         self._index: str = index
         self._columns: tuple[Column, ...] = tuple(held_column(column) for column in columns)
-        self._base_filter: dict[str, object] | None = dict(base_filter) if base_filter else None
+        self._base_filter: dict[str, object] | None = query_limit(base_filter, 'base_filter')
         self._row_hooks: RowHooks = check_row_hooks(row_hooks)
         self._total_cache: TotalStore | AsyncTotalStore | None = check_total_cache(total_cache)
         self._max_result_window: int = check_at_least_one(
@@ -511,7 +512,8 @@ class SearchTable:
         ``base_filter``, to ``recordsTotal``, ``recordsFiltered`` and the page alike (PRD-F31). It is written in the
         terms of the stored fields, as ``base_filter`` is, and built by the server from the authenticated user and
         never from the request: a scope taken from the request would let a client choose another user's documents.
-        Column hooks do not apply to it. ``None``, and an empty mapping, add nothing. Requests with equal scopes may
+        Column hooks do not apply to it. ``None``, and an empty mapping, add nothing; anything else
+        that is no mapping raises ``TypeError``. Requests with equal scopes may
         share a cached total; those with different ones never do (PRD-C15).
 
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once; only a
@@ -1016,7 +1018,7 @@ class SearchTable:
     def _limits(self, scope: Mapping[str, object] | None) -> list[Query]:
         """The base filter and the scope, which limit every count; an empty mapping is no clause, which OpenSearch would
         refuse."""
-        return [limit for limit in (self._base_filter, dict(scope) if scope else None) if limit]
+        return [limit for limit in (self._base_filter, query_limit(scope, 'scope')) if limit]
 
     def _limits_query(self, scope: Mapping[str, object] | None) -> Query:
         """The query of the base filter and the scope, the one option lists are read under (PRD-R8)."""

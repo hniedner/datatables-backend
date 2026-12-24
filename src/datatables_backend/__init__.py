@@ -7,7 +7,7 @@ The core needs only Pydantic. The backends are imported from their own modules, 
 ``datatables_backend.fastapi`` (``[fastapi]``).
 """
 
-__version__ = '2.7.0'
+__version__ = '2.8.0'
 
 from .cache import AsyncTotalStore
 from .cache import OptionsCache

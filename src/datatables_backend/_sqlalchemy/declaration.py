@@ -133,7 +133,8 @@ def check_base_filter(base_filter: object) -> Limit | None:
         return cast('Limit | None', base_filter)
     raise TypeError(
         f'base_filter must be a SQL expression, not {type(base_filter).__name__}: build it from the columns '
-        "(people.c.active == True), or wrap SQL text in sqlalchemy.text('...')."
+        '(people.c.active == True), read a select() by column.in_(select(...)), or wrap SQL text in '
+        "sqlalchemy.text('...')."
     )
 
 
