@@ -105,7 +105,7 @@ def everything() -> Scope:
 
 def checked(scope: object, argument: str) -> Scope:
     """``scope``, which ``argument`` takes, if it is one."""
-    if isinstance(scope, Scope):
+    if isinstance(scope, _Everything | _OneOf | _Several):
         return scope
     raise TypeError(
         f'{argument} takes a scope, not a {type(scope).__name__}: build it with equals(), one_of(), all_of(), any_of() '
@@ -120,7 +120,7 @@ def lowered_scope(scope: Scope, fields: Mapping[str, SourceField], key: SourceFi
     Raises:
         SchemaError: It names a field that is not declared.
         TypeError: A value is not of its field's type.
-        ValueError: A value is empty.
+        ValueError: A value is empty, or no finite number.
     """
     if isinstance(scope, _OneOf):
         return _values(scope, fields, key)
@@ -151,9 +151,8 @@ def _values(scope: _OneOf, fields: Mapping[str, SourceField], key: SourceField) 
             f'The scope names the field "{scope.name}", which the table does not declare. It declares '
             f'{", ".join(sorted(fields)) or "none"}: add a Column to limited_by=.'
         )
-    for value in scope.values:
-        _check(field, value)
-    return exactly(field, scope.values) if scope.values else no_row(key)
+    values = tuple(_plain(field, value) for value in scope.values)
+    return exactly(field, values) if values else no_row(key)
 
 
 #: The Python types of a value of each declared type
@@ -165,17 +164,37 @@ _TYPES: dict[ColumnType, tuple[type, ...]] = {
 }
 
 
-def _check(field: SourceField, value: object) -> None:
+def _plain(field: SourceField, value: object) -> object:
+    """``value``, checked, as its plain type: a subclass, such as a ``StrEnum``, may print itself as it likes, and
+    a cache key and an adapter's query read it as text."""
     if not _is_typed(field, value):
         raise TypeError(
             f'The scope on "{field.name}" takes a {field.type}, not a {type(value).__name__}. It compares exactly, so '
             'pass the value as the database holds it.'
         )
-    if value == '' or (isinstance(value, Decimal) and not value.is_finite()):
+    if isinstance(value, Decimal) and not value.is_finite():
+        raise ValueError(f'The scope on "{field.name}" takes a finite number.')
+    plain = _as_plain(value)
+    if plain == '':
         raise ValueError(
             f'The scope on "{field.name}" was given an empty value. A user without one has no rows of their own: '
             'answer them without a query, or pass any_of(), which matches no row.'
         )
+    return plain
+
+
+def _as_plain(value: object) -> object:
+    match value:
+        case str():
+            return str.__str__(value)
+        case Decimal():
+            return Decimal(value)
+        case int() if not isinstance(value, bool):
+            return int.__int__(value)
+        case date():
+            return date.fromordinal(date.toordinal(value))
+        case _:
+            return value
 
 
 def _is_typed(field: SourceField, value: object) -> bool:

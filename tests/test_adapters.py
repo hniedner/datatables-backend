@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import FrozenInstanceError
 from datetime import date
 from decimal import Decimal
+import functools
 import logging
 import sqlite3
 from typing import Any
@@ -75,6 +76,8 @@ COLUMNS = [
 NAMES = [column.name for column in COLUMNS]
 PANES: dict[str, Any] = {'searchPanes_options': {'viewCount': True}}
 
+
+ID_COLUMN = Column('id', type='number')
 
 # -- a recording adapter ---
 
@@ -807,6 +810,70 @@ async def test_lists_that_fit_alone_and_not_together_are_the_users_mistake(mode:
     table = table_of(kept, mode, limited_by=[Column('tenant')])
     answer = await fetch(table, request(*NAMES, **body), mode, scope=equals('tenant', 'acme'))
     assert (answer.errorCode, kept.calls) == ('invalid_filter', [])
+    assert answer.error is not None
+    assert 'tenant' not in answer.error  # a field the user neither sees nor can change
+
+
+class Traced(AsyncRecording):
+    """An async adapter whose `page` stands in a decorator, as one that traces or tries again."""
+
+    @staticmethod
+    def traced(page: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(page)
+        def call(*args: Any, **options: Any) -> Any:
+            return page(*args, **options)
+
+        return call
+
+    page = traced(AsyncRecording.page)
+
+
+async def test_an_async_adapter_in_a_decorator_is_an_async_one():
+    """PRD-X2: `fetch` answers over it and `fetch_sync` raises. Catches it taken for a sync one, whose coroutine would then
+    be read as the rows."""
+    table = AdapterTable(Traced(Recording()), COLUMNS, unique_key='id', limited_by=())
+    assert (await table.fetch(request('id'), Handle())).data == []
+    with pytest.raises(TypeError, match='async'):
+        table.fetch_sync(request('id'), Handle())
+
+
+def test_two_columns_of_one_field_have_one_type():
+    """PRD-X4: a row holds a field once, so two columns that read it as different types are refused, and of one type both
+    show it. Catches one of the two shown with the other's type."""
+    born = Column('born', type='date')
+    with pytest.raises(SchemaError, match='"born" and "text"'):
+        AdapterTable(Recording(), [ID_COLUMN, born, Column('text', field='born')], unique_key='id', limited_by=())
+    twice = [ID_COLUMN, born, Column('again', field='born', type='date')]
+    kept = Recording(rows=[{'id': 1, 'born': date(2024, 3, 5)}])
+    shown = table_of(kept, columns=twice).fetch_sync(request('id'), Handle()).data
+    assert shown == [{'id': 1, 'born': date(2024, 3, 5), 'again': date(2024, 3, 5)}]
+
+
+@pytest.mark.parametrize('columns', [None, 'id', Column('id'), ['id']], ids=['None', 'a text', 'one column', 'names'])
+@pytest.mark.parametrize('argument', ['columns', 'limited_by'])
+def test_columns_and_limits_are_lists_of_columns(argument: str, columns: Any):
+    """PRD-X2, PRD-X9: anything else raises, and None is not `()`. Catches a table whose author passed the setting of a limit
+    that was not set, which then shows every user every row."""
+    options: dict[str, Any] = {'columns': [ID_COLUMN], 'limited_by': (), argument: columns}
+    with pytest.raises(TypeError, match=argument):
+        AdapterTable(Recording(), unique_key='id', **options)
+
+
+@MODES
+async def test_a_hook_that_knows_no_value_finds_the_rows_without_one(mode: str):
+    """PRD-X3, PRD-D14: a `search_value` hook that returns None, as `codes.get` does, asks for a missing value, and in a list
+    for nothing, as on SQL. Catches None handed to an adapter as a value, which it can only fail on."""
+    kept = Recording()
+    hooked = Column('name', search_value={'one': 'ONE'}.get)
+    table = table_of(kept, mode, columns=[ID_COLUMN, hooked])
+    await fetch(table, request('id', 'name', column_search={'name': {'value': 'two'}}), mode)
+    assert kept.called('page')[-1]['clause'] == Missing(field=NAME)
+    for chosen, clause in (
+        (['two', 'one'], InList(field=NAME, values=('ONE',), fold=False)),
+        (['two'], And(nodes=(Missing(field=NAME), Not(node=Missing(field=NAME))))),
+    ):
+        await fetch(table, request('id', 'name', searchPanes={'name': chosen}), mode)
+        assert kept.called('page')[-1]['clause'] == clause
 
 
 def both(first: tuple[str, str, str], second: tuple[str, str, str]) -> dict[str, Any]:

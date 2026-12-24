@@ -49,10 +49,10 @@ class SyncAdapter[Handle, Clause](_Compiles[Clause], Protocol):
         order: Sequence[OrderEntry],
         fields: Sequence[SourceField],
         start: int,
-        length: int | None,
+        length: int,
     ) -> Sequence[Mapping[str, object]]:
-        """The rows from ``start``, ``length`` of them or all with None, in ``order``: each a mapping by
-        ``SourceField.source``, with values of the declared types."""
+        """The rows from ``start``, ``length`` of them at most, in ``order``: each a mapping that holds every one of
+        ``fields`` by its ``source``, with a value of the declared type, or None where the row has none."""
         ...
 
     def count(self, handle: Handle, clause: Clause | None, *, limit: int | None) -> int:
@@ -88,7 +88,7 @@ class AsyncAdapter[Handle, Clause](_Compiles[Clause], Protocol):
         order: Sequence[OrderEntry],
         fields: Sequence[SourceField],
         start: int,
-        length: int | None,
+        length: int,
     ) -> Sequence[Mapping[str, object]]:
         """``SyncAdapter.page``, awaited."""
         ...

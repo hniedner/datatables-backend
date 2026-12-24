@@ -85,6 +85,9 @@ def _values(node: plan.AnyEquals | plan.AnyOneOf) -> FilterNode:
 def _whole_text(node: plan.TextEquals) -> FilterNode:
     """A whole text in any case, or, as the column says or a ``search_value`` hook made it, exactly."""
     field = field_of(node.column)
+    value: object = node.value
+    if value is None:  # a search_value hook's word for "no value"
+        return Missing(field=field)
     if plan.folds(node.column):
         return TextMatch(field=field, value=str(node.value), where='whole')
     return InList(field=field, values=(node.value,), fold=False)
@@ -96,14 +99,25 @@ def _one_of(node: plan.AnyOneOf) -> FilterNode:
     parts = list(_listed(node, field))
     if node.empty:
         parts.append(Missing(field=field))
+    if not parts:
+        return no_row(field)
     return parts[0] if len(parts) == 1 else Or(nodes=tuple(parts))
 
 
 def _listed(node: plan.AnyOneOf, field: SourceField) -> Iterable[FilterNode]:
     if isinstance(node, plan.DateOneOf):
         return [_days(field, *plan.day_bounds(day)) for day in node.values]
-    fold = node.type == 'string' and plan.folds(node.column)
-    return [InList(field=field, values=node.values, fold=fold)] if node.values else []
+    values = _known(node.values)
+    return [InList(field=field, values=values, fold=_folds(node))] if values else []
+
+
+def _known(values: Iterable[object]) -> tuple[object, ...]:
+    """``values`` without None, which a ``search_value`` hook may return and which equals nothing."""
+    return tuple(value for value in values if value is not None)
+
+
+def _folds(node: plan.AnyOneOf) -> bool:
+    return node.type == 'string' and plan.folds(node.column)
 
 
 def _ranged(node: plan.Range | plan.Days) -> FilterNode:

@@ -46,7 +46,8 @@ class TextMatch:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class InList:
     """The field equals one of ``values``, of which there is at least one. ``fold`` says that text is compared in any
-    case; without it the comparison is exact, in case and in blanks."""
+    case; without it the comparison is exact, in case and in blanks. The values are of the field's type, but for a
+    column with a ``search_value`` hook: there they are what the hook returned, of any type, and never None."""
 
     field: SourceField
     values: tuple[object, ...]

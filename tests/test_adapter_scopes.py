@@ -474,6 +474,54 @@ def test_a_scope_that_says_nothing_clear_is_never_made(
     assert 'acme' not in str(found.value)
 
 
+class Mine(Scope):
+    """A scope an app made itself."""
+
+
+@pytest.mark.parametrize('own', [Scope(), Mine()], ids=['the class to annotate with', 'a class of the app'])
+def test_a_scope_no_function_made_is_refused(own: Scope):
+    """PRD-X8, PRD-X9: only what the functions return is a scope, as a scope, inside one and as a base filter. Catches an
+    object that names no limit taken for "every row"."""
+    table = AdapterTable(ADAPTER, [Column('id', type='number')], unique_key='id', limited_by=LIMITED_BY)
+    with pytest.raises(TypeError):
+        table.fetch_sync(request('id'), cast('Any', Handle()), scope=own)
+    with pytest.raises(TypeError):
+        all_of(own)
+    with pytest.raises(TypeError):
+        AdapterTable(ADAPTER, [Column('id', type='number')], unique_key='id', limited_by=(), base_filter=own)
+
+
+def test_limits_from_a_generator_are_limits(stored: Rows):
+    """PRD-X9: `limited_by` may be any iterable. Catches one read twice, whose second reading is empty: a table without a
+    limit, which asks for no scope and shows every row."""
+    limits: Any = (column for column in LIMITED_BY)
+    table = AdapterTable(ADAPTER, [Column('id', type='number')], unique_key='id', limited_by=limits)
+    with pytest.raises(TypeError, match='needs a scope'):
+        table.fetch_sync(request('id'), stored.connection)
+
+
+class Token(str):
+    """A text that does not print itself, as a wrapper of secrets."""
+
+    __slots__: tuple[str, ...] = ()
+
+    def __repr__(self) -> str:
+        return 'Token(***)'
+
+    __str__ = __repr__
+
+
+def test_two_values_that_print_alike_share_no_total_and_reach_the_adapter_plain():
+    """PRD-X7, PRD-X8: a value is read as its plain type. Catches a cache key made of what the value prints, by which one
+    tenant is told the other's total, and an adapter handed a text that prints as another."""
+    kept, params = Recording(), request('id', search={'value': 'a'})
+    table = table_of(kept, limited_by=[Column('tenant')], total_cache=TotalCache(60))
+    for name in ('acme', 'zeta'):
+        table.fetch_sync(params, Handle(), scope=equals('tenant', Token(name)), cache_namespace='x')
+    assert len(kept.called('count')) == 4
+    assert "'zeta'" in repr(kept.called('page')[-1]['clause'])
+
+
 UNSAID = 'Zyx-secret'  # a value no message may hold
 #: A scope whose field or value is wrong: made without an error, since only a table knows the types; the field its
 #: message names

@@ -52,6 +52,7 @@ from ..cache import drive
 from ..cache import lists_of
 from ..cache import require_sync_store
 from ..cache import stored_total
+from ..columns import Column
 from ..protocol import ALL_ROWS
 from ..protocol import DTParams
 from ..protocol import DTResponse
@@ -72,7 +73,6 @@ from .scopes import checked
 from .scopes import lowered_scope
 
 if TYPE_CHECKING:
-    from ..columns import Column
     from .protocols import AsyncAdapter
     from .protocols import AsyncOptionsAdapter
     from .protocols import SyncAdapter
@@ -91,7 +91,7 @@ class _Page:
     order: Sequence[OrderEntry]
     fields: Sequence[SourceField]
     start: int
-    length: int | None
+    length: int
 
 
 class _Waits[Clause](Protocol):
@@ -223,10 +223,12 @@ class AdapterTable[Handle, Clause]:
         self._max_options: int = check_max_options(max_options)
         self._adapter: SyncAdapter[Handle, Clause] | AsyncAdapter[Handle, Clause] = adapter
         _check_supports(adapter.supports)
-        self._columns: tuple[Column, ...] = _declared(columns)
+        self._columns: tuple[Column, ...] = _declared(columns, 'columns')
+        check_declaration(self._columns, _describe)
+        _check_sources(self._columns)
         check_options(self._columns, _describe, self._unlistable)
         self._key: tuple[SourceField, ...] = tuple(map(field_of, declared_key(self._columns, unique_key)))
-        self._limited_by: dict[str, SourceField] = _fields(_declared(limited_by) if limited_by else ())
+        self._limited_by: dict[str, SourceField] = _fields(_declared(limited_by, 'limited_by'))
         _check_names(self._limited_by, _fields(self._columns))
         self._base: FilterNode | None = self._based(base_filter)
 
@@ -365,6 +367,9 @@ class AdapterTable[Handle, Clause]:
             return self._under(node)
         except RefusedValueError as found:
             column = next((column for column in self._columns if column.name == found.field.name), None)
+            if column is None:  # a field of the scope, which the user cannot see or change
+                reason = 'The filters hold more values together than the source takes. Remove some of them.'
+                raise mistake('datatables_search_refused', reason) from None
             event = _REFUSED.get(found.field.type, 'datatables_search_refused')
             raise mistake(event, str(found), column) from None
 
@@ -525,24 +530,51 @@ def _check_supports(supports: frozenset[str]) -> None:
 
 
 def _is_async(adapter: object) -> bool:
-    return inspect.iscoroutinefunction(getattr(adapter, 'page', None))
+    """Whether the adapter's ``page`` is an ``async def``, also inside a decorator made with ``functools.wraps``."""
+    page: object = getattr(adapter, 'page', None)
+    if not callable(page):
+        return False
+    return inspect.iscoroutinefunction(cast('object', inspect.unwrap(page)))
 
 
-def _declared(columns: Sequence[Column]) -> tuple[Column, ...]:
-    """The table's columns, of which an adapter reads one value per row."""
-    check_declaration(columns, _describe)
-    for column in columns:
-        if (described := one_backend(column)) is not None:
+def _declared(given: Sequence[Column], argument: str) -> tuple[Column, ...]:
+    """The columns ``argument`` was given, of which an adapter reads one value per row.
+
+    Raises:
+        TypeError: It is no list of columns; None is no way to say that a table is limited by no field.
+    """
+    columns: tuple[object, ...] = tuple(given) if hasattr(type(given), '__iter__') else (None,)
+    if not all(isinstance(column, Column) for column in columns):
+        raise TypeError(f'{argument} takes a list of Column(...), and () for none.')
+    declared = cast('tuple[Column, ...]', columns)
+    for column in declared:
+        _check_plain(column)
+    return declared
+
+
+def _check_plain(column: Column) -> None:
+    """Raise ``SchemaError`` for a column of another kind than an adapter reads: one plain value per row."""
+    if (described := one_backend(column)) is not None:
+        raise SchemaError(
+            f'The column "{column.name}" is {described}, and a table over an adapter ignores what it adds. Declare '
+            f'it as Column("{column.name}", ...) instead.'
+        )
+    if column.many:
+        raise SchemaError(
+            f'The column "{column.name}" declares many=True, which a table over an adapter does not answer: '
+            'declare a column of one value per row.'
+        )
+
+
+def _check_sources(columns: Sequence[Column]) -> None:
+    """Raise ``SchemaError`` for a field two columns read as different types: a row holds it once, as one of them."""
+    types: dict[str, SourceField] = {}
+    for field in map(field_of, columns):
+        if types.setdefault(field.source, field).type != field.type:
             raise SchemaError(
-                f'The column "{column.name}" is {described}, and a table over an adapter ignores what it adds. Declare '
-                f'it as Column("{column.name}", ...) instead.'
+                f'The columns "{types[field.source].name}" and "{field.name}" read one field as different types: '
+                'declare one type for both.'
             )
-        if column.many:
-            raise SchemaError(
-                f'The column "{column.name}" declares many=True, which a table over an adapter does not answer: '
-                'declare a column of one value per row.'
-            )
-    return tuple(columns)
 
 
 def _check_names(limits: Mapping[str, SourceField], columns: Mapping[str, SourceField]) -> None:
