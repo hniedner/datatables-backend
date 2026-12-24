@@ -27,6 +27,7 @@ from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import Grouping
 from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.sql.selectable import FromGrouping
+from sqlalchemy.sql.visitors import iterate
 
 from ..protocol import SchemaError
 
@@ -56,8 +57,8 @@ def check_limit(own: frozenset[FromClause], limit: object, argument: str, *besid
 
     Raises:
         TypeError: ``limit`` is no SQL expression, None or bool.
-        SchemaError: ``limit`` or one ``beside`` it reads a table that nothing joins, or ``limit`` is an ``or_()`` of no
-            conditions, or holds one as a part that must hold.
+        SchemaError: ``limit`` or one ``beside`` it reads a table that nothing joins, or ``limit`` holds an ``or_()`` of
+            no conditions.
     """
     if limit is None or isinstance(limit, bool):
         return own
@@ -90,11 +91,9 @@ def _element(expression: object, argument: str) -> ClauseElement:
     return expression
 
 
-# -- one of no conditions ---
-
-
 def _refuse_one_of_none(condition: ClauseElement, argument: str) -> None:
-    if _one_of_none(condition):
+    """Raise ``SchemaError`` for an ``or_()`` of no conditions anywhere in ``condition``, its subqueries included."""
+    if any(isinstance(part, BooleanClauseList) and _is_empty_or(part) for part in iterate(condition)):
         raise SchemaError(
             f'{argument} holds an or_() of no conditions, which SQLAlchemy leaves out: every row would be shown. For a '
             'list that may be empty use column.in_(values): an empty list then matches no row. None is the way to pass '
@@ -102,14 +101,8 @@ def _refuse_one_of_none(condition: ClauseElement, argument: str) -> None:
         )
 
 
-def _one_of_none(condition: ClauseElement) -> bool:
-    """Whether ``condition``, or a part of an ``and_()`` in it, is an ``or_()`` of no conditions."""
-    condition = _unwrapped(condition)
-    if not isinstance(condition, BooleanClauseList):
-        return False
-    if condition.operator is operators.or_:
-        return not condition.clauses
-    return any(map(_one_of_none, condition.clauses))
+def _is_empty_or(conditions: BooleanClauseList) -> bool:
+    return conditions.operator is operators.or_ and not conditions.clauses
 
 
 # -- the tables, and what joins them ---

@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from collections.abc import Sequence
 from typing import cast
 
 from .._limits import document_limit
 from ..protocol import SchemaError
 
-#: The clause lists of a ``bool`` query
+#: The clause lists of a ``bool`` query, and the keys that ask for one of its ``should``
 _CLAUSES = ('must', 'filter', 'should', 'must_not')
+_ONE_OF = ('should', 'minimum_should_match')
 
 
 def query_limit(limit: object, argument: str) -> dict[str, object] | None:
@@ -18,34 +18,30 @@ def query_limit(limit: object, argument: str) -> dict[str, object] | None:
 
     Raises:
         TypeError: as ``document_limit``.
-        SchemaError: the query, or a part of it that must hold, is a ``bool`` of an empty ``should`` alone.
+        SchemaError: a ``bool`` anywhere in the query asks for one of no clauses.
     """
     query = document_limit(limit, argument)
-    if query is not None and _one_of_none(query):
+    if _one_of_none(query):
         raise SchemaError(
-            f'{argument} holds a bool query whose only clause is an empty should, which matches every document. For a '
-            'list that may be empty use a terms query, {"terms": {"tenant": [...]}}: an empty list then matches no '
-            'document. None is the way to pass no limit.'
+            f'{argument} holds a bool query that asks for one of an empty should and has no other clause, which '
+            'matches every document. For a list that may be empty use a terms query, {"terms": {"tenant": [...]}}: an '
+            'empty list then matches no document. None is the way to pass no limit.'
         )
     return query
 
 
-def _one_of_none(query: object) -> bool:
-    """Whether ``query``, or a part of a ``bool`` in it that must hold (``must``, ``filter``), asks for one of no
-    clauses."""
-    clauses = _clauses(query)
-    return clauses == {'should': []} or any(map(_one_of_none, clauses.get('must', []) + clauses.get('filter', [])))
+def _one_of_none(part: object) -> bool:
+    """Whether ``part`` of a query is or holds a ``bool`` that asks for one of no clauses and has no other."""
+    if isinstance(part, list | tuple):
+        return any(map(_one_of_none, cast('list[object]', part)))
+    if not isinstance(part, Mapping):
+        return False
+    query = cast('Mapping[str, object]', part)
+    return _asks_for_none(query.get('bool')) or any(map(_one_of_none, query.values()))
 
 
-def _clauses(query: object) -> dict[str, list[object]]:
-    """The clause lists of a ``bool`` query by their names; none for another query."""
-    asked = cast('Mapping[str, object]', query).get('bool') if isinstance(query, Mapping) else None
+def _asks_for_none(asked: object) -> bool:
     if not isinstance(asked, Mapping):
-        return {}
-    named = cast('Mapping[str, object]', asked)
-    return {name: _listed(named[name]) for name in _CLAUSES if name in named}
-
-
-def _listed(clauses: object) -> list[object]:
-    """A clause list, which may be written as its one clause."""
-    return list(cast('Sequence[object]', clauses)) if isinstance(clauses, list | tuple) else [clauses]
+        return False
+    clauses = cast('Mapping[str, object]', asked)
+    return any(name in clauses for name in _ONE_OF) and not any(clauses.get(name) for name in _CLAUSES)

@@ -489,11 +489,13 @@ an `and_()` of nothing on SQL, add nothing either.
 - `DjangoTable` takes a QuerySet, which joins through the model's relations; a table named in `extra(tables=...)` is SQL
   text, not checked either. A query on `SearchTable` or `MongoTable` reads the one index or collection.
 - For a list that may be empty, such as a user's teams, use what matches nothing then: `docs.c.team_id.in_(teams)`,
-  `{'terms': {'team': teams}}`, `{'team': {'$in': teams}}`. One of no conditions, `or_(*[])` or a `bool` query of an empty
-  `should`, would show every row and raises `SchemaError`; MongoDB refuses an empty `$or` itself.
+  `team__in=teams` on Django, `{'terms': {'team': teams}}`, `{'team': {'$in': teams}}`. One of no conditions, `or_(*[])`
+  or a `bool` query of an empty `should`, shows every row, so it raises `SchemaError` where the library sees it. It
+  cannot see one that is gone: a query builder drops an empty `should` and leaves `{'bool': {}}`, which adds nothing, as
+  `{}` does.
 - Write the case without a limit as `None`: `scope=None if user.is_admin else {'tenant': user.tenant}`. On OpenSearch
-  and MongoDB, `scope=user.tenant and {...}` is `''` for a user without a tenant, and raises `TypeError`. On SQL SQLAlchemy
-  reads a scope of `False` as a condition that no row meets, and one of `True` as none.
+  and MongoDB, `scope=user.tenant and {...}` is `''` for a user without a tenant, and raises `TypeError`. On SQL a scope
+  of `False` shows no row, and one of `True` every row.
 - The total cache keeps a total per scope (the docstring of `TotalCache`), so one shared cache stays right; set its
   `max_entries` to at least the number of users, as above. Pass only values that are the same on each request: a
   `datetime.now()` never finds its total again, and one entry is stored for each request until `max_entries` (the

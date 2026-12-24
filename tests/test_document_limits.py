@@ -3,6 +3,7 @@ or None for no limit. A limit that comes out as something else, or as one of no 
 
 It runs against clients that record what they are sent; tests/test_opensearch_live.py holds what the engines answer."""
 
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -81,12 +82,23 @@ async def test_none_and_an_empty_mapping_add_nothing(kind: str, entry: str, limi
     assert expected[1]
 
 
-#: One of no clauses, alone and as a part that must hold
+#: One of no clauses, alone and at every place a query may hold it; what a query builder leaves of it, too
+_NONE: dict[str, Any] = {'bool': {'should': []}}
+_OWNER = {'term': {'owner': 'me'}}
 ONE_OF_NONE: list[Any] = [
-    {'bool': {'should': []}},
+    _NONE,
     {'bool': {'should': (), 'minimum_should_match': 1}},
-    {'bool': {'filter': [{'term': {'public': True}}, {'bool': {'should': []}}]}},
-    {'bool': {'must': {'bool': {'should': []}}}},
+    {'bool': {'should': None}},
+    {'bool': {'minimum_should_match': 1}},
+    {'bool': {'must': [], 'should': [], 'filter': None, 'must_not': []}},
+    {'bool': {'filter': [{'term': {'public': True}}, _NONE]}},
+    {'bool': {'filter': [{'bool': {'must': {'bool': {'filter': [_NONE]}}}}]}},
+    {'bool': {'should': [_OWNER, _NONE]}},
+    {'bool': {'must_not': [_NONE]}},
+    {'constant_score': {'filter': _NONE}},
+    {'nested': {'path': 'teams', 'query': _NONE}},
+    {'dis_max': {'queries': (_OWNER, _NONE)}},
+    MappingProxyType(_NONE),
 ]
 
 
@@ -95,7 +107,8 @@ ONE_OF_NONE: list[Any] = [
 async def test_a_bool_query_of_an_empty_should_is_refused_before_anything_is_sent(entry: str, limit: Any):
     """PRD-F31: `{'bool': {'should': [term(team) for team in user.teams]}}` for a user of no team matches every document
     (tests/test_opensearch_live.py). `SchemaError` names the `terms` query, whose empty list matches none; as a base
-    filter it is raised when the table is built. Catches it sent, alone or inside `filter` or `must`."""
+    filter it is raised when the table is built. Catches it sent, wherever it stands: beside "mine" in a `should` it
+    lets every document through, too."""
     refused, sent = await answer('search', entry, table('search'), scope=limit)
     assert isinstance(refused, SchemaError), refused
     assert str(refused).startswith('scope holds a bool query'), refused
@@ -109,8 +122,10 @@ async def test_a_bool_query_of_an_empty_should_is_refused_before_anything_is_sen
     'limit',
     [
         {'bool': {'must': [{'term': {'tenant': 1}}], 'should': [], 'filter': []}},
-        {'bool': {'must': [], 'should': [], 'filter': [], 'must_not': []}},
-        {'bool': {'must_not': [{'bool': {'should': []}}]}},
+        {'bool': {'must_not': [{'term': {'tenant': 2}}], 'should': []}},
+        {'bool': {'must': [], 'filter': []}},
+        {'bool': {}},
+        {'term': {'bool': {'value': 'a field of that name'}}},
         {'bool': {'should': [{'term': {'tenant': 1}}]}},
         {'bool': {'should': {'term': {'tenant': 1}}}},
         {'terms': {'tenant': []}},
@@ -118,8 +133,8 @@ async def test_a_bool_query_of_an_empty_should_is_refused_before_anything_is_sen
     ids=repr,
 )
 async def test_a_query_that_is_no_empty_should_is_sent_as_it_is(limit: Any):
-    """PRD-F31: a query builder writes every clause list, empty ones too, and a negation of nothing matches everything
-    rightly. Catches a refusal of either."""
+    """PRD-F31: a query builder writes every clause list, empty ones too: an empty `should` beside another clause is
+    none, and a `bool` that asks for nothing adds nothing, as `{}` does. Catches a refusal of either."""
     found, sent = await answer('search', 'fetch_sync', table('search'), scope=limit)
     assert found.error is None
     assert repr(limit) in repr(sent[0])

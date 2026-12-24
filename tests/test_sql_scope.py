@@ -844,13 +844,18 @@ def test_an_empty_and_still_limits_nothing(db: Databases):
         pytest.param(lambda: or_(*NOTHING), id='alone'),
         pytest.param(lambda: and_(people.c.active, or_(*NOTHING)), id='in-an-and'),
         pytest.param(lambda: and_(people.c.id > 0, and_(people.c.id > 0, or_(*NOTHING).label('x'))), id='deep-in-ands'),
+        pytest.param(
+            lambda: or_(people.c.tenant == MINE, and_(people.c.active, or_(*NOTHING))), id='in-one-arm-of-an-or'
+        ),
+        pytest.param(
+            lambda: people.c.id.in_(select(notes.c.person_id).where(notes.c.id > 0, or_(*NOTHING))), id='in-a-subquery'
+        ),
     ],
 )
 def test_an_or_of_nothing_is_refused(db: Databases, limit: Callable[[], Any]):
     """PRD-F31: `or_(*(people.c.team_id == team for team in teams))` for a user of no team asks for one of no
     conditions, which no row meets, but SQLAlchemy leaves it out and shows every row the rest allows, asserted first.
-    The message names `in_()`, whose empty list matches no row. Catches it taken for no limit, alone or as a part that
-    must hold."""
+    The message names `in_()`, whose empty list matches no row. Catches it taken for no limit, wherever it stands."""
     shown = db.paired(people, limit())
     assert set(shown) - set(OWN), shown
     for refused in (

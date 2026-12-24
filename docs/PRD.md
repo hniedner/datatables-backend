@@ -1350,9 +1350,9 @@ naming a table outside the source is refused; a subquery is always the way out. 
 `text()` cannot be read, so both pass. The rule finds a table that nobody joined. It does not judge the join, which may
 still hold for every pair of rows.
 
-One of no conditions raises `SchemaError` too, on SQL an `or_()` and on OpenSearch a `bool` query of an empty `should`
-alone, as the whole limit or as a part that must hold (inside an `and_()`, a `must` or a `filter`): no row meets it, but
-the query reads as no condition.
+One of no conditions raises `SchemaError` too, wherever it stands in a scope or a base filter: on SQL an `or_()`, on
+OpenSearch a `bool` query that asks for one of an empty `should` and has no other clause. No row meets it, but the
+database reads it as no condition.
 
 - **Reason:** The database pairs every row with every row of a table that nothing joins, so where that table has one
   matching row, every user is shown every row, and SQLAlchemy only warns. Row-level scoping belongs to the server, not the client; a scope that differs per user is passed per
