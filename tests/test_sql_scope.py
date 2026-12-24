@@ -440,6 +440,37 @@ def test_a_base_filter_over_a_table_the_source_is_not_joined_to_is_refused_when_
     checked_message(refused, 'base_filter', case.name)
 
 
+@pytest.mark.parametrize(
+    ('source', 'condition', 'around'),
+    [
+        pytest.param(person, people.c.tenant == MINE, 'person', id='an-alias'),
+        pytest.param(picked, people.c.tenant == MINE, 'picked', id='a-subquery'),
+        pytest.param(picked, Person.tenant == MINE, 'picked', id='a-mapped-class-in-a-subquery'),
+        pytest.param(recent, people.c.tenant == MINE, 'recent', id='a-cte'),
+        pytest.param(joined_picked, people.c.tenant == MINE, 'picked', id='a-subquery-in-a-join'),
+        pytest.param(
+            select(people).subquery(), people.c.tenant == MINE, 'an unnamed subquery or alias', id='an-unnamed-subquery'
+        ),
+    ],
+)
+def test_a_refusal_of_the_table_inside_the_source_names_the_source_to_use(source: Any, condition: Any, around: str):
+    """PRD-F31: `people.c.id` compared in an `exists()` limits nothing where the source is made of `people`, so the message says
+    whose columns to use, there too. Catches an app that repairs a refused scope with the same wrong column, which
+    nothing refuses."""
+    with pytest.raises(SchemaError) as refused:
+        table_of(source, base_filter=condition)
+    message = str(refused.value)
+    assert f'people (inside the source: use the columns of {around} in its place, in an exists() too)' in message
+
+
+@pytest.mark.parametrize('name', ['another-table', 'an-alias-of-the-source'])
+def test_a_refusal_of_a_table_outside_the_source_does_not_call_it_inside(name: str):
+    """PRD-F31: Catches the advice of the test above given for a table the source does not hold."""
+    with pytest.raises(SchemaError) as refused:
+        table_of(people, base_filter=REFUSED[name].condition)
+    assert 'inside the source' not in str(refused.value)
+
+
 def test_a_table_joined_in_one_arm_of_an_or_is_refused_where_only_the_own_rows_repeat(db: Databases):
     """PRD-F31: "my tenant's people, or those shared with me" written with a join in one arm shows Ann and Cy once for
     each of the 4 profiles that satisfies the other arm, so the counts and the pages are wrong though nobody
@@ -728,6 +759,88 @@ PASSING = {
 }
 
 
+#: Every way out that the message, docs/usage.md and the notes of 2.8.0 and 2.8.1 name for a refused limit
+_IS_USERS = profiles.c.user == USER
+REMEDIES = {
+    'an-exists': Limiting(people, exists().where(_LINKED, _IS_USERS), [1]),
+    'an-exists-tied-to-an-alias': Limiting(person, exists().where(profiles.c.person_id == person.c.id, _IS_USERS), [1]),
+    'an-exists-tied-to-a-subquery': Limiting(
+        picked, exists().where(profiles.c.person_id == picked.c.id, profiles.c.user == ANOTHER, picked.c.id < 4), [2, 3]
+    ),
+    'an-exists-tied-to-a-cte': Limiting(
+        recent, exists().where(profiles.c.person_id == recent.c.id, profiles.c.group_id == 1), [3]
+    ),
+    'a-key-in-a-select-over-a-subquery': Limiting(
+        picked, picked.c.id.in_(select(profiles.c.person_id).where(profiles.c.group_id == 1)), [3]
+    ),
+    'an-exists-in-an-or': Limiting(people, or_(people.c.id == 4, exists().where(_LINKED, _IS_USERS)), [1, 4]),
+    'one-value-of-a-table-of-one-row': Limiting(
+        people, people.c.tenant == select(archive.c.tenant).scalar_subquery(), OWN
+    ),
+    **{
+        f'an-exists-with-{name}': Limiting(people, exists().where(tie, _IS_USERS), [1])
+        for name, tie in {
+            'a-function-of-both': func.abs(profiles.c.person_id - people.c.id) == 0,
+            'an-operator-of-the-apps-own': profiles.c.person_id.op('=')(people.c.id),
+            'a-difference': profiles.c.person_id - people.c.id == 0,
+            'a-list-of-the-others-columns': people.c.id.in_([profiles.c.person_id]),
+            'a-case': case((_LINKED, 1), else_=0) == 1,
+            'a-cast': cast(_LINKED, Integer) == 1,
+            'a-comparison-with-true': _LINKED.is_(True),
+            'text': text('profiles.person_id = people.id'),
+            'a-literal-column': literal_column('profiles.person_id = people.id', Boolean),
+            'a-not': not_(profiles.c.person_id != people.c.id),
+            'one-value-for-both': and_(people.c.id == 1, profiles.c.person_id == 1),
+        }.items()
+    },
+}
+
+
+@pytest.mark.parametrize('case', [pytest.param(each, id=name) for name, each in REMEDIES.items()])
+@pytest.mark.parametrize('entry', ['fetch_sync', 'fetch'])
+async def test_every_way_out_that_is_advised_limits_the_rows(db: Databases, entry: str, case: Limiting):
+    """PRD-F31: what the message and the documents tell an app to write in place of a refused limit shows the rows it
+    was written for and counts no other. Catches advice that is accepted and shows every row, as 2.8.0's was over a
+    subquery."""
+    response = await db.answer(entry, table_of(case.source), request('id'), scope=case.condition)
+    count = len(case.kept)
+    assert (ids(response), response.recordsTotal, response.recordsFiltered) == (case.kept, count, count)
+
+
+@pytest.mark.parametrize('source', [person, picked, recent], ids=['an-alias', 'a-subquery', 'a-cte'])
+def test_an_exists_that_names_the_table_inside_the_source_is_not_seen(db: Databases, source: Any):
+    """PRD-F31, today's result: what a subquery reads is not checked, so an `exists()` tied to `people` where the source is made
+    of it holds for every row, as docs/usage.md warns. "An admin sees all" has the same shape and is right."""
+    scope = exists().where(_LINKED, _IS_USERS)
+    assert ids(table_of(source).fetch_sync(request('id'), db.session, scope=scope)) == db.paired(source)
+
+
+@pytest.mark.filterwarnings('ignore:SELECT statement has a cartesian product')  # of the last scope
+def test_a_lateral_is_read_by_its_tables_in_an_exists():
+    """PRD-F31: the notes' two ways out for a `lateral()` show its one person, on DuckDB, as SQLite has no LATERAL. The
+    lateral itself read in an `exists()` shows every person, which the message and docs/usage.md warn of. Catches that
+    advised."""
+    _ = pytest.importorskip('duckdb_engine', reason='duckdb-engine is not installed: uv sync --group duckdb')
+    inside = select(profiles.c.person_id, profiles.c.user).where(_LINKED).lateral('its_profile')
+    engine = create_engine('duckdb:///:memory:', poolclass=StaticPool)
+    table = table_of(people)
+    with Session(engine) as session:
+        for each in (people, profiles):
+            columns = ', '.join(f'"{column.name}" {column.type.compile(engine.dialect)}' for column in each.columns)
+            _ = session.execute(text(f'CREATE TABLE {each.name} ({columns})'))
+            _ = session.execute(each.insert(), ROWS[each])
+        shown = [
+            ids(table.fetch_sync(request('id'), session, scope=scope))
+            for scope in (
+                exists().where(_LINKED, _IS_USERS),
+                and_(inside.c.person_id == people.c.id, inside.c.user == USER),
+                exists().where(inside.c.user == USER),
+            )
+        ]
+    engine.dispose()
+    assert shown == [[1], [1], EVERY]
+
+
 @pytest.mark.parametrize('case', [pytest.param(each, id=name) for name, each in PASSING.items()])
 def test_a_condition_that_limits_the_rows_is_answered_as_a_scope_and_as_a_base_filter(db: Databases, case: Limiting):
     """PRD-F31: the source's own columns, a subquery, a table joined by a condition that must hold and SQL text limit
@@ -781,12 +894,16 @@ def test_a_scope_reads_a_table_the_base_filter_joins(db: Databases):
 )
 def test_a_lateral_subquery_is_another_table(inside: Any):
     """PRD-F31: whether a `lateral()` is computed for each row or for all at once cannot be read, so it needs a comparison
-    with the source like any table; its words in an `exists()` need none. SQLite has no LATERAL, so the table is only
-    built. Catches one taken for joined by what it names inside."""
+    with the source like any table, and the message says that an `exists()` must read its tables and not itself. SQLite
+    has no LATERAL, so the table is only built. Catches one taken for joined by what it names inside."""
     lateral = inside.add_columns(profiles.c.person_id).lateral('its_profile')
     with pytest.raises(SchemaError) as refused:
         table_of(people, base_filter=lateral.c.user == USER)
     checked_message(refused, 'base_filter', 'its_profile')
+    assert (
+        "its_profile (a lateral(): compare one of its columns with the source's, or read the tables inside it"
+        in str(refused.value)
+    )
     joined = and_(lateral.c.person_id == people.c.id, lateral.c.user == USER)
     assert table_of(people, base_filter=joined) is not None
 

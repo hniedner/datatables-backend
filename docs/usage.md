@@ -476,8 +476,11 @@ an `and_()` of nothing on SQL, add nothing either.
 - On SQL, use the columns of the very object the table was built on: of an alias the alias's, of
   `rows = select(...).subquery()` those of `rows.c`, not those of the table inside it. To limit by another table, read
   it in a subquery that compares its column with the source's, such as
-  `exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == user.id)`; an `exists()` that compares nothing with
-  the source is the same for every row.
+  `exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == user.id)`.
+- **An `exists()` that compares nothing with the source holds for every row or for none, and nothing refuses it.** Where
+  the source is `rows`, the comparison inside is with `rows.c.id`: with `docs.c.id` the `exists()` reads `docs` a second
+  time, and a user with whom one row is shared sees every row. The same comes of a `lateral()` read inside an
+  `exists()`, which loses its tie to the source: read the tables of the lateral there instead.
 - A scope or `base_filter` on another table that nothing joins to the source raises `SchemaError`, since the database
   would pair each row with every row of that table. Another table is joined only by a condition that must hold and is
   one comparison (`==`, an order, `between()`, `is_()`, a pattern), each side of which reads exactly one table:
@@ -485,7 +488,7 @@ an `and_()` of nothing on SQL, add nothing either.
   yours. An `or_()` joins what each of its parts does, and a table function such as `func.json_each(docs.c.tags)` is
   joined to what its arguments read. Nothing else is a join: not `!=`, `not_()` of an equality, `in_()`, a function over both
   tables, `.op(...)`, PostgreSQL's array, JSONB and range operators, or `text()`. Write such a condition in an
-  `exists()`. Where the `base_filter` joins the table already, a
+  `exists()`, with the source's own columns. Where the `base_filter` joins the table already, a
   scope names its columns directly, as SQLAlchemy refuses an `exists()` over it.
 - The check finds a table that nobody joined. It does not judge the join: `archive.c.tenant == docs.c.id * 0 + 7` passes
   and limits nothing. So test a scope with two users. Python's own `and` between
@@ -1103,7 +1106,9 @@ the machine's file cache was dropped a request took up to 1.7 times as long, [th
 | | **1,000** | 99.6%, 89%, 38 ms | 99.6%, 94%, 51 ms | 99.9%, 98%, 37 ms |
 | | unset: 2,000 | 99.9%, 98%, 50 ms | 99.7%, 94%, 57 ms | 99.9%, 98%, 54 ms |
 
-So 1,000 is a good number where the times matter, and with `bbq_hnsw`, the default of 9.x, below 1,000 more is lost. No value gives the request
+So 1,000 is a good number where the times matter, with `max_exact_rows` beside it (`VectorSearch('embedding', 768,
+candidates=1_000, max_exact_rows=10_000)`): alone it also ends the exact answers to requests with a filter, and no
+WARNING says so. With `bbq_hnsw`, the default of 9.x, below 1,000 more is lost. No value gives the request
 of 2.6.0 back, which scored nothing again under `int8_hnsw`; under `bbq_hnsw`, the default of 9.x, a number below 6 × `top_k`, or 300 if that is more, scores fewer again than
 8.19 to 9.2 did by themselves, and below 3 × `top_k` than later versions did. On every mapping a number below 2 × `top_k`, or 100 if that is more,
 searches less widely than 2.6.0 did. The number also takes the place of an `oversample` the mapping sets. On a mapping that rounds nothing (`hnsw`) nothing is scored again.

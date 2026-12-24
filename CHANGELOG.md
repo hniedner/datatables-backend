@@ -5,6 +5,30 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [2.8.1] - 2026-12-24
+
+**The notes of 2.8.0 gave wrong advice for a refused `scope` or `base_filter`, and following it can show every row to every user.** They said to put "the same words" into
+`exists().where(...)`. Where the table's source is a subquery or an alias, or the condition reads a `lateral()`, that `exists()` compares nothing with the source, so it holds for every row
+or for none, and the library does not refuse it.
+
+**If you changed a filter for 2.8.0,** look at each `exists()` you wrote: the comparison inside it must use a column of the very object the table is built on.
+
+```python
+rows = select(docs).where(docs.c.deleted == False).subquery()
+table = SQLTable(rows, columns, unique_key='id')
+exists().where(shares.c.doc_id == rows.c.id, shares.c.user_id == me)  # right
+exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == me)  # wrong: every row, once one is shared with me
+```
+
+In place of a `lateral()`, read its tables in the `exists()`. Then test the filter with two users.
+
+**The message of a refusal now names the columns to use** where the condition reads the table inside the source, and says how to replace a `lateral()`. What is refused is as in 2.8.0: an
+`exists()` tied to nothing of the source still passes, since a right filter such as "an admin sees every row" can look the same. Every way out that the message and the guide name now has a test that counts the rows.
+
+**Upgrade impact:** none. No name, answer or error code changes.
+
+**Security:** corrects the advice for GHSA-5gm9-f46w-397w, whose text is corrected too. The versions it affects are the same.
+
 ### Added
 
 - The guide's section "Graph data inside a SQL database" (#735): a table over the matches of a graph pattern on SQL Server, Oracle and PostgreSQL with Apache AGE,
@@ -14,6 +38,11 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Changed
 
+- `docs/versioning.md` says since 2.8.0 that a release may refuse a declaration, and not only a request, to close a security hole, which the notes of 2.8.0 left out. It now also says so of a declaration that
+  can only be answered wrongly, such as the `DjangoTable` that 2.8.0 refuses.
+- The notes of 2.8.0 below are corrected: on Elasticsearch a client's timeout, a 403, a 429 or a 5xx of the search that scores the documents raises, as one of the count does; and the event
+  `datatables_vector_search_candidates`, at `INFO`, comes from Elasticsearch tables too.
+- The guide sets `max_exact_rows` beside `candidates` on Elasticsearch, as `candidates` alone ends the exact answers to filtered requests (#727); the README names those answers.
 - `docs/comparison.md` is read again from each project's current release (#427): mongo-datatables is new on the page, SpryMedia's releases on GitHub are named, and
   "Which to choose" names more cases where another project fits better.
 
@@ -30,11 +59,18 @@ Every release before this one is affected, on `SQLTable` alone. To see whether y
 where the app captures warnings (`logging.captureWarnings(True)`), and an engine made with `enable_from_linting=False` gives none.
 
 **When you upgrade:** search your code for `scope=` and `base_filter=` on `SQLTable`, and correct any that reads another table without joining it: use the
-source's own columns, or `exists().where(...)` with a comparison of the two. If one is refused, check who could see the rows before.
+source's own columns, or an `exists()` tied to the source (next paragraph). If one is refused, check who could see the rows before.
+
+**Corrected on 2026-12-24: an `exists()` limits the rows only if the comparison inside it uses a column of the table's own source; otherwise it holds for every row
+or for none, and nothing refuses it.** These notes first said to put "the same words" into `exists()`, which shows every row in two cases. Check these if you followed them:
+
+- The source is a subquery or an alias. With `rows = select(docs).subquery()` write `exists().where(shares.c.doc_id == rows.c.id, shares.c.user_id == me)`. With `docs.c.id` in place of
+  `rows.c.id`, **every user is shown every row** as soon as one row of `shares` matches.
+- A `lateral()` read inside an `exists()` loses its tie to the source. Read its tables there instead: `exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == me)`.
 
 Another table is joined only by a condition that must hold and is one comparison, each side of which reads exactly one table (`shares.c.doc_id == docs.c.id`);
 by an `or_()` each part of which does so; and a table function's rows by what its arguments read.
-**Some scopes that limited the rows rightly are refused too,** as their join is written another way. Put the same words into `exists().where(...)`:
+**Some scopes that limited the rows rightly are refused too,** as their join is written another way. Write the condition inside `exists().where(...)`, with the source's own columns:
 
 - a function over both tables (`func.ST_DWithin(zones.c.geom, places.c.geom, 5)`), an operator of your own (`.op('@>')`) or of PostgreSQL's arrays,
   JSONB and ranges (`.contains()`, `.contained_by()`, `.overlap()`, `.has_key()`), a difference of the two, `in_()` over the other's columns, a `case()`, or a condition in `cast()` or
@@ -42,7 +78,7 @@ by an `or_()` each part of which does so; and a table function's rows by what it
 - a join in `text()` or `literal_column()`, or inside a `not_()`, beside a condition on the other table's column;
 - a join in one part of an `or_()`: `or_(docs.c.owner == me, exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == me))`;
 - the same value for both tables (`and_(people.c.id == 1, profiles.c.person_id == 1)`);
-- a column of a `lateral()`.
+- a column of a `lateral()`: read the lateral's tables in the `exists()`, not the lateral.
 
 A condition on a table of one row, such as a table of settings, is read by `select(settings.c.year).scalar_subquery()`.
 
@@ -98,7 +134,8 @@ stored as 32 digits, and for a request with `ranked` over more matches than the 
 - Where Elasticsearch does not score the documents (it refuses scripts, the field holds bytes, or a shard fails), the request is answered as in 2.7.0, with a WARNING. A cluster that
   refuses scripts is told once for each client and not asked again until the application restarts: allow scripts, or set `candidates`. Anything else is tried again on every filtered request up to
   `max_exact_rows`, each with a count, a failed search and a WARNING; for a field that holds bytes, which no setting of the cluster helps, set `candidates`. A count answered in part or cut by a timeout is answered so too, with none; one
-  that fails by a client's timeout, a 429 or a 5xx raises, where 2.7.0 sent no count. `check_vector_search` then logs a WARNING and returns False, so a start-up check that insists on True fails; so it does for a user who may
+  that fails by a client's timeout, a 403, a 429 or a 5xx raises, and so does the search that scores, where 2.7.0 sent neither. Where scoring 10,000 documents nears the client's timeout, lower
+  `max_exact_rows`. `check_vector_search` then logs a WARNING and returns False, so a start-up check that insists on True fails; so it does for a user who may
   read mappings and not search (403).
 - The new WARNING comes on every filtered request above 10,000 matches. `max_exact_rows=10_000`, written out, keeps the answers and ends it.
 - A table that sets `candidates` answers as in 2.7.0. Remove it, or set `max_exact_rows` beside it, for the exact answers.
