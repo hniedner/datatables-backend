@@ -1342,11 +1342,13 @@ that is not a SQL expression, such as plain text, a table or a `select()`, raise
 since SQLAlchemy would refuse it only when a request runs it.
 
 On SQL a scope, a base filter or a full-text pair (PRD-F50) that reads a table which is not the table's source, and
-which no condition joins to it, raises `SchemaError`: a base filter and a pair when the table is built, a scope before
-any statement or cache read. The table inside a subquery source is such a table too. A condition joins two tables
-where it must hold and compares them, or a function takes both; a join the library cannot read is refused as none. What
-a subquery in the condition reads is its own, and `text()` cannot be read, so both pass. The rule catches a table that
-the query does not join; it does not prove that a condition limits the right rows.
+which nothing joins to it, raises `SchemaError`: a base filter and a pair when the table is built, a scope before any
+statement or cache read. The table inside a subquery source is such a table too. Another table is joined only by a
+condition that must hold and is one comparison, each side of which reads exactly one table, a different one on each
+side: the source or one already joined, and the other. `!=`, a negation and `in_()` are no join, and every other way of
+naming a table outside the source is refused; a subquery is always the way out. What a subquery reads is its own, and
+`text()` cannot be read, so both pass. The rule finds a table that nobody joined. It does not judge the join, which may
+still hold for every pair of rows.
 
 One of no conditions raises `SchemaError` too, on SQL an `or_()` and on OpenSearch a `bool` query of an empty `should`
 alone, as the whole limit or as a part that must hold (inside an `and_()`, a `must` or a `filter`): no row meets it, but

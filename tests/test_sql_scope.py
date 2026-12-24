@@ -41,8 +41,8 @@ from sqlalchemy import or_
 from sqlalchemy import select
 from sqlalchemy import text
 from sqlalchemy import true
+from sqlalchemy import tuple_
 from sqlalchemy import type_coerce
-from sqlalchemy.exc import ArgumentError
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import SAWarning
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -287,6 +287,10 @@ def twice(shown: list[int]) -> list[int]:
     return sorted(shown * 2)
 
 
+#: The rows of a function: a person's tags, and a person's id and the archive's tenant
+tag = func.json_each(people.c.tags).table_valued('value', joins_implicitly=True)
+mixed = func.json_each(func.json_array(people.c.id, archive.c.tenant)).table_valued('value', joins_implicitly=True)
+
 #: "My tenant's, or whatever the archive's row allows", which every person passes, inside what leaves it as it is or
 #: compares its answer
 _OWN_OR_ARCHIVED = or_(people.c.tenant == MINE, archive.c.tenant == MINE)
@@ -305,6 +309,8 @@ UNEQUAL: dict[str, Any] = {
     'not-between': not_(people.c.id.between(profiles.c.person_id, profiles.c.person_id)),
     'not-like': not_(cast(people.c.id, String).like(cast(profiles.c.person_id, String))),
     'is-not': people.c.id.is_not(profiles.c.person_id),
+    'an-operator-of-the-apps-own': people.c.id.op('<>')(profiles.c.person_id),
+    'another-operator-of-the-apps-own': people.c.id.bool_op('!=')(profiles.c.person_id),
     'is-distinct-from': people.c.id.is_distinct_from(profiles.c.person_id),
     'is-false': _LINKED.is_(False),
     'equal-to-false': false() == _LINKED,
@@ -357,6 +363,19 @@ REFUSED = {
     'a-value-chosen-from-two-tables': Unlimited(
         people, func.coalesce(func.nullif(people.c.tenant, THEIRS), archive.c.tenant) == MINE, 'archive', EVERY
     ),
+    'a-function-of-two-tables-that-is-null-for-most': Unlimited(
+        people, func.nullif(archive.c.tenant, people.c.id) == MINE, 'archive', EVERY
+    ),
+    'a-list-of-a-value-and-an-own-column': Unlimited(
+        people, archive.c.tenant.in_([MINE, people.c.tenant]), 'archive', EVERY
+    ),
+    'a-function-of-an-own-column-beside-another-table': Unlimited(
+        people, and_(tag.c.value != 'z', archive.c.tenant == MINE), 'archive', [1, 1, 2, 3]
+    ),
+    'a-table-a-function-reads-beside-the-source': Unlimited(
+        people, and_(archive.c.tenant == MINE, mixed.c.value == MINE), 'archive', EVERY
+    ),
+    'a-sum-of-two-tables': Unlimited(people, people.c.id + archive.c.tenant, 'archive', EVERY),
     'a-condition-chosen-from-two-tables': Unlimited(
         people, func.coalesce(func.nullif(people.c.active, False), archive.c.active), 'archive', EVERY
     ),
@@ -558,7 +577,29 @@ class Limiting:
 
 seen_by_user = and_(profiles.c.person_id == people.c.id, profiles.c.user == USER)
 of_mine = select(people.c.id).where(people.c.tenant == MINE)
-tag = func.json_each(people.c.tags).table_valued('value', joins_implicitly=True)
+
+seen = func.json_each(func.json_array(profiles.c.user)).table_valued('value', joins_implicitly=True)
+
+_AS_TEXT = cast(people.c.id, String), cast(profiles.c.person_id, String)
+#: Each kind of comparison that joins a person to their profile
+LINKS: dict[str, Any] = {
+    'equality': _LINKED,
+    'is': people.c.id.is_(profiles.c.person_id),
+    'is-not-distinct-from': people.c.id.is_not_distinct_from(profiles.c.person_id),
+    'between': people.c.id.between(profiles.c.person_id, profiles.c.person_id),
+    'like': _AS_TEXT[0].like(_AS_TEXT[1]),
+    'ilike': _AS_TEXT[0].ilike(_AS_TEXT[1]),
+    'contains': _AS_TEXT[0].contains(_AS_TEXT[1]),
+    'icontains': _AS_TEXT[0].icontains(_AS_TEXT[1]),
+    'startswith': _AS_TEXT[0].startswith(_AS_TEXT[1]),
+    'istartswith': _AS_TEXT[0].istartswith(_AS_TEXT[1]),
+    'a-regular-expression': _AS_TEXT[0].regexp_match(_AS_TEXT[1]),
+    'a-label': _LINKED.label('own'),
+    'an-operator-of-the-apps-own': people.c.id.op('=')(profiles.c.person_id),
+    'a-tuple': tuple_(people.c.id, people.c.id) == tuple_(profiles.c.person_id, profiles.c.person_id),
+    'a-case-over-one-table': profiles.c.person_id == case((people.c.id > 0, people.c.id), else_=0),
+    'a-default-for-one-table': func.coalesce(profiles.c.person_id, 0) == people.c.id,
+}
 
 PASSING = {
     # the source's own columns
@@ -639,23 +680,10 @@ PASSING = {
         people, and_(func.abs(profiles.c.person_id) == func.abs(people.c.id), profiles.c.user == USER), [1]
     ),
     'joined-by-a-range': Limiting(people, people.c.id.between(archive.c.id, archive.c.id + 1), [1, 2]),
-    'joined-by-one-function-of-both-sides': Limiting(
-        people, and_(func.abs(profiles.c.person_id - people.c.id) == 0, profiles.c.user == USER), [1]
-    ),
-    'joined-by-a-cast-condition': Limiting(people, and_(cast(_LINKED, Boolean), profiles.c.user == USER), [1]),
     'joined-by-a-labelled-condition': Limiting(people, and_(_LINKED.label('own'), profiles.c.user == USER), [1]),
-    'joined-by-a-function-that-answers-a-condition': Limiting(
-        people,
-        and_(func.instr(cast(people.c.id, String), profiles.c.person_id, type_=Boolean), profiles.c.user == USER),
-        [1],
-    ),
     'joined-by-an-operator-of-the-apps-own': Limiting(
         people, and_(profiles.c.person_id.op('IS NOT DISTINCT FROM')(people.c.id), profiles.c.user == USER), [1]
     ),
-    'joined-by-a-case-over-no-table': Limiting(
-        people, and_(profiles.c.person_id == people.c.id + case((true(), 0), else_=1), profiles.c.user == USER), [1]
-    ),
-    'joined-by-a-list': Limiting(people, and_(people.c.id.in_([profiles.c.person_id]), profiles.c.user == USER), [1]),
     'joined-by-a-case-over-one-table': Limiting(
         people,
         and_(profiles.c.person_id == case((people.c.id > 0, people.c.id), else_=0), profiles.c.user == USER),
@@ -671,6 +699,16 @@ PASSING = {
     ),
     'an-admin-sees-all': Limiting(
         people, or_(people.c.tenant == MINE, exists().where(profiles.c.user == USER, profiles.c.group_id == 1)), EVERY
+    ),
+    **{f'joined-by-{name}': Limiting(people, and_(link, profiles.c.user == USER), [1]) for name, link in LINKS.items()},
+    'a-renamed-table-valued-function-of-an-own-column': Limiting(people, tag.alias('z').c.value == 'a', [1]),
+    'a-table-valued-function-of-a-joined-column': Limiting(
+        people, and_(profiles.c.person_id == people.c.id, seen.c.value == USER), [1]
+    ),
+    'an-or-of-two-joins-of-one-table': Limiting(
+        people,
+        and_(or_(_LINKED, and_(people.c.id == profiles.c.person_id, people.c.id > 1)), profiles.c.user == USER),
+        [1],
     ),
     'a-table-valued-function-of-an-own-column': Limiting(people, tag.c.value == 'a', [1]),
     # what cannot be read
@@ -727,15 +765,50 @@ def test_a_scope_reads_a_table_the_base_filter_joins(db: Databases):
     assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([1], 1, 1)
 
 
-def test_a_lateral_subquery_of_the_sources_rows_is_joined_by_what_it_reads():
-    """PRD-F31: a `lateral()` that reads the source is computed for each of its rows, so it needs no other condition;
-    one that reads the other table alone is paired with every row. SQLite has no LATERAL, so the table is only built.
-    Catches a refusal of a limit that works on PostgreSQL, Oracle and MySQL, and every lateral taken for joined."""
-    its_profile = select(profiles.c.user).where(profiles.c.person_id == people.c.id)
-    assert table_of(people, base_filter=its_profile.lateral('its_profile').c.user == USER) is not None
+@pytest.mark.parametrize(
+    'inside',
+    [
+        pytest.param(select(profiles.c.user).where(profiles.c.person_id == people.c.id), id='correlated'),
+        pytest.param(select(profiles.c.user), id='over-another-table'),
+        pytest.param(select(profiles.c.user).join(people, people.c.id == profiles.c.person_id), id='over-the-source'),
+    ],
+)
+def test_a_lateral_subquery_is_another_table(inside: Any):
+    """PRD-F31: whether a `lateral()` is computed for each row or for all at once cannot be read, so it needs a comparison
+    with the source like any table; its words in an `exists()` need none. SQLite has no LATERAL, so the table is only
+    built. Catches one taken for joined by what it names inside."""
+    lateral = inside.add_columns(profiles.c.person_id).lateral('its_profile')
     with pytest.raises(SchemaError) as refused:
-        table_of(people, base_filter=select(profiles.c.user).lateral('any_profile').c.user == USER)
-    checked_message(refused, 'base_filter', 'any_profile')
+        table_of(people, base_filter=lateral.c.user == USER)
+    checked_message(refused, 'base_filter', 'its_profile')
+    joined = and_(lateral.c.person_id == people.c.id, lateral.c.user == USER)
+    assert table_of(people, base_filter=joined) is not None
+
+
+#: Conditions that do limit the rows, by a join the check does not read
+UNREAD: dict[str, Any] = {
+    'a-function-of-both': and_(func.abs(profiles.c.person_id - people.c.id) == 0, profiles.c.user == USER),
+    'a-list-of-one-column': and_(people.c.id.in_([profiles.c.person_id]), profiles.c.user == USER),
+    'a-cast-condition': and_(cast(_LINKED, Boolean), profiles.c.user == USER),
+    'a-condition-that-is-true': and_(_LINKED.is_(True), profiles.c.user == USER),
+    'a-double-negation': not_(or_(profiles.c.person_id != people.c.id, profiles.c.user != USER)),
+    'text': and_(text('profiles.person_id = people.id'), profiles.c.user == USER),
+    'the-same-value': and_(people.c.id == 1, profiles.c.person_id == 1),
+}
+
+
+@pytest.mark.parametrize('limit', [pytest.param(each, id=name) for name, each in UNREAD.items()])
+def test_a_join_that_is_no_comparison_of_two_tables_is_refused_and_exists_is_the_way_out(db: Databases, limit: Any):
+    """PRD-F31: each keeps Ann alone, but by a join written another way than one comparison, which the check refuses
+    rather than guess at; the same words inside `exists()` pass and keep the same row. Catches a shape let through on a
+    guess, and a way out that does not work."""
+    assert db.paired(people, limit) == [1]
+    table = table_of(people)
+    with pytest.raises(SchemaError) as refused:
+        table.fetch_sync(request('id'), db.session, scope=limit)
+    checked_message(refused, 'scope', 'profiles')
+    inside = select(profiles.c.user).where(limit).correlate(people).exists()
+    assert ids(table.fetch_sync(request('id'), db.session, scope=inside)) == [1]
 
 
 @pytest.mark.parametrize(
@@ -789,11 +862,30 @@ def test_an_or_of_nothing_is_refused(db: Databases, limit: Callable[[], Any]):
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=people.c.team_id.in_([]))) == []
 
 
-def test_a_scope_that_is_no_expression_is_refused_by_sqlalchemy_itself(db: Databases):
-    """PRD-F31: plain text raises SQLAlchemy's `ArgumentError`, which says to wrap it in `text()`. Catches the check
-    failing on it first with an error that names no fix."""
-    with pytest.raises(ArgumentError, match='text'):
-        table_of(people).fetch_sync(request('id'), db.session, scope=typing_cast('Any', 'tenant = 1'))
+class Unfolding:
+    """An app's object whose `__clause_element__()` gives a mapped attribute, which has one of its own."""
+
+    def __clause_element__(self) -> Any:
+        return Archive.active
+
+
+@pytest.mark.parametrize(
+    'scope', ['tenant = 1', lambda: archive.c.tenant == MINE, 1], ids=['plain text', 'a function', 'a number']
+)
+def test_a_scope_that_is_no_expression_is_refused(db: Databases, scope: Any):
+    """PRD-F31: `TypeError` as for a base filter, before any statement; SQLAlchemy would call a function, whose condition
+    nobody had checked. Catches it passed on."""
+    db.sent.clear()
+    with pytest.raises(TypeError, match=r'^scope must be a SQL expression, not (str|function|int)'):
+        table_of(people).fetch_sync(request('id'), db.session, scope=scope)
+    assert db.sent == []
+
+
+def test_an_object_that_stands_for_an_expression_is_read_to_its_end(db: Databases):
+    """PRD-F31: `__clause_element__()` may give another object with one. Catches the check of the first alone."""
+    with pytest.raises(SchemaError) as refused:
+        table_of(people).fetch_sync(request('id'), db.session, scope=typing_cast('Any', Unfolding()))
+    checked_message(refused, 'scope', 'archive')
 
 
 # -- the full-text pair ---

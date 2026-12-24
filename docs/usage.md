@@ -478,13 +478,14 @@ an `and_()` of nothing on SQL, add nothing either.
   it in a subquery that compares its column with the source's, such as
   `exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == user.id)`; an `exists()` that compares nothing with
   the source is the same for every row.
-- A scope or `base_filter` on another table that no condition joins to the source raises `SchemaError`, since the
-  database would pair each row with every row of that table. A joined one is answered:
-  `and_(profiles.c.user_id == users.c.id, profiles.c.team == 7)`, where the other table holds one row for each of yours.
-  The join must be one that the library can read: a comparison of the two tables that must hold, not one inside an
-  `or_()`, a `not_()`, a `case()` or `coalesce()`, nor in `text()` or `literal_column()`.
-- This check catches a table the query does not join. It does not prove that a scope shows the right rows: test that
-  with two users. `text()` and what a subquery reads are not checked at all.
+- A scope or `base_filter` on another table that nothing joins to the source raises `SchemaError`, since the database
+  would pair each row with every row of that table. Another table is joined only by a condition that must hold and is
+  one comparison, each side of which reads exactly one table:
+  `and_(profiles.c.user_id == users.c.id, profiles.c.team == 7)`, where the other table holds one row for each of
+  yours. `!=`, a negation, `in_()`, a function over both tables and a join written in `text()` are none; there, and
+  always, a subquery is the way out.
+- The check finds a table that nobody joined. It does not judge the join, which may still hold for every pair of rows,
+  so test a scope with two users. `text()` and what a subquery reads are not checked at all.
 - `DjangoTable` takes a QuerySet, which joins through the model's relations; a table named in `extra(tables=...)` is SQL
   text, not checked either. A query on `SearchTable` or `MongoTable` reads the one index or collection.
 - For a list that may be empty, such as a user's teams, use what matches nothing then: `docs.c.team_id.in_(teams)`,
