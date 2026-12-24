@@ -383,6 +383,7 @@ def test_a_request_nested_deeper_than_it_can_be_walked_is_malformed(request_data
     ('request_data', 'draw'),
     [
         ({'draw': '3', 'length': 'abc'}, 3),  # SPEC-E6.1: refused while the model is validated
+        ({'draw': 0, 'length': 'abc'}, 0),  # the least draw a request may send
         ([('draw', '4'), ('columns[0]x', 'a')], 4),  # refused before that, while the flat keys are read
         (iter([('draw', '5'), ('length', 'abc')]), 5),  # pairs that can be read only once
         ({'draw': ['6'], 'columns[0][data]': ['a'], 'length': ['abc']}, 6),  # urllib's parse_qs: every value a list
@@ -1097,6 +1098,27 @@ def test_a_multi_dict_keeps_every_value_of_a_repeated_key():
         parse_request(ImmutableMultiDict([('search[value]', 'a'), ('search[value]', 'b')]))
 
 
+class FormOfAnotherFramework:
+    """A multi-dict that is no `Mapping`: it iterates over its keys and gives a key's values through `getlist`."""
+
+    def __init__(self, pairs: list[tuple[str, str]]) -> None:
+        self._pairs = pairs
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(dict(self._pairs))
+
+    def getlist(self, key: str) -> list[str]:
+        return [value for name, value in self._pairs if name == key]
+
+
+def test_a_multi_dict_that_is_no_mapping_is_read_through_getlist():
+    """PRD-P1: a framework's form that offers `getlist` is a multi-dict whatever its class inherits. Catches it read as
+    the pairs it iterates over, which are its keys, so that every request of that framework is refused."""
+    form: Any = FormOfAnotherFramework([('draw', '3'), ('columns[0][data]', 'name'), ('search[value]', 'ann')])
+    params = parse_request(form)
+    assert (params.draw, params.columns[0].data, params.search.value) == (3, 'name', 'ann')
+
+
 @pytest.mark.parametrize(
     'request_data',
     [
@@ -1329,6 +1351,10 @@ def test_a_columncontrol_date_comparison_with_a_mask_coarser_than_a_day_is_refus
         kept = _with_columncontrol({'search': {'value': value, 'logic': kept_logic, 'type': 'date', 'mask': mask}})
         for encoded in (kept, as_pairs(kept)):
             assert parse_request(encoded).columns[2].columnControl.search.logic == kept_logic
+    with pytest.raises(
+        MalformedRequestError
+    ):  # the body as a server decodes it: no text in it is the code's own object
+        parse_request(json.loads(json.dumps(body)))
 
 
 @pytest.mark.parametrize(
@@ -1785,6 +1811,13 @@ def test_a_dtparams_read_over_the_default_limit_stays_valid_in_a_model_of_the_ap
     with pytest.raises(ValidationError) as refused:
         DTParams.model_validate(read.model_dump())
     assert refused.value.errors()[0]['type'] == 'page_too_long'
+
+
+def test_a_dtparams_an_app_constructs_unchecked_is_held_to_the_default_limit():
+    """PRD-P13: an app that builds the parameters of a request of its own with `model_construct` skips every check, and
+    `fetch` still reads the most rows it may answer (`max_length`) from them. Catches the default left to validation
+    alone, which fails such a request for all rows with an `AttributeError`."""
+    assert DTParams.model_construct(length=-1).max_length == 1000
 
 
 @pytest.mark.parametrize('index', [1, -1])
@@ -2255,6 +2288,14 @@ def test_a_set_and_a_mapping_key_of_binary_values_are_written_as_text():
         {'by': {str(key): 'ff' for key in range(2000)}},
         {'flags': ['a', 'a']},
     ]
+
+
+def test_a_list_and_a_tuple_of_binary_values_keep_their_kind_in_a_python_dump():
+    """PRD-R1: `model_dump()` gives the rows' own values but for binary ones, so a list stays a list and a tuple a tuple
+    once the bytes in it are text. Catches either turned into the other, which an app that compares or hashes the dumped
+    values meets."""
+    answer = DTResponse(draw=1, data=[{'listed': [b'a', 1], 'paired': (b'a', 1)}])
+    assert answer.model_dump()['data'] == [{'listed': ['a', 1], 'paired': ('a', 1)}]
 
 
 def test_a_cell_nested_two_hundred_mappings_deep_is_written_with_its_binary_value_as_text():

@@ -10,6 +10,7 @@ connection passes, whichever way the library reaches it.
 
 from collections.abc import Callable
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from contextlib import contextmanager
 from datetime import UTC
@@ -23,7 +24,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 from types import ModuleType
+from types import SimpleNamespace
 from typing import Any
 from typing import cast
 from uuid import UUID
@@ -43,6 +46,7 @@ from datatables_backend import OptionsCache
 from datatables_backend import RowHooks
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
+from datatables_backend import VectorSearch
 from datatables_backend import parse_request
 from datatables_backend.sqlalchemy import SQLTable
 
@@ -52,6 +56,8 @@ from .conftest import DJANGO_OTHER_DATABASE
 from .conftest import DJANGO_VENDOR
 from .conftest import IN_MEMORY
 from .conftest import SQL_URLS
+from .conftest import UNREACHABLE
+from .conftest import Store
 from .conftest import by_child_text
 from .conftest import criterion
 from .conftest import ranking
@@ -313,7 +319,9 @@ def test_inside_atomic_a_fetch_sees_the_blocks_write_and_django_decides_its_fate
     assert book.objects.filter(title='written in the block').exists() is django_commits
 
 
-def test_a_fetch_reaches_djangos_connection_only_for_cursors_runs_only_reads_and_leaves_it_as_found(books: None):
+def test_a_fetch_reaches_djangos_connection_only_for_cursors_runs_only_reads_and_leaves_it_as_found(
+    books: None, caplog: pytest.LogCaptureFixture
+):
     """SPEC-J1.2: The recording test per engine: the first fetch on an alias (so SQLAlchemy's first connect, its dialect's
     `initialize`, runs under the recorder) calls nothing on Django's driver connection but ``cursor()``: no commit,
     rollback or close, no ``create_function`` (SQLite) or ``add_notice_handler`` (psycopg), no attribute set; every
@@ -321,7 +329,7 @@ def test_a_fetch_reaches_djangos_connection_only_for_cursors_runs_only_reads_and
     it. Breaks when a SQLAlchemy upgrade or a change to the connection proxy lets a new call or a session statement
     through. SQLAlchemy warns of nothing either: a dialect that falls back where the proxy refuses a call (MySQL's
     character set, read by `character_set_name()`) or that cannot cache its statements would warn in the app's log on
-    every new engine. Only this test uses the alias `recorded`, so only its first run in a process sees the first
+    every new engine; nor does it log an error, as its pool does for a connection it cannot close, on every request. Only this test uses the alias `recorded`, so only its first run in a process sees the first
     connect."""
     from django.db import connections
 
@@ -337,6 +345,7 @@ def test_a_fetch_reaches_djangos_connection_only_for_cursors_runs_only_reads_and
         assert [sql for sql in recording.statements if not is_read(sql)] == []
         assert wrapper.connection is recording
         assert not in_transaction(recording.driver)
+    assert [record.getMessage() for record in caplog.records if record.name.startswith('sqlalchemy')] == []
     assert book.objects.using('recorded').count() == 6
 
 
@@ -386,6 +395,36 @@ def test_an_ordinary_request_sends_todays_statements_and_no_more(
     assert len(recording.statements) == sent, recording.statements
 
 
+def test_sixteen_requests_at_once_wait_for_no_connection_but_their_own(books: None):
+    """SPEC-J1.2: Django gives each thread a connection of its own and sets no limit on them, so sixteen requests under a
+    threaded server run at once: each holds its first statement until all sixteen have sent theirs. Breaks when SQLAlchemy
+    keeps a pool of its own over Django's connections, whose limit (15 by default) makes a request wait for another
+    one and fail after 30 seconds."""
+    from django.db import connection
+
+    table, book, count = books_table(), app().Book, 16
+    expected = answered(table.fetch_sync(every(*NAMES), book.objects.all()))  # SQLAlchemy's first connect is done
+    together = threading.Barrier(count, timeout=10)
+
+    def ask(_: int) -> list[Any]:
+        sent: list[str] = []
+
+        def hold(execute: Callable[..., Any], sql: str, *args: Any) -> Any:
+            if not sent:
+                together.wait()
+            sent.append(sql)
+            return execute(sql, *args)
+
+        try:
+            with connection.execute_wrapper(hold):
+                return answered(table.fetch_sync(every(*NAMES), book.objects.all()))
+        finally:
+            connection.close()  # the thread's own
+
+    with ThreadPoolExecutor(count) as threads:
+        assert list(threads.map(ask, range(count))) == [expected] * count
+
+
 def test_a_database_error_in_a_fetch_reaches_the_app_as_djangos_and_the_atomic_block_rolls_back(books: None):
     """SPEC-J1.2: A statement of the fetch fails at the database (its table is missing) inside ``atomic()``: the app gets
     Django's `DatabaseError`, which its own handlers and middleware catch, and the block's earlier write is not
@@ -422,6 +461,16 @@ QUERYSETS: list[Any] = [
             ]
         ),
         id='exclude, and SQL of its own with a literal percent sign (%% to Django) and a colon after a space and a quote',
+    ),
+    pytest.param(
+        lambda m: m.Book.objects.extra(
+            where=["dtb_test_dj_book.title LIKE '%%s%%' AND dtb_test_dj_book.title LIKE '%%s%%'"]
+        ),
+        id='SQL of its own whose text between two percent signs is the letter of a placeholder',
+    ),
+    pytest.param(
+        lambda m: m.Book.objects.extra(where=['dtb_test_dj_book.stamped = %s'], params=[datetime(2024, 3, 5)]),
+        id='a datetime parameter of SQL of its own, which Django sends to the driver as it is',
     ),
     pytest.param(lambda m: m.Book.objects.annotate(tl=m.Length('title')).filter(tl__gt=7), id='an annotation filter'),
     pytest.param(
@@ -553,13 +602,20 @@ def test_a_queryset_across_a_relation_that_gives_each_row_once_is_answered_as_dj
             lambda m: m.Profile.objects.all(),
             id='a forward one-to-one',
         ),
+        pytest.param(
+            'Book',
+            [Column('id'), Column('author_key', field='author__pk')],
+            lambda m: m.Book.objects.all(),
+            id="a foreign key's primary key by Django's alias of it",
+        ),
     ],
 )
 def test_a_model_over_a_single_valued_relation_is_answered_as_django_evaluates_it(
     relations: None, model: str, columns: list[Column], queryset: Callable[[Any], Any]
 ):
     """SPEC-J1.6: Breaks when a model that joins its parent's table (multi-table inheritance) or reads across a one-to-one is
-    refused as repeating rows, or answered with other rows than Django's."""
+    refused as repeating rows, or answered with other rows than Django's, and when `pk`, which names every model's
+    primary key in a path, is looked up as a field of that name."""
     rows = queryset(orm())
     names = [column.name for column in columns]
     expected = [list(row) for row in rows.order_by('pk').values_list(*(column.source for column in columns))]
@@ -693,6 +749,71 @@ def test_the_day_of_an_aware_datetime_is_its_utc_day_with_its_midnight(books: No
         every('title', 'stamped', **criterion('stamped', condition, '2024-03-05')), book.objects.all()
     )
     assert sorted(answered(answer)) == sorted(titles)
+
+
+@ON_POSTGRESQL_ONLY
+@pytest.mark.parametrize('zone', ['Pacific/Kiritimati', 'America/Adak'])
+def test_the_day_of_an_aware_datetime_is_its_utc_day_whatever_the_sessions_zone(books: None, zone: str):
+    """PRD-F21: Django's PostgreSQL session runs in the zone of the alias's TIME_ZONE setting, UTC unless an app sets it. A
+    book's day is its UTC day there too. Breaks when the column is declared without a time zone: PostgreSQL then reads
+    the day's midnights in the session's zone, 14 hours before UTC's or 10 after."""
+    from django.db import connection
+
+    book = app().Book
+    table = django_table(book, [Column('title'), Column('stamped')])
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT set_config('TimeZone', %s, false)", [zone])
+    try:
+        params = every('title', 'stamped', **criterion('stamped', '=', '2024-03-05'))
+        assert sorted(answered(table.fetch_sync(params, book.objects.all()))) == ['50% off', "It's café"]
+    finally:
+        connection.close()  # the next connection is in UTC again
+
+
+def cast_kinds() -> dict[str, Any]:
+    """A `Cast` of a book's field to each field type the books hold none of, by a column's name."""
+    from django.db import models as db
+    from django.db.models.functions import Cast
+
+    whole = ('AutoField', 'SmallAutoField', 'SmallIntegerField', 'PositiveIntegerField', 'PositiveSmallIntegerField',
+             'PositiveBigIntegerField')  # fmt: skip
+    kinds = {name.lower(): Cast('pages', output_field=getattr(db, name)()) for name in whole}
+    return kinds | {
+        'text': db.ExpressionWrapper(db.F('title'), output_field=db.TextField()),  # MySQL casts to no VARCHAR
+        'slug': db.ExpressionWrapper(db.F('title'), output_field=db.SlugField()),
+        'ratio': Cast('pages', output_field=db.FloatField()),
+        'at': Cast('stamped', output_field=db.TimeField()),
+    }
+
+
+def test_a_value_of_every_field_type_is_the_one_django_reads(books: None):
+    """SPEC-J1.3: a column of each of Django's plain field types, here the output field of an annotation, is answered with
+    the ORM's values. Breaks when a field type is no longer read (the table is refused when it is built) or is read as
+    another type (a time as its text; on MySQL and MariaDB, where Django's cursor gives a `time`, a time taken for the
+    `timedelta` the driver itself gives, which fails the request)."""
+    book, kinds = app().Book, cast_kinds()
+    names = ('id', *kinds)
+    table = django_table(book, [Column(name) for name in names], annotations=kinds)
+    answer = table.fetch_sync(every(*names), book.objects.all())
+    assert answered(answer)
+    expected = [tuple(row) for row in book.objects.annotate(**kinds).order_by('pk').values_list(*names)]
+    assert [tuple(row[name] for name in names) for row in answer.data] == expected
+
+
+def test_a_ranked_key_of_more_digits_than_a_decimal_key_declares_is_refused(books: None):
+    """PRD-F48: `max_digits` of a `DecimalField` reaches the key's type, so a whole number no such key can be raises
+    `ValueError`, and one of as many digits is taken. Breaks when the field's digits are dropped on the way, which leaves
+    the app's mistake a list that finds nothing."""
+    from django.db.models import DecimalField
+    from django.db.models.functions import Cast
+
+    book = app().Book
+    number = {'number': Cast('pages', output_field=DecimalField(max_digits=3, decimal_places=0))}
+    table = django_table(book, [Column('title'), Column('number')], annotations=number, unique_key='number')
+    rows, params = book.objects.filter(pages__isnull=False), request('title', 'number')
+    assert answered(table.fetch_sync(params, rows, **ranking([999, 200]))) == ["It's café"]
+    with pytest.raises(ValueError, match='ranked'):
+        table.fetch_sync(params, rows, **ranking([1000]))
 
 
 def test_an_exact_match_on_a_uuid_field_finds_its_row(books: None):
@@ -978,7 +1099,8 @@ async def test_fetch_answers_as_fetch_sync(books: None):
 
 
 def test_the_options_of_the_core_are_passed_on(books: None):
-    """SPEC-J1.7: `max_filtered_count` bounds the filtered count, `unique_key` names the declared column that breaks ties instead
+    """SPEC-J1.7: `max_filtered_count` bounds the filtered count, `max_options` an option list, `searchbuilder_options` adds
+    SearchBuilder's lists, which an answer has none of without it, `unique_key` names the declared column that breaks ties instead
     of the primary key, and `row_hooks` shapes the rows, each as SQLTable's does. Breaks when DjangoTable drops one of
     SQLTable's options on the way."""
     book = app().Book
@@ -986,6 +1108,16 @@ def test_the_options_of_the_core_are_passed_on(books: None):
     bounded = django_table(book, [Column('id'), Column('title')], max_filtered_count=2)
     answer = bounded.fetch_sync(every('id', 'title', search={'value': 'o'}), book.objects.all())
     assert (answer.recordsFiltered, answer.recordsFilteredBounded) == (2, True)
+
+    listed = [Column('id'), Column('title', options=True)]
+    asking = every('id', 'title', searchPanes_options={'cascade': False, 'viewCount': True, 'viewTotal': False})
+    whole = django_table(book, listed).fetch_sync(asking, book.objects.all())
+    assert whole.searchPanes is not None
+    assert (len(whole.searchPanes.options['title']), whole.searchBuilder) == (6, None)
+    capped = django_table(book, listed, max_options=5)  # one title more than the cap
+    assert capped.fetch_sync(asking, book.objects.all()).searchPanes is None
+    building = django_table(book, listed, searchbuilder_options=True)
+    assert building.fetch_sync(asking, book.objects.all()).searchBuilder is not None
 
     for title in ('Tie c', 'Tie a', 'Tie b'):  # created in this order, so the key's order is not the title's
         book.objects.create(title=title, pages=1000)
@@ -998,6 +1130,24 @@ def test_the_options_of_the_core_are_passed_on(books: None):
     )
     answer = shaped.fetch_sync(every('id', 'title', search={'value': 'Tie'}), book.objects.all())
     assert answer.data == [{'loud': 'TIE C'}, {'loud': 'TIE A'}, {'loud': 'TIE B'}]
+
+
+class KeyedHooks(RowHooks):
+    """An app's own `RowHooks`, built from what the app knows and not from the hooks."""
+
+    def __init__(self, prefix: str) -> None:
+        super().__init__(row_id=lambda row: f'{prefix}{row["id"]}')
+
+
+def test_row_hooks_of_an_apps_own_class_are_used_as_they_are(books: None):
+    """SPEC-J1.7: a table without a search by meaning adds no field to its rows, so it takes the app's `RowHooks` as
+    SQLTable does, also one of a subclass with a constructor of its own. Breaks when the hooks are rebuilt where no
+    field is to be added, which calls that constructor with the hooks' names (a `TypeError` when the table is built)."""
+    book = app().Book
+    table = django_table(book, [Column('id')], row_hooks=KeyedHooks('book-'))
+    answer = table.fetch_sync(every('id'), book.objects.filter(title='Plain'))
+    [key] = answered(answer)
+    assert answer.data == [{'id': key, 'DT_RowId': f'book-{key}'}]
 
 
 # -- a ranked list of keys (PRD-F48, PRD-O9, PRD-C6, #547) ------------------------------------------------------------
@@ -1076,41 +1226,46 @@ def by_title(text: str) -> tuple[Any, Any]:
 
 
 @pytest.mark.parametrize(
-    ('body', 'expected'),
+    ('body', 'kept', 'expected', 'total'),
     [
         # `a` at 1 in `a :b zzz`, 3 in Plain, 4 in No author, 5 in Zoë again, 7 in It's café; 50% off holds none
-        pytest.param({}, ['a :b zzz', 'Plain', 'No author'], id='best score first, cut at top_k'),
+        pytest.param({}, {}, ['a :b zzz', 'Plain', 'No author'], 6, id='best score first, cut at top_k'),
         # the titles holding `o`: 50% off, No author, Zoë again; of them `a` matches No author (4), Zoë again (5)
-        pytest.param({'column_search': {'title': {'value': 'o'}}}, ['No author', 'Zoë again'], id='a column search'),
+        pytest.param(
+            {'column_search': {'title': {'value': 'o'}}}, {}, ['No author', 'Zoë again'], 6, id='a column search'
+        ),
+        # of the four books of more than 5 pages, 50% off alone holds no `a`
+        pytest.param({}, {'pages__gt': 5}, ['No author', 'Zoë again', "It's café"], 4, id="the QuerySet's own filter"),
     ],
 )
 async def test_a_query_text_alone_answers_the_top_k_matches_best_score_first(
-    books: None, body: dict[str, Any], expected: list[str]
+    books: None, body: dict[str, Any], kept: dict[str, Any], expected: list[str], total: int
 ):
     """PRD-F50 (#603): `DjangoTable` without `vector_search`, with `FullTextSearch(by_title, top_k=3)`, answers the
     text `a` without a query vector through `fetch_sync` and `fetch` with the books its condition matches under the
     request's column search, best score first, at most 3, in that order (no applied order), `recordsTotal` the 6
     books and `recordsFiltered` those kept. Catches DjangoTable refusing a full-text ranking without `vector_search` or
     a text without a vector (the release before #603), passing the text on to SQLTable without its query built from
-    it, the matches cut before the column search (No author alone), and `recordsFiltered` read as the matches (5)."""
+    it, the matches cut before the column search (No author alone), `recordsFiltered` read as the matches (5), and a value
+    of the QuerySet's filter sent in place of one of the text's, or the reverse, as both select the rows."""
     from asgiref.sync import sync_to_async
     from django.db import connections
 
     book = app().Book
-    params = request('id', 'title', **body)
+    params, rows = request('id', 'title', **body), book.objects.filter(**kept)
     try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
         table = await sync_to_async(
             lambda: django_table(book, [Column('id'), Column('title')], full_text_search=words_search(by_title, 3))
         )()
-        synced = await sync_to_async(lambda: table.fetch_sync(params, book.objects.all(), query_text='a'))()
-        fetched = await table.fetch(params, book.objects.all(), query_text='a')
+        synced = await sync_to_async(lambda: table.fetch_sync(params, rows, query_text='a'))()
+        fetched = await table.fetch(params, rows, query_text='a')
     finally:
         await sync_to_async(connections.close_all)()
     for response in (synced, fetched):
         assert response.error is None, response.error
         assert ([row['title'] for row in response.data], response.recordsTotal, response.recordsFiltered) == (
             expected,
-            6,
+            total,
             len(expected),
         )
 
@@ -1174,8 +1329,6 @@ def test_a_plain_request_carries_the_distance_column_as_none_on_every_row(vec_ro
     child vectors, so a request without a query vector answers each row with the field, None. Catches the declaration
     dropped on DjangoTable's way to SQLTable (rows without the field, unlike SQLTable's), and a field added only where a
     query vector was given."""
-    from datatables_backend import VectorSearch
-
     declared = getattr(app(), model)
     columns = [Column('id'), Column('label'), Column('team')]
     table = django_table(declared, columns, vector_search=VectorSearch(field, 3, distance_column='distance'))
@@ -1203,8 +1356,6 @@ def test_a_search_by_meaning_on_another_database_than_postgresql_is_refused_befo
     raise `SchemaError`, naming PostgreSQL and `SQLTable`, and send nothing. Catches a database that `SQLTable` searches
     by meaning (MariaDB, #649) reached through DjangoTable, which has no test there and answered with the database's own
     error for a column that is no vector."""
-    from datatables_backend import VectorSearch
-
     item = app().VecItem
     table = django_table(item, [Column('id')], vector_search=VectorSearch('v', 3))
     sent: list[str] = []
@@ -1220,6 +1371,148 @@ def test_a_search_by_meaning_on_another_database_than_postgresql_is_refused_befo
         event.remove(sa.Engine, 'before_cursor_execute', record)
     assert all(named in str(refused.value) for named in ('PostgreSQL', 'SQLTable')), str(refused.value)
     assert sent == []
+
+
+def nearest_leaf(path: str = 'leaves__embedding', **keywords: Any) -> Any:
+    """DjangoTable over `Folder` with `vector_search` on ``path`` and ``keywords``: built, never answered, as no table of
+    `Folder` exists."""
+    return django_table(app().Folder, [Column('id'), Column('slug')], vector_search=VectorSearch(path, 3), **keywords)
+
+
+@pytest.mark.parametrize(
+    'keywords',
+    [
+        pytest.param(
+            lambda m: {'nearest_child_columns': [Column('leaf_key', field='leaves__pk')]},
+            id="the primary key by Django's alias of it",
+        ),
+        pytest.param(lambda m: {'nearest_child_filter': m.Q(pk__in=[])}, id='a filter Django knows keeps nothing'),
+        pytest.param(
+            lambda m: {'nearest_child_filter': m.Q(linked__slug='a')},
+            id='a filter across a forward relation of one row that is no foreign key',
+        ),
+    ],
+)
+def test_a_nearest_childs_columns_and_filter_django_takes_are_taken(
+    django_configured: None, keywords: Callable[[Any], dict[str, Any]]
+):
+    """PRD-D26, #682: the chunk's `pk`, which docs/django.md says to show where a field cannot be, a filter on an empty
+    list (an app's setting that hides every chunk) and one across a single-valued `ForeignObject` build. Breaks when
+    `pk` is looked up as a field of that name, when Django's `EmptyResultSet` reaches the app, or when a relation that
+    gives one row is refused as repeating the chunks."""
+    nearest_leaf(**keywords(orm()))
+
+
+@pytest.mark.parametrize(
+    ('model', 'path', 'field'),
+    [
+        pytest.param('Folder', 'leaves__embedding', 'keyed_leaves__label', id='a field across another relation'),
+        pytest.param('Folder', 'leaves__embedding', 'leaves__linked', id='a relation that has no column'),
+        pytest.param('Author', 'book__title', 'book__code', id='a text field that converts in Python'),
+    ],
+)
+def test_a_nearest_childs_column_the_table_cannot_show_is_refused_when_it_is_built(
+    django_configured: None, model: str, path: str, field: str
+):
+    """PRD-D26, #682: the relation must be `vector_search`'s, whichever of the two names sorts first, the field one the
+    related model's table holds, and its values the column's own. Breaks when a field of other rows than the nearest
+    chunk's is shown, or a text Django's `from_db_value` would change is shown as it is stored."""
+    with pytest.raises(SchemaError, match='shown'):
+        django_table(
+            getattr(app(), model),
+            [Column('id')],
+            vector_search=VectorSearch(path, 3),
+            nearest_child_columns=[Column('shown', field=field)],
+        )
+
+
+@pytest.mark.parametrize('name', ['dtb_test_dj_a_leaf', 'dtb_test_dj_z_leaf'])
+def test_a_vector_field_of_a_parents_table_is_refused_whatever_the_tables_are_named(
+    django_configured: None, monkeypatch: pytest.MonkeyPatch, name: str
+):
+    """PRD-D26: child vectors are read from one table, so a vector field the related model inherits from a model of
+    another table is refused. Breaks when it is taken for a pair of tables, which leaves the request to the database's
+    error for a column the table lacks."""
+    monkeypatch.setattr(app().InheritedLeaf._meta, 'db_table', name)
+    with pytest.raises(SchemaError, match='LeafBase'):
+        nearest_leaf('inherited_leaves__embedding')
+
+
+@pytest.mark.parametrize('path', ['up__up__leaves', 'leaves__folder', 'leaves__embedding__x'])
+def test_a_vector_path_that_ends_before_or_past_a_vector_field_is_refused(django_configured: None, path: str):
+    """PRD-D26: a path that ends at a relation, two hops away or one, or goes on past the vector field raises
+    `SchemaError`. Breaks when its last part is dropped or a foreign key is read as a vector, which leaves the request to
+    the database, and when the message is built from a part the path does not have (an `IndexError`)."""
+    with pytest.raises(SchemaError, match='vector_search'):
+        nearest_leaf(path)
+
+
+def test_a_zero_query_vector_is_refused_under_a_distance_read_from_a_setting(django_configured: None):
+    """PRD-F49: under `cosine` a vector of zeros has no distance to anything, so it raises `ValueError` before any
+    statement, on every database, also where the distance's name comes from a setting or a file and not from the app's
+    code. Breaks when the name is compared by identity, so that the database answers with NaN distances."""
+    item = app().VecItem
+    table = django_table(item, [Column('id')], vector_search=VectorSearch('v', 3, distance=json.loads('"cosine"')))
+    with pytest.raises(ValueError, match='zero vector'):
+        table.fetch_sync(request('id'), item.objects.all(), query_vector=[0, 0, 0])
+
+
+@pytest.fixture
+def unreachable(django_configured: None, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The alias `UNREACHABLE` where psycopg 3 is the only PostgreSQL driver installed, as Django recommends, and the app
+    imported a submodule of it first (`import psycopg.rows`): Python then names the module by a text cut from the
+    submodule's name, equal to `'psycopg'` and not the same object."""
+    psycopg = pytest.importorskip(
+        'psycopg', reason='psycopg 3, which only the environments with the containers group have'
+    )
+    monkeypatch.setattr(psycopg, '__name__', 'psycopg.rows'.rpartition('.')[0])
+    monkeypatch.setitem(sys.modules, 'psycopg2', None)  # an import of it fails
+    return UNREACHABLE
+
+
+def test_django_on_psycopg_3_needs_no_other_driver(unreachable: str):
+    """SPEC-J1.9: a request on a PostgreSQL alias, whose server is not there, fails with Django's `OperationalError`: all
+    that comes before the connection has run. Breaks when the engine is made for psycopg2, which CI has installed and
+    an app on psycopg 3 has not: each of its requests fails with a `ModuleNotFoundError`."""
+    from django.db import OperationalError
+
+    with pytest.raises(OperationalError):
+        books_table().fetch_sync(every(*NAMES), app().Book.objects.using(unreachable).all())
+
+
+def test_a_nearest_childs_filter_is_read_on_the_querysets_database_and_not_by_the_declarations_check(unreachable: str):
+    """PRD-D26, #682: an expression in `nearest_child_filter` that Django writes otherwise for each database (its
+    `as_sql` is given the connection) is written for the QuerySet's, here a PostgreSQL alias beside a default database of
+    any kind; `check_vector_search_sync` does not read it, as it looks the chunks' own table up. Breaks when the chunks
+    are read on the default alias, whose SQL the QuerySet's database may refuse, when a request leaves the filter out,
+    and when the check is given the filtered chunks, a select whose vector column and index it cannot look up."""
+    from django.db import OperationalError
+    from django.db.models import BooleanField
+    from django.db.models import Func
+    from django.db.models import Q
+
+    written: list[str] = []
+
+    class Written(Func):
+        def as_sql(self, compiler: Any, connection: Any, **_: Any) -> tuple[str, list[Any]]:
+            written.append(connection.alias)
+            return '1 = 1', []
+
+    document = app().VecDocument
+    table = django_table(
+        document,
+        [Column('id')],
+        vector_search=VectorSearch('chunks__meaning', 3),
+        nearest_child_filter=Q(Written(output_field=BooleanField())),
+    )
+    rows = document.objects.using(unreachable).all()
+    written.clear()  # the table was built on the default alias
+    with pytest.raises(OperationalError):
+        table.check_vector_search_sync(rows)
+    assert written == []
+    with pytest.raises(OperationalError):
+        table.fetch_sync(request('id'), rows, query_vector=[1, 0, 0])
+    assert set(written) == {unreachable}
 
 
 def listed(row: dict[str, Any]) -> dict[str, Any]:
@@ -1257,8 +1550,6 @@ def test_a_plain_request_carries_the_nearest_chunks_columns_as_none_on_every_row
     the columns left out where no query vector is given (the rows' shape changing with the request, unlike SQLTable's),
     a chunk's text read without a query vector, and the fields added after the app's shape ran, which it never sees."""
     from django.db.models import Q
-
-    from datatables_backend import VectorSearch
 
     document = app().VecDocument
     keywords: dict[str, Any] = {
@@ -1471,6 +1762,9 @@ CHILD_TEXT_REFUSALS = [
     pytest.param(('Book', 'notes'), words_in('text'), SchemaError, ('child_text', 'notes'), id='a GenericRelation'),
     pytest.param(('Book', 'tags__book'), words_in('title'), SchemaError, ('child_text', 'tags__book'), id='two hops'),
     pytest.param(('Book', 'tags'), max_of('name'), SchemaError, ('full_text_search',), id='an aggregate in the pair'),
+    pytest.param(
+        ('Book', 'tags'), words_in('title'), SchemaError, ('child_text', 'tags'), id="a pair over the row's own field"
+    ),
     pytest.param(('Book', 'tags'), None, TypeError, ('full_text_search',), id='no full_text_search'),
 ]  # fmt: skip
 
@@ -1513,6 +1807,17 @@ def test_a_child_text_the_table_cannot_rank_by_raises_when_it_is_built(
             ('unique_key', 'child_text'),
             id='a unique_key other than the primary key',
         ),
+        *(
+            pytest.param(
+                {'child_text': 'chunks', 'unique_key': key}, SchemaError, ('unique_key',), id=f'a unique_key of {held}'
+            )
+            for held, key in {
+                'the primary key and another column': ['id', 'label'],
+                'another column and the primary key': ['label', 'id'],
+                'no declared column': 'nope',
+                'no name': [],
+            }.items()
+        ),
     ],
 )
 def test_a_child_text_beside_a_mistake_of_its_own_raises_when_built(
@@ -1530,6 +1835,38 @@ def test_a_child_text_beside_a_mistake_of_its_own_raises_when_built(
             **keywords,
         )
     assert [name for name in named if name not in str(caught.value)] == [], caught.value
+
+
+@pytest.mark.parametrize('length', [1, 3])
+def test_a_full_text_query_that_returns_no_pair_is_refused_when_built(django_configured: None, length: int):
+    """PRD-F50: the query returns the match condition and the score, so a tuple of one or of three raises `TypeError`
+    naming `full_text_search`. Breaks when the third is dropped without a word, or the missing one is an `IndexError`."""
+    returned = (*by_title('a'), 1)[:length]
+    with pytest.raises(TypeError, match='full_text_search'):
+        django_table(app().Book, [Column('id')], full_text_search=words_search(lambda _: returned))
+
+
+@pytest.mark.parametrize('model', ['VecNumbered', 'VecNumberedSub'])
+@pytest.mark.parametrize(
+    'keywords',
+    [
+        pytest.param(
+            lambda: {'full_text_search': words_search(words_in('body'), 10), **by_child_text('chunks')}, id='child_text'
+        ),
+        pytest.param(lambda: {'vector_search': VectorSearch('chunks__body', 3)}, id='vector_search'),
+    ],
+)
+def test_child_rows_that_name_a_parent_whose_key_the_model_does_not_share_are_refused_when_built(
+    django_configured: None, model: str, keywords: Callable[[], dict[str, Any]]
+):
+    """PRD-D26, PRD-F50: a multi-table subclass inherits its parent's relations, and one that declares a primary key of its
+    own beside the pointer to its parent (`VecNumbered`, and `VecNumberedSub`, which is keyed as it is) has other key
+    values than the parent's row, which the chunks' foreign key holds. The rows are joined to their chunks on the primary
+    key, so the relation is refused as a foreign key to another column is, naming it. Breaks when the relation is taken
+    because the foreign key points at a parent's primary key: with the subclass's keys 2 and 1 over the parent's 1 and 2,
+    `kiwi` in the chunk of the row 2 answered the row 1."""
+    with pytest.raises(SchemaError, match='chunks'):
+        django_table(getattr(app(), model), [Column('number')], **keywords())
 
 
 #: A query text no message may show (PRD-F50)
@@ -1580,12 +1917,20 @@ class AsyncStore:
         return None
 
 
-def test_an_async_total_store_is_refused_when_the_table_is_built(django_configured: None):
+@pytest.mark.parametrize(
+    'store',
+    [
+        pytest.param(AsyncStore(), id='both methods'),
+        pytest.param(SimpleNamespace(get=AsyncStore().get, put=Store().put), id='get alone'),
+        pytest.param(SimpleNamespace(get=Store().get, put=AsyncStore().put), id='put alone'),
+    ],
+)
+def test_an_async_total_store_is_refused_when_the_table_is_built(django_configured: None, store: Any):
     """SPEC-J1.5: DjangoTable's ``fetch`` runs ``fetch_sync`` in a thread, which cannot await a store. Breaks when such a store is
     taken, so that every request fails at its first total instead of the table at start-up, with a message that does
     not say why ``fetch`` does not help."""
     with pytest.raises(TypeError, match=r'(?s)(?=.*fetch_sync).*thread'):
-        django_table(app().Book, [Column('id')], total_cache=AsyncStore())
+        django_table(app().Book, [Column('id')], total_cache=store)
 
 
 @pytest.fixture
@@ -1654,6 +1999,70 @@ def test_shared_caches_keep_the_totals_and_lists_of_two_databases_apart(other_bo
         book.objects.using(alias).create(title='written after the fetch')
     for alias in ('default', 'other'):  # each from the caches, as their TTL allows
         assert total_and_titles(alias) == (len(held[alias]), held[alias]), alias
+
+
+@pytest.mark.parametrize(
+    ('name', 'value'),
+    [
+        ('ENGINE', 'app.backends.sqlite3'),
+        ('NAME', 'another'),
+        ('USER', 'tenant'),
+        ('HOST', 'db2.example'),
+        ('PORT', '5433'),
+        ('OPTIONS', {'timeout': 9}),
+    ],
+)
+def test_each_setting_that_tells_which_rows_an_alias_reads_keeps_its_cached_total_apart(
+    books: None, name: str, value: object
+):
+    """SPEC-J1.8: an app that points an alias at another server, port, user, database, backend or search path (`OPTIONS`)
+    while it runs reads other rows by it, so a total cached before is no longer the alias's; nor is the other's once the app
+    points it back. One in-memory database stands behind the alias throughout and gains a book before each request, so
+    a total cached under the other settings shows. Breaks when a setting is left out of what an alias's engine is
+    known by, or when an engine is kept because the new settings only sort after the old ones."""
+    from django.db import connections
+
+    alias, book = IN_MEMORY[0], app().Book
+    recreate_tables(alias)
+    table = django_table(book, [Column('id')], total_cache=TotalCache(ttl=60))
+
+    def total() -> int:
+        book.objects.using(alias).create(title='one more')
+        return table.fetch_sync(every('id'), book.objects.using(alias).all()).recordsTotal
+
+    settings = connections[alias].settings_dict
+    held = settings[name]
+    totals = [total(), total()]  # the second from the cache
+    settings[name] = value
+    try:
+        totals.append(total())
+    finally:
+        settings[name] = held
+    assert [*totals, total()] == [1, 1, 3, 4]
+
+
+async def test_a_cache_namespace_names_whose_totals_a_request_shares(books: None):
+    """SPEC-J1.8, PRD-C15: `fetch_sync` and `fetch` under one `cache_namespace` share a cached total, and under another
+    each counts its own. Breaks when DjangoTable drops the namespace on the way to the SQL backend, so that two databases
+    an app names apart answer for each other."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    book = app().Book
+    totals = []
+    try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
+        table = await sync_to_async(lambda: django_table(book, [Column('id')], total_cache=TotalCache(ttl=60)))()
+        for namespace in ('one', 'two'):
+            answers = [
+                await sync_to_async(table.fetch_sync)(every('id'), book.objects.all(), cache_namespace=namespace)
+            ]
+            await sync_to_async(book.objects.create)(title=f'written after {namespace}')
+            answers.append(await table.fetch(every('id'), book.objects.all(), cache_namespace=namespace))
+            totals.append([answer.recordsTotal for answer in answers])
+        fetched = await table.fetch(every('id'), book.objects.all(), cache_namespace='three')
+    finally:
+        await sync_to_async(connections.close_all)()
+    assert (totals, fetched.recordsTotal) == ([[6, 6], [7, 7]], 8)
 
 
 def test_two_aliases_of_equal_settings_keep_their_totals_apart(books: None):
@@ -1767,25 +2176,58 @@ def test_django_on_psycopg2_answers_as_on_psycopg_3(books: None):
 @pytest.mark.parametrize(
     ('rows', 'expected'),
     [
-        ({'shelves__name__startswith': 's'}, [('50% off', 0), ('Plain', 2)]),  # the shelves joined: Plain counted 4
-        ({'tags__name': 't1'}, [('Plain', 2)]),  # the tags joined: the count read only the tag the filter kept, 1
+        pytest.param(  # the shelves joined: Plain counted 4
+            lambda m: m.Book.objects.filter(shelves__name__startswith='s').distinct(),
+            [('50% off', 0), ('Plain', 2)],
+            id='another-relation',
+        ),
+        pytest.param(  # the tags joined: the count read only the tag the filter kept, 1
+            lambda m: m.Book.objects.filter(tags__name='t1').distinct(), [('Plain', 2)], id='the-same-relation'
+        ),
+        pytest.param(  # the tags joined under the QuerySet's own count: Plain's is 2, and its filter drops it
+            lambda m: m.Book.objects.annotate(own=m.Count('pk')).filter(own=1, title__in=['50% off', 'Plain']),
+            [('50% off', 0), ('Plain', 2)],
+            id='an-aggregate-of-its-own',
+        ),
+        pytest.param(  # each of the two shelves beside each tag: Plain counted 4
+            lambda m: m.Book.objects.extra(tables=['dtb_test_dj_shelf']).filter(title='Plain').distinct(),
+            [('Plain', 2)],
+            id='a-table-of-its-own',
+        ),
     ],
-    ids=['another-relation', 'the-same-relation'],
 )
 def test_an_aggregate_annotation_counts_over_the_rows_the_queryset_selects(
-    relations: None, rows: dict[str, str], expected: list[tuple[str, int]]
+    relations: None, rows: Callable[[Any], Any], expected: list[tuple[str, int]]
 ):
     """SPEC-J1.10 (#523): the view filters across a many-valued relation and adds `.distinct()`, as Django's docs advise
     for such a filter; the table's `Count('tags')` was then computed on the joined rows: Plain, on two shelves, counted
     each tag twice, and under a filter on the tags counted only the matching one. The QuerySet selects the rows; the
-    table's annotation is each row's own, as over `Book.objects.all()`."""
+    table's annotation is each row's own, as over `Book.objects.all()`, also where the QuerySet groups by an aggregate of
+    its own or reads a table of its own (`extra()`)."""
     from django.db.models import Count
 
     book = app().Book
     counted = django_table(book, [Column('title'), Column('tag_count')], annotations={'tag_count': Count('tags')})
-    answer = counted.fetch_sync(every('title', 'tag_count'), book.objects.filter(**rows).distinct())
+    answer = counted.fetch_sync(every('title', 'tag_count'), rows(orm()))
     assert [(row['title'], row['tag_count']) for row in answer.data] == expected
     assert (answer.recordsTotal, answer.recordsFiltered) == (len(expected), len(expected))
+
+
+def test_an_aggregate_annotation_counts_on_the_querysets_own_database(books: None):
+    """SPEC-J1.10: the QuerySet of another alias that filters across a many-valued relation is answered from that alias's
+    rows. Breaks when the rows its keys select are read on the default database, which Django refuses (a subquery of
+    another database)."""
+    from django.db.models import Count
+
+    alias, models = IN_MEMORY[1], app()
+    recreate_tables(alias)
+    plain = models.Book.objects.using(alias).create(title='Plain there')
+    plain.tags.add(*(models.Tag.objects.using(alias).create(name=name) for name in ('t1', 't2', 't3')))
+    columns = [Column('title'), Column('tag_count')]
+    counted = django_table(models.Book, columns, annotations={'tag_count': Count('tags')})
+    rows = models.Book.objects.using(alias).filter(tags__name='t1').distinct()
+    answer = counted.fetch_sync(every('title', 'tag_count'), rows)
+    assert answer.data == [{'title': 'Plain there', 'tag_count': 3}]
 
 
 @ON_POSTGRESQL_ONLY

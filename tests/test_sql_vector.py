@@ -1068,6 +1068,12 @@ CHILD_COLUMN_MISTAKES = [
         id='a path as text',
     ),
     pytest.param(
+        lambda: leaves_shown(nearest_child_columns=''),  # a setting left empty: a sequence too, of no columns
+        TypeError,
+        ('nearest_child_columns', 'Column('),
+        id='an empty text',
+    ),
+    pytest.param(
         lambda: leaves_shown(nearest_child_columns=['leaves__label']),
         TypeError,
         ('nearest_child_columns', 'Column('),

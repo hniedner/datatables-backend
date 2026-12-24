@@ -193,6 +193,9 @@ def django_database(sqlite_path: Path) -> dict[str, Any]:
 
 #: Two Django aliases whose settings are equal (SQLite's `:memory:`) and whose databases are not
 IN_MEMORY = ('memory_one', 'memory_two')
+#: A Django alias of a PostgreSQL server nothing listens for: what is built before a connection is opened is built, and
+#: the connection then fails. Its driver, psycopg, is loaded only where a test uses it
+UNREACHABLE = 'unreachable'
 
 
 @pytest.fixture(scope='session')
@@ -203,8 +206,8 @@ def django_configured(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None
     connection to it runs under that test's recorder. The alias `other` names another database (another SQLite file,
     or DJANGO_OTHER_DATABASE on the leg's server, which its test creates). The alias `reference` is the reference
     property's database (tests/test_reference_properties.py): its own SQLite file, or the leg's database. The aliases
-    of `IN_MEMORY` are two in-memory SQLite databases of equal settings, on every leg. Every connection of the main
-    thread is closed at the end."""
+    of `IN_MEMORY` are two in-memory SQLite databases of equal settings, on every leg, and `UNREACHABLE` a PostgreSQL
+    server that is not there. Every connection of the main thread is closed at the end."""
     # Django ships no type stubs, and the dev group installs none
     import django
     from django.conf import settings
@@ -224,6 +227,12 @@ def django_configured(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None
                 'reference': django_database(folder / 'reference.db'),
                 # Two in-memory SQLite databases of equal settings: each alias's connection holds a database of its own
                 **{alias: {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'} for alias in IN_MEMORY},
+                UNREACHABLE: {
+                    'ENGINE': 'django.db.backends.postgresql',
+                    'NAME': 'dtb_test',
+                    'HOST': '127.0.0.1',
+                    'PORT': '1',
+                },
             },
             INSTALLED_APPS=['django.contrib.contenttypes', 'tests.djangoapp'],
             DEFAULT_AUTO_FIELD='django.db.models.BigAutoField',
