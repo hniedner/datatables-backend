@@ -28,8 +28,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
-# Every job of every workflow stops after 15 minutes, about three times the slowest (Oracle, about 5); GitHub's own limit
-# is six hours, which a lost runner would hold. scripts/test_ci_gate.py checks that no job lacks one.
+# Every job of every workflow stops after 15 minutes, about three times the slowest (Oracle, about 5), but the hand-started
+# mutation run's (mutation.yml); GitHub's own limit is six hours, which a lost runner would hold. scripts/test_ci_gate.py checks that no job lacks one.
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -82,9 +82,10 @@ jobs:
       - run: uv sync --locked
       # Flask and Django run the views of docs/flask.md and docs/django.md (tests/test_recipes.py), and DuckDB with
       # duckdb-engine runs the search by meaning on DuckDB (tests/test_sql_vector_duckdb.py, on files of its own) and
-      # lets scripts/test_backends_table.py read the duckdb job's URL; the other legs skip those tests.
+      # lets scripts/test_backends_table.py read the duckdb job's URL, and cosmic-ray plans the mutants of
+      # scripts/test_mutation.py; the other legs skip those tests.
       - if: matrix.python == '3.14'
-        run: uv sync --locked --group recipes --group duckdb
+        run: uv sync --locked --group recipes --group duckdb --group mutation
       - name: The environment runs the matrix Python
         env:
           PY: ${{ matrix.python }}
