@@ -28,8 +28,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
-# Every job of every workflow stops after 15 minutes, about three times the slowest (Oracle, about 5); GitHub's own limit
-# is six hours, which a lost runner would hold. scripts/test_ci_gate.py checks that no job lacks one.
+# Every job of every workflow stops after 15 minutes, about three times the slowest (Oracle, about 5), but the hand-started
+# mutation run's (mutation.yml); GitHub's own limit is six hours, which a lost runner would hold. scripts/test_ci_gate.py checks that no job lacks one.
 jobs:
   lint:
     runs-on: ubuntu-latest

@@ -8,6 +8,7 @@ coverage run as its docstring asks for, ``run`` and ``report``. ``plan`` needs c
 from __future__ import annotations
 
 from contextlib import redirect_stdout
+from contextlib import suppress
 import io
 import json
 import os
@@ -222,7 +223,11 @@ def chosen(shop: Path, *whats: str) -> list[Mutant]:
 
 def ran(shop: Path, tmp_path: Path, mutants: list[Mutant], *args: object) -> list[Mutant]:
     plan, results = write(tmp_path / 'mutants.jsonl', mutants), tmp_path / 'results.jsonl'
-    tool(shop, 'run', plan, shop / '.coverage', results, '--work', tmp_path / 'work', *args)
+    try:
+        tool(shop, 'run', plan, shop / '.coverage', results, '--work', tmp_path / 'work', *args)
+    except SystemExit as stopped:
+        if 'were not judged' not in str(stopped):  # the results tell which, and a test of its own that the run fails
+            raise
     return read(results)
 
 
@@ -479,7 +484,8 @@ def test_shards_whose_coverage_differs_tell_every_mutant_once(shop: Path, tmp_pa
     for shard, coverage in enumerate(coverages):
         results = tmp_path / f'{shard}.jsonl'
         mutants, share = shop / 'mutants.jsonl', ('--shard', shard, '--shards', 2, '--minutes', 0)
-        tool(shop, 'run', mutants, coverage, results, '--work', tmp_path / 'work', *share)
+        with suppress(SystemExit):  # none was judged, as each ran out of time
+            tool(shop, 'run', mutants, coverage, results, '--work', tmp_path / 'work', *share)
         told += read(results)
     assert sorted(each['id'] for each in told) == [each['id'] for each in plan]
 
@@ -511,12 +517,38 @@ def test_a_later_leg_stops_when_a_shard_is_missing(shop: Path, tmp_path: Path) -
     assert not (tmp_path / 'results.jsonl').exists()
 
 
-def test_a_test_file_that_is_not_there_kills_nothing(shop: Path, tmp_path: Path) -> None:
-    """A coverage file that names a file since removed: pytest refuses the path, with the exit code it has for a
-    ``conftest.py`` that no longer imports, which is a kill. Here no test ran."""
+def test_a_test_file_that_is_not_there_stops_the_run(shop: Path, tmp_path: Path) -> None:
+    """A coverage file that names a file since removed: pytest refuses the path for every mutant, with the exit code it
+    has for a ``conftest.py`` that no longer imports, which is a kill."""
     root = shutil.copytree(shop, tmp_path / 'root')
     (root / 'tests/test_shop.py').unlink()
-    assert [each['result'] for each in ran(root, tmp_path, chosen(shop, "'many' -> 'manyx'"))] == ['exit 4']
+    with pytest.raises(SystemExit, match='collects no tests without a mutant'):
+        ran(root, tmp_path, chosen(shop, "'many' -> 'manyx'"))
+
+
+def test_a_test_file_the_run_does_not_need_stops_nothing(shop: Path, tmp_path: Path) -> None:
+    """A test of the repository itself, which reads its git history: the copy has none, and no mutant runs it."""
+    root = shutil.copytree(shop, tmp_path / 'root')
+    (root / 'tests/test_history.py').write_text("open('.git/config')\n")
+    assert [each['result'] for each in ran(root, tmp_path, chosen(shop, "'many' -> 'manyx'"))] == ['killed']
+
+
+def test_a_run_that_judged_nothing_fails(shop: Path, tmp_path: Path) -> None:
+    """A leg whose every reset fails would otherwise be green, and read as one that killed no mutant."""
+    mutants, results = write(tmp_path / 'mutants.jsonl', chosen(shop, "'many' -> 'manyx'")), tmp_path / 'results.jsonl'
+    with pytest.raises(SystemExit, match='1 mutants were not judged'):
+        tool(shop, 'run', mutants, shop / '.coverage', results, '--work', tmp_path / 'work', '--reset', 'false; true')
+
+
+def test_the_report_fails_where_a_mutant_of_the_plan_has_no_result(tmp_path: Path) -> None:
+    """A share that was lost, or an artifact that was not downloaded: its mutants would be missing from the counts."""
+    mutant = {'module': 'a.py', 'row': 3, 'kind': 'string', 'what': 'x'}
+    plan = write(tmp_path / 'mutants.jsonl', [{'id': 1, **mutant}, {'id': 2, **mutant}])
+    one = write(tmp_path / '1.jsonl', [{'id': 1, **mutant, 'result': 'killed'}])
+    two = write(tmp_path / '2.jsonl', [{'id': 2, **mutant, 'result': 'survived'}])
+    assert tool(tmp_path, 'report', one, two, '--plan', plan).startswith('2 mutants')
+    with pytest.raises(SystemExit, match=r'^1 mutants have no earlier result \(2 is the first\)'):
+        tool(tmp_path, 'report', one, '--plan', plan)
 
 
 def test_a_copy_whose_tests_do_not_import_without_a_mutant_stops_the_run(shop: Path, tmp_path: Path) -> None:

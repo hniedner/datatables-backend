@@ -3,7 +3,8 @@
 ``plan MUTANTS`` writes every mutant of ``src`` as a JSON line: cosmic-ray's, and three kinds of its own (a dropped
 keyword argument, a dropped condition, a changed string). ``run MUTANTS COVERAGE RESULTS`` runs a share of them, each on
 the tests that cover its statement, and appends a JSON line for each in their order, so a stopped run keeps what it has.
-``report RESULTS...`` counts them and lists what no test killed.
+``report RESULTS...`` counts them and lists what no test killed; with ``--plan MUTANTS`` it fails where one has no
+result.
 
 ``COVERAGE`` is a coverage file of the same commit with ``--cov-context=test`` and ``COVERAGE_CORE=ctrace``: the default
 core on Python 3.14 keeps one test a line. That run is the control too: every test of it must have passed.
@@ -42,7 +43,6 @@ from coverage import CoverageData
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = 'src/datatables_backend/'
 MEMORY = 3 * 2**30  # bytes the tests of one mutant may take
-USAGE = 4  # pytest's exit code for a path that is not there, and for a conftest.py that does not import
 WORDS = 4  # a string of more spaces than this is prose
 #: The tests that read a module's data and run none of its rows
 READERS = {
@@ -325,10 +325,15 @@ def pytest_collection_modifyitems(items: list[Any]) -> None:
 PYTEST = [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider']
 
 
+def paths_of(tests: Iterable[str]) -> list[str]:
+    """The files of ``tests``, the property tests last: they are the slowest, and the others kill most mutants."""
+    return sorted({test.split('::')[0] for test in tests}, key=lambda name: ('reference' in name, name))
+
+
 class Runner:
     """Runs one mutant at a time in a copy of the checkout of its own."""
 
-    def __init__(self, args: argparse.Namespace, number: int) -> None:
+    def __init__(self, args: argparse.Namespace, number: int, files: list[str]) -> None:
         self.home = Path(args.work) / f'w{number}'
         self.limit = args.limit
         self.reset = args.reset
@@ -336,7 +341,12 @@ class Runner:
         ignored = shutil.ignore_patterns('.venv', '.git', '__pycache__', '.*_cache', 'local')
         shutil.copytree(ROOT, self.home, ignore=ignored)
         control = subprocess.run(
-            [*PYTEST, '--collect-only'], cwd=self.home, env=self.env(), capture_output=True, check=False, text=True
+            [*PYTEST, '--collect-only', *files],
+            cwd=self.home,
+            env=self.env(),
+            capture_output=True,
+            check=False,
+            text=True,
         )
         if control.returncode:  # each mutant would be told as killed
             raise SystemExit(f'the copy of the checkout collects no tests without a mutant:\n{control.stdout[-2000:]}')
@@ -361,14 +371,13 @@ class Runner:
             path.write_text(original)
 
     def pytest(self, tests: list[str]) -> Mutant:
-        if self.reset and subprocess.run(['bash', '-c', self.reset], capture_output=True, check=False).returncode:
+        reset = ['bash', '-e', '-c', self.reset]
+        if self.reset and subprocess.run(reset, cwd=self.home, capture_output=True, check=False).returncode:
             return {'result': 'reset failed'}  # told as not run, and the others go on
         listed = self.home / 'mutation-tests.txt'
         listed.write_text('\n'.join(tests))
-        # The property tests last: they are the slowest, and the others kill most mutants
-        files = sorted({test.split('::')[0] for test in tests}, key=lambda name: ('reference' in name, name))
         process = subprocess.Popen(
-            [*PYTEST, '-x', '-rfE', '-p', 'mutation', *files],
+            [*PYTEST, '-x', '-rfE', '-p', 'mutation', *paths_of(tests)],
             cwd=self.home,
             env={**self.env(), 'MUTATION_TESTS': str(listed)},
             stdout=subprocess.PIPE,
@@ -386,11 +395,8 @@ class Runner:
 
 
 def verdict(code: int, out: str) -> Mutant:
-    """0: every test passed; 5, or 4 for a file that is not there: no test ran, which is a fault of the run. Any other
-    is a failed test, a module that no longer imports (4 too, where ``conftest.py`` imports it) or a process that
-    died."""
-    if code == USAGE and 'file or directory not found' in out:
-        return {'result': f'exit {USAGE}', 'why': out.strip().splitlines()[-1][:300]}
+    """0: every test passed; 5: no test ran, which is a fault of the run. Any other is a failed test, a module that no
+    longer imports or a process that died: a file that is not there has stopped the run before (``Runner``)."""
     why = re.findall(r'^(?:FAILED|ERROR) .*$', out, re.MULTILINE)[:1] or out.strip().splitlines()[-1:]
     result = {0: 'survived', 5: 'exit 5'}.get(code, 'killed')
     return {'result': result, 'why': why[0][:300] if why else ''}
@@ -418,6 +424,12 @@ def run(args: argparse.Namespace) -> None:
             log.write(json.dumps({**result, 'leg': args.leg}) + '\n')
             log.flush()  # a stopped run keeps what it has
     report(args)
+    check_judged(read(args.results))
+
+
+def check_judged(results: list[Mutant]) -> None:
+    if faults := [each for each in results if each['result'] not in JUDGED]:
+        raise SystemExit(f'{len(faults)} mutants were not judged')
 
 
 def untested(chosen: list[tuple[Mutant, list[str]]]) -> list[Mutant]:
@@ -430,7 +442,7 @@ def run_all(args: argparse.Namespace, covered: list[tuple[Mutant, list[str]]]) -
     ends = time.monotonic() + args.minutes * 60
     runners: Queue[Runner] = Queue()
     for number in range(args.workers):
-        runners.put(Runner(args, number))
+        runners.put(Runner(args, number, paths_of(test for _, tests in covered for test in tests)))
 
     def one(each: tuple[Mutant, list[str]]) -> Mutant:
         runner = runners.get()
@@ -454,6 +466,10 @@ def read(paths: Iterable[str]) -> list[Mutant]:
 ORDER = ['killed', 'timeout', 'no change', 'survived', 'not run', 'uncovered']
 
 
+#: A run on which every mutant has one of these did what it was asked
+JUDGED = {'killed', 'timeout', 'no change', 'survived', 'uncovered'}
+
+
 def rank(result: Mutant) -> int:
     return ORDER.index(result['result']) if result['result'] in ORDER else ORDER.index('not run')
 
@@ -465,9 +481,15 @@ def best(results: Iterable[Mutant]) -> dict[int, Mutant]:
 def report(args: argparse.Namespace) -> None:
     results = sorted(best(read(args.results)).values(), key=lambda each: (each['module'], each['row']))
     print(len(results), 'mutants', dict(Counter(each['result'] for each in results)))
+    print_modules(results)
+    print('\n'.join(line(each) for each in left_over(results)))
+    if args.plan:
+        unkilled(read([args.plan]), {each['id']: each for each in results})  # stops where one has no result
+
+
+def print_modules(results: list[Mutant]) -> None:
     for (module, result), count in sorted(Counter((each['module'], each['result']) for each in results).items()):
         print(f'  {module} {result}: {count}')
-    print('\n'.join(line(each) for each in left_over(results)))
 
 
 def left_over(results: list[Mutant]) -> list[Mutant]:
@@ -498,9 +520,10 @@ def main() -> None:
     running.add_argument('--minutes', type=int, default=300, help='start no mutant after this many')
     running.add_argument('--reset', default='', help='a shell command that empties the server before each mutant')
     running.add_argument('--work', default=os.environ.get('RUNNER_TEMP', '/tmp') + '/mutation')  # noqa: S108
-    running.set_defaults(call=run)
+    running.set_defaults(call=run, plan='')
     reporting = commands.add_parser('report')
     reporting.add_argument('results', nargs='+')
+    reporting.add_argument('--plan', default='', help='the mutants, to fail where one has no result')
     reporting.set_defaults(call=report)
     args = parser.parse_args()
     args.call(args)
