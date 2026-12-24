@@ -29,13 +29,11 @@ from sqlalchemy import SelectBase
 from sqlalchemy import SQLColumnExpression
 from sqlalchemy import TableValuedAlias
 from sqlalchemy import TextClause
-from sqlalchemy import UnaryExpression
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import BooleanClauseList
 from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import False_
 from sqlalchemy.sql.elements import Grouping
-from sqlalchemy.sql.elements import Null
 from sqlalchemy.sql.elements import True_
 from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.sql.selectable import FromGrouping
@@ -74,8 +72,6 @@ _JOINING = frozenset(
 )
 
 
-#: The conditions SQLAlchemy puts in parentheses itself where they need them
-_GROUPED = (BinaryExpression, BooleanClauseList, UnaryExpression, ColumnClause, FunctionElement, True_, False_, Null)
 #: What a message calls a table SQLAlchemy names only in the statement
 _UNNAMED = 'an unnamed subquery or alias'
 #: What a message adds to a table named as the source is, as one made from another ``MetaData``
@@ -118,18 +114,19 @@ def check_limit(own: frozenset[FromClause], limit: object, argument: str, *besid
 
 
 def grouped[Limit](limit: Limit) -> Limit:
-    """``limit`` as it stands beside others: in parentheses, but for a condition of SQLAlchemy's own kinds that holds
-    no SQL text. SQLAlchemy writes text as it is, so an OR in it, also inside an ``and_()`` or a ``not_()``, would let
-    rows past every other limit."""
+    """``limit`` in parentheses, as it stands beside others. SQLAlchemy writes what it cannot read (SQL text, an
+    operator or a construct of the app's) as it is, so an OR in it would let rows past every other limit. All limits get
+    them, since a list of the kinds that need none was wrong before."""
     element = _plain(limit)
-    if isinstance(limit, bool) or (isinstance(element, _GROUPED) and not _holds_text(cast('ClauseElement', element))):
-        return limit
-    return cast('Limit', Grouping(cast('ColumnElement[bool]', element)))
+    if not isinstance(element, ColumnElement | TextClause) or isinstance(element, True_ | False_):
+        return limit  # a bool of either language, which SQLAlchemy writes for each database
+    whole = element.self_group(against=operators.and_)  # a column as a condition, `= 1` where a database has no boolean
+    return cast('Limit', whole if _stands_alone(whole) else Grouping(cast('ColumnElement[bool]', whole)))
 
 
-def _holds_text(element: ClauseElement) -> bool:
-    """Whether ``element`` holds a ``text()`` or a ``literal_column()``."""
-    return any(isinstance(each, TextClause) or getattr(each, 'is_literal', False) for each in iterate(element))
+def _stands_alone(element: object) -> bool:
+    """Whether ``element`` has its parentheses, or is an ``and_()`` of nothing, which is not written at all."""
+    return isinstance(element, Grouping) or (isinstance(element, BooleanClauseList) and not element.clauses)
 
 
 def _told(apart: frozenset[FromClause], own: frozenset[FromClause], argument: str) -> str:

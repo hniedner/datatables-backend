@@ -49,6 +49,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import SAWarning
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.orm import Mapped
 from sqlalchemy.orm import Session
@@ -56,6 +57,7 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.orm import mapped_column
 from sqlalchemy.orm import relationship
 from sqlalchemy.pool import StaticPool
+from sqlalchemy.sql.functions import FunctionElement
 
 from datatables_backend import Column
 from datatables_backend import DTParams
@@ -1180,6 +1182,20 @@ def test_an_empty_and_still_limits_nothing(db: Databases):
 #: "Ann, or anybody who is active" (1 and 2), in each way SQL text gets into a limit. Written as it is beside
 #: another one, `people.id = 1 OR people.active AND ...` lets Ann past it
 _OPEN = 'people.id = 1 OR people.active'
+
+
+class Open(FunctionElement[bool]):
+    """The same words as a construct of the app's own."""
+
+    type = Boolean()
+    inherit_cache = True
+
+
+@compiles(Open)
+def _open(*_: Any, **__: Any) -> str:
+    return _OPEN
+
+
 WITH_AN_OR: dict[str, Any] = {
     'text': text(_OPEN),
     'a-literal-column': literal_column(_OPEN, Boolean),
@@ -1188,6 +1204,9 @@ WITH_AN_OR: dict[str, Any] = {
     'text-in-an-and': and_(text(_OPEN), people.c.id > 0),
     # which SQLAlchemy writes on SQLite as `people.id = 1 OR NOT people.active = 0`
     'text-in-a-not': not_(literal_column('people.id = 1 OR NOT people.active', Boolean)),
+    'a-comparison-of-it-with-true': literal_column(_OPEN, Boolean).is_(True),
+    'an-operator-of-the-apps-own': (people.c.id == 1).op('OR', precedence=10, return_type=Boolean())(people.c.active),
+    'a-construct-of-the-apps-own': Open(),
     'columns': or_(people.c.id == 1, people.c.active),
 }
 
@@ -1232,11 +1251,42 @@ async def test_a_full_text_condition_in_sql_text_lets_no_row_past_the_limits(db:
         assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([2], 2, 1)
 
 
-def test_a_limit_without_sql_text_is_sent_as_it_was(db: Databases):
-    """PRD-F31: parentheses stand around SQL text alone. Catches a change of every statement, which a query plan pinned by an
-    app (a hint, a plan guide on SQL Server) is found by."""
-    _ = table_of(people, base_filter=people.c.active).fetch_sync(request('id'), db.session, scope=people.c.id > 1)
-    assert all('(' not in sent.split('WHERE')[1].split('ORDER')[0] for sent in db.sent)
+@pytest.mark.parametrize('as_scope', [True, False], ids=['scope', 'base-filter'])
+def test_a_search_and_ranked_keys_narrow_every_row_under_a_limit_in_sql_text(db: Databases, as_scope: bool):
+    """PRD-F31, PRD-C8: one limit with an OR, and what the request asks for beside it. Catches Ann, on the left of the OR, in
+    the answer to a search for Bob and in a ranked list of him alone."""
+    limit = text(_OPEN)
+    table = SQLTable(people, [Column('id'), Column('name')], unique_key='id', base_filter=None if as_scope else limit)
+    scope = limit if as_scope else None
+    searched = table.fetch_sync(request('id', 'name', search={'value': 'bob'}), db.session, scope=scope)
+    ranked = table.fetch_sync(request('id', 'name'), db.session, scope=scope, ranked=[2])
+    for answer in (searched, ranked):
+        assert (ids(answer), answer.recordsTotal, answer.recordsFiltered) == ([2], 2, 1)
+
+
+@pytest.mark.parametrize(
+    'limit',
+    [people.c.active, literal_column('people.team_id', Boolean), case((people.c.team_id == 1, True), else_=False)],
+    ids=['a-column', 'a-number-in-sql-text', 'a-case'],
+)
+def test_a_value_as_a_limit_is_still_compared_with_true(db: Databases, limit: Any):
+    """PRD-F31: where a database has no boolean SQLAlchemy writes `= 1` after a value used as a condition; a team of
+    number 2 is no true one. Catches the parentheses put around the bare value, which shows more rows on SQLite and
+    MySQL and is a syntax error on SQL Server."""
+    kept = db.paired(people, limit)
+    assert len(kept) == 2
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == kept
+    assert all(re.search(r'WHERE \(.* = 1\)', sent) for sent in db.sent[-2:]), db.sent
+
+
+def test_sql_text_inside_an_and_of_the_app_needs_parentheses_of_its_own(db: Databases):
+    """PRD-F31, today's result: SQLAlchemy writes the text inside an `and_()` as it stands, which docs/usage.md warns of; the
+    parentheses it advises keep the other tenant out. Catches the advice going wrong."""
+    shown = [
+        ids(table_of(people).fetch_sync(request('id'), db.session, scope=and_(text(each), people.c.tenant == THEIRS)))
+        for each in (_OPEN, f'({_OPEN})')
+    ]
+    assert shown == [[1, 2], [2]]
 
 
 @pytest.mark.filterwarnings('ignore:Invoking or_')

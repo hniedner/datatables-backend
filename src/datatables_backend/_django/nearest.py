@@ -95,7 +95,7 @@ class NearestChild:
             raise SchemaError(
                 f'nearest_child_filter crosses a many-valued relation of {self.related.__name__}, so it repeats '
                 "child rows: filter by the related model's own fields or single-valued paths, or with an Exists() that "
-                "compares with OuterRef('pk'). Without OuterRef, Exists() lets every row through."
+                "compares with OuterRef('pk'). Without OuterRef, Exists() holds for every row or none."
             )
         return kept
 

@@ -50,9 +50,9 @@ if TYPE_CHECKING:
     from sqlalchemy import FromClause
 
 _REPEATS = (
-    'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter by the '
-    "keys, pk__in=..., or with an Exists() that compares with OuterRef('pk') instead of across the relation."
-    ' Without OuterRef, Exists() lets every row through.'
+    'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter by '
+    "pk__in=Related.objects.filter(...).values('<its field that names this model>'), or by an Exists() that compares "
+    "with OuterRef('pk'). Without OuterRef, Exists() holds for every row or for none."
 )
 
 

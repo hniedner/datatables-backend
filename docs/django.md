@@ -125,7 +125,8 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   with `select_related` or `defer` if you like. The table selects the declared columns itself and pages, orders and
   counts the rows, so pass the QuerySet whole: not sliced, not combined (`union`) and not `values()`. A QuerySet that
   joins over a many-valued relation (`filter(tags__name='x')`) gives a row once for each related row; add
-  `.distinct()`, or filter by the keys: `filter(pk__in=Tag.objects.filter(name='x').values('book'))`. An `Exists()` does the same only where it compares with
+  `.distinct()`, or filter by the keys: `filter(pk__in=Tag.objects.filter(name='x').values('book'))`, whose `values()` names the field that leads to this model
+  (without it the tags' own keys are compared). An `Exists()` does the same only where it compares with
   the outer row, `Exists(Tag.objects.filter(book=OuterRef('pk'), name='x'))`; without `OuterRef` it holds for every row or for none, and nothing refuses it. A QuerySet grouped by an aggregate
   (`annotate(n=Count('tags')).filter(n__gt=0)`) gives each row once and is answered as it is. The QuerySet only selects
   the rows: an aggregate in the table's `annotations` counts each row's own related values, whatever relation the

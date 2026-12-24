@@ -7,30 +7,43 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [2.8.2] - 2026-12-24
 
-**A `scope` or `base_filter` given as SQL text with an `OR` in it let rows past the other one.** With
-`base_filter=text("status = 'public' OR pinned")` and `scope=docs.c.tenant == 1` a user saw and counted the public documents of every tenant: the
-text was written beside the other limit without parentheses, and `AND` binds first. Every version since 0.1.0 is affected.
+**`SQLTable` joined two right limits wrongly: a `scope` or `base_filter` given as SQL text with an `OR` in it let rows past the other one.** With `base_filter=docs.c.deleted == false()`
+and `scope=text("tenant = :t OR owner = :u")`, a user saw and counted deleted documents of their tenant; with `base_filter=text("status = 'public' OR pinned")` and
+`scope=docs.c.tenant == 1`, the public documents of every tenant. The text was written beside the other limit without parentheses, and `AND` binds first. Every version since 0.1.1, the
+first with `scope`, is affected.
 
-**You are affected if** all of this is so: you use `SQLTable`; a `scope`, a `base_filter` or the match condition of a `full_text_search` is a `text()` or a
-`literal_column()`, or an `and_()` or a `not_()` that holds one; the text has an `OR` outside parentheses; and a second limit applies beside it. If you cannot upgrade at once, put
-the text in parentheses: `text("(status = 'public' OR pinned)")`. Conditions built from columns, `or_()` among them, were always right.
+**You are affected if** you use `SQLTable` with a limit that is or contains a `text()`, a `literal_column()`, a construct of your own (`@compiles`) or an operator of your own
+(`.op('OR', precedence=...)`), and it writes an `OR` outside parentheses:
 
-**Upgrade impact:** none, but for the rows that should never have been shown. SQL without text in it is sent as before.
+- with both a `base_filter` and a `scope`, rows were shown and counted that one of the two leaves out;
+- with one of them alone, the user's search, the other filters and `ranked` did not narrow every row, so an answer held rows that do not match, all inside the limit;
+- where the match condition of a `full_text_search` has such an `OR`, `recordsFiltered` was too high, as rows outside the limits were counted in it. None of them was shown.
+
+If you cannot upgrade at once, put the text in parentheses: `text("(tenant = :t OR owner = :u)")`. `DjangoTable`, `SearchTable` and `MongoTable` are not affected.
+
+**Upgrading does not repair text inside an `and_()`, a `not_()` or an `exists()` of your own.** There SQLAlchemy writes it as it is:
+`and_(text("pinned OR public"), docs.c.tenant == 1)` shows the pinned rows of every tenant, in any version. Give such text its own parentheses.
+
+**Two messages and the guide gave advice that can show more rows than the app meant.** Look at your code if you followed one:
+
+- In place of a filter across a many-valued relation, `DjangoTable` advised `Exists()` and did not say that it must compare with `OuterRef('pk')`. Without that it holds for every row or for none.
+- For a mapped class given as the source, `SQLTable` advised `Manager.__table__`. Where the class shares its table with others (single-table inheritance), that shows their rows
+  too; `select(Manager).subquery()` shows its own.
+
+**Upgrade impact:** a table with one such limit, as in the second case above, answers a search with fewer rows, the right ones. Every limit now stands in parentheses in the SQL that is
+sent, which matters to a plan you pinned by the text of a statement. A `text()` that ends in a `--` comment is a syntax error now; take the comment out.
 
 ### Security
 
-- `SQLTable` puts a `scope`, a `base_filter` and a full-text condition that hold SQL text in parentheses (PRD-F31).
+- `SQLTable` puts each `scope`, `base_filter` and full-text condition in parentheses (PRD-F31).
 
 ### Fixed
 
-- The guide and two messages of `DjangoTable` advised `Exists()` in place of a filter across a many-valued relation and did not say that it must compare with
-  `OuterRef('pk')`. **Without that it lets every row through.** If you followed the advice, look at each `Exists()`; `pk__in=` needs no such care.
-- The message for a mapped class given as the source advised `Manager.__table__`. A class that shares its table with others (single-table inheritance) shows their rows
-  too that way: `select(Manager).subquery()` shows its own.
+- The messages and the guide name `OuterRef('pk')` with `Exists()`, and `pk__in=` with the `.values()` its subquery needs; the message for a mapped class names `select(...).subquery()`.
 - The guide's section "A filter per user" now says what a filter does in cases it left out: a `None` in it shows the rows without a tenant; OpenSearch's `term` on an
-  analysed text field matches single words, so `acme` shows `Acme Labs`; a `not_in(select(...))` or `~exists()` over a table that the source joins needs an alias, or it hides nothing;
-  a scope chooses documents and not their chunks; a `unique_key` must be unique among all tenants' rows; and a `cache_namespace` shared by users for whom the cluster itself hides documents shares
-  their totals. Each has a test that counts the rows.
+  analysed text field matches single words, so `acme` shows `Acme Labs`; a `not_in(select(...))` or `~exists()` over two tables, one of which the source joins, needs an alias, or it can hide too little;
+  and a scope chooses documents and not their chunks.
+- The guide now says that a `unique_key` must be unique among all tenants' rows, and that a `cache_namespace` shared by users for whom the cluster itself hides documents shares their totals.
 
 ## [2.8.1] - 2026-12-24
 

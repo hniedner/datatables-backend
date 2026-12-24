@@ -501,9 +501,12 @@ an `and_()` of nothing on SQL, add nothing either.
   tables, `.op(...)`, PostgreSQL's array, JSONB and range operators, or `text()`. Write such a condition in an
   `exists()`, with the source's own columns. Where the `base_filter` joins the table already, a
   scope names its columns directly, as SQLAlchemy refuses an `exists()` over it.
-- To hide rows, `not_in(select(...))` or `~exists()`, use an alias of any table that the source, the `base_filter` or the table's
-  `ChildVectors` or `ChildText` reads too. SQLAlchemy ties the table itself to the statement's own, so the subquery looks at one joined row instead of all of them,
-  and hides nothing or too little: `c = chunks.alias()`, then `docs.c.id.not_in(select(c.c.doc_id).where(c.c.secret))`.
+- A subquery that hides rows, `not_in(select(...))` or `~exists()`, and reads two tables or more must use an alias of each one that the source, the
+  `base_filter` or the table's `ChildVectors` or `ChildText` reads too. SQLAlchemy ties the table itself to the statement's own, so the subquery sees one
+  joined row in place of all and can hide too little: `c = chunks.alias()`, then
+  `docs.c.id.not_in(select(c.c.doc_id).where(c.c.id == redactions.c.chunk_id))`.
+- SQL text with an `OR` in it, inside an `and_()`, a `not_()` or an `exists()` of your own, needs its own parentheses: `and_(text('(pinned OR public)'), docs.c.tenant == 7)`.
+  SQLAlchemy writes the text as it is, and without them every pinned row is shown. The table puts parentheses around each whole limit, not inside it.
 - A scope chooses rows of the table, not chunks. With `ChildVectors` or `ChildText`, a user who may see a document is
   shown its nearest chunk and finds it by the words of every chunk. Where chunks of one document have different readers, make the source and the chunk
   table subqueries over what every user of the table may read, or build a table for each group of readers.
