@@ -542,14 +542,13 @@ def answers_as_django(rows: Any) -> None:
 
 #: QuerySets across a relation that never repeat a row: Django writes a subquery, joins a single-valued relation,
 #: or groups by the model's fields
-def newest_of_each_author(book: Any) -> Any:
-    """The last book of each author, as an app asks for the first rows of each group."""
+def place_of_each_author() -> Any:
+    """A book's place among its author's, the newest first."""
     from django.db.models import F
     from django.db.models import Window
     from django.db.models.functions import RowNumber
 
-    place = Window(RowNumber(), partition_by='author', order_by=F('id').desc())
-    return book.objects.annotate(place=place).filter(place=1)
+    return Window(RowNumber(), partition_by='author', order_by=F('id').desc())
 
 
 SINGLE_ROW_QUERYSETS: list[Any] = [
@@ -584,7 +583,10 @@ SINGLE_ROW_QUERYSETS: list[Any] = [
         lambda m: m.Book.objects.alias(shelf=m.F('shelves__name')).annotate(n=m.Count('tags')),
         id='grouped, with an alias() across a many-to-many',
     ),
-    pytest.param(lambda m: newest_of_each_author(m.Book), id='filter on a window function, the newest of each author'),
+    pytest.param(
+        lambda m: m.Book.objects.annotate(place=place_of_each_author()).filter(place=1),
+        id='filter on a window function, the newest of each author',
+    ),
 ]
 
 
@@ -640,6 +642,30 @@ def test_a_model_over_a_single_valued_relation_is_answered_as_django_evaluates_i
     answer = django_table(getattr(app(), model), columns).fetch_sync(every(*names), rows)
     assert [[row[name] for name in names] for row in answer.data] == expected
     assert (answer.recordsTotal, answer.recordsFiltered) == (len(expected), len(expected))
+
+
+@pytest.mark.parametrize('grouped', [False, True], ids=['a row each', 'a table that aggregates'])
+def test_a_window_a_table_shows_is_counted_before_the_filter_on_it(relations: None, grouped: bool):
+    """SPEC-J1.1: a QuerySet filtered on a window function, and a table that shows one, answer the values Django does: each
+    row's place among all its author's books, not among those the filter left. The key is shown too, and one path twice.
+    Breaks when the rows are selected again by their keys, which counts the places anew, or when Django's SQL, which
+    names an expression once, leaves out a column another one repeats (the database's error)."""
+    from django.db.models import Count
+    from django.db.models import F
+    from django.db.models import Window
+    from django.db.models.functions import RowNumber
+
+    book = app().Book
+    shown = {'place': place_of_each_author(), 'age': Window(RowNumber(), order_by=F('id').asc())}
+    shown |= {'tagged': Count('tags')} if grouped else {}
+    columns = [Column('id'), Column('title'), Column('again', field='title'), *(Column(name) for name in shown)]
+    rows = book.objects.annotate(rank=place_of_each_author()).filter(rank=2)
+    expected = [list(row) for row in rows.annotate(**shown).order_by('pk').values_list('id', 'title', *shown)]
+    assert {row[2] for row in expected} == {2}  # the case is real: a second book of an author
+    answer = django_table(book, columns, annotations=shown).fetch_sync(every('id', 'title', 'again', *shown), rows)
+    assert answer.errorCode is None, answer.error
+    assert [[row[name] for name in ('id', 'title', *shown)] for row in answer.data] == expected
+    assert [row['again'] for row in answer.data] == [row['title'] for row in answer.data]
 
 
 @pytest.mark.parametrize(

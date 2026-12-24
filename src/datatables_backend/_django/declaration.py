@@ -492,12 +492,11 @@ def check_queryset(model: type[Model], queryset: object) -> None:
 def queryset_rows(queryset: QuerySet[Model], *, grouped: bool) -> QuerySet[Model]:
     """The rows the table selects from: ``queryset`` without its order, or the model's rows whose keys it selects when
     its own SQL would change the table's answer: a join over a many-valued relation (or its own aggregate) would
-    multiply or narrow what a ``grouped`` table's aggregates count (#523), ``DISTINCT ON`` keeps the row its order
-    picks, which the table's own order would replace (#524), and a filter on a window function wraps the SQL in a select
-    that renames the columns. No manager's filter is added to the keys it selects, and
+    multiply or narrow what a ``grouped`` table's aggregates count (#523), and ``DISTINCT ON`` keeps the row its order
+    picks, which the table's own order would replace (#524). No manager's filter is added to the keys it selects, and
     neither path keeps the model's ``Meta.ordering``, a sort PostgreSQL would not flatten."""
     query = cast('DjangoQuery', cast('object', queryset.query))
-    if query.distinct_fields or query.where.contains_over_clause or (grouped and _joins(query)):
+    if query.distinct_fields or (grouped and _joins(query)):
         unfiltered: QuerySet[Model] = QuerySet(model=queryset.model, using=queryset.db)  # on the QuerySet's database
         return unfiltered.filter(pk__in=queryset.values('pk')).order_by()
     return queryset.order_by()
