@@ -50,7 +50,7 @@ requirements and milestones. Notes about the application this was derived from l
   `oracle+oracledb://dtb_test:...@127.0.0.1:1521/?service_name=FREEPDB1` and `oracle+oracledb_async://...`), and
   `tests/test_sql_vector_oracle.py` runs there too, owning `dtb_test_vec_items` (and, quoted in lowercase,
   `"dtb_test_vec_items"`), the view `dtb_test_vec_view`, `dtb_test_vec_keys`, `dtb_test_vec_chunks` and `dtb_test_vec_passages` and the indexes on
-  them, and the private synonyms `cat`, `dtb_test_vec_items` and `dtb_test_vec_s1` to `dtb_test_vec_s8`; one test needs a second user, `dtb_test_other`, with the same
+  them, the tables `dtb_test_graph_person` and `dtb_test_graph_knows` with the property graph `dtb_test_graph_people`, and the private synonyms `cat`, `dtb_test_vec_items` and `dtb_test_vec_s1` to `dtb_test_vec_s8`; one test needs a second user, `dtb_test_other`, with the same
   password and the grants to connect and create tables and views, created as the `oracle` job's step does, in whose
   schema it owns `dtb_test_vec_items` and `dtb_test_vec_view`;
   its HNSW case after `vector_memory_size` is set and the instance restarted, as the `oracle` job's step does, its
@@ -60,8 +60,8 @@ requirements and milestones. Notes about the application this was derived from l
   (and, where `lower_case_table_names` is 0, `Dtb_Test_Vec_Items`), `dtb_test_vec_keys`, `dtb_test_vec_chunks` and
   `dtb_test_vec_passages`, and the database `dtb_test_vec_other`, which it creates when it is missing (so the user must
   be allowed to create it), with its `dtb_test_vec_items`;
-  on SQL Server `tests/test_sql_vector_sqlserver.py` runs there too (on 2025 every test, on 2022 the refusals),
-  owning `dtb_test_vec_items`, `dtb_test_vec_keys`, `dtb_test_vec_chunks` and `dtb_test_vec_passages` in the default
+  on SQL Server `tests/test_sql_vector_sqlserver.py` runs there too (on 2025 every test, on 2022 the refusals and the
+  graph tables), owning the graph tables `dtb_test_graph_person` and `dtb_test_graph_knows`, `dtb_test_vec_items`, `dtb_test_vec_keys`, `dtb_test_vec_chunks` and `dtb_test_vec_passages` in the default
   schema, the synonym `dtb_test_vec_alias` and the database `dtb_test_vec_other`, which it creates when it is missing (so
   the user must be allowed to create it), with its `dtb_test_vec_items`, and turning the database's `PREVIEW_FEATURES` on for one float16 test and off again, so the user must be
   allowed to alter the database's scoped configuration;

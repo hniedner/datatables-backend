@@ -29,6 +29,7 @@ PAGES = {
     'docs/usage.md': 'usage.md',
     'docs/rules.md': 'rules.md',
     'docs/databases.md': 'databases.md',
+    'docs/other-databases.md': 'other-databases.md',
     'docs/differences.md': 'differences.md',
     'docs/datatables-coverage.md': 'datatables-coverage.md',
     'docs/flask.md': 'flask.md',

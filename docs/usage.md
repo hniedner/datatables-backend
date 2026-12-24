@@ -1817,6 +1817,276 @@ stand-ins for DataTables too. It was not run in a browser.)
 Source: PRD-F48 and PRD-O9 for `ranked`, PRD-F31 for the scope, PRD-C15 for the total cache, PRD-P13 and PRD-C12 for
 the page length; `tests/test_usage.py` runs the Python of this section as written.
 
+## Graph data inside a SQL database
+
+Some SQL databases hold a graph and match patterns in it. The app's own select does the graph work, and `SQLTable` pages
+its rows like those of any subquery: search, order, paging, counts and option lists need nothing new. The library
+follows no edge itself. SQLAlchemy has no construct for a graph pattern, so the select is SQL text, whose columns are
+given names and types with `.columns(...)`, or a view.
+
+The examples hold five people and six edges that say who knows whom. Three of the others know one of the people, and one
+of the three has two edges to that person.
+
+**Never format text from a request into a pattern,** nor into the `$$...$$` of AGE's `cypher()`: it is SQL or Cypher, and
+the text can end it and add its own. Keep the pattern constant and filter its rows with a
+[scope](#one-users-part-of-the-graph). In a pattern of SQL Server or Oracle a value may also be bound, with
+`.bindparams(...)`. **Never put a bound value inside `$$...$$`:** PostgreSQL reads all of it as one text, so there is no
+place to bind. psycopg2 writes the value into that text, where it can end it as formatted text does, and asyncpg leaves
+the placeholder standing. With AGE, filter the view with a scope.
+
+### On SQL Server
+
+A node table is an ordinary table to a query, so it is declared like one. A pattern over its edges is a select with
+`MATCH`:
+
+```sql
+CREATE TABLE person (id INT PRIMARY KEY, name VARCHAR(40), age INT, team VARCHAR(20)) AS NODE;
+CREATE TABLE knows (id INT PRIMARY KEY, since INT) AS EDGE;
+```
+
+```python
+import sqlalchemy as sa
+
+from datatables_backend import Column
+from datatables_backend.sqlalchemy import SQLTable
+
+person = sa.Table(
+    'person',
+    sa.MetaData(),
+    sa.Column('id', sa.Integer, primary_key=True),
+    sa.Column('name', sa.String(40)),
+    sa.Column('age', sa.Integer),
+    sa.Column('team', sa.String(20)),
+)
+people_table = SQLTable(person, [Column('id'), Column('name'), Column('age'), Column('team', options=True)])
+
+friends = (
+    sa.text("""
+        SELECT k.id AS edge_id, p.id AS person_id, f.id AS friend_id,
+          f.name AS name, f.age AS age, f.team AS team, k.since AS since
+        FROM person AS p, knows AS k, person AS f
+        WHERE MATCH(p-(k)->f)
+    """)
+    .columns(
+        sa.column('edge_id', sa.Integer),
+        sa.column('person_id', sa.Integer),
+        sa.column('friend_id', sa.Integer),
+        sa.column('name', sa.String),
+        sa.column('age', sa.Integer),
+        sa.column('team', sa.String),
+        sa.column('since', sa.Integer),
+    )
+    .subquery('friends')
+)
+friends_table = SQLTable(
+    friends,
+    [
+        Column('edge_id'),
+        Column('person_id'),
+        Column('friend_id'),
+        Column('name'),
+        Column('age'),
+        Column('team', options=True),
+        Column('since'),
+    ],
+    unique_key='edge_id',
+)
+```
+
+A reflected node table (`autoload_with=engine`) serves as well, as only the declared columns are read. A path of any
+length (`SHORTEST_PATH`) works too, except for SearchPanes' counts, and must not be put in a view
+([the entry](databases.md#a-shortest_path-source-has-no-searchpanes-counts)).
+
+### On Oracle
+
+A property graph is a view of ordinary tables, which `GRAPH_TABLE` matches a pattern in (Oracle Database 23ai or later).
+The tables themselves are declared as always; the pattern is a select:
+
+```sql
+CREATE TABLE person (id NUMBER(10) PRIMARY KEY, name VARCHAR2(40), age NUMBER(10), team VARCHAR2(20));
+CREATE TABLE knows (
+  id NUMBER(10) PRIMARY KEY,
+  person_id NUMBER(10) REFERENCES person,
+  friend_id NUMBER(10) REFERENCES person,
+  since NUMBER(10)
+);
+CREATE PROPERTY GRAPH people
+  VERTEX TABLES (person KEY (id) PROPERTIES (id, name, age, team))
+  EDGE TABLES (
+    knows KEY (id)
+      SOURCE KEY (person_id) REFERENCES person (id)
+      DESTINATION KEY (friend_id) REFERENCES person (id)
+      PROPERTIES (id, since)
+  );
+```
+
+```python
+import sqlalchemy as sa
+
+from datatables_backend import Column
+from datatables_backend.sqlalchemy import SQLTable
+
+friends = (
+    sa.text("""
+        SELECT edge_id, person_id, friend_id, name, age, team, since
+        FROM GRAPH_TABLE (
+          people MATCH (p IS person) -[k IS knows]-> (f IS person)
+          COLUMNS (
+            k.id AS edge_id, p.id AS person_id, f.id AS friend_id,
+            f.name AS name, f.age AS age, f.team AS team, k.since AS since
+          )
+        )
+    """)
+    .columns(
+        sa.column('edge_id', sa.Integer),
+        sa.column('person_id', sa.Integer),
+        sa.column('friend_id', sa.Integer),
+        sa.column('name', sa.String),
+        sa.column('age', sa.Integer),
+        sa.column('team', sa.String),
+        sa.column('since', sa.Integer),
+    )
+    .subquery('friends')
+)
+friends_table = SQLTable(
+    friends,
+    [
+        Column('edge_id'),
+        Column('person_id'),
+        Column('friend_id'),
+        Column('name'),
+        Column('age'),
+        Column('team', options=True),
+        Column('since'),
+    ],
+    unique_key='edge_id',
+)
+```
+
+### On PostgreSQL with Apache AGE
+
+`cypher()` returns AGE's own type, `agtype`, which PostgreSQL neither searches nor compares with text or a date. Cast each
+column in a view, once, and give the library the view:
+
+```sql
+LOAD 'age';
+SET search_path = ag_catalog, "$user", public;
+CREATE VIEW public.friends AS
+  SELECT edge_id::bigint, person_id::bigint, friend_id::bigint, name::text, age::int, team::text, since::int
+  FROM cypher('people', $$
+    MATCH (p:Person)-[k:KNOWS]->(f:Person)
+    RETURN id(k), p.id, f.id, f.name, f.age, f.team, k.since
+  $$) AS (
+    edge_id agtype, person_id agtype, friend_id agtype, name agtype, age agtype, team agtype, since agtype
+  );
+```
+
+```python
+import sqlalchemy as sa
+
+from datatables_backend import Column
+from datatables_backend.sqlalchemy import SQLTable
+
+friends = sa.Table(
+    'friends',
+    sa.MetaData(),
+    sa.Column('edge_id', sa.BigInteger),
+    sa.Column('person_id', sa.BigInteger),
+    sa.Column('friend_id', sa.BigInteger),
+    sa.Column('name', sa.Text),
+    sa.Column('age', sa.Integer),
+    sa.Column('team', sa.Text),
+    sa.Column('since', sa.Integer),
+)
+friends_table = SQLTable(
+    friends,
+    [
+        Column('edge_id'),
+        Column('person_id'),
+        Column('friend_id'),
+        Column('name'),
+        Column('age'),
+        Column('team', options=True),
+        Column('since'),
+    ],
+    unique_key='edge_id',
+)
+```
+
+Cast text with `::text` and not with `::varchar`, which keeps the quotes of the JSON value. The app's connections need
+neither `LOAD` nor the `search_path` to read the view; a `cypher()` in the app's own select needs both on each
+connection ([the entry](databases.md#apache-age-is-read-through-a-view-that-casts-its-agtype)). CI does not run AGE: this
+part was measured by hand.
+
+**The view reads the graph with its owner's rights.** Row-level security policies on the graph's tables then filter
+nothing for the role that asks. Where you rely on them, create the view `WITH (security_invoker = true)` and grant that
+role `SELECT` on the graph's tables
+([the entry](databases.md#a-view-over-an-age-graph-applies-its-owners-row-level-security)).
+
+### The key names a match, not a node
+
+A pattern gives one row for each match, so a node that matches four times is four rows. The library cannot see that:
+it takes `unique_key` at its word and counts the rows it is given. In `friends` a row is an edge, so its key is the
+edge's. The two people are no key: nothing stops a second edge between them. A pattern of several edges needs the key of
+each of them.
+
+A table of nodes needs a select that gives each node once:
+
+```python
+known = sa.select(friends.c.friend_id, friends.c.name, friends.c.age, friends.c.team).distinct().subquery('known')
+known_table = SQLTable(
+    known, [Column('friend_id'), Column('name'), Column('age'), Column('team', options=True)], unique_key='friend_id'
+)
+```
+
+What the two declarations answer for "the people somebody knows", with six edges that end at three people:
+
+| Declaration | `recordsTotal` | The person with four edges | The count of `red` in SearchPanes |
+|---|---|---|---|
+| `SQLTable(friends, ..., unique_key='friend_id')` | 6, which is wrong | four rows | 4 |
+| `known_table` | 3 | one row | 1 |
+
+The first one raises nothing. Its rows have no fixed order among equal keys either, so a page can repeat or miss one.
+Without any `unique_key` the table is refused when it is built (`SchemaError`), so the mistake is only ever a key that is
+not unique. This finds the keys that several rows share, whatever the number of columns:
+
+```python
+def repeated(source, *key):
+    columns = [source.c[name] for name in key]
+    return sa.select(*columns).group_by(*columns).having(sa.func.count() > 1)
+```
+
+`session.execute(repeated(friends, 'edge_id'))` must give no row. It says so for the rows of that moment only: have the
+database enforce the key, as the primary keys above do (AGE numbers its edges itself), or run the query again as the data
+changes.
+
+### One user's part of the graph
+
+Keep the start of the pattern as a column and restrict it with a scope. A scope must use the columns of the table's own
+source. For `friends_table` that is `friends`, and `recordsTotal` is then the number of that person's edges:
+
+```python
+async def friends_of(params, session, person_id):
+    return (await friends_table.fetch(params, session, scope=friends.c.person_id == person_id)).to_dict()
+```
+
+The source of `known_table` is `known`, so its scope is on `known`, and asks for the nodes by their key:
+
+```python
+async def known_by(params, session, person_id):
+    theirs = sa.select(friends.c.friend_id).where(friends.c.person_id == person_id)
+    return (await known_table.fetch(params, session, scope=known.c.friend_id.in_(theirs))).to_dict()
+```
+
+Take `person_id` from the server's own data or check that the user may see that person: a scope is trusted as it is.
+
+(MEASURED 2026-12-23 on SQL Server 2025 and 2022, Oracle Database Free 23.26.4, and PostgreSQL 18.6 with AGE 1.8.0.
+PostgreSQL itself has no graph queries: [the entry](databases.md#postgresql-has-no-graph-queries-of-its-own).)
+
+Source: PRD-D11 for the key, PRD-F31 for the scope, PRD-R8 for the counts. `tests/test_sql_vector_sqlserver.py` and
+`tests/test_sql_vector_oracle.py` run the SQL and the Python of the two engines' parts as written, with what follows
+them (`tests/graph_recipe.py`).
+
 ## The page's request: a form or JSON
 
 The FastAPI dependency reads the request from the body when there is one, and from the query string when there is
@@ -2163,7 +2433,8 @@ The record's `extra` holds `dialect` and `driver`. The key is SQLAlchemy's `dial
 `postgresql+psycopg_async` is `postgresql` with `psycopg`. The server's version is not compared, so another version of a
 supported database logs nothing. Two fetches that start at the same moment in a fresh process may both log it.
 
-Once you have checked your database yourself, drop the record with a filter on the library's logger:
+[A database the library does not list](other-databases.md) says what the general form can get wrong, and has a script
+that checks it. Once you have checked your database yourself, drop the record with a filter on the library's logger:
 
 ```python
 import logging

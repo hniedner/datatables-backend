@@ -23,6 +23,10 @@ each test skips (`NO_SQLSERVER`). The tests own the tables `dtb_test_vec_items`,
 `dtb_test_vec_chunks` and `dtb_test_vec_passages` in the database's default schema, each dropped before each test, the
 synonym `dtb_test_vec_alias`, and the database `dtb_test_vec_other` with its `dtb_test_vec_items`; one
 test turns the database's `PREVIEW_FEATURES` on for a float16 column and off again when it ends.
+
+The tests of docs/usage.md's graph data inside a SQL database (#735) need no vectors, so they run on both releases: they
+run the guide's blocks as printed (tests/graph_recipe.py) over the node table `dtb_test_graph_person` and the edge table
+`dtb_test_graph_knows`, which they own too.
 """
 
 from collections.abc import AsyncIterator
@@ -57,11 +61,13 @@ from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import Unicode
 from sqlalchemy import Uuid
+from sqlalchemy import column
 from sqlalchemy import create_engine
 from sqlalchemy import event
 from sqlalchemy import func
 from sqlalchemy import literal_column
 from sqlalchemy import select
+from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -86,6 +92,16 @@ from .conftest import async_engine
 from .conftest import nearest
 from .conftest import request
 from .conftest import words_search
+from .graph_recipe import CHECKS
+from .graph_recipe import KNOWS
+from .graph_recipe import PANES
+from .graph_recipe import PEOPLE
+from .graph_recipe import PERSON_NAMES
+from .graph_recipe import by
+from .graph_recipe import ddl
+from .graph_recipe import declared
+from .graph_recipe import panes
+from .graph_recipe import rows
 from .reference_evaluator import Distance
 from .reference_evaluator import pgvector_distance
 from .test_sql import CASCADE
@@ -161,6 +177,9 @@ HAS_VECTOR_TYPE = (
 )
 #: The tables the tests own, each dropped before each test
 OWNED = ('dtb_test_vec_items', 'dtb_test_vec_keys', 'dtb_test_vec_chunks', 'dtb_test_vec_passages')
+
+#: The edge and the node table of docs/usage.md's graph recipe (#735), dropped where a test creates them
+GRAPH_OWNED = ('dtb_test_graph_knows', 'dtb_test_graph_person')
 
 #: The synonym the tests own, and the other database, which they create when it is missing
 ALIAS = 'dtb_test_vec_alias'
@@ -2092,3 +2111,89 @@ async def test_a_stored_zero_vector_under_cosine_is_never_nearest_and_its_row_sh
     ]
     for response in await answered(table, mss, request(*NAMES), **nearest(TOWARD_X), query_text='kiwi'):
         assert [(each['id'], *(each[name] for name in shown)) for each in response.data] == expected
+
+
+# -- docs/usage.md's graph data inside a SQL database, as printed (#735) ----------------------------------------------
+
+
+def people(engine: Mss) -> dict[str, Any]:
+    """docs/usage.md's tables for SQL Server, created by its own SQL with `PEOPLE` and `KNOWS` in them, and the names its
+    Python defines over them."""
+    for name in GRAPH_OWNED:
+        engine.run(f'DROP TABLE IF EXISTS {name}')
+    for statement in ddl('SQL Server'):
+        engine.run(statement)
+    engine.run('INSERT INTO dtb_test_graph_person (id, name, age, team) VALUES (?, ?, ?, ?)', PEOPLE)
+    engine.run(
+        'INSERT INTO dtb_test_graph_knows (id, $from_id, $to_id, since) VALUES (?, '
+        '(SELECT $node_id FROM dtb_test_graph_person WHERE id = ?), '
+        '(SELECT $node_id FROM dtb_test_graph_person WHERE id = ?), ?)',
+        KNOWS,
+    )
+    return declared('SQL Server')
+
+
+@pytest.mark.parametrize('check', CHECKS, ids=lambda check: check.__name__)
+async def test_the_graph_recipe_as_printed_on_sqlserver(server: Mss, check: Any):
+    """PRD-D11, PRD-F31, PRD-R8 (#735): each of `CHECKS` (tests/graph_recipe.py), whose docstrings say what it holds and
+    catches, over docs/usage.md's recipe for SQL Server as printed, through `fetch_sync` and `fetch`."""
+
+    async def answers(table: SQLTable, params: DTParams, **keywords: Any) -> list[DTResponse]:
+        return await answered(table, server, params, **keywords)
+
+    await check(people(server), answers, server.async_engine)
+
+
+async def test_a_node_table_is_served_as_the_ordinary_table_it_is_declared_or_reflected(server: Mss):
+    """PRD-A7, PRD-F23, PRD-O6, PRD-R8 (#735): docs/usage.md's `people_table`, and the same table reflected, whose
+    `graph_id_...` column SQL Server refuses to read (error 13908), answer the people, a search, an order by age with
+    Bob, who has none, lowest, and the team pane, through `fetch_sync` and `fetch`. Catches a page or a list that
+    selects a column the table does not declare."""
+    recipe = people(server)
+    reflected = Table('dtb_test_graph_person', MetaData(), autoload_with=server.engine)
+    with Session(server.engine) as session:
+        unread = raised(lambda: session.execute(select(reflected)))
+    precondition('13908' in str(unread), f'SQL Server reads every reflected column: {unread}')
+    columns = [Column('id'), Column('name'), Column('age'), Column('team', options=True)]
+    cases = [
+        (request(*PERSON_NAMES), [1, 2, 3, 4, 5], 5),
+        (request(*PERSON_NAMES, search={'value': 'cy'}), [3], 1),
+        (request(*PERSON_NAMES, **by(PERSON_NAMES, 'age', 'asc')), [2, 1, 3, 5, 4], 5),
+    ]
+    for table in (recipe['people_table'], SQLTable(reflected, columns)):
+        for params, expected, matched in cases:
+            for response in await answered(table, server, params):
+                assert (ids(response), response.recordsTotal, response.recordsFiltered) == (expected, 5, matched)
+        for response in await answered(table, server, request(*PERSON_NAMES, **PANES)):
+            assert panes(response) == [('blue', 1, 0), ('green', 1, 0), ('red', 2, 1), (None, 1, 0)]
+
+
+#: Everyone a person reaches over any number of edges, by the shortest path
+REACHED = """
+    SELECT p.id AS person_id, LAST_VALUE(f.id) WITHIN GROUP (GRAPH PATH) AS friend_id,
+      LAST_VALUE(f.name) WITHIN GROUP (GRAPH PATH) AS name, LAST_VALUE(f.team) WITHIN GROUP (GRAPH PATH) AS team
+    FROM dtb_test_graph_person AS p, dtb_test_graph_knows FOR PATH AS k, dtb_test_graph_person FOR PATH AS f
+    WHERE MATCH(SHORTEST_PATH(p(-(k)->f)+))
+"""
+
+
+async def test_a_path_of_any_length_is_served_and_its_searchpanes_counts_are_refused_by_sql_server(server: Mss):
+    """PRD-R8 (#735), the limit docs/databases.md states, pinned as today's result: a table over a `SHORTEST_PATH`
+    answers its nine pairs, a search and its option list, and a request for the panes' counts raises SQL Server's own
+    error 13957 (a recursive MATCH in a subquery), through `fetch_sync` and `fetch`. Catches a documentation that says
+    otherwise: a SQL Server that takes the statement, or a library that no longer sends it, fails here."""
+    people(server)
+    typed = [column(name, String) for name in ('name', 'team')]
+    source = text(REACHED).columns(column('person_id', Integer), column('friend_id', Integer), *typed).subquery()
+    names = ('person_id', 'friend_id', 'name', 'team')
+    columns = [Column('person_id'), Column('friend_id'), Column('name'), Column('team', options=True)]
+    table = SQLTable(source, columns, unique_key=('person_id', 'friend_id'))
+    reached = [(1, 2), (1, 3), (1, 4), (2, 3), (2, 4), (3, 3), (3, 4), (4, 3), (4, 4)]
+    cy = [(person, friend) for person, friend in reached if friend == 3]
+    for params, expected in ((request(*names), reached), (request(*names, search={'value': 'cy'}), cy)):
+        for response in await answered(table, server, params):
+            assert (rows(response, 'person_id', 'friend_id'), response.recordsTotal) == (expected, 9)
+            listed = response.to_dict()['columnControl']['team']
+            assert [entry['value'] for entry in listed] == ['blue', 'red', '']
+    for error in await refused(table, server, request(*names, **PANES)):
+        assert '(13957)' in str(error)

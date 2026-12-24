@@ -40,6 +40,10 @@ so. The IVF case needs none (MEASURED: it builds at `vector_memory_size` 0).
 The tests of docs/databases.md's Oracle Text recipe (#694) run the recipe as printed over a `CTXSYS.CONTEXT` index on
 a table's text, and need a server with Oracle Text (gvenzl's regular image; its slim one has none): without it they
 skip, saying so (`NO_ORACLE_TEXT`), unless DTB_REQUIRE_ORACLE_TEXT=1 (CI's `oracle` job), which makes it a failure.
+
+The tests of docs/usage.md's graph data inside a SQL database (#735) run the guide's blocks as printed
+(tests/graph_recipe.py) over the tables `dtb_test_graph_person` and `dtb_test_graph_knows` and the property graph
+`dtb_test_graph_people`, which they own too (CREATE PROPERTY GRAPH, which the image's APP_USER holds).
 """
 
 import array
@@ -104,6 +108,11 @@ from .conftest import async_engine
 from .conftest import nearest
 from .conftest import request
 from .conftest import words_search
+from .graph_recipe import CHECKS
+from .graph_recipe import KNOWS
+from .graph_recipe import PEOPLE
+from .graph_recipe import ddl
+from .graph_recipe import declared
 from .reference_evaluator import Distance
 from .reference_evaluator import pgvector_distance
 from .test_sql import ids
@@ -2886,3 +2895,30 @@ async def test_under_the_oracle_text_recipe_a_text_of_stopwords_alone_finds_noth
         assert found == []
     for found in await found_by(table, oracle_text, 'the plum'):
         assert found == [1]
+
+
+# -- docs/usage.md's graph data inside a SQL database, as printed (#735) ----------------------------------------------
+
+
+def people(engine: Ora) -> dict[str, Any]:
+    """docs/usage.md's tables and property graph for Oracle, created by its own SQL with `PEOPLE` and `KNOWS` in them, and
+    the names its Python defines over them."""
+    engine.run('DROP PROPERTY GRAPH IF EXISTS dtb_test_graph_people')
+    for name in ('dtb_test_graph_knows', 'dtb_test_graph_person'):
+        engine.run(f'DROP TABLE IF EXISTS {name} PURGE')
+    for statement in ddl('Oracle'):
+        engine.run(statement)
+    engine.run('INSERT INTO dtb_test_graph_person (id, name, age, team) VALUES (:1, :2, :3, :4)', PEOPLE)
+    engine.run('INSERT INTO dtb_test_graph_knows (id, person_id, friend_id, since) VALUES (:1, :2, :3, :4)', KNOWS)
+    return declared('Oracle')
+
+
+@pytest.mark.parametrize('check', CHECKS, ids=lambda check: check.__name__)
+async def test_the_graph_recipe_as_printed_on_oracle(ora: Ora, check: Any):
+    """PRD-D11, PRD-F31, PRD-R8 (#735): each of `CHECKS` (tests/graph_recipe.py), whose docstrings say what it holds and
+    catches, over docs/usage.md's recipe for Oracle as printed, through `fetch_sync` and `fetch`."""
+
+    async def answers(table: SQLTable, params: DTParams, **keywords: Any) -> list[DTResponse]:
+        return await answered(table, ora, params, **keywords)
+
+    await check(people(ora), answers, ora.async_engine)
