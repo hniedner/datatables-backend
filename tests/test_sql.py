@@ -7907,30 +7907,13 @@ def test_a_list_longer_than_max_values_is_not_kept_and_drops_no_other(session: S
     assert len(listed(asked[3][0])['colour']) == 4
 
 
-class Age:
-    """An age as the app's own class, which has no text of its own."""
-
-    def __init__(self, years: int) -> None:
-        self.years = years
-
-
-class AgeType(TypeDecorator[Age]):
-    """An `Age` stored as its years."""
-
-    impl = Integer
-    cache_ok = True
-
-    def process_bind_param(self, value: Age | None, dialect: Dialect) -> int | None:
-        return None if value is None else value.years
-
-
 @pytest.mark.usefixtures('item_rows')
 def test_a_list_that_cannot_be_kept_drops_no_other(session: Session):
-    """PRD-C15, PRD-C19: under a scope that binds a value of the app's own class, which a cache key cannot write
-    exactly, a list is read on each request and never kept, so with room for one list the one kept without the scope
+    """PRD-C15, PRD-C19: under a scope whose SQL the library cannot read, as one with a comment, which may ask who
+    the user is, a list is read on each request and never kept, so with room for one list the one kept without the scope
     stays. Catches such a list stored where no request finds it, which empties the cache of those that are asked for."""
     table = item_table(options=('active',), options_cache=OptionsCache(ttl=60, max_values=3))
-    scope = people.c.age >= literal(Age(0), AgeType())
+    scope: Any = text('age >= 0 /* kept nowhere */')
     asked = [lists_read(session, table, scope=each) for each in (None, scope, scope, None)]
     assert [len(read) for _, read in asked] == [2, 2, 2, 0]
 

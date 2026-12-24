@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from collections.abc import Mapping
+from functools import partial
 from itertools import chain
 from typing import cast
 
@@ -24,6 +25,7 @@ from sqlalchemy.sql.elements import Grouping
 from sqlalchemy.sql.elements import True_
 from sqlalchemy.sql.visitors import iterate
 from sqlalchemy.sql.visitors import replacement_traverse
+from sqlalchemy.types import NullType
 
 from .limits import own_tables
 from .limits import plain_element
@@ -97,22 +99,46 @@ def _is_text_with_or(element: object) -> bool:
 # -- values ---
 
 
+type _Named = BindParameter[object]
+type _Which = tuple[str, int]
+
+
 def with_own_binds[Expression](expression: Expression, keep: str = '') -> Expression:
     """``expression`` with each named value as one of its own, but ``keep``, which the table fills. SQLAlchemy sends one
-    value for a name, the last: ``:id`` in the scope would take the place of ``:id`` in the base filter."""
+    value for a name, the last: ``:id`` in the scope would take the place of ``:id`` in the base filter. A value that
+    ``expression`` names twice stays one, as PostgreSQL tells ``$1 IS NULL OR tenant = $1`` from two."""
     element = plain_element(expression)
     if not isinstance(element, ClauseElement):
         return expression
-    given = _given(element)
+    owned = _own_binds(element, keep)
 
     def own(element: object, **_: object) -> ClauseElement | None:
-        shared = isinstance(element, BindParameter) and not element.unique and element.key != keep
-        return _own_bind(cast('BindParameter[object]', element), given) if shared else None
+        return owned.get(id(element))
 
     copied = cast('ClauseElement', replacement_traverse(element, {}, own))
     for each in filter(_params_of, iterate(copied)):  # now in the values themselves
         setattr(each, _PARAMS, {})
     return cast('Expression', copied)
+
+
+def _own_binds(limit: ClauseElement, keep: str) -> dict[int, _Named]:
+    """The bind of its own for each named one of ``limit``, by its identity: one for all of a name and a value."""
+    given = _given(limit)
+    shared: dict[_Which, list[_Named]] = {}
+    for each in filter(partial(_is_named, keep), iterate(limit)):
+        named = cast('_Named', each)
+        shared.setdefault(_which(named, given), []).append(named)
+    owned = ((same, _own_bind(same, given)) for same in shared.values())
+    return {id(each): own for same, own in owned for each in same}
+
+
+def _is_named(keep: str, element: object) -> bool:
+    return isinstance(element, BindParameter) and not element.unique and element.key != keep
+
+
+def _which(named: _Named, given: Mapping[str, object]) -> _Which:
+    """What tells one named value from another: SQLAlchemy copies a bind to give it a type, and keeps its value."""
+    return named.key, 0 if named.key in given else id(named.callable or named.value)
 
 
 #: Where SQLAlchemy 2.1 keeps the values ``.params()`` gives a ``text()`` or a ``select()``, for the whole statement
@@ -127,15 +153,18 @@ def _given(limit: ClauseElement) -> dict[str, object]:
     return {name: value for element in iterate(limit) for name, value in _params_of(element).items()}
 
 
-def _own_bind(named: BindParameter[object], given: Mapping[str, object]) -> BindParameter[object]:
+def _own_bind(same: list[_Named], given: Mapping[str, object]) -> _Named:
+    """One bind for the ``same`` named value, of the type that any of them has."""
+    last = same[-1]
+    typed = next((each for each in same if not isinstance(each.type, NullType)), last)
     return bindparam(
-        named.key,
-        given.get(named.key, named.effective_value),  # a callable's now: SQLAlchemy forgets a renamed one's
-        named.type,
+        last.key,
+        given.get(last.key, last.effective_value),  # a callable's now: SQLAlchemy forgets a renamed one's
+        typed.type,
         unique=True,
-        required=named.required and named.key not in given,
-        expanding=named.expanding,
-        literal_execute=named.literal_execute,
+        required=last.required and last.key not in given,
+        expanding=last.expanding,
+        literal_execute=last.literal_execute,
     )
 
 

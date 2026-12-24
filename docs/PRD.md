@@ -2089,6 +2089,13 @@ with a `Decimal`, a date, a time, a `UUID`, bytes and an `Enum` member tagged wi
 request with a value that has no exact text reads and keeps nothing in a cache. A `cache_namespace` that is not a `str`
 raises `TypeError`, an empty or blank one `ValueError`.
 
+On SQL a statement may ask the database who the user is, and is then the same for two users. A request whose SQL, as it is
+sent, calls a function or an operator not known to answer everybody alike, names a value of the session or a relation of
+the database's own, or cannot be read (a comment, a backslash) reads and keeps nothing in a cache, whatever its
+`cache_namespace`, which names a data source and no user; the library logs the WARNING `datatables_cache_unused` once for
+each such statement. A view, a temporary table and an Oracle function written without
+parentheses do not show in the SQL (`docs/usage.md`).
+
 Two requests with equal scopes may share a total within the TTL. That is a saving the cache happens to make, not a
 promise: nothing may rely on it.
 

@@ -7,7 +7,7 @@ its facts come from: a requirement of [PRD.md](PRD.md) or the docstring of the c
 ## A route that strangers can reach
 
 Set a time limit on the database first. The library bounds how large a request is, not how long the database works on it: one request of a few kilobytes can keep a table of 100,000 rows busy for a minute
-([measured](databases.md#the-largest-request-takes-seconds-to-minutes-on-a-large-table)), and the library cancels nothing. Then limit how many requests one user may send, in your proxy or app, and how large a body may be.
+([measured](databases.md#the-largest-request-takes-seconds-to-minutes-on-a-large-table)), and the library cancels nothing. Then put your app's sign-in on the route if you can, and in your proxy limit how many requests one user may send and the size of a body: DataTables sends a few KB for ten columns, so 64 KB leaves room.
 
 The limits below are 5 seconds for each statement. `fetch` then raises SQLAlchemy's `DBAPIError`: [a failure that is not the user's](#a-failure-that-is-not-the-users). A request sends a few statements (the page, its counts,
 two for each option list), so it can take several times as long.
@@ -111,10 +111,11 @@ users = SQLTable(users_table, columns, total_cache=cache)
   own included) and the count with every bound value, the request's scope included; on OpenSearch the index's name
   and the query; on MongoDB the database's and the collection's names and the query. A source the table recognises
   as neither a session nor a connection reads and keeps nothing in a cache.
-  On SQL and on Django the statement may ask the database who the user is: `current_user`, `current_setting('app.tenant')`, or a function of your own, also one given a column. The library reads the SQL it sends, and where that
-  holds a function it does not know to answer everybody alike, a variable of the session or a text it cannot read, the request is counted each time and its option lists are read each time, unless you pass a
-  `cache_namespace`: put what the function answers in it. What does not show is a view that asks, a temporary table of each session and an
-  Oracle function written without parentheses (`app_ctx.tenant`): give such a table no shared cache, or a `cache_namespace` for each user.
+  On SQL and on Django the statement may ask the database who the user is: `current_user`, `current_setting('app.tenant')`, or a function of your own. Two users' statements are then the same. So the library reads the SQL it
+  sends, and where that calls a function or an operator it does not know to answer everybody alike, names a variable of the session or a table of the database's own, or holds a comment or a backslash, the total and the
+  option lists are read on every request, whatever the `cache_namespace`. The first time, it logs the WARNING `datatables_cache_unused` with the word that decided it. The same goes for the option list of a column whose
+  type is a class of yours that changes a value as it is read. To keep the cache, write the limit with the user's value, `docs.c.tenant == user.tenant`.
+  **It cannot see** a view that asks, a temporary table of each session, or an Oracle function written without parentheses (`app_ctx.tenant`): give such a table no cache.
   Rows scoped by anything the key cannot see share a total, so give each such scope a cache of its own: a database
   session's state (row-level security, a role, a schema search path, the current database), an option a listener sets
   per statement (`do_orm_execute`) or per copy of an engine (an event that reads an option of `execution_options()`;

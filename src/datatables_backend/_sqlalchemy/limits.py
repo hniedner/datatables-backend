@@ -20,6 +20,7 @@ from sqlalchemy import BinaryExpression
 from sqlalchemy import BindParameter
 from sqlalchemy import Boolean
 from sqlalchemy import ColumnClause
+from sqlalchemy import ColumnElement
 from sqlalchemy import FromClause
 from sqlalchemy import Join
 from sqlalchemy import Label
@@ -35,6 +36,7 @@ from sqlalchemy.sql.elements import BooleanClauseList
 from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import Grouping
 from sqlalchemy.sql.functions import FunctionElement
+from sqlalchemy.sql.functions import ReturnTypeFromArgs
 from sqlalchemy.sql.selectable import FromGrouping
 from sqlalchemy.sql.visitors import iterate
 from sqlalchemy.types import NullType
@@ -170,18 +172,42 @@ def _condition(limit: object, argument: str) -> ClauseElement:
     return condition
 
 
+#: What computes a value from others. Not the bitwise and an app's own operators, whose value may stand for a condition
+_COMPUTES = frozenset(
+    (
+        *(operators.add, operators.sub, operators.mul, operators.truediv, operators.floordiv, operators.mod),
+        *(operators.neg, operators.concat_op),
+    )
+)
+
+
 def _refuse_a_bare_value(limit: ClauseElement, argument: str) -> None:
-    """Raise ``SchemaError`` for a column or a value that is no boolean as the whole limit: a comparison somebody left
-    out, for which SQLite, DuckDB and MySQL show every row whose value is not 0."""
-    if not isinstance(limit, ColumnClause | BindParameter):
-        return
-    kind = impl_of(cast('BindParameter[object]', cast('object', limit)).type)
-    if not isinstance(kind, Boolean | NullType):
-        raise SchemaError(
-            f'{argument} is a value of type {type(kind).__name__} and no condition: a database may show every row '
-            'whose value is not 0. Compare it with what it must be, as in people.c.tenant == 7, and a number '
-            'that stands for true or false with 1.'
-        )
+    """Raise ``SchemaError`` for a value that is no boolean as the limit or as a part of its ``and_()`` and ``or_()``: a
+    comparison somebody left out, for which SQLite, DuckDB and MySQL show every row whose value is not 0."""
+    for part in _conditions(limit):
+        kind = impl_of(cast('ColumnElement[object]', part).type) if _is_a_value(part) else None
+        if not isinstance(kind, Boolean | NullType | None):
+            raise SchemaError(
+                f'{argument} is or holds a value of type {type(kind).__name__} in place of a condition: a database may '
+                'show every row whose value is not 0. Compare it with what it must be, as in people.c.tenant == 7, '
+                'and a number that stands for true or false with 1.'
+            )
+
+
+def _conditions(limit: ClauseElement) -> Iterator[ClauseElement]:
+    """The parts that ``limit``, an ``and_()`` or an ``or_()``, joins at any depth, or ``limit`` itself."""
+    held = cast('ClauseElement', limit.element) if isinstance(limit, Grouping | Label) else limit
+    if isinstance(held, BooleanClauseList):
+        yield from chain.from_iterable(map(_conditions, cast('Iterable[ClauseElement]', held.clauses)))
+    else:
+        yield held
+
+
+def _is_a_value(part: ClauseElement) -> bool:
+    """Whether ``part`` is a column, a bound value, a function of the type of what it is given, or a computation."""
+    if isinstance(part, BinaryExpression | UnaryExpression):
+        return part.operator in _COMPUTES
+    return isinstance(part, ColumnClause | BindParameter | ReturnTypeFromArgs)
 
 
 def _no_condition(given: object, argument: str) -> TypeError:

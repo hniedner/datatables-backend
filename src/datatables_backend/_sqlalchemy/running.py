@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from collections.abc import MutableMapping
 from collections.abc import Sequence
 from collections.abc import Sized
+from itertools import chain
 import logging
 import threading
 from typing import TYPE_CHECKING
@@ -23,6 +24,7 @@ from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.types import TypeDecorator
+from sqlalchemy.types import TypeEngine
 
 from .._backends import supported
 from ..cache import AsyncWaits
@@ -30,7 +32,7 @@ from ..cache import SyncWaits
 from ..cache import cache_identity
 from ..cache import cache_key
 from ..cache import exact_json
-from .session import may_read_the_session
+from .session import asks_the_session
 
 if TYPE_CHECKING:
     from sqlalchemy import BindParameter
@@ -42,7 +44,6 @@ if TYPE_CHECKING:
     from sqlalchemy.sql import FromClause
     from sqlalchemy.sql import Select
     from sqlalchemy.sql.selectable import TypedReturnsRows
-    from sqlalchemy.types import TypeEngine
 
     from .stored import Expr
 
@@ -248,13 +249,13 @@ async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, f
     them, under the schema map they run under, with every bound value of the table's source, the base filter and the
     request's scope written exactly, and ``facts`` that shape the answer: two scopes that differ only in a value never
     share a total, nor a list (PRD-C15, PRD-C19). None for a source whose connection the table does not recognise or a
-    bound value that has no exact text, and without a ``cache_namespace`` for a statement that may read the session's
-    state (``may_read_the_session``): the request reads and keeps nothing in a cache."""
+    bound value that has no exact text, and for a statement that may read the session's state (``asks_the_session``),
+    whatever the ``cache_namespace``, which says whose data it is: the request reads and keeps nothing in a cache."""
     running = await waits.running(statement)
     if running is None:
         return None
     dialect = synced_bind(running).dialect
-    written = [_key_text(each, dialect, named=waits.namespace is not None) for each in (statement, *others)]
+    written = [_key_text(each, dialect) for each in (statement, *others)]
     identity = cache_identity(waits.namespace, pool_of(running))
     if identity is None or None in written:
         return None
@@ -269,18 +270,18 @@ def bound_by(statement: ClauseElement) -> dict[str, object]:
     return {'clause': statement} | ({} if mapper is None else {'mapper': mapper})
 
 
-def _key_text(statement: _Counted, dialect: Dialect, *, named: bool) -> str | None:
+def _key_text(statement: _Counted, dialect: Dialect) -> str | None:
     """A statement as a cache key writes it: its SQL as ``dialect`` compiles it, then every bound value exact, read
     from this request's statement (an app may change a bound value between requests, in place or by ``callable_``, and
     SQLAlchemy 2.1 keeps one ``.params()`` gives on the statement, handed over with its cache key);
-    None for a value with no exact text and, where the app has not ``named`` whose data it is, for SQL that may ask the
-    session. The SQL is compiled once per shape (SQLAlchemy's cache key, which leaves the
-    values out) and kept in ``_COMPILED``; a statement SQLAlchemy cannot key is compiled each time. MEASURED (#666):
-    a total's statement of three conditions on SQLite, 64 us to compile against 11 us to read from the cache."""
+    None for a value with no exact text and for SQL that may ask the session. The SQL is compiled once per shape
+    (SQLAlchemy's cache key, which leaves the values out) and kept in ``_COMPILED``; a statement without such a key is
+    compiled each time. MEASURED (#666): a total's statement of three conditions on SQLite, 64 us to compile against
+    11 us to read from the cache."""
     key = statement._generate_cache_key()  # pyright: ignore[reportPrivateUsage]  # the key SQLAlchemy's own cache uses
     if key is None:  # an element that declares no cache key
         compiled = statement.compile(dialect=dialect)
-        return _written(compiled, compiled.params, named=named)
+        return _written(compiled, compiled.params)
     kept = ('cache key', dialect, key.key)
     compiled = _COMPILED.get(kept)
     if compiled is None:
@@ -289,40 +290,34 @@ def _key_text(statement: _Counted, dialect: Dialect, *, named: bool) -> str | No
     given = cast('Mapping[str, object] | None', getattr(key, 'params', None))
     values = compiled.construct_params(given, extracted_parameters=key.bindparams)
     # typed optional, it always returns a dict
-    return _written(compiled, cast('Mapping[str, object]', values), named=named)
+    return _written(compiled, cast('Mapping[str, object]', values))
 
 
-def _written(compiled: Compiled, values: Mapping[str, object], *, named: bool) -> str | None:
-    """The SQL and the bound values of a key's statement, the values in name order and exact; None for one without."""
-    if not named and may_read_the_session(str(compiled), compiled.dialect.name):
+def _written(compiled: Compiled, values: Mapping[str, object]) -> str | None:
+    """The SQL of a key's statement and the values the database is sent for it, exact; None for one without. Where the
+    SQL marks a value by its place alone (``?``), the names in the order of their places say which goes where."""
+    sql = str(compiled)
+    if (asked := asks_the_session(sql, compiled.dialect.name)) is not None:
+        note_uncached(sql, asked)
         return None
-    held = {**values, **_sent(compiled, values)}
-    exact = exact_json([(name, held[name]) for name in sorted(held)])
-    return None if exact is None else f'{compiled} {exact}'
+    places = cast('Sequence[str] | None', getattr(compiled, 'positiontup', None))
+    exact = exact_json([places and list(places), sorted(_sent(compiled, values).items())])
+    return None if exact is None else f'{sql} {exact}'
 
 
 def _sent(compiled: Compiled, values: Mapping[str, object]) -> dict[str, object]:
-    """What the database is sent for the values of the app's own types, whose Python may read who asks."""
+    """What the database is sent for each value, by its name: what its type makes of it now, as the Python of a type of
+    the app's may read who asks."""
     binds = cast('Mapping[BindParameter[object], str]', getattr(compiled, 'bind_names', {}))
-    return {
-        f'{name} sent': _written_by_the_app(bind, values[name], compiled.dialect)
-        for bind, name in binds.items()
-        if name in values and any(map(is_of_the_app, _types_of(bind)))
-    }
+    return {name: _bound(bind, values[name], compiled.dialect) for bind, name in binds.items() if name in values}
 
 
-def _types_of(bind: BindParameter[object]) -> Sequence[TypeEngine[object]]:
-    """The type of ``bind``'s value, or of each part of a ``tuple_()``'s."""
-    return cast('Sequence[TypeEngine[object]]', getattr(bind.type, 'types', None) or (bind.type,))
-
-
-def _written_by_the_app(bind: BindParameter[object], value: object, dialect: Dialect) -> object:
-    kinds = _types_of(bind)
+def _bound(bind: BindParameter[object], value: object, dialect: Dialect) -> object:
     if not bind.expanding:
-        return _processed(kinds[0], value, dialect)
-    if kinds[0] is bind.type:
-        return [_processed(kinds[0], each, dialect) for each in cast('Sequence[object]', value)]
-    return [_row(kinds, each, dialect) for each in cast('Sequence[Sequence[object]]', value)]
+        return _processed(bind.type, value, dialect)
+    listed = cast('Sequence[Sequence[object]]', value or ())
+    kinds = cast('Sequence[TypeEngine[object]] | None', getattr(bind.type, 'types', None))
+    return [_row(kinds, each, dialect) if kinds else _processed(bind.type, each, dialect) for each in listed]
 
 
 def _row(kinds: Sequence[TypeEngine[object]], row: Sequence[object], dialect: Dialect) -> list[object]:
@@ -330,14 +325,18 @@ def _row(kinds: Sequence[TypeEngine[object]], row: Sequence[object], dialect: Di
 
 
 def _processed(kind: TypeEngine[object], value: object, dialect: Dialect) -> object:
-    """``value`` as a type of the app's changes it. What SQLAlchemy's or a driver's own type then makes of that is the
-    same for everybody, and may have no exact text (psycopg's ``Jsonb``)."""
-    if not is_of_the_app(kind):
-        return value
-    if isinstance(kind, TypeDecorator) and type(kind).bind_processor is TypeDecorator.bind_processor:  # pyright: ignore[reportUnknownMemberType]
-        return _decorated(kind, value, dialect)
-    process = cast('Callable[[object], object] | None', kind.dialect_impl(dialect).bind_processor(dialect))
-    return value if process is None else process(value)
+    """``value`` as ``kind`` sends it. What SQLAlchemy's or a driver's own type makes of one is the same for everybody
+    and may have no exact text (psycopg's ``Jsonb``): the value itself then stands for it, beside the type's name."""
+    here = kind.dialect_impl(dialect)
+    if isinstance(here, TypeDecorator) and type(here).bind_processor is TypeDecorator.bind_processor:  # pyright: ignore[reportUnknownMemberType]
+        return _decorated(here, value, dialect)
+    process = cast('Callable[[object], object] | None', here.bind_processor(dialect))
+    sent = value if process is None else process(value)
+    return sent if _is_told_by(sent, here) else [type(here).__name__, value]
+
+
+def _is_told_by(sent: object, kind: TypeEngine[object]) -> bool:
+    return exact_json([sent]) is not None or any(map(is_of_the_app, _within(kind)))
 
 
 def _decorated(kind: TypeDecorator[object], value: object, dialect: Dialect) -> object:
@@ -346,15 +345,53 @@ def _decorated(kind: TypeDecorator[object], value: object, dialect: Dialect) -> 
     return _processed(kind.load_dialect_impl(dialect), held, dialect)
 
 
-def shown_by(column: Expr) -> str | None:
-    """What a cache key holds of how ``column``'s values are read: a type of the app's may show one value in two ways
-    (a mask), so each is told apart as long as it lives. None for one no weak reference follows."""
-    return cache_identity(None, column.type) if is_of_the_app(column.type) else ''
+def _within(kind: object) -> Iterator[TypeEngine[object]]:
+    """``kind`` and every type inside it: a decorator's, a variant's for each database and an array's items'."""
+    if isinstance(kind, TypeEngine):
+        yield cast('TypeEngine[object]', kind)
+        yield from chain.from_iterable(map(_within, _inside(cast('object', kind))))
+
+
+def _inside(kind: object) -> list[object]:
+    variants = cast('Mapping[str, object]', getattr(kind, '_variant_mapping', {}))
+    return [getattr(kind, 'impl', None), getattr(kind, 'item_type', None), *variants.values()]
+
+
+def is_shown_alike(column: Expr) -> bool:
+    """Whether every user reads the same from ``column``'s values, so that a cache may keep its option list: not where a
+    type of the app's, at any depth, changes them in Python, which may read who asks (a mask)."""
+    return not any(is_of_the_app(kind) and _reads(kind) for kind in _within(column.type))
+
+
+def _reads(kind: TypeEngine[object]) -> bool:
+    """Whether the class of ``kind`` changes a value it reads."""
+    written = [vars(each) for each in type(kind).__mro__ if not each.__module__.startswith('sqlalchemy.')]
+    return any('process_result_value' in each or 'result_processor' in each for each in written)
 
 
 def is_of_the_app(kind: TypeEngine[object]) -> bool:
-    """Whether a column's type is a class of the app's, whose Python changes a value on its way."""
+    """Whether a type is a class of the app's, whose Python changes a value on its way."""
     return not type(kind).__module__.startswith('sqlalchemy.')
+
+
+#: The statements told of, by their hash, and how many at most: an app that writes a new text each time is told no more
+_uncached_logged: set[int] = set()
+_MOST_TOLD = 100
+
+
+def note_uncached(sql: str, asked: str) -> None:
+    """Log ``datatables_cache_unused`` the first time this process keeps nothing of ``sql`` in a cache for what it may
+    ask (PRD-C15), and which word of it ``asked``: the answers stay right, and only their number of statements shows it.
+    The SQL is not told, as a text of the app's may hold a value."""
+    if (key := hash(sql)) in _uncached_logged or len(_uncached_logged) >= _MOST_TOLD:
+        return
+    _uncached_logged.add(key)
+    log.warning(
+        'datatables_cache_unused: a total or an option list is read on every request and kept in no cache, since its '
+        'SQL may ask the database who the user is, by %s',
+        asked,
+        extra={'asked': asked},
+    )
 
 
 def note_untested(dialect: Dialect) -> None:

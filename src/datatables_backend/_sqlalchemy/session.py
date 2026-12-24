@@ -32,7 +32,7 @@ _FOR_ALL = frozenset(
             'jsonb_array_elements_text jsonb_array_elements jsonb_array_length jsonb_typeof json_array_elements',
             'json_array_elements_text jsonb_build_array to_json to_jsonb unnest generate_series cardinality',
             'array_length array_position to_tsvector to_tsquery plainto_tsquery websearch_to_tsquery',
-            'phraseto_tsquery ts_rank ts_rank_cd similarity word_similarity unaccent bm25 minus operator',
+            'phraseto_tsquery ts_rank ts_rank_cd similarity word_similarity unaccent bm25 minus',
             'acos asin atan atan2 cos cot sin tan degrees radians pi random repeat space sha224 sha256 sha384 sha512',
             'stddev stddev_pop stddev_samp variance var_pop var_samp corr bit_and bit_or bit_xor percentile_cont',
             'percentile_disc mode split_part string_to_array array_to_string regexp_substr regexp_count regexp_instr',
@@ -54,6 +54,7 @@ _FOR_ALL_ON = {
     'postgresql': 'decode',
 }
 _KNOWN_ON = {dialect: _FOR_ALL.union(names.split()) for dialect, names in _FOR_ALL_ON.items()}
+_KNOWN_ON['mariadb'] = _KNOWN_ON['mysql']
 #: A quoted text or name, which is no word of the statement. Before a parenthesis it is a function's name
 _QUOTES = r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`"""
 _QUOTED = re.compile(_QUOTES)
@@ -66,52 +67,96 @@ _ESCAPE = re.compile(r"escape\s+'\\+'", re.IGNORECASE)
 _UNREAD = re.compile(r'\\|\$\w*\$|\bn?q"|--|/\*|#(?!>)', re.IGNORECASE)
 #: The name before the columns of a table: an alias's, or the first of a ``WITH``
 _TABLE = re.compile(r'\b(?:as|with(?:\s+recursive)?)\s+(?!materialized\b)[\w$#"]+\s*(?=\()', re.IGNORECASE)
-#: A word before a parenthesis, and whether a schema is named before it, whose functions are the app's
-_CALLED = re.compile(r'(\.?)\s*(?:\b([A-Za-z_][\w$#]*)|")\s*\(')
-#: What says who asks without a parenthesis: a variable of the session, a value SQL has a word for, or a table the
-#: database fills for each session
+#: A name before a parenthesis, and whether a schema is named before it, whose functions are the app's
+_CALLED = re.compile(r'(?:\.\s*)?(?:[\w$#]+|")\s*\(')
+#: What says who asks without a parenthesis: a value SQL has a word for, or a relation of the database's own, some of
+#: which it fills for each session or by what the user may see
 _WHO = re.compile(
-    r"""@{1,2}[\w"]|(?<![\w$#])(?:
+    r"""(?<![\w$#])(?:
     (?<!\.)(?:current|session|system)_(?:user|role|schema|catalog|database)|(?<!\.)ora_\w+
-    |session_(?:roles|privs|context|variables|status)|(?:enabled|applicable)_roles|(?:login|user)_token|pg_settings
-    |pg_stat_activity|user_variables_by_thread
+    |pg_(?!typeof\b)\w+|(?:information|performance)_schema|duckdb_\w+|sys\s*\.\s*[\w"]+|g?v_?\$\w+
+    |session_(?:privs|roles|context|variables|status)|(?:user|role|all|dba)_\w*privs
     )(?![\w$#])""",
     re.IGNORECASE | re.VERBOSE,
 )
 #: The words for the user that other databases take for a plain name, as of a table
 _USER = re.compile(r'(?<![\w.$#])(?:user|uid)(?![\w$#])', re.IGNORECASE)
-_USER_IS_A_NAME = frozenset(('mysql', 'mariadb', 'sqlite'))
+_WORDS: dict[str, tuple[re.Pattern[str], ...]] = dict.fromkeys(('mysql', 'mariadb', 'sqlite'), (_WHO,))
+#: The place of a value, which is no operator: ``?``, ``%s``, ``%(name)s``, ``:name`` and ``$1``
+_PLACE = re.compile(r'%\([^)]*\)s|%s|(?<!:):\w+|\$\d+|(?<![\w"?@])\?(?![|&?])')
+#: The operators known to compare and compute for everybody alike. Another may be one the app made, or a variable of the
+#: session (``@tenant``)
+_OPERATOR = re.compile(r'[-+*/<>=~!@#%^&|?:]+')
+_OPERATORS = frozenset(
+    ' '.join(
+        (
+            '= == <> != < > <= >= <=> + - * / // % %% ^ ** & | || # ~ << >> ~* !~ !~* ~~ ~~* !~~ !~~* :: : := => ^@ *=',
+            '-> ->> #> #>> @> <@ ? ?| ?& && @@ @@@ <-> <#> <+> <~> <%> <<-> <->> ~=',
+        )
+    ).split()
+)
+#: Where ``@`` starts a variable of the session or of the server
+_AT_IS_A_VARIABLE = frozenset(('mysql', 'mariadb', 'mssql'))
+#: SQLAlchemy's own mark for a list of values, and what it writes around each of them
+_LIST = re.compile(r'__\[POSTCOMPILE_[^\]]*\]')
 
 
-def may_read_the_session(sql: str, dialect: str) -> bool:
-    """Whether ``sql`` calls a function not known to answer everybody alike on ``dialect``, names a value of the
-    session, or cannot be read. Two users' statements are then the same, and so would be their entry in a cache."""
-    said = (_BRACKETED if dialect == 'mssql' else _QUOTED).sub(_as_name, _ESCAPE.sub('', sql))
+def asks_the_session(sql: str, dialect: str) -> str | None:
+    """What in ``sql`` may answer two users differently on ``dialect``, in words for the log: a function, an operator or
+    a relation not known to answer everybody alike, a value of the session, or SQL that cannot be read. None for none.
+    Two users' statements are the same then, and so would be their entry in a cache."""
+    listed = _LIST.sub(_as_list, _ESCAPE.sub('', sql))
+    said = (_BRACKETED if dialect == 'mssql' else _QUOTED).sub(_as_name, listed)
     if _UNREAD.search(said) is not None:
-        return True
-    return _names_the_user(said, dialect) or _calls_unknown(_TABLE.sub('as ', said), dialect)
+        return 'a comment, a backslash or a dollar quote, which the library does not read past'
+    return _named(said, dialect) or _unknown(said, dialect)
+
+
+def _as_list(marked: re.Match[str]) -> str:
+    return marked[0].strip('_[]').replace('~~', ' ').replace(':', ' ')
 
 
 def _as_name(quoted: re.Match[str]) -> str:
     return '\\' if '\\' in quoted[0] else _NAME
 
 
-def _names_the_user(said: str, dialect: str) -> bool:
-    return _WHO.search(said) is not None or (dialect not in _USER_IS_A_NAME and _USER.search(said) is not None)
+def _named(said: str, dialect: str) -> str | None:
+    """The first word of ``said`` for a value of the session or a relation of the database's own."""
+    if '@' in said and dialect in _AT_IS_A_VARIABLE:
+        return 'a variable'
+    who = next(filter(None, (each.search(said) for each in _WORDS.get(dialect, (_WHO, _USER)))), None)
+    return None if who is None else f'the word {who[0]}'
 
 
-def _calls_unknown(said: str, dialect: str) -> bool:
-    known = _KNOWN_ON.get('mysql' if dialect == 'mariadb' else dialect, _FOR_ALL)
-    return any(called[1] or (called[2] or '').lower() not in known for called in _CALLED.finditer(said))
+def _unknown(said: str, dialect: str) -> str | None:
+    """The first function or operator of ``said`` that is not known."""
+    return _unknown_function(said, _KNOWN_ON.get(dialect, _FOR_ALL)) or _unknown_operator(said)
+
+
+def _unknown_function(said: str, known: frozenset[str]) -> str | None:
+    called = (each[0].rstrip(' \t\n(') for each in _CALLED.finditer(_TABLE.sub('as ', said)))
+    function = next((name for name in called if name.lower() not in known), None)
+    return None if function is None else f'the function {function}'.replace(_NAME, 'with a quoted name')
+
+
+def _unknown_operator(said: str) -> str | None:
+    marks = (each[0] for each in _OPERATOR.finditer(_PLACE.sub(' ', said)))
+    operator = next((mark for mark in marks if not _is_known(mark)), None)
+    return None if operator is None else f'the operator {operator}'
+
+
+def _is_known(mark: str) -> bool:
+    """Whether ``mark`` is an operator known, also with a sign after it (``=-1``)."""
+    return mark in _OPERATORS or mark.rstrip('-+') in _OPERATORS
 
 
 #: The innermost parentheses of a text
 _PARENTHESES = re.compile(r'\([^()]*\)')
-_OR = re.compile(r'\bx?or\b|\|\|', re.IGNORECASE)
+_OR = re.compile(r'\bx?or\b', re.IGNORECASE)
 
 
 def has_or(sql: str) -> bool:
-    """Whether ``sql`` has an ``OR`` outside its parentheses and quoted texts (``||`` is one on MySQL)."""
+    """Whether ``sql`` has an ``OR`` outside its parentheses and quoted texts."""
     said, inner = _QUOTED.sub(_NAME, sql), 1
     while inner:
         said, inner = _PARENTHESES.subn(_NAME, said)

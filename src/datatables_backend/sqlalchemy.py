@@ -125,8 +125,8 @@ from ._sqlalchemy.running import AsyncSQL
 from ._sqlalchemy.running import SyncSQL
 from ._sqlalchemy.running import Waits
 from ._sqlalchemy.running import dialect_of
+from ._sqlalchemy.running import is_shown_alike
 from ._sqlalchemy.running import note_untested
-from ._sqlalchemy.running import shown_by
 from ._sqlalchemy.running import statements_key
 from ._sqlalchemy.stored import Expr
 from ._sqlalchemy.stored import RowsSelect
@@ -1415,9 +1415,9 @@ class SQLTable:
         if cache is None:
             return '', None
         column = listed[0]  # how the list's values are read shapes them (PRD-R8)
-        shown = shown_by(self._sql(column))
-        facts = repr((column.type, column.fold_case, column.many, self._max_options, shown))
-        key = None if shown is None else await statements_key(waits, listed[1], listed[2], facts=facts)
+        facts = repr((column.type, column.fold_case, column.many, self._max_options))
+        alike = is_shown_alike(self._sql(column))
+        key = await statements_key(waits, listed[1], listed[2], facts=facts) if alike else None
         return ('', None) if key is None else (key, lists_of(cache).get(key))
 
     def _keep(self, key: str, kept: KeptList) -> KeptList:

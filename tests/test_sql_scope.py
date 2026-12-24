@@ -48,6 +48,7 @@ from sqlalchemy import true
 from sqlalchemy import tuple_
 from sqlalchemy import type_coerce
 from sqlalchemy import values
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import SAWarning
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -71,7 +72,9 @@ from datatables_backend import RowHooks
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
 from datatables_backend import VectorSearch
-from datatables_backend._sqlalchemy.session import may_read_the_session
+from datatables_backend._sqlalchemy import running
+from datatables_backend._sqlalchemy.joined_limits import joined_limit
+from datatables_backend._sqlalchemy.session import asks_the_session
 from datatables_backend.sqlalchemy import ChildText
 from datatables_backend.sqlalchemy import ChildVectors
 from datatables_backend.sqlalchemy import SQLTable
@@ -394,7 +397,7 @@ REFUSED = {
     'a-table-a-function-reads-beside-the-source': Unlimited(
         people, and_(archive.c.tenant == MINE, mixed.c.value == MINE), 'archive', EVERY
     ),
-    'a-sum-of-two-tables': Unlimited(people, people.c.id + archive.c.tenant, 'archive', EVERY),
+    'a-sum-of-two-tables': Unlimited(people, people.c.id + archive.c.tenant > 0, 'archive', EVERY),
     'a-condition-chosen-from-two-tables': Unlimited(
         people, func.coalesce(func.nullif(people.c.active, False), archive.c.active), 'archive', EVERY
     ),
@@ -1491,8 +1494,8 @@ def test_a_limit_means_the_same_over_a_table_with_child_texts(db: Databases, sco
 )
 def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scope: Any):
     """PRD-C15, PRD-F31: two users' statements are the same where a function of the database says who asks, however it
-    is written and whatever it is given. Catches the total and the option list of the first shown to the second. With a
-    `cache_namespace` of each user's own the entries are kept."""
+    is written and whatever it is given. Catches the total and the option list of the first shown to the second, also
+    under a `cache_namespace`, which names a data source and no user."""
     asking = [MINE]
     raw: Any = db.session.connection().connection.driver_connection
     raw.create_function('asking', -1, lambda *_given: asking[0])
@@ -1506,7 +1509,7 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
     params = request('id', 'name', search={'value': 'n'})
     for named in (False, True):
         for asking[0], names in ((MINE, ['Ann', 'Cy']), (THEIRS, ['Bob', 'Dee'])):
-            options: Any = {'cache_namespace': str(asking[0])} if named else {}
+            options: Any = {'cache_namespace': 'crm-primary'} if named else {}
             answer = table.fetch_sync(params, db.session, scope=scope, **options)
             assert (answer.recordsTotal, answer.columnControl is not None) == (2, True)
             assert [one.value for one in (answer.columnControl or {})['name']] == names
@@ -1523,6 +1526,15 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('postgresql', 'app.now() > made', True),
         ('oracle', "name = q'[']' || USER || q'[']'", True),
         ('oracle', "tenant = SYS_CONTEXT('app', 'tenant')", True),
+        ('postgresql', 'tenant OPERATOR("app".=~) 1', True),
+        ('postgresql', 'tenant =~ 1', True),
+        ('postgresql', 'tenant=-1 AND made::date <= $1::DATE AND a <-> $2 < 1', False),
+        ('postgresql', 'tenant IN (__[POSTCOMPILE_t_1~~~~~~REPL~~::INTEGER~~])', False),
+        ('postgresql', 'tenant IN (__[POSTCOMPILE_t_1~~app_read(~~REPL~~)~~])', True),
+        ('postgresql', 'may_réad(id)', True),
+        ('postgresql', 'id IN (SELECT id FROM pg_cursors)', True),
+        ('oracle', "'X' IN (SELECT privilege FROM user_role_privs)", True),
+        ('sqlite', 'id IN (SELECT role_id FROM user_roles)', False),
         ('mysql', 'tenant = @tenant', True),
         ('mysql', 'tenant = @`tenant`', True),
         ('mysql', 'tenant = @@session.tenant', True),
@@ -1552,7 +1564,7 @@ def test_sql_that_asks_who_the_user_is_is_told_from_sql_that_does_not(dialect: s
     """PRD-C15: the ways the databases CI has no two users on write a value of the session, read as the library reads
     the SQL it sends. Not through the public API: each needs a server and its own session. Catches one read as an
     ordinary name, whose total is shown to the next user, and an ordinary statement that would never be cached."""
-    assert may_read_the_session(sql, dialect) is asks
+    assert (asks_the_session(sql, dialect) is not None) is asks
 
 
 def _cached(source: Any = people, *columns: Column, **options: Any) -> SQLTable:
@@ -1586,6 +1598,45 @@ def test_a_limit_whose_value_is_read_when_it_is_sent_is_read_for_every_request(d
             assert _shown(table, db.session, **scope) == (2, names)
 
 
+@pytest.mark.parametrize('written', ['text', 'bindparam'])
+def test_two_limits_that_give_two_names_their_values_the_other_way_round_share_no_entry(db: Databases, written: str):
+    """PRD-C15: "sent by me to them" and "sent by them to me" are one SQL with two names whose values change places.
+    SQLite, MySQL and asyncpg mark a value by its place alone. Catches the total and the list of the one shown for the
+    other: the names were sorted, and the places not told."""
+
+    def between(first: str, second: str) -> Any:
+        given = {'me': 1, 'other': 2}
+        if written == 'text':
+            return text(f'people.team_id = :{first} AND people.id = :{second}').bindparams(**given)
+        return and_(people.c.team_id == bindparam(first, given[first]), people.c.id == bindparam(second, given[second]))
+
+    table = _cached()
+    for order in (('me', 'other'), ('other', 'me'), ('me', 'other')):
+        running._COMPILED.clear()  # pyright: ignore[reportPrivateUsage]  # as after many other statements
+        fresh = _shown(_cached(), db.session, scope=between(*order))
+        assert _shown(table, db.session, scope=between(*order)) == fresh
+
+
+def test_a_value_a_limit_names_twice_is_sent_as_one():
+    """PRD-F31: `$1 IS NULL OR tenant = $1`, a filter that a value of None turns off, tells PostgreSQL the type of the
+    value by its second place. Catches a value for each place, for which it "could not determine data type of $1"; and
+    a callable asked twice in one request, which may answer twice."""
+    asked: list[int] = []
+
+    def now() -> int:
+        asked.append(MINE)
+        return MINE
+
+    tenant = bindparam('tenant', None)
+    once = or_(tenant.is_(None), people.c.tenant == tenant)
+    called = bindparam('called', callable_=now)
+    twice = or_(people.c.tenant == called, people.c.id == called)
+    for limit in (once, twice, text(':t IS NULL OR people.tenant = :t').bindparams(t=1)):
+        compiled = joined_limit(limit, ()).compile(dialect=postgresql.asyncpg.dialect())
+        assert len(compiled.params) == 1, str(compiled)
+    assert len(asked) == 1
+
+
 class Place(TypeDecorator[tuple[int, int]]):
     """A type of the app's whose one value is a tuple."""
 
@@ -1614,9 +1665,10 @@ class Mine(TypeDecorator[int]):
     [
         lambda: type_coerce(people.c.tenant, Mine()) == -1,
         lambda: type_coerce(people.c.tenant, Mine()).in_([-1]),
+        lambda: people.c.tenant == literal(-1, Integer().with_variant(Mine(), 'sqlite')),
         lambda: tuple_(type_coerce(people.c.tenant, Mine()), people.c.active).in_([(-1, True), (-1, False)]),
     ],
-    ids=['a-value', 'a-list', 'a-list-of-tuples'],
+    ids=['a-value', 'a-list', 'a-variant', 'a-list-of-tuples'],
 )
 def test_a_value_a_type_of_the_apps_changes_is_in_the_cache_key(
     db: Databases, monkeypatch: pytest.MonkeyPatch, limit: Callable[[], Any]
@@ -1647,6 +1699,7 @@ PIECES = {
     'between': lambda: people.c.id.op('BETWEEN')(text('2 AND 3')),
     'collate': lambda: people.c.name.op('COLLATE')(literal_column('NOCASE')) == 'ann',
     'in-a-list': lambda: people.c.id.op('IN')(text('(1, 2)')),
+    'joined-text': lambda: people.c.name == literal_column("'A' || 'nn'"),
 }
 
 
@@ -1663,24 +1716,26 @@ class Masked(TypeDecorator[str]):
 
     impl = String
     cache_ok = True
-
-    def __init__(self, shown: bool) -> None:
-        super().__init__()
-        self.shown: bool = shown
+    shown = True
 
     @override
     def process_result_value(self, value: str | None, dialect: Any) -> str | None:
         return value if self.shown else '***'
 
 
-def test_a_list_read_through_a_type_of_the_apps_is_shared_only_under_that_type(db: Databases):
-    """PRD-C19: two sources that read one column through two types of the app's, one of which masks it, on one options
-    cache. Catches the names shown where the second masks them: both send the same SQL."""
-    cache = OptionsCache(60)
+@pytest.mark.parametrize('kind', [Masked(), String().with_variant(Masked(), 'sqlite')], ids=['a-type', 'a-variant'])
+def test_a_list_that_a_type_of_the_apps_reads_is_kept_for_nobody(
+    db: Databases, monkeypatch: pytest.MonkeyPatch, kind: Any
+):
+    """PRD-C19: a type whose Python masks a value by who asks, as with a context variable, on one options cache. Catches
+    the names one user may see listed for one who may not: the SQL, the values and the type are the same."""
+    seen = select(people.c.id, type_coerce(people.c.name, kind).label('name')).subquery('seen')
+    table = SQLTable(
+        seen, [Column('id'), Column('name', options=True)], unique_key='id', options_cache=OptionsCache(60)
+    )
     found = []
     for shown in (True, False):
-        seen = select(people.c.id, type_coerce(people.c.name, Masked(shown)).label('name')).subquery('seen')
-        table = SQLTable(seen, [Column('id'), Column('name', options=True)], unique_key='id', options_cache=cache)
+        monkeypatch.setattr(Masked, 'shown', shown)
         found.append(_shown(table, db.session)[1])
     assert found == [['Ann', 'Bob', 'Cy', 'Dee'], ['***'] * 4]
 
@@ -1698,6 +1753,20 @@ def test_a_stored_total_that_is_no_count_is_counted_again(db: Databases, stored:
 
     table = table_of(people, total_cache=Wrong())
     assert table.fetch_sync(request('id', column={'id': '1'}), db.session).recordsTotal == len(EVERY)
+
+
+def test_a_cache_that_keeps_nothing_is_told_once(db: Databases, caplog: pytest.LogCaptureFixture):
+    """PRD-C15: an app that passes a cache and finds each total counted again is told why, once and without the SQL,
+    whose text may hold a value. Catches no word at all, and one on every request."""
+    raw: Any = db.session.connection().connection.driver_connection
+    raw.create_function('of_nobody_known', 0, lambda: MINE)
+    table = _cached(base_filter=text("tenant = of_nobody_known() AND name <> 'Zoe'"))
+    for _ in range(3):
+        assert _shown(table, db.session)[0] == 2
+    told = [record for record in caplog.records if record.getMessage().startswith('datatables_cache_unused')]
+    assert 1 <= len(told) <= 3  # the total's statement and the list's two
+    assert 'of_nobody_known' in told[0].getMessage()
+    assert 'Zoe' not in caplog.text
 
 
 def test_an_error_of_a_shape_hook_holds_no_value_of_the_row(db: Databases):
