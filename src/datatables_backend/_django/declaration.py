@@ -49,18 +49,10 @@ if TYPE_CHECKING:
     from sqlalchemy import ColumnElement
     from sqlalchemy import FromClause
 
-#: What to do about a QuerySet that repeats rows, by whether it filters on a window function: there ``distinct()`` does
-#: not help, as Django applies it inside the select that filters
-_REPEATS = {
-    False: (
-        'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter with '
-        'Exists() instead of across the relation.'
-    ),
-    True: (
-        'The QuerySet joins over a many-valued relation and filters on a window function, so it can repeat rows, also '
-        'with .distinct(): filter with Exists() instead of across the relation.'
-    ),
-}
+_REPEATS = (
+    'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter with '
+    'Exists() instead of across the relation.'
+)
 
 
 def check_full_text(full_text_search: object, vector_search: object) -> FullTextSearch[tuple[object, object]] | None:
@@ -494,20 +486,27 @@ def check_queryset(model: type[Model], queryset: object) -> None:
     if reshaped is not None:
         raise SchemaError(reshaped)
     if repeats_rows(query):
-        raise SchemaError(_REPEATS[query.where.contains_over_clause])
+        raise SchemaError(_REPEATS)
 
 
 def queryset_rows(queryset: QuerySet[Model], *, grouped: bool) -> QuerySet[Model]:
     """The rows the table selects from: ``queryset`` without its order, or the model's rows whose keys it selects when
     its own SQL would change the table's answer: a join over a many-valued relation (or its own aggregate) would
-    multiply or narrow what a ``grouped`` table's aggregates count (#523), and ``DISTINCT ON`` keeps the row its order
-    picks, which the table's own order would replace (#524). No manager's filter is added to the keys it selects, and
-    neither path keeps the model's ``Meta.ordering``, a sort PostgreSQL would not flatten."""
+    multiply or narrow what a ``grouped`` table's aggregates count (#523), and ``DISTINCT ON`` keeps the row its
+    order picks, which the table's own order would replace (#524); under a filter on a window function Django
+    applies ``distinct()`` inside the select that filters, which leaves a row a join repeats at each of its
+    places. No manager's filter is added to the keys it selects, and neither path keeps the model's
+    ``Meta.ordering``, a sort PostgreSQL would not flatten."""
     query = cast('DjangoQuery', cast('object', queryset.query))
-    if query.distinct_fields or (grouped and _joins(query)):
+    if query.distinct_fields or (grouped and _joins(query)) or _distinct_in_a_window(query):
         unfiltered: QuerySet[Model] = QuerySet(model=queryset.model, using=queryset.db)  # on the QuerySet's database
         return unfiltered.filter(pk__in=queryset.values('pk')).order_by()
     return queryset.order_by()
+
+
+def _distinct_in_a_window(query: DjangoQuery) -> bool:
+    """Whether ``query`` is distinct under a filter on a window function and joins over a many-valued relation."""
+    return query.distinct and query.where.contains_over_clause and _joins(query)
 
 
 def _joins(query: DjangoQuery) -> bool:
@@ -540,16 +539,10 @@ def repeats_rows(query: DjangoQuery) -> bool:
     """Whether ``query`` can give a row of its model more than once in the table's rows: it joins over a many-valued
     relation, or tables of its own (``extra()``), and is neither distinct nor grouped. A grouped one (by an aggregate
     annotation) is grouped by the model's fields and the columns the table selects, which ``annotated_fields`` checks,
-    not by a request QuerySet's own annotations: the table does not select those. Under a filter on a window function
-    ``distinct()`` leaves the repeated rows, whose places differ."""
-    if query.group_by is not None or _distinct(query):
+    not by a request QuerySet's own annotations: the table does not select those."""
+    if query.distinct or query.group_by is not None:
         return False
     return bool(query.extra_tables) or any(_repeats(join) for join in query.alias_map.values())
-
-
-def _distinct(query: DjangoQuery) -> bool:
-    """Whether ``distinct()`` leaves each row of ``query`` once."""
-    return query.distinct and not query.where.contains_over_clause
 
 
 def reads_across(query: DjangoQuery, expression: object) -> bool:
