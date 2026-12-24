@@ -123,7 +123,7 @@ class _SyncAdapted[Handle, Clause](SyncWaits):
 
     async def values(self, clause: Clause | None, field: SourceField, limit: int) -> ValueCounts:
         adapter = cast('SyncOptionsAdapter[Handle, Clause]', self.adapter)
-        return adapter.values(self.handle, clause, field=field, limit=limit)
+        return _at_once(adapter.values(self.handle, clause, field=field, limit=limit))
 
 
 class _AsyncAdapted[Handle, Clause](AsyncWaits):
@@ -267,7 +267,7 @@ class AdapterTable[Handle, Clause]:
             SchemaError: The scope names a field that is not declared.
             RefusedValueError: The adapter refuses a value of the scope.
         """
-        if not _is_async(self._adapter):
+        if not is_async(self._adapter):
             raise TypeError(f"The table's adapter is a sync one: call fetch_sync(). {_MARKED}")
         waits = _AsyncAdapted(cast('AsyncAdapter[Handle, Clause]', self._adapter), handle)
         return await self._fetch(params, waits, self._limits(scope, ranked, self._owner(handle, cache_namespace)))
@@ -288,7 +288,7 @@ class AdapterTable[Handle, Clause]:
             TypeError: The adapter is an async one; the ``total_cache`` is an ``AsyncTotalStore``; or as ``fetch``.
             ValueError, SchemaError: As ``fetch`` raises them.
         """
-        if _is_async(self._adapter):
+        if is_async(self._adapter):
             raise TypeError("The table's adapter is an async one: await fetch(), or give the table a SyncAdapter.")
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
@@ -536,7 +536,7 @@ def _check_supports(supports: frozenset[str]) -> None:
         )
 
 
-def _is_async(adapter: object) -> bool:
+def is_async(adapter: object) -> bool:
     """Whether the adapter's ``page`` is an ``async def`` or marked as one. A decorator says so itself, as
     ``functools.wraps`` tells what it wraps and not what it returns."""
     return inspect.iscoroutinefunction(getattr(adapter, 'page', None))

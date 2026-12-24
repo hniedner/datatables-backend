@@ -3136,7 +3136,8 @@ The package ships contract tests that an author runs against their own database,
 author gives the adapter, a function that loads given rows, and `DatabaseTraits`, what the database orders or spells its own
 way. In order: the rows, counts and lists of two users and of nobody under every form of scope, with and without a base
 filter and on a shared cache; directed requests; names and values that try to become query text; nothing sent after a
-refusal; generated requests against the reference evaluator. A case of the first part first shows that its right answer
+refusal; generated requests. What is right is the answer of `AdapterTable` over the same rows in a list, whose adapter this
+repository holds to the reference evaluator. A case of the first part first shows that its right answer
 differs from the one without the scope, and no trait loosens that part. The tests do not prove the collation of a production
 database, speed, or two requests at once, and their guide says so.
 

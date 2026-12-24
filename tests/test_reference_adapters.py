@@ -9,6 +9,7 @@ request sent nothing.
 
 import asyncio
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import date
 from datetime import datetime
 from decimal import Decimal
@@ -34,6 +35,7 @@ from datatables_backend._adapters import Range
 from datatables_backend._adapters import RangeEnd
 from datatables_backend._adapters import SourceField
 from datatables_backend._adapters import TextMatch
+from datatables_backend._adapters._memory import MemoryAdapter
 
 from .adapter_sqlite import AsyncSqliteAdapter
 from .adapter_sqlite import Clause
@@ -65,6 +67,8 @@ from .test_reference_properties import tree_of
 type Case = tuple[list[dict[str, Any]], tuple[Declared, ...], dict[str, Any]]
 
 READING = engine_for('sqlite')
+#: The rows in a list, which the contract tests of PRD-X11 compare an adapter with: any whole number, each decimal exact
+IN_A_LIST = replace(READING, integer_range=False, numeric='exact', decimal_text=str)
 #: The table every reference request reads: the evaluator's columns, then the fields only a scope names
 #: (`tests/test_adapter_scopes.py`)
 TABLE = 'dtb_test_rows'
@@ -243,6 +247,8 @@ def test_an_adapter_table_answers_as_the_reference_evaluator(stored: Rows, case:
     stored.load(rows)
     answer = both_answers(table, awaited, params, stored)
     assert answer_of(answer) == expected
+    in_a_list = AdapterTable(MemoryAdapter(), columns, unique_key='id', limited_by=()).fetch_sync(params, rows)
+    assert answer_of(in_a_list) == evaluate(decl, rows, params, engine=IN_A_LIST)
     if isinstance(expected, Refusal):
         assert stored.sent == []
     held = {row['id']: row for row in rows}

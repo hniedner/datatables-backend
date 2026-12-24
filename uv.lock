@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -858,12 +858,15 @@ wheels = [
 [[package]]
 name = "datatables-backend"
 source = { editable = "." }
-default-groups = ["dev", "release"]
 dependencies = [
     { name = "pydantic" },
 ]
 
 [package.optional-dependencies]
+adapter-testing = [
+    { name = "hypothesis" },
+    { name = "pytest" },
+]
 django = [
     { name = "django" },
     { name = "sqlalchemy" },
@@ -962,18 +965,20 @@ requires-dist = [
     { name = "elasticsearch", marker = "extra == 'elasticsearch'", specifier = ">=8.19" },
     { name = "elasticsearch", extras = ["async"], marker = "extra == 'elasticsearch-async'", specifier = ">=8.19" },
     { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.133" },
+    { name = "hypothesis", marker = "extra == 'adapter-testing'", specifier = ">=6.100" },
     { name = "opensearch-py", marker = "extra == 'opensearch'", specifier = ">=2.6" },
     { name = "opensearch-py", extras = ["async"], marker = "extra == 'opensearch-async'", specifier = ">=2.6" },
     { name = "pydantic", specifier = ">=2.10" },
     { name = "pydantic", marker = "python_full_version >= '3.14'", specifier = ">=2.12" },
     { name = "pydantic", marker = "python_full_version >= '3.15'", specifier = ">=2.14" },
     { name = "pymongo", marker = "extra == 'mongodb'", specifier = ">=4.13" },
+    { name = "pytest", marker = "extra == 'adapter-testing'", specifier = ">=8.3" },
     { name = "python-multipart", marker = "extra == 'fastapi'", specifier = ">=0.0.9" },
     { name = "sqlalchemy", marker = "extra == 'django'", specifier = ">=2.0.31" },
     { name = "sqlalchemy", marker = "extra == 'sqlalchemy'", specifier = ">=2.0.31" },
     { name = "sqlalchemy", extras = ["asyncio"], marker = "extra == 'sqlalchemy-async'", specifier = ">=2.0.31" },
 ]
-provides-extras = ["django", "elasticsearch", "elasticsearch-async", "fastapi", "mongodb", "opensearch", "opensearch-async", "sqlalchemy", "sqlalchemy-async"]
+provides-extras = ["adapter-testing", "django", "elasticsearch", "elasticsearch-async", "fastapi", "mongodb", "opensearch", "opensearch-async", "sqlalchemy", "sqlalchemy-async"]
 
 [package.metadata.requires-dev]
 containers = [
