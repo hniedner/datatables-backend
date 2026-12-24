@@ -596,6 +596,29 @@ SINGLE_ROW_QUERYSETS: list[Any] = [
 ]
 
 
+def test_the_ways_to_filter_across_a_many_valued_relation_that_are_advised_limit_the_rows(relations: None):
+    """SPEC-J1.6: what docs/django.md and the messages advise instead of a join over a many-valued relation, the keys or an
+    `Exists()` over `OuterRef('pk')`, shows and counts the books of one tag. Without `OuterRef`, today's result, it
+    shows every book. Catches advice that is accepted and shows every row."""
+    m, table = orm(), django_table(app().Book, [Column('title'), Column('id')])
+    tagged = m.Tag.objects.filter(name='t1')
+    books = m.Book.objects
+    wanted = sorted(books.filter(tags__name='t1').values_list('title', flat=True))
+    everything = sorted(books.values_list('title', flat=True))
+    assert 0 < len(wanted) < len(everything)
+    for rows, shown in (
+        (books.filter(pk__in=tagged.values('book')), wanted),
+        (books.filter(m.Exists(tagged.filter(book=m.OuterRef('pk')))), wanted),
+        (books.filter(m.Exists(tagged)), everything),
+    ):
+        answer = table.fetch_sync(every('title'), rows)
+        assert (sorted(answered(answer)), answer.recordsTotal, answer.recordsFiltered) == (
+            shown,
+            len(shown),
+            len(shown),
+        )
+
+
 def test_a_path_two_columns_show_is_selected_for_each_under_a_window_filter(relations: None):
     """SPEC-J1.1: Django wraps a filter on a window function in a select that names each expression once. Breaks when two
     columns of one path are one expression to it: the second is missing, which the database refuses."""
@@ -1089,7 +1112,7 @@ def test_a_queryset_that_repeats_rows_is_refused_naming_distinct_and_answers_eac
     keys = [row.pk for row in rows]  # the objects, as the app reads them (values_list would group otherwise)
     assert len(keys) > len(set(keys))  # the case is real: the ORM gives a row twice
     table = django_table(getattr(models, model), [Column('id'), Column('name' if model == 'Author' else 'title')])
-    with pytest.raises(SchemaError, match=r'(?s)(?=.*\.distinct\(\)).*Exists'):
+    with pytest.raises(SchemaError, match=r'(?s)(?=.*\.distinct\(\)).*Exists.*OuterRef'):
         table.fetch_sync(every('id', 'name' if model == 'Author' else 'title'), rows)
     answer = table.fetch_sync(every('id', 'name' if model == 'Author' else 'title'), rows.distinct())
     assert answered(answer) == sorted(set(keys))

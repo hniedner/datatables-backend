@@ -105,7 +105,8 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   `SQLTable` ([the usage guide](usage.md#the-distance-and-the-nearest-chunk-in-the-rows)).
 - **The nearest chunk in the rows.** Beside chunks, `nearest_child_columns=[Column('chunk_text', field='chunks__text'),
   Column('chunk_id', field='chunks__id')]` shows fields of each row's nearest chunk, named by the same path, `None`
-  without a query vector or a usable chunk; `row_hooks` see them after the distance. They are shown, never searched or
+  without a query vector or a usable chunk; `row_hooks` see them after the distance. The chunks are read from the model's table, so a
+  default manager that hides some does not hide them here: say it in `nearest_child_filter`. They are shown, never searched or
   ordered by. Of two chunks at one distance the one of the lower primary key is shown: `ChildVectors`'s `unique_key`
   has no counterpart on Django. A field Django converts in Python (a `JSONField`, a custom field with
   `from_db_value`) or of a type the table does not read (`GenericIPAddressField`, `FileField`, `DurationField`)
@@ -124,7 +125,8 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   with `select_related` or `defer` if you like. The table selects the declared columns itself and pages, orders and
   counts the rows, so pass the QuerySet whole: not sliced, not combined (`union`) and not `values()`. A QuerySet that
   joins over a many-valued relation (`filter(tags__name='x')`) gives a row once for each related row; add
-  `.distinct()`, or filter with `Exists()`, which Django writes as a subquery. A QuerySet grouped by an aggregate
+  `.distinct()`, or filter by the keys: `filter(pk__in=Tag.objects.filter(name='x').values('book'))`. An `Exists()` does the same only where it compares with
+  the outer row, `Exists(Tag.objects.filter(book=OuterRef('pk'), name='x'))`; without `OuterRef` it holds for every row or for none, and nothing refuses it. A QuerySet grouped by an aggregate
   (`annotate(n=Count('tags')).filter(n__gt=0)`) gives each row once and is answered as it is. The QuerySet only selects
   the rows: an aggregate in the table's `annotations` counts each row's own related values, whatever relation the
   QuerySet filters across, and a `distinct('author')` QuerySet (PostgreSQL's `DISTINCT ON`) answers the row its

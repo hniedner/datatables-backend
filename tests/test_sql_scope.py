@@ -63,6 +63,7 @@ from datatables_backend import DTResponse
 from datatables_backend import SchemaError
 from datatables_backend import VectorSearch
 from datatables_backend.sqlalchemy import ChildText
+from datatables_backend.sqlalchemy import ChildVectors
 from datatables_backend.sqlalchemy import SQLTable
 
 from .conftest import AsyncStore
@@ -869,6 +870,131 @@ def test_a_subquery_that_is_not_tied_to_the_source_is_not_seen(db: Databases, so
     """PRD-F31, today's result: what a subquery reads is not checked, so each of these holds for every row, as docs/usage.md
     warns. "An admin sees every row" can have each of these shapes and is right."""
     assert ids(table_of(source).fetch_sync(request('id'), db.session, scope=scope)) == db.paired(source)
+
+
+def test_a_subquery_that_hides_rows_reads_an_alias_of_a_table_the_source_joins(db: Databases):
+    """PRD-F31: "nobody of a team whose number is my crew's" over a source that joins the profiles, as docs/usage.md
+    advises: an alias of the profiles hides the people of team 1. The table itself is tied to the row's own profile,
+    today's result, and hides one of the two. Catches the alias dropped from the advice, and a check that refuses it."""
+
+    def hidden(profile: Any) -> Any:
+        crew = select(crews.c.id).where(crews.c.id == profile.c.group_id, profile.c.user == USER)
+        return people.c.team_id.not_in(crew)
+
+    table = table_of(crew_of_teamed)
+    shown = [
+        ids(table.fetch_sync(request('id'), db.session, scope=hidden(each))) for each in (profiles.alias(), profiles)
+    ]
+    assert shown == [[2, 3], [2, 3, 4]]
+
+
+def test_none_in_a_scope_shows_the_rows_that_have_no_tenant(db: Databases):
+    """PRD-F31, today's result: SQLAlchemy writes `== None` as IS NULL, so a user without a tenant sees what nobody
+    owns, as docs/usage.md warns. Catches the warning going wrong."""
+    owned = select(people.c.id, case((people.c.id == 2, None), else_=people.c.tenant).label('tenant')).subquery()  # Bob
+    assert ids(table_of(owned).fetch_sync(request('id'), db.session, scope=owned.c.tenant == None)) == [2]  # noqa: E711
+
+
+class Worker(Base):
+    __tablename__ = 'workers'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    __mapper_args__ = {'polymorphic_on': 'kind', 'polymorphic_identity': 'worker'}  # noqa: RUF012  # as SQLAlchemy's docs
+
+
+class Manager(Worker):
+    __mapper_args__ = {'polymorphic_identity': 'manager'}  # noqa: RUF012
+
+
+def test_the_message_for_a_mapped_class_names_the_way_to_its_own_rows(db: Databases):
+    """PRD-A7: a class of single-table inheritance shares its table, so `Manager.__table__` shows every worker; the message
+    says so, and `select(Manager).subquery()` shows the managers. Catches advice that shows more than the class."""
+    db.session.add_all([Worker(id=1), Manager(id=2)])
+    db.session.flush()
+    with pytest.raises(TypeError, match=r'select\(Manager\)\.subquery\(\) for its own') as refused:
+        SQLTable(typing_cast('Any', Manager), [Column('id')])
+    assert 'Manager.__table__' in str(refused.value)
+    shown = [
+        ids(table_of(each).fetch_sync(request('id'), db.session))
+        for each in (select(Manager).subquery(), Manager.__table__)
+    ]
+    assert shown == [[2], [1, 2]]
+
+
+#: Documents of two tenants, numbered by each from 1, and their chunks, each of one reader
+papers = Table(
+    'papers',
+    Base.metadata,
+    SQLColumn('id', Integer, primary_key=True),
+    SQLColumn('tenant', Integer),
+    SQLColumn('number', Integer),
+)
+chunks = Table(
+    'chunks',
+    Base.metadata,
+    SQLColumn('id', Integer, primary_key=True),
+    SQLColumn('paper_id', Integer),
+    SQLColumn('number', Integer),
+    SQLColumn('reader', Integer),
+    SQLColumn('embedding', LargeBinary),
+)
+ROWS[papers] = [
+    {'id': 1, 'tenant': MINE, 'number': 1},
+    {'id': 2, 'tenant': MINE, 'number': 2},
+    {'id': 3, 'tenant': THEIRS, 'number': 1},
+]
+#: Paper 1 has a far chunk of the user's and a near one of another reader's; paper 3's is the nearest of all
+ROWS[chunks] = [
+    {'id': key, 'paper_id': paper, 'number': number, 'reader': reader, 'embedding': struct.pack('<3f', near, 1, 0)}
+    for key, paper, number, reader, near in (
+        (11, 1, 1, USER, 1),
+        (12, 1, 1, ANOTHER, 8),
+        (21, 2, 2, USER, 2),
+        (31, 3, 1, ANOTHER, 9),
+    )
+]
+
+
+async def test_what_a_scope_does_and_does_not_do_to_the_chunks_of_a_table(sqlite_vec: VecEngines):
+    """PRD-F31, PRD-D26, each as docs/usage.md says. A scope chooses papers and not chunks, so a paper shows its nearest
+    chunk whoever may read it; a chunk table narrowed for one reader shows theirs. A scope that hides the papers of a
+    chunk reads an alias of the chunk table, and without it hides nothing beside a query vector. A key that two tenants
+    share shows the one the other's chunk. Catches each of the four going another way than the guide says."""
+    with sqlite_vec.engine.begin() as connection:
+        Base.metadata.create_all(connection, tables=[papers, chunks])
+        connection.execute(papers.insert(), ROWS[papers])
+        connection.execute(chunks.insert(), ROWS[chunks])
+
+    def chunked(children: Any, key: str, foreign: str) -> SQLTable:
+        return SQLTable(
+            papers,
+            [Column('id'), Column('number')],
+            unique_key=key,
+            vector_search=VectorSearch('embedding', 3),
+            child_vectors=ChildVectors(children, foreign, columns=[Column('chunk', field='id')], unique_key='id'),
+        )
+
+    def hidden(chunk: Any) -> Any:
+        near = papers.alias()
+        secret = select(chunk.c.paper_id).where(near.c.id == chunk.c.paper_id, chunk.c.reader == ANOTHER)
+        return papers.c.id.not_in(secret)
+
+    mine, whole = papers.c.tenant == MINE, chunked(chunks, 'id', 'paper_id')
+    readable = select(chunks).where(chunks.c.reader == USER).subquery()
+    cases = [
+        (whole, mine, [(1, 12), (2, 21)]),
+        (chunked(readable, 'id', 'paper_id'), mine, [(2, 21), (1, 11)]),
+        (whole, hidden(chunks.alias()), [(2, 21)]),
+        (chunked(chunks, 'number', 'number'), mine, [(1, 31), (2, 21)]),
+    ]
+    with Session(sqlite_vec.engine) as session:
+        async with AsyncSession(sqlite_vec.async_engine) as async_session:
+            db = Databases(session, async_session)
+            for entry in ('fetch_sync', 'fetch'):
+                for table, scope, shown in cases:
+                    answer = await db.answer(entry, table, request('id', 'number'), scope=scope, **nearest([1, 0, 0]))
+                    assert [(row['id'], row['chunk']) for row in answer.data] == shown
+                    assert (answer.recordsTotal, answer.recordsFiltered) == (len(shown), len(shown))
 
 
 @pytest.mark.filterwarnings('ignore:SELECT statement has a cartesian product')  # of the last scope

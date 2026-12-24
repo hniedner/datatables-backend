@@ -5,6 +5,33 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [2.8.2] - 2026-12-24
+
+**A `scope` or `base_filter` given as SQL text with an `OR` in it let rows past the other one.** With
+`base_filter=text("status = 'public' OR pinned")` and `scope=docs.c.tenant == 1` a user saw and counted the public documents of every tenant: the
+text was written beside the other limit without parentheses, and `AND` binds first. Every version since 0.1.0 is affected.
+
+**You are affected if** all of this is so: you use `SQLTable`; a `scope`, a `base_filter` or the match condition of a `full_text_search` is a `text()` or a
+`literal_column()`, or an `and_()` or a `not_()` that holds one; the text has an `OR` outside parentheses; and a second limit applies beside it. If you cannot upgrade at once, put
+the text in parentheses: `text("(status = 'public' OR pinned)")`. Conditions built from columns, `or_()` among them, were always right.
+
+**Upgrade impact:** none, but for the rows that should never have been shown. SQL without text in it is sent as before.
+
+### Security
+
+- `SQLTable` puts a `scope`, a `base_filter` and a full-text condition that hold SQL text in parentheses (PRD-F31).
+
+### Fixed
+
+- The guide and two messages of `DjangoTable` advised `Exists()` in place of a filter across a many-valued relation and did not say that it must compare with
+  `OuterRef('pk')`. **Without that it lets every row through.** If you followed the advice, look at each `Exists()`; `pk__in=` needs no such care.
+- The message for a mapped class given as the source advised `Manager.__table__`. A class that shares its table with others (single-table inheritance) shows their rows
+  too that way: `select(Manager).subquery()` shows its own.
+- The guide's section "A filter per user" now says what a filter does in cases it left out: a `None` in it shows the rows without a tenant; OpenSearch's `term` on an
+  analysed text field matches single words, so `acme` shows `Acme Labs`; a `not_in(select(...))` or `~exists()` over a table that the source joins needs an alias, or it hides nothing;
+  a scope chooses documents and not their chunks; a `unique_key` must be unique among all tenants' rows; and a `cache_namespace` shared by users for whom the cluster itself hides documents shares
+  their totals. Each has a test that counts the rows.
+
 ## [2.8.1] - 2026-12-24
 
 **The notes of 2.8.0 gave wrong advice for a refused `scope` or `base_filter`, and following it can show every row to every user.** They said to put "the same words" into

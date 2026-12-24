@@ -25,7 +25,9 @@ users = SQLTable(users_table, columns, total_cache=cache)
   (which the engine's copies made by `execution_options()` share) or the client on OpenSearch and MongoDB, for as
   long as it lives, so two engines or two client objects never share a total (even clients that compare equal, as
   PyMongo's of one cluster do), nor do two processes. A client copied per request (Elasticsearch's
-  `client.options(...)`) is a new client each time and finds no total: keep the copy, or pass a `cache_namespace`. What is sent: on SQL the
+  `client.options(...)`) is a new client each time and finds no total: keep the copy, or pass a `cache_namespace`. Where the copies sign in as different users and
+  the cluster shows each user other documents (document-level security), a namespace they share shares their totals and option
+  lists too: put the user in it. What is sent: on SQL the
   dialect, the `schema_translate_map` the statements run under (read from the connection that runs them, a session's
   own included) and the count with every bound value, the request's scope included; on OpenSearch the index's name
   and the query; on MongoDB the database's and the collection's names and the query. A source the table recognises
@@ -280,7 +282,8 @@ A table offers no attributes: use `fetch`, `fetch_sync` and the constructor opti
 alike (`MongoTable`, whose handle is a database, too), and the test `tests/test_tables.py` fails when one gains an
 option another lacks, unless that option is `max_result_window`, which only OpenSearch has. `unique_key` has the same
 name and default on every table but another meaning of `None`, which the test lists: on SQL it is the source's primary
-key (refused when the source has no primary key unique for every row it shows, PRD-D11), on OpenSearch, whose index
+key (refused when the source has no primary key unique for every row it shows, PRD-D11). The key must be unique among all rows of the source, not only
+among those of one tenant: with `ChildVectors` a document number that two tenants use shows one the other's chunk. On OpenSearch, whose index
 has none, it is refused, and on MongoDB it is the document id `_id`. The two protocols are not `runtime_checkable`, so `isinstance(table, AsyncTable)` raises `TypeError`.
 
 Source: PRD-A12; `datatables_backend/tables.py`; `tests/test_tables.py`.
@@ -464,7 +467,9 @@ response = await users.fetch(params, session, scope=users_table.c.owner_id == cu
 ```
 
 On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={'term': {'owner': user.id}})`, and
-`fetch_sync` takes the same keyword. `None` is the way to pass no limit; an empty mapping on OpenSearch and MongoDB, and
+`fetch_sync` takes the same keyword. Name a field that keeps the whole value: `keyword`, a number or a boolean. On an analysed `text`
+field `term` compares with single words, so a scope of `acme` also shows the rows of `Acme Labs`; a text field the cluster
+mapped by itself has the whole value in `owner.keyword`. `None` is the way to pass no limit; an empty mapping on OpenSearch and MongoDB, and
 an `and_()` of nothing on SQL, add nothing either.
 
 - Build the scope on the server, from the authenticated user, never from the request's parameters: a scope taken from
@@ -496,6 +501,12 @@ an `and_()` of nothing on SQL, add nothing either.
   tables, `.op(...)`, PostgreSQL's array, JSONB and range operators, or `text()`. Write such a condition in an
   `exists()`, with the source's own columns. Where the `base_filter` joins the table already, a
   scope names its columns directly, as SQLAlchemy refuses an `exists()` over it.
+- To hide rows, `not_in(select(...))` or `~exists()`, use an alias of any table that the source, the `base_filter` or the table's
+  `ChildVectors` or `ChildText` reads too. SQLAlchemy ties the table itself to the statement's own, so the subquery looks at one joined row instead of all of them,
+  and hides nothing or too little: `c = chunks.alias()`, then `docs.c.id.not_in(select(c.c.doc_id).where(c.c.secret))`.
+- A scope chooses rows of the table, not chunks. With `ChildVectors` or `ChildText`, a user who may see a document is
+  shown its nearest chunk and finds it by the words of every chunk. Where chunks of one document have different readers, make the source and the chunk
+  table subqueries over what every user of the table may read, or build a table for each group of readers.
 - The check finds a table that nobody joined. It does not judge the join: `archive.c.tenant == docs.c.id * 0 + 7` passes
   and limits nothing. So test a scope with two users. Python's own `and` between
   two conditions keeps only one of them, unseen: write `and_()`. `text()` and the tables a subquery reads are not checked.
@@ -508,6 +519,8 @@ an `and_()` of nothing on SQL, add nothing either.
   the other clauses alone) limits nothing or, inside an "or", admits everything. On Django an empty list of `Q()` objects
   joined by `|` is no filter. Test the list before you build "one of" from it, or write it as `terms`, which matches nothing
   for an empty one.
+- Decide what a user without a tenant sees before you build the scope. A `None` in it is a value: `users.c.tenant == None`, `filter(tenant=None)` and
+  `{'tenant': None}` show the rows that have no tenant, and MongoDB those without the field too. `{'term': {'tenant': None}}` is refused by the cluster.
 - Write the case without a limit as `None`: `scope=None if user.is_admin else {'tenant': user.tenant}`. On OpenSearch
   and MongoDB, `scope=user.tenant and {...}` is `''` for a user without a tenant, and raises `TypeError`. On SQL a scope
   of `False` shows no row, and one of `True` every row.
