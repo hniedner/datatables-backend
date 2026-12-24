@@ -35,6 +35,8 @@ from ..columns import FullTextSearch
 from ..columns import VectorSearch
 from ..protocol import SchemaError
 from ..sqlalchemy import ChildVectors
+from .session import SelectedKeys
+from .session import may_ask_the_session
 from .source import KEY
 from .source import TEXT_MATCH
 from .source import TEXT_SCORE
@@ -500,8 +502,19 @@ def queryset_rows(queryset: QuerySet[Model], *, grouped: bool, windowed: bool) -
     query = cast('DjangoQuery', cast('object', queryset.query))
     if query.distinct_fields or (grouped and _joins(query)) or _repeats_distinct(query, windowed=windowed):
         unfiltered: QuerySet[Model] = QuerySet(model=queryset.model, using=queryset.db)  # on the QuerySet's database
-        return unfiltered.filter(pk__in=queryset.values('pk')).order_by()
+        return unfiltered.filter(pk__in=_keys(queryset)).order_by()
     return queryset.order_by()
+
+
+def _keys(queryset: QuerySet[Model]) -> SelectedKeys:
+    """The keys ``queryset`` selects, as the SQL it has on its own. In a subquery of Django's its tables would be
+    renamed and SQL text of the app's (``extra(where=...)``, ``RawSQL``) would not, so that a table it names would be
+    the outer statement's: a condition on the owner could read the creator."""
+    ordered = queryset if cast('DjangoQuery', cast('object', queryset.query)).distinct_fields else queryset.order_by()
+    keys = ordered.values('pk')
+    query = cast('DjangoQuery', cast('object', keys.query))
+    sql, params = query.get_compiler(using=keys.db, elide_empty=False).as_sql()
+    return SelectedKeys(sql, params, asks=may_ask_the_session(query))
 
 
 def _repeats_distinct(query: DjangoQuery, *, windowed: bool) -> bool:

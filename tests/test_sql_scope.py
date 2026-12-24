@@ -31,6 +31,7 @@ from sqlalchemy import and_
 from sqlalchemy import bindparam
 from sqlalchemy import case
 from sqlalchemy import cast
+from sqlalchemy import column
 from sqlalchemy import create_engine
 from sqlalchemy import event
 from sqlalchemy import exists
@@ -900,6 +901,31 @@ def test_none_in_a_scope_shows_the_rows_that_have_no_tenant(db: Databases):
     assert ids(table_of(owned).fetch_sync(request('id'), db.session, scope=owned.c.tenant == None)) == [2]  # noqa: E711
 
 
+@pytest.mark.parametrize(
+    'limit',
+    [people.c.tenant, Person.tenant, literal(1), people.c.name, not_(and_(*[]))],
+    ids=['a-number', 'an-attribute', 'one', 'a-text', 'not-of-nothing'],
+)
+@pytest.mark.filterwarnings('ignore:Invoking and_')
+def test_a_limit_that_is_no_condition_is_refused(db: Databases, limit: Any):
+    """PRD-F31: `scope=people.c.tenant` is a comparison somebody left out, and shows every row whose tenant is not 0.
+    Catches it accepted, as scope and as base filter."""
+    with pytest.raises(SchemaError, match='scope'):
+        table_of(people).fetch_sync(request('id'), db.session, scope=limit)
+    with pytest.raises(SchemaError, match='base_filter'):
+        table_of(people, base_filter=limit)
+    assert db.sent == []
+
+
+@pytest.mark.parametrize('limit', [people.c.name.op('GLOB')('A*'), column('active'), literal_column('active')])
+def test_a_condition_of_a_type_sqlalchemy_does_not_know_is_a_limit(db: Databases, limit: Any):
+    """PRD-F31: an operator of the app's own has the type of its left side, and a column without a table none. Catches
+    either refused as no condition."""
+    kept = db.paired(people, limit)
+    assert 0 < len(kept) < len(EVERY)
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == kept
+
+
 class Worker(Base):
     __tablename__ = 'workers'
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -986,6 +1012,19 @@ async def test_what_a_scope_does_and_does_not_do_to_the_chunks_of_a_table(sqlite
 
     readers = exists().where(chunks.c.paper_id == papers.c.id, chunks.c.reader == ANOTHER)
     mine, whole = papers.c.tenant == MINE, chunked(chunks, 'id', 'paper_id')
+    second = chunks.alias('second')
+    joined = SQLTable(
+        papers,
+        [Column('id'), Column('number')],
+        unique_key='id',
+        vector_search=VectorSearch('chunks_embedding', 3),
+        child_vectors=ChildVectors(
+            chunks.join(second, second.c.id == chunks.c.id),
+            'chunks_paper_id',
+            columns=[Column('chunk', field='chunks_id')],
+            unique_key='chunks_id',
+        ),
+    )
     readable = select(chunks).where(chunks.c.reader == USER).subquery()
     cases = [
         (whole, mine, [(1, 12), (2, 21)]),
@@ -994,6 +1033,8 @@ async def test_what_a_scope_does_and_does_not_do_to_the_chunks_of_a_table(sqlite
         (whole, papers.c.id.not_in(of_another(papers.alias())), [(2, 21)]),
         (whole, ~readers, [(2, 21)]),
         (whole, and_(readers, mine), [(1, 12)]),
+        (joined, papers.c.id.not_in(of_another(papers.alias())), [(2, 21)]),
+        (joined, ~readers, [(2, 21)]),
         (chunked(chunks, 'number', 'number'), mine, [(1, 31), (2, 21)]),
     ]
     with Session(sqlite_vec.engine) as session:
@@ -1345,7 +1386,16 @@ def _up_to(key: int) -> Any:
     return text('people.id <= :id').bindparams(id=key)
 
 
-@pytest.mark.parametrize('beyond', [text('people.id > :id').bindparams(id=1), people.c.id > bindparam('id', 1)])
+@pytest.mark.parametrize(
+    'beyond',
+    [
+        text('people.id > :id').bindparams(id=1),
+        people.c.id > bindparam('id', 1),
+        text('people.id > :id').bindparams(id=0).params(id=1),
+        people.c.id.in_(select(notes.c.person_id).where(notes.c.person_id > bindparam('id', 0)).params(id=1)),
+    ],
+    ids=['text', 'a-bind', 'given-by-params', 'given-to-a-select'],
+)
 async def test_a_name_two_limits_give_a_value_has_the_value_of_each(db: Databases, beyond: Any):
     """PRD-F31: `:id` in the base filter, in the scope and in the source is the value each was given. Catches the last one
     sent for all, by which a scope widens the base filter; and a total kept for one value and shown for another."""

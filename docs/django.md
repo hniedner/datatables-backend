@@ -131,7 +131,8 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   (`annotate(n=Count('tags')).filter(n__gt=0)`) gives each row once and is answered as it is. The QuerySet only selects
   the rows: an aggregate in the table's `annotations` counts each row's own related values, whatever relation the
   QuerySet filters across, and a `distinct('author')` QuerySet (PostgreSQL's `DISTINCT ON`) answers the row its
-  `order_by` picks. In both cases, and for `.distinct()` on such a join beside a window function, in a filter or in the
+  `order_by` picks. A window function in `annotations` beside a filter on another one numbers the rows before that filter, as Django does, so its numbers can have gaps. A model
+  with a `CompositePrimaryKey` is refused: the table needs a key of one column. In both cases, and for `.distinct()` on such a join beside a window function, in a filter or in the
   table's `annotations`, the table reads the model's rows whose keys the QuerySet selects (`pk__in`): a window function in the table's `annotations` counts those rows alone, and an annotation there cannot refer to one the
   model's manager adds: write that one out in `annotations` too.
 - **The connection.** Every statement runs through Django's own cursor on the QuerySet's database (`using()`

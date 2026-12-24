@@ -83,15 +83,40 @@ async def test_none_and_an_empty_mapping_add_nothing(kind: str, entry: str, limi
     assert expected[1]
 
 
+@TABLES
+def test_a_limit_is_the_one_that_was_passed_whatever_the_app_changes_later(kind: str):
+    """PRD-F31: a list inside a base filter that grows after the table is built, or a scope that two requests share and
+    change while one waits, widens nothing. Catches the limit's inner lists and mappings kept as the app's own."""
+    teams, inner = ['mine'], {'x': ['mine']}
+    limit = (
+        {'$and': [{'team': {'$in': teams}}, inner]}
+        if kind == 'mongodb'
+        else {'bool': {'filter': [{'terms': {'team': teams}}, inner]}}
+    )
+    on = table(kind, base_filter=limit)
+    teams.append('theirs')
+    inner['x'].append('theirs')
+    limit.clear()
+    client: Any = database('sync') if kind == 'mongodb' else Client()
+    on.fetch_sync(request('id'), client)
+    sent = repr([client.finds, client.counts] if kind == 'mongodb' else client.searches)
+    assert 'mine' in sent
+    assert 'theirs' not in sent
+
+
 #: One of no clauses, alone and at every place a query may hold it; what a query builder leaves of it, too
 _NONE: dict[str, Any] = {'bool': {'should': []}}
-_OWNER = {'term': {'owner': 'me'}}
+_OWNER: dict[str, Any] = {'term': {'owner': 'me'}}
 ONE_OF_NONE: list[Any] = [
     _NONE,
     {'bool': {'should': (), 'minimum_should_match': 1}},
     {'bool': {'should': None}},
     {'bool': {'should': [], 'boost': 2, '_name': 'teams', 'adjust_pure_negative': True}},
     {'bool': {'minimum_should_match': 1}},
+    {'bool': {'should': [], 'minimum_should_match': 1, 'must_not': [{'term': {'deleted': True}}]}},
+    {'bool': {'should': [], 'must_not': [{'term': {'deleted': True}}]}},
+    {'bool': {'should': [], 'mustNot': [{'term': {'deleted': True}}]}},
+    {'bool': {'should': [], 'minimum_should_match': '100%', 'filter': [_OWNER]}},
     {'bool': {'must': [], 'should': [], 'filter': None, 'must_not': []}},
     {'bool': {'filter': [{'term': {'public': True}}, _NONE]}},
     {'bool': {'filter': [{'bool': {'must': {'bool': {'filter': [_NONE]}}}}]}},
@@ -121,11 +146,43 @@ async def test_a_bool_query_of_an_empty_should_is_refused_before_anything_is_sen
         table('search', base_filter=limit)
 
 
+#: What reads as a limit and limits nothing, and the word its message has
+NO_LIMIT: list[tuple[dict[str, Any], str]] = [
+    ({'bool': {'filter': [_OWNER], 'should': [{'term': {'team': 1}}]}}, 'minimum_should_match'),
+    ({'bool': {'must': _OWNER, 'should': [{'term': {'team': 1}}], 'must_not': []}}, 'minimum_should_match'),
+    ({'bool': {'filter': None}}, 'None in place of clauses'),
+    (
+        {'nested': {'path': 'teams', 'query': {'bool': {'must': None, 'must_not': [_OWNER]}}}},
+        'None in place of clauses',
+    ),
+    ({'range': {'level': {'lte': None}}}, 'None for a bound'),
+    ({'bool': {'filter': [{'range': {'level': {'gte': 1, 'lt': None}}}]}}, 'None for a bound'),
+    ({'wrapper': {'query': 'eyJtYXRjaF9hbGwiOnt9fQ=='}}, 'wrapper'),
+]
+
+
+@ENTRIES
+@pytest.mark.parametrize(('limit', 'word'), NO_LIMIT, ids=repr)
+async def test_a_query_that_only_reads_as_a_limit_is_refused(entry: str, limit: Any, word: str):
+    """PRD-F31: a `should` beside a `filter` only scores, a bound or a clause list of None is none, and a `wrapper` cannot
+    be read; the engines answer each with more documents than it says (tests/test_opensearch_live.py). Catches one sent."""
+    refused, sent = await answer('search', entry, table('search'), scope=limit)
+    assert isinstance(refused, SchemaError), refused
+    assert str(refused).startswith('scope holds a ')
+    assert word in str(refused)
+    assert sent == []
+    with pytest.raises(SchemaError, match=r'^base_filter holds a '):
+        table('search', base_filter=limit)
+
+
 @pytest.mark.parametrize(
     'limit',
     [
         {'bool': {'must': [{'term': {'tenant': 1}}], 'should': [], 'filter': []}},
-        {'bool': {'must_not': [{'term': {'tenant': 2}}], 'should': []}},
+        {'bool': {'must_not': [{'term': {'tenant': 2}}], 'should': [{'term': {'tenant': 1}}]}},
+        {'bool': {'filter': [{'term': {'tenant': 1}}], 'should': [{'term': {'team': 1}}], 'minimum_should_match': 1}},
+        {'range': {'level': {'lte': 3}}},
+        {'term': {'range': {'value': None}}},
         {'bool': {'filter': [{'term': {'tenant': 1}}], 'should': []}},
         {'bool': {'must': [], 'filter': []}},
         {'bool': {}},

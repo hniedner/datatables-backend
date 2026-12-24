@@ -1611,8 +1611,10 @@ values, and it sees nothing else.
 
 ### A `bool` query of an empty `should` matches every document
 
-- **What you see:** `SchemaError` for a `scope` or `base_filter` that is such a query, or holds one anywhere. The engine reads "one of no clauses" as no clause, inside a `filter` and with `minimum_should_match: 1` too.
-  Beside another clause, `minimum_should_match: 1` makes it match nothing.
+- **What you see:** `SchemaError` for a `scope` or `base_filter` that is such a query, or holds one anywhere. The engine reads "one of no clauses" as no clause, inside a `filter`, with
+  `minimum_should_match: 1` and beside a `must_not` too. An empty `should` beside a `must` or a `filter`, without `minimum_should_match`, asks for nothing and is sent.
+  The same error meets what else reads as a limit and is none: a `should` beside a `must` or a `filter` without `minimum_should_match`, which only scores; `None` for a bound of a
+  `range` or for a list of clauses; and a `wrapper` query, which the check cannot read.
 - **Example:** `{'bool': {'should': [{'term': {'team': team}} for team in teams]}}` for a user of no team. Write
   `{'terms': {'team': teams}}`, whose empty list matches no document.
 - **How it is known:** MEASURED 2026-12-23 on OpenSearch 3.10.0 and 2.19.7 and Elasticsearch 9.5.7 and 8.19.26, and run

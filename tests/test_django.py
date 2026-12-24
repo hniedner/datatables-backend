@@ -596,6 +596,85 @@ SINGLE_ROW_QUERYSETS: list[Any] = [
 ]
 
 
+def test_sql_text_in_a_queryset_reads_the_tables_of_that_queryset(relations: None):
+    """PRD-J1 #523: the view filters across the tags and names their table in `extra(where=...)` or `RawSQL`, and the table
+    counts the tags, so the rows are found by the QuerySet's keys. Catches those in a subquery whose tables Django
+    renames and the text does not: it then reads the table's own join, here counting one tag of three, and with two
+    keys to one model showing the rows of another owner."""
+    from django.db.models import Count
+
+    m = orm()
+    counted = django_table(app().Book, [Column('title'), Column('n')], annotations={'n': Count('tags__name')})
+    tagged = m.Book.objects.filter(tags__name__isnull=False)
+    wanted = [(book.title, book.tags.count()) for book in m.Book.objects.filter(tags__name='t1').order_by('title')]
+    assert max(count for _, count in wanted) > 1
+    for rows in (
+        tagged.extra(where=['dtb_test_dj_tag.name = %s'], params=['t1']).distinct(),
+        tagged.annotate(tag=m.RawSQL('dtb_test_dj_tag.name', [])).filter(tag='t1').distinct(),
+    ):
+        answer = counted.fetch_sync(every('title', 'n'), rows)
+        assert [(row['title'], row['n']) for row in answer.data] == wanted
+
+
+@pytest.mark.parametrize('kind', ['extra', 'raw', 'func', 'in-a-subquery', 'now'])
+def test_a_queryset_that_asks_the_session_shares_no_cache_entry(books: None, kind: str):
+    """PRD-C15: SQL text in a QuerySet, or a function of the app's that reads no column, may say who asks, and two users'
+    statements are then the same. Catches one user's total and list shown to the next. `Now()` asks nobody, and the
+    entry is kept."""
+    from django.db import connection
+    from django.db.models import Func
+    from django.db.models import IntegerField
+    from django.db.models.functions import Now
+
+    asking = [1]
+    connection.ensure_connection()
+    if connection.vendor != 'sqlite':
+        pytest.skip('the function of the database is made on SQLite')
+    connection.connection.create_function('asking', 0, lambda: asking[0])
+    m = orm()
+    rows = {
+        'extra': m.Book.objects.extra(where=['id <= asking()']),
+        'raw': m.Book.objects.filter(id__lte=m.RawSQL('asking()', [])),
+        'func': m.Book.objects.filter(id__lte=Func(function='asking', output_field=IntegerField())),
+        'in-a-subquery': m.Book.objects.filter(pk__in=m.Book.objects.extra(where=['id <= asking()'])),
+        'now': m.Book.objects.filter(stamped__lte=Now()),
+    }[kind]
+    table = django_table(
+        app().Book,
+        [Column('id'), Column('title', options=True)],
+        total_cache=TotalCache(60),
+        options_cache=OptionsCache(60),
+    )
+    params = every('id', 'title', search={'value': 'zzz'})
+    totals = []
+    for asking[0] in (1, 3):
+        answer = table.fetch_sync(params, rows)
+        totals.append((answer.recordsTotal, len((answer.columnControl or {}).get('title', []))))
+    assert (totals == [(1, 1), (3, 3)]) == (kind != 'now'), totals
+    if kind == 'now':
+        m.Book.objects.filter(stamped__isnull=False).delete()
+        assert table.fetch_sync(params, rows).recordsTotal == totals[0][0] > 0
+
+
+def test_a_value_django_refuses_in_a_full_text_query_shows_no_text(books: None):
+    """PRD-F50, PRD-E8: `isdigit()` holds for `4²`, which no number field takes. Catches Django's own error, whose message
+    shows what the user typed."""
+    from django.db.models import Q
+    from django.db.models import Value
+
+    table = django_table(
+        app().Book,
+        [Column('id'), Column('title')],
+        full_text_search=FullTextSearch(
+            lambda typed: (Q(pages=typed) if typed.isdigit() else Q(title=typed), Value(1.0))
+        ),
+    )
+    with pytest.raises(TypeError, match='ValueError') as refused:
+        table.fetch_sync(every('id'), orm().Book.objects.all(), query_text='4²')
+    assert '4²' not in str(refused.value)
+    assert refused.value.__suppress_context__
+
+
 def test_the_ways_to_filter_across_a_many_valued_relation_that_are_advised_limit_the_rows(relations: None):
     """SPEC-J1.6: what docs/django.md and the messages advise instead of a join over a many-valued relation, the keys or an
     `Exists()` over `OuterRef('pk')`, shows and counts the books of one tag. Without `OuterRef`, today's result, it

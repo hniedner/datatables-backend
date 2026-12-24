@@ -19,7 +19,7 @@ first with `scope`, is affected.
 - with one of them alone, the user's search, the other filters and `ranked` did not narrow every row, so an answer held rows that do not match, all inside the limit;
 - where the match condition of a `full_text_search` has such an `OR`, `recordsFiltered` was too high, as rows outside the limits were counted in it. None of them was shown.
 
-If you cannot upgrade at once, put the text in parentheses: `text("(tenant = :t OR owner = :u)")`. `DjangoTable`, `SearchTable` and `MongoTable` are not affected.
+If you cannot upgrade at once, put the text in parentheses: `text("(tenant = :t OR owner = :u)")`. `DjangoTable`, `SearchTable` and `MongoTable` are not affected by this one; see below.
 
 **Three more ways in which two right limits were joined wrongly are closed:**
 
@@ -29,6 +29,16 @@ If you cannot upgrade at once, put the text in parentheses: `text("(tenant = :t 
   the pinned rows of every tenant. It now stands as the one condition it looks like. Outside this library SQLAlchemy still writes it as it is.
 - With a `total_cache` or an `options_cache`, a limit that asks the database who the user is (`func.current_setting('app.tenant')`, or SQL text that may) shared one entry between users. Such a request now reads and
   keeps nothing in a cache, unless you pass a `cache_namespace`.
+
+**On `DjangoTable`, SQL text in the QuerySet could read another row's owner.** A QuerySet with `extra(where=...)` or `RawSQL` that names a joined table, beside a filter across a many-valued relation and an aggregate in the
+table's `annotations` (or `distinct('field')`), had that text read the tables of the table's own statement: a condition on the owner's name could be answered with the creator's, and show the rows of another owner. The
+QuerySet's own SQL now finds the keys, unchanged.
+
+**On `SearchTable` and `MongoTable` some limits that limit nothing are refused, or can no longer change:**
+
+- an empty `should` with `minimum_should_match`, or beside a `must_not` alone, showed every document the rest let through; a `should` beside a `filter` or a `must` without `minimum_should_match` only scores;
+  `None` as a bound of a `range`, or in place of clauses, is no limit; a `wrapper` query cannot be checked. Each raises `SchemaError` with what to write;
+- a list or a mapping inside a limit was the app's own object, so a list of teams that grew after the table was built, or a scope two requests shared, widened the limit. It is copied now.
 
 **Two messages and the guide gave advice that can show more rows than the app meant.** Look at your code if you followed one:
 
@@ -45,6 +55,10 @@ sent, which matters to a plan you pinned by the text of a statement. A `text()` 
 - `SQLTable` puts each `scope`, `base_filter` and full-text condition, and SQL text inside one, in parentheses (PRD-F31).
 - `SQLTable` gives each limit its own named values (PRD-F31).
 - `SQLTable` keeps no total and no list of a statement that may depend on the session, unless a `cache_namespace` is given (PRD-C15, PRD-C19).
+- `SQLTable` refuses a limit that is a value and no condition, as `scope=docs.c.tenant`, which showed every row whose tenant is not 0; compare it. A number column that stands for true or false needs `== 1`.
+- `DjangoTable` finds the rows of a QuerySet with SQL text by that QuerySet's own SQL (PRD-J1).
+- `SearchTable` refuses the limits named above, and `SearchTable` and `MongoTable` copy a limit when it is passed (PRD-F31).
+- A value that Django refuses in the query of a `full_text_search` is in no message.
 - The `distance_column` and the nearest chunk's columns are read under the limits too: with a `unique_key` that two tenants share, a row showed the distance of the other's.
 
 ### Fixed

@@ -32,6 +32,7 @@ from django.db.models import QuerySet
 
 from ._django.child_text import ChildTexts
 from ._django.child_text import child_texts
+from ._django.child_text import matched_rows
 from ._django.connection import django_engine
 from ._django.declaration import REFUSED_TEXT
 from ._django.declaration import annotated_fields
@@ -381,7 +382,7 @@ class DjangoTable:
         wrapped = ExpressionWrapper(cast('Expression', match), output_field=BooleanField())
         # the rows as `_values` reads them
         rows = queryset_rows(queryset, grouped=self._grouped, windowed=self._windowed).annotate(**self._annotations)
-        values = rows.values(**{KEY: F('pk'), TEXT_MATCH: wrapped, TEXT_SCORE: score})
+        values = matched_rows(rows, {KEY: F('pk'), TEXT_MATCH: wrapped, TEXT_SCORE: score})
         query = cast('DjangoQuery', cast('object', values.query))
         if any(reads_across(query, query.annotations[alias]) for alias in (TEXT_MATCH, TEXT_SCORE)):
             raise SchemaError(
@@ -389,7 +390,7 @@ class DjangoTable:
                 "own fields, or name the relation as child_text='chunks' and rank by the related model's own fields, "
                 'so that a row scores as its best related row.'
             )
-        return selectable(cast('QuerySet[Model]', values), name='dtb_text', binds='dtb_t')
+        return selectable(values, name='dtb_text', binds='dtb_t')
 
     def _values(self, queryset: QuerySet[Model], vector: str | None) -> QuerySet[Model]:
         """``queryset``'s rows as the declared columns' values and the key, and the ``vector`` path if any, under their

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from collections.abc import Mapping
+from itertools import chain
 from typing import cast
 
 from sqlalchemy import BinaryExpression
@@ -26,6 +28,7 @@ from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.sql.visitors import iterate
 from sqlalchemy.sql.visitors import replacement_traverse
 
+from .limits import own_tables
 from .limits import plain_element
 
 type _Read = Select[tuple[object]]
@@ -92,22 +95,38 @@ def with_own_binds[Expression](expression: Expression, keep: str = '') -> Expres
     element = plain_element(expression)
     if not isinstance(element, ClauseElement):
         return expression
+    given = _given(element)
 
     def own(element: object, **_: object) -> ClauseElement | None:
         shared = isinstance(element, BindParameter) and not element.unique and element.key != keep
-        return _own_bind(cast('BindParameter[object]', element)) if shared else None
+        return _own_bind(cast('BindParameter[object]', element), given) if shared else None
 
-    return cast('Expression', replacement_traverse(element, {}, own))
+    copied = cast('ClauseElement', replacement_traverse(element, {}, own))
+    for each in filter(_params_of, iterate(copied)):  # now in the values themselves
+        setattr(each, _PARAMS, {})
+    return cast('Expression', copied)
 
 
-def _own_bind(named: BindParameter[object]) -> BindParameter[object]:
+#: Where SQLAlchemy 2.1 keeps the values ``.params()`` gives a ``text()`` or a ``select()``, for the whole statement
+_PARAMS = '_params'
+
+
+def _params_of(element: object) -> Mapping[str, object]:
+    return cast('Mapping[str, object]', getattr(element, _PARAMS, None) or {})
+
+
+def _given(limit: ClauseElement) -> dict[str, object]:
+    return {name: value for element in iterate(limit) for name, value in _params_of(element).items()}
+
+
+def _own_bind(named: BindParameter[object], given: Mapping[str, object]) -> BindParameter[object]:
     return bindparam(
         named.key,
-        named.value,
+        given.get(named.key, named.value),
         named.type,
         unique=True,
-        required=named.required,
-        callable_=named.callable,
+        required=named.required and named.key not in given,
+        callable_=None if named.key in given else named.callable,
         expanding=named.expanding,
         literal_execute=named.literal_execute,
     )
@@ -122,7 +141,7 @@ def apart_from[Limit](children: Iterable[FromClause], limit: Limit) -> Limit:
     join: a ``not_in()`` over the chunks would look at the one chunk of a joined row and hide nothing. It ties a
     ``select()`` to the one around it alone, so only the outermost ones meet the join, and those within stay as they
     are; so does one the app ties itself, by any ``correlate()``."""
-    joined, element = frozenset(children), plain_element(limit)
+    joined, element = frozenset(chain.from_iterable(map(own_tables, children))), plain_element(limit)
     if not joined or not isinstance(element, ClauseElement):
         return limit
 
@@ -142,8 +161,25 @@ def _untied(read: _Read, joined: frozenset[FromClause]) -> _Read:
 
 # -- who asks ---
 
-#: The functions that take no column and answer the same whoever asks
-_FOR_ALL = frozenset(('count', 'row_number', 'rank', 'dense_rank', 'percent_rank', 'cume_dist', 'ntile'))
+#: The functions that answer the same whoever asks, also where they read no column
+_FOR_ALL = frozenset(
+    (
+        *('count', 'row_number', 'rank', 'dense_rank', 'percent_rank', 'cume_dist', 'ntile'),
+        *('now', 'current_timestamp', 'current_date', 'current_time', 'localtime', 'localtimestamp', 'sysdate'),
+        *(
+            'date',
+            'datetime',
+            'strftime',
+            'make_interval',
+            'lower',
+            'upper',
+            'trim',
+            'coalesce',
+            'char_length',
+            'length',
+        ),
+    )
+)
 
 
 def may_read_the_session(statement: ClauseElement) -> bool:
@@ -154,8 +190,10 @@ def may_read_the_session(statement: ClauseElement) -> bool:
 
 
 def _is_condition_text(element: object) -> bool:
+    if isinstance(element, TextClause):
+        return getattr(element, 'asks_the_session', True) is True  # `DjangoTable`'s text says whether it may
     kind: object = getattr(element, 'type', None)
-    return isinstance(element, TextClause) or (_is_text(element) and isinstance(kind, Boolean))
+    return _is_text(element) and isinstance(kind, Boolean)
 
 
 def _asks(element: object) -> bool:

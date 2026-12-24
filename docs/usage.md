@@ -18,6 +18,8 @@ users = SQLTable(users_table, columns, total_cache=cache)
 
 - A total can be up to `ttl` seconds old: nothing outside the process tells the cache about a write. Call
   `cache.clear()` after a write that must show at once.
+- A request inside a transaction counts what that transaction sees. If it rolls back, its total and its option lists stay in the cache until the `ttl` ends: read tables outside a
+  transaction that writes, or give such a view no cache.
 - When a request filters nothing beyond the base filter and the scope, its filtered count is its total (PRD-C8). On
   SQL the cached total then answers both and no count runs, so both are as old as the total. A request for all rows
   (`length` -1) counts each time, since its count decides whether every row is answered, and caches that count.
@@ -32,7 +34,7 @@ users = SQLTable(users_table, columns, total_cache=cache)
   own included) and the count with every bound value, the request's scope included; on OpenSearch the index's name
   and the query; on MongoDB the database's and the collection's names and the query. A source the table recognises
   as neither a session nor a connection reads and keeps nothing in a cache.
-  On SQL a request whose statement holds a condition in SQL text, or a function that reads no column such as `current_setting('app.tenant')`, may differ by
+  On SQL a request whose statement holds a condition in SQL text, or a function that reads no column such as `current_setting('app.tenant')`, and on Django a QuerySet with `extra()`, `RawSQL` or such a `Func`, may differ by
   the session, so it is counted each time and its option lists are read each time, unless you pass a `cache_namespace`: put what the function answers in it.
   Rows scoped by anything the key cannot see share a total, so give each such scope a cache of its own: a database
   session's state (row-level security, a role, a schema search path, the current database), an option a listener sets
@@ -523,7 +525,7 @@ an `and_()` of nothing on SQL, add nothing either.
   joined by `|` is no filter. Test the list before you build "one of" from it, or write it as `terms`, which matches nothing
   for an empty one.
 - Decide what a user without a tenant sees before you build the scope. A `None` in it is a value: `users.c.tenant == None`, `filter(tenant=None)` and
-  `{'tenant': None}` show the rows that have no tenant, and MongoDB those without the field too. `{'term': {'tenant': None}}` is refused by the cluster.
+  `{'tenant': None}` show the rows that have no tenant, and MongoDB those without the field too. `{'term': {'tenant': None}}` is refused by the cluster, and a `range` with `None` for a bound by the table.
 - Write the case without a limit as `None`: `scope=None if user.is_admin else {'tenant': user.tenant}`. On OpenSearch
   and MongoDB, `scope=user.tenant and {...}` is `''` for a user without a tenant, and raises `TypeError`. On SQL a scope
   of `False` shows no row, and one of `True` every row.

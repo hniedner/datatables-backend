@@ -15,6 +15,8 @@ from typing import final
 from typing import override
 
 from django.conf import settings
+from django.core.exceptions import FieldError
+from django.core.exceptions import ValidationError
 from django.db.models import F
 from django.db.models import Func
 from django.db.models.expressions import Col
@@ -39,6 +41,7 @@ from sqlalchemy.types import NullType
 
 from .._sqlalchemy.inside import Origin
 from ..protocol import SchemaError
+from .session import may_ask_the_session
 
 if TYPE_CHECKING:
     from django.db.models import Field
@@ -94,6 +97,10 @@ class DjangoQuery(Protocol):
     def get_compiler(self, using: str, *, elide_empty: bool = ...) -> _Compiler: ...
 
 
+#: What Django raises for an expression of an unknown field, or with a value its field or lookup refuses
+REFUSED = (FieldError, ValidationError, TypeError, ValueError, AttributeError, OverflowError)
+
+
 class _Compiler(Protocol):
     def as_sql(self) -> tuple[str, Sequence[object]]: ...
 
@@ -141,7 +148,8 @@ def selectable(
     sql, params = query.get_compiler(using=values.db, elide_empty=False).as_sql()
     bound = [bindparam(f'{binds}{index}', value, type_=NullType()) for index, value in enumerate(params)]
     typed = [_typed(alias, query.annotations[alias], vector) for alias in query.annotations if alias.startswith('dtb_')]
-    return _DjangoSQL(sql, bound, Origin(_leaves_out(query), stored)).columns(*typed).subquery(name)
+    text = _DjangoSQL(sql, bound, Origin(_leaves_out(query), stored), asks=may_ask_the_session(query))
+    return text.columns(*typed).subquery(name)
 
 
 def _leaves_out(query: DjangoQuery) -> bool:
@@ -187,10 +195,11 @@ class _DjangoSQL(TextClause):
     __visit_name__ = 'dtb_django_sql'
     inherit_cache = True  # TextClause's cache key: the SQL and the binds
 
-    def __init__(self, sql: str, binds: Sequence[BindParameter[None]], origin: Origin) -> None:  # pyright: ignore[reportMissingSuperCall]  # TextClause's parses the binds
+    def __init__(self, sql: str, binds: Sequence[BindParameter[None]], origin: Origin, *, asks: bool) -> None:  # pyright: ignore[reportMissingSuperCall]  # TextClause's parses the binds
         self.text = sql
         #: What ``SQLTable`` cannot read from the text (PRD-C21)
         self.origin: Origin = origin
+        self.asks_the_session: bool = asks
         self.binds: tuple[BindParameter[None], ...] = tuple(binds)
         self._bindparams = {bind.key: bind for bind in binds}
 

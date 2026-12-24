@@ -17,6 +17,7 @@ from itertools import chain
 from typing import cast
 
 from sqlalchemy import BinaryExpression
+from sqlalchemy import BindParameter
 from sqlalchemy import Boolean
 from sqlalchemy import ColumnClause
 from sqlalchemy import FromClause
@@ -28,6 +29,7 @@ from sqlalchemy import SelectBase
 from sqlalchemy import SQLColumnExpression
 from sqlalchemy import TableValuedAlias
 from sqlalchemy import TextClause
+from sqlalchemy import UnaryExpression
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import BooleanClauseList
 from sqlalchemy.sql.elements import ClauseElement
@@ -35,8 +37,10 @@ from sqlalchemy.sql.elements import Grouping
 from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.sql.selectable import FromGrouping
 from sqlalchemy.sql.visitors import iterate
+from sqlalchemy.types import NullType
 
 from ..protocol import SchemaError
+from .stored import impl_of
 
 #: A table, after those that join it once they are joined themselves: the other side of a comparison, or the tables a
 #: function's arguments read, for each of whose rows it is called
@@ -97,13 +101,14 @@ def check_limit(own: frozenset[FromClause], limit: object, argument: str, *besid
     Raises:
         TypeError: ``limit`` is no SQL expression, None or bool.
         SchemaError: ``limit`` or one ``beside`` it reads a table that nothing joins, or ``limit`` holds an ``or_()`` of
-            no conditions.
+            no conditions, or is a value and no condition.
     """
     if limit is None or isinstance(limit, bool):
         return own
     condition = _condition(limit, argument)
     read = frozenset(chain(_tables(condition), *(_tables(_element(each, argument)) for each in beside)))
     _refuse_one_of_none((condition, *(read - own)), argument)
+    _refuse_not_of_nothing(condition, argument)
     apart = _apart(read - own, [*_links(condition), *map(_called, read)])
     if apart:
         raise SchemaError(_told(apart, own, argument))
@@ -160,7 +165,23 @@ def _condition(limit: object, argument: str) -> ClauseElement:
     element = _element(limit, argument)
     if isinstance(element, ScalarSelect) and not isinstance(cast('ScalarSelect[object]', element).type, Boolean):
         raise _no_condition(limit, argument)
-    return cast('ClauseElement', element)
+    condition = cast('ClauseElement', cast('object', element))
+    _refuse_a_bare_value(condition, argument)
+    return condition
+
+
+def _refuse_a_bare_value(limit: ClauseElement, argument: str) -> None:
+    """Raise ``SchemaError`` for a column or a value that is no boolean as the whole limit: a comparison somebody left
+    out, for which SQLite, DuckDB and MySQL show every row whose value is not 0."""
+    if not isinstance(limit, ColumnClause | BindParameter):
+        return
+    kind = impl_of(cast('BindParameter[object]', cast('object', limit)).type)
+    if not isinstance(kind, Boolean | NullType):
+        raise SchemaError(
+            f'{argument} is a value of type {type(kind).__name__} and no condition: a database may show every row '
+            'whose value is not 0. Compare it with what it must be, as in people.c.tenant == 7, and a number '
+            'that stands for true or false with 1.'
+        )
 
 
 def _no_condition(given: object, argument: str) -> TypeError:
@@ -184,6 +205,18 @@ def _refuse_one_of_none(parts: Iterable[ClauseElement], argument: str) -> None:
 
 def _is_empty_or(conditions: BooleanClauseList) -> bool:
     return conditions.operator is operators.or_ and not conditions.clauses
+
+
+def _refuse_not_of_nothing(limit: ClauseElement, argument: str) -> None:
+    """Raise ``SchemaError`` for a ``not_()`` around no conditions, which SQLAlchemy writes as a syntax error."""
+    if any(isinstance(each, UnaryExpression) and _is_nothing(each.element) for each in iterate(limit)):
+        raise SchemaError(
+            f'{argument} holds a not_() around an and_() of no conditions. None is the way to pass no limit.'
+        )
+
+
+def _is_nothing(element: object) -> bool:
+    return isinstance(element, BooleanClauseList) and not element.clauses
 
 
 # -- the tables, and what joins them ---
