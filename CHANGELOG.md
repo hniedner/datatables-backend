@@ -38,7 +38,7 @@ a time, 60 at 20 at once, on a machine busy with other work, so 2.7.0's times to
 built, which cannot know its engine. `SearchTable` takes it for Elasticsearch.
 
 **A UUID column on SQL is searched as the table shows it, hyphens included, on every database (#714).** Where a UUID is stored as 32
-hexadecimal digits (SQLite, MySQL and Oracle, MariaDB before 10.7 or under SQLAlchemy 2.0, and `Uuid(native_uuid=False)` anywhere), two searches that found a row no longer do: a whole UUID typed **without** its hyphens, and digits that a hyphen parts (`56781234` for
+hexadecimal digits (SQLite, MySQL and Oracle, MariaDB before 10.7 and, for `SQLTable` under SQLAlchemy 2.0, any MariaDB, and `Uuid(native_uuid=False)` anywhere), two searches that found a row no longer do: a whole UUID typed **without** its hyphens, and digits that a hyphen parts (`56781234` for
 `...5678-1234...`). On a database's own UUID type, as PostgreSQL's, neither ever did. A UUID with its hyphens, as copied from the table, is now found everywhere. Only the search box, a column search and SearchBuilder's
 text conditions (`contains`, `starts`, `ends` and their opposites) change: `=`, `!=`, lists and the order are as before, and `=` takes a UUID in any spelling.
 
@@ -71,7 +71,7 @@ table is built (#714). It ranked rows by other rows' texts or vectors. Declare t
 - PostgreSQL: a text search on a column declared `Uuid(as_uuid=False)` answers; it raised the database's error, as PostgreSQL has no `ILIKE` for a UUID (PRD-F23, #714).
 - Where a UUID is stored as 32 hexadecimal digits, as on SQLite and MySQL, a search finds it as the table shows it (PRD-F23, #714), a `UUIDField` of Django and an app's type over `Uuid` included. It found none that held a hyphen, but on `as_uuid=False`.
 - `DjangoTable` answers a QuerySet filtered on a window function (Django 4.2's `filter()` on `RowNumber()` and the like, for the newest row of each group), where the table shows
-  one path twice, as one that shows its key does; the database refused the SQL (#714).
+  one path twice, as one that shows its key does, and a `nearest_child_filter` on one; the database refused the SQL (#714).
 - `DjangoTable` answers a QuerySet filtered over the way back of a `GenericRelation` (its `related_query_name`), which gives each row once; it raised `SchemaError` for repeated rows (#714).
 - `DjangoTable` on MySQL and MariaDB answers a table with a `TimeField` (#714); it raised `AttributeError`.
 - `DjangoTable` no longer joins related rows to the wrong rows for a multi-table subclass that does not share its parent's primary key (PRD-D26, PRD-F50, #714): it refuses the relation.

@@ -1069,6 +1069,18 @@ def test_a_queryset_that_repeats_rows_is_refused_naming_distinct_and_answers_eac
     assert answer.recordsTotal == len(set(keys))
 
 
+def test_a_queryset_that_repeats_rows_under_a_window_filter_is_refused_with_distinct_too(relations: None):
+    """SPEC-J1.6: Django applies `distinct()` inside the select it filters a window function in, where a repeated row has
+    another place each time, so it leaves the row twice. Breaks when `distinct()` is taken for the cure there, or when the
+    message names it."""
+    rows = app().Book.objects.filter(tags__name__startswith='t').annotate(place=place_of_each_author())
+    rows = rows.filter(place__lte=3).distinct()
+    keys = [row.pk for row in rows]
+    assert len(keys) > len(set(keys))  # the case is real: the ORM gives a row twice
+    with pytest.raises(SchemaError, match=r'also with \.distinct\(\): filter with Exists'):
+        django_table(app().Book, [Column('id')]).fetch_sync(every('id'), rows)
+
+
 def test_an_annotation_across_a_many_valued_relation_is_refused_and_an_aggregate_over_it_is_answered(books: None):
     """SPEC-J1.5: The table's own annotation ``F('tags__name')`` joins the tags, so a book with two tags comes twice, and
     ``.distinct()`` on the QuerySet cannot help: the tag differs. Breaks when such an annotation is answered with

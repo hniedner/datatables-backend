@@ -49,10 +49,18 @@ if TYPE_CHECKING:
     from sqlalchemy import ColumnElement
     from sqlalchemy import FromClause
 
-_REPEATS = (
-    'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter with '
-    'Exists() instead of across the relation.'
-)
+#: What to do about a QuerySet that repeats rows, by whether it filters on a window function: there ``distinct()`` does
+#: not help, as Django applies it inside the select that filters
+_REPEATS = {
+    False: (
+        'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter with '
+        'Exists() instead of across the relation.'
+    ),
+    True: (
+        'The QuerySet joins over a many-valued relation and filters on a window function, so it can repeat rows, also '
+        'with .distinct(): filter with Exists() instead of across the relation.'
+    ),
+}
 
 
 def check_full_text(full_text_search: object, vector_search: object) -> FullTextSearch[tuple[object, object]] | None:
@@ -486,7 +494,7 @@ def check_queryset(model: type[Model], queryset: object) -> None:
     if reshaped is not None:
         raise SchemaError(reshaped)
     if repeats_rows(query):
-        raise SchemaError(_REPEATS)
+        raise SchemaError(_REPEATS[query.where.contains_over_clause])
 
 
 def queryset_rows(queryset: QuerySet[Model], *, grouped: bool) -> QuerySet[Model]:
@@ -532,10 +540,16 @@ def repeats_rows(query: DjangoQuery) -> bool:
     """Whether ``query`` can give a row of its model more than once in the table's rows: it joins over a many-valued
     relation, or tables of its own (``extra()``), and is neither distinct nor grouped. A grouped one (by an aggregate
     annotation) is grouped by the model's fields and the columns the table selects, which ``annotated_fields`` checks,
-    not by a request QuerySet's own annotations: the table does not select those."""
-    if query.distinct or query.group_by is not None:
+    not by a request QuerySet's own annotations: the table does not select those. Under a filter on a window function
+    ``distinct()`` leaves the repeated rows, whose places differ."""
+    if query.group_by is not None or _distinct(query):
         return False
     return bool(query.extra_tables) or any(_repeats(join) for join in query.alias_map.values())
+
+
+def _distinct(query: DjangoQuery) -> bool:
+    """Whether ``distinct()`` leaves each row of ``query`` once."""
+    return query.distinct and not query.where.contains_over_clause
 
 
 def reads_across(query: DjangoQuery, expression: object) -> bool:
