@@ -67,6 +67,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
+from sqlalchemy.sql import quoted_name
 from sqlalchemy.types import NullType
 from sqlalchemy.types import TypeEngine
 
@@ -98,6 +99,7 @@ from .test_sql_vector import child_text
 from .test_sql_vector import precondition
 from .test_sql_vector import raised
 from .test_sql_vector import raised_async
+from .test_sql_vector import stand_in
 from .test_sql_vector_sqlite import ALONE
 from .test_sql_vector_sqlite import ANOTHER
 from .test_sql_vector_sqlite import BOUND_CHILDREN
@@ -583,6 +585,66 @@ async def test_a_service_that_is_no_sql_server_of_an_older_release_is_asked_and_
         assert 'SQL Server 2025' in str(outcome), str(outcome)
 
 
+def answering(release: tuple[int, ...], edition: int, major: int | None) -> tuple[Engine, list[str]]:
+    """SQLite in memory as a server of ``release``, as its connection tells it, whose `SERVERPROPERTY` answers
+    ``edition`` and ``major`` (`stand_in`), with an empty `dtb_test_vec_items`; and every statement sent to it."""
+    engine = stand_in('mssql', release)
+    properties = {'EngineEdition': edition, 'ProductMajorVersion': major}
+    event.listen(engine, 'connect', lambda raw, _: raw.create_function('serverproperty', 1, properties.get))
+    vectors.create(engine)
+    sent: list[str] = []
+    event.listen(engine, 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    return engine, sent
+
+
+@pytest.mark.parametrize(
+    ('release', 'edition', 'major', 'drawn'),
+    [
+        *(pytest.param((16, 0), edition, 16, False, id=f'2022, edition {edition}') for edition in (1, 2, 3, 4)),
+        *(pytest.param((12, 0), edition, 12, True, id=f'a service, edition {edition}') for edition in (5, 8, 12)),
+        pytest.param((), 3, 16, False, id='2022, its release told by its property alone'),
+        pytest.param((), 3, None, False, id='a release told by neither'),
+        pytest.param((), 3, 17, True, id='2025, its release told by its property alone'),
+        pytest.param((), 3, 18, True, id='a later release, told by its property alone'),
+    ],
+)
+def test_only_a_sql_server_before_2025_is_refused_and_a_server_is_asked_what_it_is_once(
+    release: tuple[int, ...], edition: int, major: int | None, drawn: bool
+):
+    """PRD-D25 on SQL Server (#647): below release 17, or where the connection tells none, the server is asked its
+    edition and release once for each engine: a SQL Server of each edition (1 to 4) before 17 raises `SchemaError` naming
+    SQL Server 2025, before a statement calls `VECTOR_DISTANCE`, and any other server is sent the draw, which the
+    stand-in (`answering`) fails on. The session finds its engine by the table (`binds`). Catches an edition of SQL
+    Server taken for a service, a service refused, a release read wrong, a server asked again for every request, and the
+    question sent without the table's engine."""
+    engine, sent = answering(release, edition, major)
+    with Session(binds={vectors: engine}) as session:
+        outcomes = [
+            raised(lambda: searching().fetch_sync(request(*NAMES), session, **nearest(QUERY))) for _ in range(2)
+        ]
+    for outcome in outcomes:
+        assert isinstance(outcome, DBAPIError if drawn else SchemaError), repr(outcome)
+        assert ('VECTOR_DISTANCE' if drawn else 'SQL Server 2025') in str(outcome), str(outcome)
+    assert [each for each in sent if 'VECTOR_DISTANCE' in each] == ([sent[-1]] * 2 if drawn else [])
+    assert len([each for each in sent if 'serverproperty' in each]) == 1, sent
+
+
+@pytest.mark.parametrize('release', [17, 18])
+def test_a_release_of_17_or_later_is_sent_the_draw_and_asked_nothing(release: int):
+    """PRD-D25 on SQL Server (#647): the connection tells a release of 17 (2025) or later, which has vectors, so the
+    draw is sent with no question about the server (`answering`). A `distance` read from a setting, equal to the
+    library's own text and not the same object, is cosine all the same: the draw leaves out vectors without a
+    direction by their length. Catches a later release asked for its edition, and a zero vector drawn, whose distance
+    SQL Server gives as a number."""
+    engine, sent = answering((release, 0), 3, release)
+    table = searching(distance=json.loads('"cosine"'))
+    with Session(engine) as session:
+        outcome = raised(lambda: table.fetch_sync(request(*NAMES), session, **nearest(QUERY)))
+    assert isinstance(outcome, DBAPIError), repr(outcome)
+    assert 'VECTOR_NORM' in str(outcome.statement), str(outcome)
+    assert [each for each in sent if 'serverproperty' in each] == []
+
+
 # -- the declaration check (PRD-D25) ----------------------------------------------------------------------------------
 
 
@@ -647,6 +709,155 @@ async def test_the_check_reports_a_missing_vector_column_and_one_that_holds_no_f
         message = str(outcome)
         assert named_in(message, *named) == [], message
         assert [key for key in UNNAMED_KEYS if str(key) in message] == [], message
+
+
+#: The `OBJECT_ID` of the tests' table as a statement names it, with others that sort before and after it
+OBJECT_IDS = {'dtb_test_vec_items': 50, 'dtb_test_vec_keys': 10, 'dtb_test_vec_chunks': 90, ALIAS: 40}
+#: A vector column of a catalogue: its database, its table's `OBJECT_ID`, its type, its dimensions and its base type
+type VectorColumn = tuple[str, int, str, int | None, str | None]
+ELSEWHERE: list[VectorColumn] = [('dtb', 10, 'vector', 5, 'float32'), ('dtb', 90, 'vector', 5, 'float32')]
+
+
+def part_of(name: str, place: int) -> str | None:
+    """`PARSENAME`: the part of ``name`` at ``place`` from its end, without its brackets; None for none."""
+    parts = [each.strip('[]') for each in name.split('.')][::-1]
+    return parts[place - 1] if place <= len(parts) else None
+
+
+def catalogued(
+    columns: Sequence[VectorColumn],
+    synonyms: Sequence[tuple[int, str]] = (),
+    *,
+    release: int = 17,
+    object_ids: Mapping[str, int] = OBJECT_IDS,
+) -> Engine:
+    """SQLite in memory as a server's catalogue of ``release`` (`stand_in`): `sys.columns` of each database holds
+    ``columns``, all named `embedding`, and `sys.synonyms` each ``synonyms``' `OBJECT_ID` and what it names; the
+    connection's database is `dtb`. Below release 17 it is a service (edition 5) whose `sys.columns` tells no
+    dimensions."""
+    engine = stand_in('mssql', (release, 0))
+    functions: dict[str, tuple[int, Callable[..., object]]] = {
+        'serverproperty': (1, {'EngineEdition': 5, 'ProductMajorVersion': release}.get),
+        'object_id': (1, object_ids.get),
+        'db_name': (0, lambda: 'dtb'),
+        'parsename': (2, part_of),
+        'type_name': (1, str),
+    }
+
+    def connected(connection: Any, _record: object) -> None:
+        for name, (taken, function) in functions.items():
+            connection.create_function(name, taken, function)
+        connection.execute("ATTACH ':memory:' AS sys")
+        connection.execute('CREATE TABLE sys.synonyms (object_id, base_object_name)')
+        connection.executemany('INSERT INTO sys.synonyms VALUES (?, ?)', synonyms)
+        told = 'vector_dimensions' if release >= 17 else 'dimensions_not_told'
+        for database in sorted({each[0] for each in columns}):
+            held = f'"[{database}].sys"'
+            connection.execute(f"ATTACH ':memory:' AS {held}")
+            connection.execute(
+                f'CREATE TABLE {held}.columns (object_id, user_type_id, {told}, vector_base_type_desc, name)'
+            )
+            rows = [each[1:] for each in columns if each[0] == database]
+            connection.executemany(f"INSERT INTO {held}.columns VALUES (?, ?, ?, ?, 'embedding')", rows)  # noqa: S608  # this catalogue
+
+    event.listen(engine, 'connect', connected)
+    return engine
+
+
+def checked_by_table(table: SQLTable, source: Table, engine: Engine) -> object:
+    """What `check_vector_search_sync` returns or raises on a session that finds ``engine`` by ``source`` (`binds`)."""
+    with Session(binds={source: engine}) as session:
+        try:
+            return table.check_vector_search_sync(session)
+        except Exception as error:  # the outcome, asserted by the caller
+            return error
+
+
+@pytest.mark.parametrize(
+    ('name', 'schema', 'columns', 'synonyms'),
+    [
+        pytest.param(
+            'dtb_test_vec_items',
+            None,
+            [('dtb', 50, 'vector', 3, 'float32')],
+            [(10, 'dtb_test_vec_keys'), (90, 'dtb_test_vec_chunks')],
+            id='a table among other tables and their synonyms',
+        ),
+        pytest.param(
+            ALIAS,
+            None,
+            [('dtb', 50, 'vector', 3, 'float32')],
+            [(10, 'dtb_test_vec_keys'), (40, 'dtb_test_vec_items'), (90, 'dtb_test_vec_chunks')],
+            id='a synonym among others',
+        ),
+        *(
+            pytest.param(
+                'dtb_test_vec_items',
+                f'{database}.dbo',
+                [(database, 40, 'vector', 3, 'float32')],
+                [(40, 'dtb_test_vec_keys')],
+                id=f"a table of the database {database} with a synonym's OBJECT_ID here",
+            )
+            for database in ('aaa', 'other')
+        ),
+    ],
+)
+def test_the_check_reads_the_column_of_the_one_table_a_request_reads(
+    name: str, schema: str | None, columns: list[VectorColumn], synonyms: list[tuple[int, str]]
+):
+    """PRD-D25 on SQL Server (#647): beside other tables with a vector column `embedding` of another length and other
+    synonyms, whose `OBJECT_ID`s are lower and higher, the check returns True for the table's own column, for the one a
+    synonym names, and for a table of another database, where the `OBJECT_ID` is one a synonym of this database has. A
+    server hands out those numbers itself, so the catalogue is a stand-in (`catalogued`). Catches a catalogue condition
+    that takes the rows of another object, and a statement sent without the table's engine."""
+    ids_there = {**OBJECT_IDS, 'aaa.dbo.dtb_test_vec_items': 40, 'other.dbo.dtb_test_vec_items': 40}
+    source = vectors.to_metadata(MetaData(), name=name, schema=cast('Any', schema and quoted_name(schema, quote=False)))
+    table = SQLTable(source, COLUMNS, vector_search=VectorSearch('embedding', 3))
+    engine = catalogued([*ELSEWHERE, *columns], synonyms, object_ids=ids_there)
+    assert checked_by_table(table, source, engine) is True
+
+
+def test_the_check_takes_a_column_of_as_many_dimensions_as_a_model_gives():
+    """PRD-D25 on SQL Server (#647): a `VECTOR(1536)` column declared so is no finding. Catches the dimensions compared
+    as objects, which agrees for small numbers alone."""
+    table = SQLTable(vectors, COLUMNS, vector_search=VectorSearch('embedding', 1536))
+    engine = catalogued([('dtb', 50, 'vector', int('1536'), 'float32')])
+    assert checked_by_table(table, vectors, engine) is True
+
+
+@pytest.mark.parametrize('kind', ['nvarchar', 'xml'])
+def test_the_check_names_the_type_of_a_column_that_is_no_vector(kind: str):
+    """PRD-D25 on SQL Server (#647): a column of a type whose name sorts before or after `vector` raises `SchemaError`
+    that names it. Catches one of them told as a VECTOR of no length."""
+    outcome = checked_by_table(searching(), vectors, catalogued([('dtb', 50, kind, None, None)]))
+    assert isinstance(outcome, SchemaError), repr(outcome)
+    assert named_in(str(outcome), kind) == [], str(outcome)
+
+
+def test_the_check_says_of_a_linked_servers_table_on_the_librarys_logger_that_it_is_not_checked(
+    caplog: pytest.LogCaptureFixture,
+):
+    """PRD-D25 on SQL Server (#647): a synonym of a table on a linked server gives False and one WARNING of the logger
+    `datatables_backend`, which an app's logging configuration names. Catches the WARNING sent to another logger."""
+    source = vectors.to_metadata(MetaData(), name=ALIAS)
+    table = SQLTable(source, COLUMNS, vector_search=VectorSearch('embedding', 3))
+    engine = catalogued(ELSEWHERE, [(40, '[far].[dtb].[dbo].[dtb_test_vec_items]')])
+    assert checked_by_table(table, source, engine) is False
+    warned = [each for each in caplog.records if each.name == 'datatables_backend' and 'linked server' in each.msg]
+    assert len(warned) == 1, caplog.records
+
+
+def test_the_check_tells_a_service_without_vectors_from_a_catalogue_that_fails_otherwise():
+    """PRD-D25 on SQL Server (#647): a service of an older release, which is asked and answers for itself, has no
+    vectors where its `sys.columns` tells no dimensions: `SchemaError` naming SQL Server 2025. Any other failure of
+    the catalogue (here a database without one) is the database's own error. Catches the first passed on as an error
+    about a column the app never named, and the second told as a server to upgrade."""
+    fitting: VectorColumn = ('dtb', 50, 'vector', 3, 'float32')
+    older = checked_by_table(searching(), vectors, catalogued([fitting], release=12))
+    assert isinstance(older, SchemaError), repr(older)
+    assert 'SQL Server 2025' in str(older), str(older)
+    failing = checked_by_table(searching(), vectors, catalogued([('other', *fitting[1:])]))
+    assert isinstance(failing, DBAPIError), repr(failing)
 
 
 def in_other_database(mss: Mss) -> None:
@@ -760,6 +971,24 @@ async def test_the_check_reads_a_table_of_this_database_named_in_full_or_through
     for outcome in await checked(table, mss):
         assert isinstance(outcome, SchemaError), repr(outcome)
         assert named_in(str(outcome), 'embedding', '4') == [], str(outcome)
+
+
+@pytest.mark.parametrize('distance', ['cosine', 'l2'])
+def test_a_repeated_request_with_a_query_vector_compiles_no_statement_again(mss: Mss, distance: Distance):
+    """PRD-C17 on SQL Server 2025 (#647): a request sent twice, its vector, its page's keys and its distance column
+    included, runs the same compiled statements of the library's cache. Catches a type of the library's own (the
+    vector's, the long text's, the keys') that SQLAlchemy cannot cache, which compiles the statements of every
+    request."""
+    stored(mss, NEAR_ROWS)
+    compiled: list[Any] = []
+    event.listen(mss.engine, 'before_cursor_execute', lambda *args: compiled.append(args[4].compiled))
+    table = searching(distance=distance, top_k=3, distance_column=DISTANCE)
+    with Session(mss.engine) as session:
+        for _ in range(2):
+            table.fetch_sync(request(*NAMES), session, **nearest(QUERY))
+    first, second = compiled[: len(compiled) // 2], compiled[len(compiled) // 2 :]
+    assert first
+    assert [again is once for once, again in zip(first, second, strict=True)] == [True] * len(first)
 
 
 @pytest.mark.parametrize('first', ['a request', 'the check'])

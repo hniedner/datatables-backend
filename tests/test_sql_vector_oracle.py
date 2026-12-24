@@ -28,7 +28,7 @@ The leg: DTB_SQL_URL and DTB_SQL_ASYNC_URL naming an Oracle database (`oracle+or
 refusal of SQLAlchemy's cx_Oracle dialect, which runs on a stand-in in memory on every leg. The tests own the tables
 `dtb_test_vec_items` (and, quoted in lowercase, `"dtb_test_vec_items"`), `dtb_test_vec_keys`, `dtb_test_vec_chunks` and
 `dtb_test_vec_passages` in the user's schema, each dropped before each test, the indexes on them, and one test's
-private synonyms `dtb_test_vec_items` and `dtb_test_vec_s1` to `dtb_test_vec_s8` and two's view `dtb_test_vec_view`
+private synonyms `dtb_test_vec_items` and `dtb_test_vec_s1` to `dtb_test_vec_s8`, another's `cat`, and two's view `dtb_test_vec_view`
 (CREATE SYNONYM and CREATE VIEW, which the image's APP_USER holds). The test of another schema's table needs a second
 user, `dtb_test_other`, with the leg user's password (`OTHER_USER_NEEDED`), in whose schema it owns objects of the same
 names, dropped before and after it; without that user it fails its precondition, saying what to run. The tests on an HNSW
@@ -121,6 +121,7 @@ from .test_sql_vector import on_a_line
 from .test_sql_vector import precondition
 from .test_sql_vector import raised
 from .test_sql_vector import raised_async
+from .test_sql_vector import stand_in
 from .test_sql_vector_sqlite import ALONE
 from .test_sql_vector_sqlite import ANOTHER
 from .test_sql_vector_sqlite import BOUND_CHILDREN
@@ -186,6 +187,9 @@ OWNED = (
 SYNONYM = 'dtb_test_vec_items'
 #: A chain of private synonyms, one longer than the library follows, from `SYNONYM` to the table, dropped before each test
 CHAIN = [SYNONYM, *(f'dtb_test_vec_s{number}' for number in range(1, 9))]
+#: A name Oracle gives a PUBLIC synonym (`SYS.USER_CATALOG`'s), which one test gives a private one too, dropped before
+#: each test
+PUBLIC_NAME = 'cat'
 #: The view two tests create over `dtb_test_vec_items`, dropped before each test
 VIEW = 'dtb_test_vec_view'
 #: The second user, whose schema holds tables of the same names; its name sorts after the leg user's
@@ -300,7 +304,7 @@ class Ora:
 
 def cleared(ora: Ora) -> None:
     """What the tests own in ``ora``'s schema, dropped."""
-    for name in CHAIN:
+    for name in (*CHAIN, PUBLIC_NAME):
         ora.run(f'DROP SYNONYM IF EXISTS {name}')
     ora.run(f'DROP VIEW IF EXISTS {VIEW}')
     for name in (*OWNED, VIEW):  # a table of the view's name is what one test's other schema holds
@@ -579,6 +583,138 @@ def test_a_table_on_sqlalchemys_cx_oracle_dialect_is_refused_before_any_statemen
     assert sent == []
 
 
+#: Oracle's names of the tests' user, of another whose name sorts after `PUBLIC`, and of the tests' table
+USER, LATE_USER, ITEMS = 'DTB_TEST', 'SCOTT', 'DTB_TEST_VEC_ITEMS'
+#: A synonym in the catalogue: its owner and name, the owner and name of what it names, and its database link
+type Synonym = tuple[str, str, str, str, str | None]
+
+
+def catalogued(
+    user: str, columns: Sequence[tuple[str, str, str]], synonyms: Sequence[Synonym], values: Sequence[str] = ()
+) -> Engine:
+    """SQLite in memory as an Oracle database's catalogue (`stand_in`) for ``user``: `all_tab_columns` holds a column
+    `EMBEDDING` for each owner, table and vector type of ``columns``, and `all_synonyms` the ``synonyms``. The user's
+    own `dtb_test_vec_items` holds ``values``, each a format and a length, as `FLOAT32:3`."""
+    engine = stand_in('oracle')
+
+    def connected(connection: Any, _record: object) -> None:
+        connection.create_function('sys_context', 2, lambda *_: user)
+        connection.create_function('vector_dimension_format', 1, lambda value: value.split(':')[0])
+        connection.create_function('vector_dimension_count', 1, lambda value: int(value.split(':')[1]))
+        connection.execute('CREATE TABLE all_tab_columns (owner, table_name, vector_info, column_name, data_type)')
+        connection.execute('CREATE TABLE all_synonyms (owner, synonym_name, table_owner, table_name, db_link)')
+        connection.execute('CREATE TABLE dtb_test_vec_items (id, embedding)')
+        connection.executemany("INSERT INTO all_tab_columns VALUES (?, ?, ?, 'EMBEDDING', 'VECTOR')", columns)
+        connection.executemany('INSERT INTO all_synonyms VALUES (?, ?, ?, ?, ?)', synonyms)
+        connection.executemany('INSERT INTO dtb_test_vec_items VALUES (1, ?)', [(each,) for each in values])
+
+    event.listen(engine, 'connect', connected)
+    return engine
+
+
+FITTING, OTHER_LENGTH = 'VECTOR(3,FLOAT32,DENSE)', 'VECTOR(4,FLOAT32,DENSE)'
+#: The table a synonym rightly names, and one it does not
+NAMED: list[tuple[str, str, str]] = [('OWNER', 'NAMED', FITTING), ('OWNER', 'ELSE', OTHER_LENGTH)]
+
+
+def chain(length: int) -> list[Synonym]:
+    """``length`` private synonyms, each naming the next, from the tests' table to `NAMED`'s."""
+    names = [ITEMS, *(f'S{place}' for place in range(1, length))]
+    steps = pairwise([*((USER, name) for name in names), ('OWNER', 'NAMED')])
+    return [(*synonym, *target, None) for synonym, target in steps]
+
+
+@pytest.mark.parametrize(
+    ('user', 'schema', 'synonyms', 'found'),
+    [
+        *(
+            pytest.param(
+                user,
+                None,
+                [('PUBLIC', ITEMS, 'OWNER', 'ELSE', None), (user, ITEMS, 'OWNER', 'NAMED', None)],
+                True,
+                id=f"{user}'s own before a PUBLIC one",
+            )
+            for user in (USER, LATE_USER)
+        ),
+        pytest.param(USER, None, [('PUBLIC', ITEMS, 'OWNER', 'NAMED', None)], True, id='a PUBLIC one'),
+        pytest.param(
+            USER, 'dtb_test', [('PUBLIC', ITEMS, 'OWNER', 'ELSE', None)], False, id='a PUBLIC one, for a schema'
+        ),
+        pytest.param(
+            USER,
+            None,
+            [(USER, ITEMS, 'OWNER', 'DROPPED', None), ('PUBLIC', 'DROPPED', 'OWNER', 'ELSE', None)],
+            False,
+            id='an own one of a dropped table, whose name a PUBLIC one has',
+        ),
+        pytest.param(USER, None, [('OWNER', ITEMS, 'OWNER', 'ELSE', None)], False, id="another user's"),
+        pytest.param(
+            USER,
+            None,
+            [(USER, 'DTB_TEST_VEC_A', 'OWNER', 'ELSE', None), (USER, 'DTB_TEST_VEC_Z', 'OWNER', 'ELSE', None)],
+            False,
+            id='own ones of other names',
+        ),
+        pytest.param(USER, None, [(USER, ITEMS, 'OWNER', 'ELSE', 'FAR.AWAY')], False, id='over a database link'),
+        pytest.param(USER, None, chain(8), True, id='eight in a row'),
+        pytest.param(USER, None, chain(9), False, id='nine in a row'),
+    ],
+)
+def test_the_check_resolves_a_synonym_as_oracle_does(
+    user: str, schema: str | None, synonyms: Sequence[Synonym], found: bool
+):
+    """PRD-D25 on Oracle (#646): the check reads the column of the table a request reads: through the user's own
+    synonym of the name, else a PUBLIC one, which a name with a schema never means, through eight in a row at most,
+    and through none over a database link, whose catalogue it cannot read. It returns True for the table named, and
+    raises `SchemaError` that the table cannot be read where there is none, on a session that finds its engine by the
+    table (`binds`). The leg's user may create no PUBLIC synonym, so the catalogue is a stand-in (`catalogued`). Catches
+    another object's column checked in place of the table's, a table read through a synonym refused, and a catalogue
+    statement sent without the table's engine."""
+    source = vectors.to_metadata(MetaData(), schema=cast('Any', schema))
+    table = SQLTable(source, COLUMNS, vector_search=VectorSearch('embedding', 3))
+    with Session(binds={source: catalogued(user, NAMED, synonyms)}) as session:
+        if found:
+            assert table.check_vector_search_sync(session) is True
+            return
+        outcome = raised(lambda: table.check_vector_search_sync(session))
+    assert isinstance(outcome, SchemaError), repr(outcome)
+    assert 'cannot be read' in str(outcome), str(outcome)
+
+
+def test_the_check_counts_a_binary_vector_of_the_declared_length_in_a_flexible_column():
+    """PRD-D25 on Oracle (#646): Oracle's BINARY vectors have whole bytes of dimensions, so one of 8 beside FLOAT32 ones
+    of 8 differs by its format alone, and fails every request that keeps its row: the check counts it (`catalogued`).
+    Catches a format compared by its order among the names, where BINARY comes before FLOAT32."""
+    table = SQLTable(vectors, COLUMNS, vector_search=VectorSearch('embedding', 8))
+    flexible = [(USER, ITEMS, 'VECTOR(*,*,DENSE)')]
+    with Session(catalogued(USER, flexible, [], ['FLOAT32:8'])) as session:
+        assert table.check_vector_search_sync(session) is True
+    with Session(catalogued(USER, flexible, [], ['FLOAT32:8', 'BINARY:8'])) as session:
+        outcome = raised(lambda: table.check_vector_search_sync(session))
+    assert isinstance(outcome, SchemaError), repr(outcome)
+    assert named_in(str(outcome), '1 rows') == [], str(outcome)
+
+
+@pytest.mark.parametrize(('kept', 'listed'), [(2, 2), (4, 4), (5, 8), (600, 1000)])
+def test_the_kept_keys_fill_their_list_to_a_power_of_two_or_oracles_most(kept: int, listed: int):
+    """PRD-F50 on Oracle (#646): the rows a query text alone keeps are read through an `IN` list of the next power of
+    two, a number that is one already as it is, and from 513 keys on through one of 1,000, Oracle's most (`stand_in`).
+    Catches a list twice as long as it need be, and a twelfth length for Oracle to parse."""
+    engine = stand_in('oracle')
+    vectors.create(engine)
+    with engine.begin() as connection:
+        connection.execute(vectors.insert(), [{'id': key, 'label': 'kiwi'} for key in range(1, kept + 1)])
+    sent: list[str] = []
+    event.listen(engine, 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    table = SQLTable(vectors, COLUMNS, full_text_search=words_search(label_at, kept))
+    with Session(engine) as session:
+        response = table.fetch_sync(request(*NAMES, length=1000), session, query_text='kiwi')
+    assert ids(response) == list(range(1, kept + 1))
+    lists = [found.count('?') for statement in sent for found in re.findall(r' IN \(([?, ]+)\)', statement)]
+    assert lists == [listed]
+
+
 #: Each flexible column type's values that are no FLOAT32 vector of 3 dimensions, as it can hold them
 FLEXIBLE_MALFORMED = {
     'VECTOR(*, *)': [
@@ -777,6 +913,26 @@ async def test_the_check_follows_a_private_synonym_to_the_table_a_request_reads(
         assert isinstance(outcome, SchemaError), repr(outcome)
         assert 'cannot be read' not in str(outcome), str(outcome)
         assert named_in(str(outcome), 'embedding', named) == [], str(outcome)
+
+
+async def test_the_check_reads_the_users_own_synonym_before_the_public_one_of_its_name(ora: Ora):
+    """PRD-D25 on Oracle (#646): a private synonym `cat` for a table with a fitting vector column, beside the PUBLIC
+    one Oracle gives that name, is what a request reads (asserted first), and `check_vector_search_sync` and
+    `check_vector_search` return True. Catches the PUBLIC one's object checked, which has no such column."""
+    named = "SELECT owner FROM all_synonyms WHERE synonym_name = 'CAT'"
+    precondition(ora.found(named) == ['PUBLIC'], f'CAT is a synonym of {ora.found(named)}')
+    ora.run(CREATE.format(kind='VECTOR(3, FLOAT32)').replace('dtb_test_vec_items', 'dtb_test_vec_chunks'))
+    ora.run(f'CREATE SYNONYM {PUBLIC_NAME} FOR dtb_test_vec_chunks')
+    ora.run(INSERT.replace('dtb_test_vec_items', 'dtb_test_vec_chunks'), [row(1, 'blue', [1, 0, 0])])
+    source = vectors.to_metadata(MetaData(), name=PUBLIC_NAME)
+    table = SQLTable(source, COLUMNS, vector_search=VectorSearch('embedding', 3))
+    try:
+        for response in await answered(table, ora, request(*NAMES), **nearest(QUERY)):
+            precondition(ids(response) == [1], f'answered {ids(response)} through the synonym')
+        outcomes = await checked(table, ora)
+    finally:
+        ora.run(f'DROP SYNONYM IF EXISTS {PUBLIC_NAME}')
+    assert outcomes == [True, True], repr(outcomes)
 
 
 async def test_the_checks_condition_names_the_stored_column_quoted_where_its_key_differs(ora: Ora):
@@ -2444,6 +2600,22 @@ async def test_a_row_the_text_half_alone_finds_carries_its_own_distance_and_near
         params = request(*NAMES, column_search=column_search)
         for response in await answered(table, ora, params, **nearest(ORIGIN), query_text='kiwi'):
             assert [(each['id'], *(each[name] for name in shown)) for each in response.data] == expected
+
+
+async def test_a_row_the_text_half_alone_finds_with_only_a_zero_vector_carries_none_under_cosine_on_oracle(ora: Ora):
+    """#602, PRD-D26, PRD-F50 on Oracle (#646): under cosine, `kiwi`, whose only child vector is the zero vector (NaN),
+    is found by its text alone and `fig` by the vector: `kiwi`'s row carries None for the distance and for the child's
+    text, through `fetch_sync` and `fetch`. Catches the zero vector's child shown as the nearest one."""
+    children: list[Noted] = [
+        (1, 1, 'zero', '2024-01-01 10:30:00', UNDISTANCED),
+        (1, 2, 'near', '2024-02-01 10:30:00', [2, 1, 0]),
+    ]
+    noted_family(ora, OWN_KEY, [(1, 'kiwi', 'red', True), (2, 'fig', 'red', True)], children, [0, 0, 0])
+    table = by_nearest_child(OWN_KEY, top_k=3, full_text_search=FullTextSearch(partial(instr, table=parents)))
+    gap = close_to(pgvector_distance('cosine', [2, 1, 0], [1, 0, 0]))
+    for response in await answered(table, ora, request(*NAMES), **nearest([1, 0, 0]), query_text='kiwi'):
+        shown = [(each['id'], each[DISTANCE], each['chunk_text']) for each in response.data]
+        assert shown == [(2, gap, 'near'), (1, None, None)]
 
 
 # -- docs/databases.md's Oracle Text recipe, as printed (PRD-F50, #694) -----------------------------------------------

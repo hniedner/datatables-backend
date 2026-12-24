@@ -73,6 +73,7 @@ from typing import Any
 from typing import ClassVar
 from typing import SupportsFloat
 from typing import cast
+import uuid
 
 import pytest
 from sqlalchemy import CHAR
@@ -80,11 +81,13 @@ from sqlalchemy import BindParameter
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import Date
+from sqlalchemy import Engine
 from sqlalchemy import Integer
 from sqlalchemy import MetaData
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import TextClause
+from sqlalchemy import Uuid
 from sqlalchemy import and_
 from sqlalchemy import bindparam
 from sqlalchemy import create_engine
@@ -107,6 +110,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
+from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
 
 from datatables_backend import Column
@@ -306,6 +310,24 @@ registry.register('dtb_no_vectors.pysqlite', __name__, 'NoVectors')
 registry.register('dtb_no_vectors.aiosqlite', __name__, 'AsyncNoVectors')
 
 
+def stand_in(name: str, version: tuple[int, ...] | None = None, *, reached: bool = True) -> Engine:
+    """SQLite in memory whose dialect goes by the ``name`` of another database, so that what the library decides by the
+    dialect, and the plain SQL it sends there, runs on every leg. Its first connection tells the dialect ``version``;
+    where it is not ``reached``, ``version`` is known already and every connection fails, as to a server that is
+    down."""
+
+    def refuse() -> Any:
+        raise ConnectionError('no server answers')
+
+    engine = create_engine('sqlite://') if reached else create_engine('sqlite://', creator=refuse)
+    dialect = cast('Any', engine.dialect)
+    dialect.name = name
+    dialect._get_server_version_info = lambda _connection: version
+    if not reached:
+        dialect.server_version_info = version
+    return engine
+
+
 @pytest.fixture
 async def memory() -> Any:
     """`Sessions` on SQLite in memory: databases with no table, so a statement that ran is also the database's missing
@@ -484,6 +506,12 @@ unvectored_chunks = Table(
 )
 
 
+#: `chunks` without a primary key
+keyless_chunks = Table(
+    'dtb_test_vec_chunks', MetaData(), SQLColumn('parent_id', Integer), SQLColumn('embedding', Vector(3))
+)
+
+
 @pytest.mark.parametrize(
     ('table', 'error', 'named'),
     [
@@ -644,6 +672,12 @@ unvectored_chunks = Table(
             id='child columns without a unique_key beside a child key of two columns',
         ),
         pytest.param(
+            lambda: noted_by(Column('chunk_parent', field='parent_id'), source=keyless_chunks),
+            SchemaError,
+            'unique_key',
+            id='child columns without a unique_key beside a child without a primary key',
+        ),
+        pytest.param(
             lambda: SQLTable(
                 parents,
                 ITEM_COLUMNS,
@@ -697,6 +731,38 @@ def test_child_vectors_without_child_columns_take_a_child_keyed_by_two_columns()
         child_vectors=child_vectors(positioned_chunks),
     )
     assert isinstance(table, SQLTable)
+
+
+class WithoutCase(TypeDecorator.Comparator[str]):
+    """A comparator of texts whose `==` ignores case."""
+
+    __hash__ = TypeDecorator.Comparator.__hash__
+
+    def __eq__(self, other: object) -> Any:
+        return func.lower(self.expr, type_=String()) == func.lower(cast('Any', other), type_=String())
+
+
+class FoldedText(TypeDecorator[str]):
+    """Text whose `==` ignores case, as an app declares it by SQLAlchemy's `comparator_factory`."""
+
+    impl = String
+    cache_ok = True
+    comparator_factory: Any = WithoutCase
+
+
+def test_a_childs_primary_key_is_found_whatever_its_type_makes_of_an_equality():
+    """PRD-D26 (#602): a child whose primary key compares without case (`FoldedText`) shows child columns without a
+    `unique_key`. Catches the key looked for with the type's own `==`, which holds for no column, so that a child with a
+    primary key is refused as one without."""
+    folded = Table(
+        'dtb_test_vec_chunks',
+        MetaData(),
+        SQLColumn('id', FoldedText, primary_key=True),
+        SQLColumn('parent_id', Integer),
+        SQLColumn('body', String(40)),
+        SQLColumn('embedding', Vector(3)),
+    )
+    assert raised(lambda: noted_by(CHUNK_TEXT, source=folded)) is None
 
 
 def test_child_vectors_with_child_columns_compare_and_hash_alike_whatever_sequence_holds_them():
@@ -1725,6 +1791,90 @@ async def test_a_declaration_check_that_cannot_start_raises_before_any_statement
     assert sessions.sent == []
 
 
+#: `vector_type` as an app reads it from a setting: a text equal to the library's own, and not the same object
+HALVED: dict[str, Any] = {'vector_type': json.loads('"halfvec"')}
+WHOLE: dict[str, Any] = {'vector_type': json.loads('"vector"')}
+
+
+@pytest.mark.parametrize(
+    ('name', 'version', 'options', 'named'),
+    [
+        *(
+            pytest.param(name, None, HALVED, 'halfvec', id=f"vector_type='halfvec' on {name}")
+            for name in ('sqlite', 'duckdb', 'oracle', 'mariadb', 'mssql')
+        ),
+        pytest.param('mysql', (8, 4, 0), {}, 'PostgreSQL', id='a server known to be MySQL'),
+    ],
+)
+def test_what_the_dialect_alone_refuses_is_refused_with_no_server_to_connect_to(
+    name: str, version: tuple[int, ...] | None, options: dict[str, Any], named: str
+):
+    """PRD-D25: a refusal the dialect decides (`vector_type='halfvec'`, read from a setting, off PostgreSQL; any vector
+    on a server an earlier connection found to be MySQL) raises `SchemaError` from `fetch_sync` with a query vector and
+    from `check_vector_search_sync` where every connection fails (`stand_in`). Only a `mysql` engine that has not
+    connected must ask its server whether it is MariaDB. Catches a connection opened first, so that the app's mistake
+    shows as a network error, and an option recognised only when it is the library's own text object."""
+    engine = stand_in(name, version, reached=False)
+    table = searching(**options)
+    with Session(engine) as session:
+        outcomes = [
+            raised(lambda: table.fetch_sync(request(*ITEM_NAMES), session, **nearest([1.0, 2.0, 3.0]))),
+            raised(lambda: table.check_vector_search_sync(session)),
+        ]
+    for outcome in outcomes:
+        assert isinstance(outcome, SchemaError), repr(outcome)
+        assert named in str(outcome), str(outcome)
+
+
+@pytest.mark.parametrize(
+    ('name', 'version', 'options'),
+    [
+        pytest.param('oracle', None, {}, id='oracle'),
+        pytest.param('oracle', None, {'max_exact_rows': 100}, id='oracle, max_exact_rows set'),
+        pytest.param('mariadb', None, {}, id='mariadb'),
+        pytest.param('mssql', (17, 0), {}, id='mssql'),
+    ],
+)
+def test_the_check_of_a_source_that_is_no_table_returns_false_with_one_warning_and_reads_nothing(
+    caplog: pytest.LogCaptureFixture, name: str, version: tuple[int, ...] | None, options: dict[str, Any]
+):
+    """PRD-D25: on the databases whose catalogue the check reads, a table over a select names no table to look up:
+    `check_vector_search_sync` returns False after one WARNING, and needs no connection (`stand_in`). Catches a check
+    that passes what it did not look at, on Oracle also where the index's own check has nothing to say, and one that
+    looks the select's name up."""
+    source = select(items).subquery('dtb_test_vec_select')
+    table = SQLTable(source, ITEM_COLUMNS, vector_search=VectorSearch('v', 3, **options))
+    with Session(stand_in(name, version, reached=False)) as session:
+        outcome = checked_sync(table, session, caplog)
+    assert (outcome.returned, outcome.error, len(outcome.warnings)) == (False, None, 1), outcome
+    assert 'no Table' in outcome.warnings[0], outcome.warnings
+
+
+@pytest.mark.parametrize('name', ['mysql', 'oracle'])
+def test_a_query_text_alone_reads_its_rows_back_by_a_uuid_key_in_an_in_list(name: str):
+    """PRD-F50, PRD-F49: where the kept keys are bound in an `IN` list (MySQL, Oracle; `stand_in`), a `Uuid` key the
+    column stores as 32 hexadecimal digits is bound as those digits, so the matches come back, best first. Catches
+    keys bound without the column's type, which the driver refuses or no row equals."""
+    first, second, other = (uuid.UUID(int=place) for place in (3, 1, 2))
+    source = Table(
+        'dtb_test_vec_keys', MetaData(), SQLColumn('id', Uuid, primary_key=True), SQLColumn('label', String(20))
+    )
+    engine = stand_in(name, (23, 0))
+    source.create(engine)
+    with engine.begin() as connection:
+        rows = [(first, 'kiwi'), (second, 'a kiwi'), (other, 'fig')]
+        connection.execute(source.insert(), [{'id': key, 'label': label} for key, label in rows])
+
+    def in_label(words: Any) -> tuple[Any, Any]:
+        place = func.instr(source.c.label, words, type_=Integer)
+        return place > 0, -place
+
+    table = SQLTable(source, [Column('id'), Column('label')], full_text_search=FullTextSearch(in_label))
+    with Session(engine) as session:
+        response = table.fetch_sync(request('id', 'label'), session, query_text='kiwi')
+    assert (ids(response), response.recordsFiltered) == ([first, second], 2)
+
+
 @pytest.mark.parametrize(
     ('vector_search', 'of', 'error', 'named'),
     [
@@ -1778,8 +1928,6 @@ SCAN_CUT = {**FORCED, 'hnsw.iterative_scan': 'relaxed_order', 'hnsw.max_scan_tup
 COSINE_INDEX = text('CREATE INDEX dtb_test_vec_items_v ON dtb_test_vec_items USING hnsw (v vector_cosine_ops)')
 #: The draw an index serves under a filter, in raw SQL: what the forced settings make of it
 PLAIN_DRAW = text('SELECT id FROM dtb_test_vec_items WHERE team = :team ORDER BY v <=> CAST(:q AS vector) LIMIT :k')
-#: The declaration's options of a distance computed in halfvec (PRD-D25, #576)
-HALVED: dict[str, Any] = {'vector_type': 'halfvec'}
 #: A `halfvec(3)` expression index under cosine over the vector column `embedding` of `declared`, as a CREATE INDEX's
 #: tail: what serves a `vector(3)` column under `vector_type='halfvec'`
 HALFVEC_EXPRESSION = 'USING hnsw ((CAST(embedding AS halfvec(3))) halfvec_cosine_ops)'
@@ -3170,6 +3318,55 @@ def filled(session: Session, column: str, index: str, rows: list[dict[str, Any]]
     session.commit()
 
 
+@ON_PGVECTOR
+@pytest.mark.parametrize('side', ['the draw an index serves', 'the exact draw of a filter'])
+def test_rows_nearer_than_1e_16_come_in_the_order_of_their_distances(
+    session: Session, monkeypatch: pytest.MonkeyPatch, side: str
+):
+    """PRD-O10, PRD-C21: rows whose l2 distances are 2e-17 to 9e-17, the higher key the nearer, come nearest first
+    above the bound, unfiltered and filtered. Catches an order by a distance to which a number was added, which rounds
+    all of them to one and leaves the keys to decide."""
+    lowered(monkeypatch, bound=5, probe_rows=20)
+    loaded(session, [item(key, 'crimson', [(10 - key) * 1e-17, 0, 0]) for key in range(1, 9)])
+    filtered = side == 'the exact draw of a filter'
+    options: dict[str, Any] = {} if filtered else {'max_exact_rows': 3}
+    table = SQLTable(
+        items,
+        ITEM_COLUMNS,
+        base_filter=items.c.team == 'crimson' if filtered else None,
+        vector_search=VectorSearch('v', 3, distance='l2', top_k=3, **options),
+    )
+    assert ids(table.fetch_sync(request(*ITEM_NAMES), session, **nearest(ORIGIN_QUERY))) == [8, 7, 6]
+
+
+@ON_PGVECTOR
+def test_a_halfvec_column_under_vector_fails_for_an_element_halfvec_cannot_hold_as_the_check_warns(session: Session):
+    """PRD-D25: a `halfvec(3)` column under `vector_type='vector'` answers in halfvec, pgvector casting the query
+    vector, so an element above 65504 fails with the database's own error, as the check's WARNING says. Catches the
+    column cast to vector instead, which no index on it serves."""
+    filled(session, 'halfvec(3)', 'USING hnsw (embedding halfvec_cosine_ops)', NEAR_ROWS)
+    table = checking(top_k=3)
+    assert ids(table.fetch_sync(request(*ITEM_NAMES), session, **nearest(QUERY))) == exact(NEAR_ROWS, QUERY, 3)
+    error = raised(lambda: table.fetch_sync(request(*ITEM_NAMES), session, **nearest([70_000.0, 1.0, 1.0])))
+    assert isinstance(error, DBAPIError), repr(error)
+
+
+@ON_PGVECTOR
+def test_a_repeated_request_with_a_query_vector_compiles_no_statement_again(session: Session):
+    """PRD-C17, #609: a request sent twice, its vector and distance column included, runs the same compiled statements
+    of the library's cache, though each text differs. Catches a type of the library's own that SQLAlchemy cannot cache,
+    which compiles every statement of every request."""
+    loaded(session, NEAR_ROWS)
+    compiled: list[Any] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: compiled.append(args[4].compiled))
+    table = searching(top_k=3, distance_column=DISTANCE)
+    for _ in range(2):
+        table.fetch_sync(request(*ITEM_NAMES), session, **nearest(QUERY))
+    first, second = compiled[: len(compiled) // 2], compiled[len(compiled) // 2 :]
+    assert first
+    assert [again is once for once, again in zip(first, second, strict=True)] == [True] * len(first)
+
+
 #: The two shapes `vector_type='halfvec'` serves (PRD-D25): the vector column's type and its index's tail
 HALFVEC_SHAPES = [
     pytest.param('halfvec(3)', 'USING hnsw (embedding halfvec_cosine_ops)', id='a halfvec column'),
@@ -3528,6 +3725,16 @@ INHERITED = (
     'CREATE TEMPORARY TABLE dtb_test_vec_heir () INHERITS (pg_temp.dtb_test_vec_items) ON COMMIT DROP',
 )
 
+#: `INHERITED` for the child table of child vectors, `chunks`
+INHERITED_CHUNKS = (
+    'CREATE TEMPORARY TABLE dtb_test_vec_chunks (id integer PRIMARY KEY, parent_id integer, embedding vector(3)) '
+    'ON COMMIT DROP',
+    f'CREATE INDEX ON pg_temp.dtb_test_vec_chunks {COSINE_HNSW}',
+    'CREATE TEMPORARY TABLE dtb_test_vec_heir () INHERITS (pg_temp.dtb_test_vec_chunks) ON COMMIT DROP',
+)
+#: A table made after the index of a case: its first column is an integer, and its primary key's index a btree
+LATER_TABLE = 'CREATE TEMPORARY TABLE dtb_test_vec_later (id integer PRIMARY KEY) ON COMMIT DROP'
+
 
 def temporary_partitions(by: str, constraint: str = '') -> tuple[str, ...]:
     """`temporary_items` as a table partitioned by the column ``by``, with one partition for every row, ``constraint``
@@ -3692,17 +3899,25 @@ class Refusal:
     settings: dict[str, str] = field(default_factory=lambda: dict(BOTH_ON))
     options: dict[str, Any] = field(default_factory=dict)
     index: str | None = None
+    #: What the message must not name: a fix that does not fit
+    unnamed: tuple[str, ...] = ()
 
 
 REFUSALS = [
     pytest.param(Refusal(('has no column embedding',), vector_type=None), id='a vector column the table lacks'),
-    pytest.param(Refusal(('vector(5)',), vector_type='vector(5)'), id='a vector of other dimensions'),
     pytest.param(
-        Refusal(('halfvec(5)', "vector_type='halfvec'"), vector_type='halfvec(5)'),
+        Refusal(('vector(5)',), vector_type='vector(5)', unnamed=("vector_type='halfvec'",)),
+        id='a vector of other dimensions',
+    ),
+    pytest.param(
+        Refusal(('bytea',), vector_type='bytea', unnamed=("vector_type='halfvec'",)), id='a column of no vectors'
+    ),
+    pytest.param(
+        Refusal(('halfvec(5)', "vector_type='halfvec'"), vector_type='halfvec(5)', options=WHOLE),
         id="a halfvec of other length under vector, naming vector_type='halfvec'",
     ),
     pytest.param(
-        Refusal(('halfvec(5)',), vector_type='halfvec(5)', options=HALVED),
+        Refusal(('halfvec(5)',), vector_type='halfvec(5)', options=HALVED, unnamed=("vector_type='halfvec'",)),
         id='under halfvec, a halfvec of other length',
     ),
     pytest.param(
@@ -3711,6 +3926,10 @@ REFUSALS = [
     pytest.param(
         Refusal(('extension_schema', EXTENSION_SCHEMA, '{schema}'), options={'extension_schema': EXTENSION_SCHEMA}),
         id='pgvector in another schema than extension_schema',
+    ),
+    pytest.param(
+        Refusal(('zz_elsewhere', '{schema}'), options={'extension_schema': 'zz_elsewhere'}),
+        id='pgvector in another schema than extension_schema, whose name sorts after its own',
     ),
     pytest.param(
         Refusal(
@@ -3748,8 +3967,8 @@ async def test_each_finding_by_which_a_request_would_raise_is_a_schema_error_nam
     fails in the database instead), the scans reported only beside an index or a large table, a check that raises at
     the scans and leaves the column unchecked, a fix without its first step or for the current role, a check that
     casts to a schema pgvector is not in, a WARNING of the index's own scan beside the error that says it, a halfvec
-    column under `'vector'` refused without the fix that fits it, and under `'halfvec'` any type whose name ends in
-    `vec`, or any length, taken."""
+    column under `'vector'` refused without the fix that fits it, that fix given to a column or a declaration it does
+    not fit, and under `'halfvec'` any type whose name ends in `vec`, or any length, taken."""
     created(session, refusal.vector_type, refusal.index)
     table = checking(**refusal.options)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
@@ -3771,6 +3990,7 @@ async def test_each_finding_by_which_a_request_would_raise_is_a_schema_error_nam
     for outcome in (synced, fetched):
         assert isinstance(outcome.error, SchemaError), outcome
         assert [each for each in named if each not in str(outcome.error)] == [], str(outcome.error)
+        assert [each for each in refusal.unnamed if each in str(outcome.error)] == [], str(outcome.error)
         if refusal.index is not None:
             assert outcome.warnings == (), outcome.warnings
 
@@ -3886,24 +4106,107 @@ def left_invalid(session: Session, tail: str) -> None:
     precondition(failed is not None and valid is False, f'no invalid index was left: {failed!r}, valid {valid}')
 
 
+#: `current_setting` of a server whose pgvector defines no iterative scan, found before PostgreSQL's own by the
+#: `search_path` below: NULL for either setting
+NO_SCANS = (
+    'CREATE SCHEMA dtb_test_vec_old',
+    'CREATE FUNCTION dtb_test_vec_old.current_setting(text, boolean) RETURNS text LANGUAGE sql AS $$SELECT NULL$$',
+    'SET LOCAL search_path = dtb_test_vec_old, pg_catalog, public',
+)
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(
+    ('version', 'needs'),
+    [
+        pytest.param('0.7.4', ('0.7.4', 'ALTER EXTENSION vector UPDATE'), id='0.7.4, which has no such setting'),
+        pytest.param('0.8.0', None, id='0.8.0'),
+        pytest.param('0.8.0.google-3', None, id='0.8.0 as AlloyDB numbers it'),
+        pytest.param('1.0.0', None, id='1.0.0'),
+    ],
+)
+def test_the_check_asks_a_pgvector_before_0_8_0_for_its_upgrade_alone(
+    session: Session, caplog: pytest.LogCaptureFixture, version: str, needs: tuple[str, ...] | None
+):
+    """PRD-D25: pgvector 0.7.4 raises `SchemaError` that names the version and the upgrade, not how to turn on the
+    iterative scans it lacks; 0.8.0, a vendor's build of it and 1.0.0 are no finding. No leg runs one before 0.8.0, so
+    the catalogue names ``version``, beside another extension, and 0.7.4's settings read NULL (`NO_SCANS`), all in the
+    test's own transaction, rolled back after. Catches the floor moved, a version compared by its first number alone or
+    read as numbers to its end, a fix the user cannot apply, a check that fails on settings no library defines, and the
+    version of another extension read."""
+    created(session, 'vector(3)', COSINE_HNSW)
+    set_locally(session, BOTH_ON)
+    try:
+        session.execute(text('CREATE EXTENSION IF NOT EXISTS xml2'))  # its name sorts after `vector`, `plpgsql` before
+        session.execute(text("UPDATE pg_extension SET extversion = :v WHERE extname = 'vector'"), {'v': version})
+        for statement in () if needs is None else NO_SCANS:
+            session.execute(text(statement))
+        checked = checked_sync(checking(), session, caplog)
+    finally:
+        session.rollback()
+    if needs is None:
+        assert (checked.returned, checked.error, checked.warnings) == (True, None, ()), checked
+        return
+    assert isinstance(checked.error, SchemaError), checked
+    message = str(checked.error)
+    assert [each for each in needs if each not in message] == [], message
+    assert 'ALTER ROLE' not in message, message
+
+
+@ON_PGVECTOR
+def test_a_short_answer_names_the_iterative_scans_a_server_does_not_have_as_not_set(session: Session):
+    """PRD-C21: where the server knows neither iterative scan (pgvector before 0.8.0: `NO_SCANS`), a short answer above
+    `max_exact_rows` (one row of four has a usable vector) raises `SchemaError` that says of each setting that it is not
+    set. Catches Python's None printed as a value the server gave."""
+    loaded(session, [item(1, 'crimson', [1, 0, 0]), *(item(key, 'crimson', [0, 0, 0]) for key in (2, 3, 4))])
+    try:
+        for statement in NO_SCANS:
+            session.execute(text(statement))
+        table = searching(top_k=2, max_exact_rows=2)
+        error = raised(lambda: table.fetch_sync(request(*ITEM_NAMES), session, **nearest(QUERY)))
+    finally:
+        session.rollback()
+    assert isinstance(error, SchemaError), repr(error)
+    told = [f'{method}.iterative_scan: not set{after}' for method, after in (('hnsw', ';'), ('ivfflat', ')'))]
+    assert [each for each in told if each not in str(error)] == [], str(error)
+
+
 #: What the WARNING of an index no filtered request reads says of the answers: nothing is wrong with them, and
 #: `max_exact_rows`, which gives them up, is for their time alone
 EXACT_ALREADY = ('those answers are exact', 'Only where they take too long, set max_exact_rows')
 
 SLOWER_FINDINGS = [
-    pytest.param(SlowerFinding(('no index',), index=None), id='no index'),
+    pytest.param(SlowerFinding(('has no index',), index=None), id='no index'),
+    pytest.param(
+        SlowerFinding(
+            ('has no index',),
+            vector_type='vector(3), code integer',
+            index='(code) WHERE embedding IS NOT NULL',
+        ),
+        id='only an index of a later column, whose WHERE clause reads the vector column',
+    ),
+    pytest.param(
+        SlowerFinding(('has no index',), index='((id + 0))'), id='only an index on an expression of an earlier column'
+    ),
     pytest.param(
         # pgvector checks ef_construction against m only when it builds the index
-        SlowerFinding(('no index',), index=None, invalid=f'{COSINE_HNSW} WITH (m = 16, ef_construction = 10)'),
+        SlowerFinding(('has no index',), index=None, invalid=f'{COSINE_HNSW} WITH (m = 16, ef_construction = 10)'),
         id='only an invalid index of the declared distance',
     ),
     pytest.param(
         SlowerFinding(
             ('vector_l2_ops', 'vector_cosine_ops'),
             index='USING hnsw (embedding vector_l2_ops)',
-            unnamed=('vector_type',),
+            unnamed=('vector_type', 'over oid', 'over integer'),
+            local=(LATER_TABLE,),
         ),
-        id='an index under another distance',
+        id='an index under another distance, described by its own first column',
+    ),
+    pytest.param(
+        SlowerFinding(
+            ('vector_ops over vector(3)', 'vector_cosine_ops'), index='(embedding, id)', unnamed=('over integer',)
+        ),
+        id='only a btree index of the vector column and another, described by its first column alone',
     ),
     pytest.param(
         SlowerFinding(('over vector(3) with a WHERE clause',), index=f'{COSINE_HNSW} WHERE id > 0'),
@@ -3911,14 +4214,17 @@ SLOWER_FINDINGS = [
     ),
     pytest.param(
         SlowerFinding(
-            ('ivfflat.iterative_scan',),
+            ('Enable ivfflat.iterative_scan.',),
             index='USING ivfflat (embedding vector_cosine_ops) WITH (lists = 1)',
             settings=dict(HNSW_ON),
+            unnamed=('btree',),
+            local=(LATER_TABLE,),
         ),
-        id='an IVFFlat index whose own scan is off',
+        id="an IVFFlat index whose own scan is off, named without other indexes' methods",
     ),
     pytest.param(
-        SlowerFinding(('hnsw.iterative_scan',), settings=dict(IVFFLAT_ON)), id='an HNSW index whose own scan is off'
+        SlowerFinding(('Enable hnsw.iterative_scan.',), settings=dict(IVFFLAT_ON)),
+        id='an HNSW index whose own scan is off',
     ),
     pytest.param(
         SlowerFinding(
@@ -3928,10 +4234,15 @@ SLOWER_FINDINGS = [
         id="an HNSW index under strict_order, pgvector 1.0.0's default, which loses nearer rows found late (#607)",
     ),
     pytest.param(
-        SlowerFinding(('dimensions',), vector_type='vector', index=None), id='a vector column without dimensions'
+        SlowerFinding(('dimensions',), vector_type='vector', index=None, unnamed=('halfvec',)),
+        id='a vector column without dimensions',
     ),
     pytest.param(
-        SlowerFinding(('halfvec_cosine_ops', 'vector_cosine_ops', "vector_type='halfvec'"), index=HALFVEC_EXPRESSION),
+        SlowerFinding(
+            ('halfvec_cosine_ops', 'vector_cosine_ops', "vector_type='halfvec'"),
+            index=HALFVEC_EXPRESSION,
+            options=WHOLE,
+        ),
         id='under vector, a halfvec expression index',
     ),
     pytest.param(
@@ -3990,7 +4301,7 @@ SLOWER_FINDINGS = [
     ),
     pytest.param(
         SlowerFinding(
-            ('no index',),
+            ('has no index',),
             vector_type='vector(3), other vector(3)',
             index='USING hnsw ((CAST(other AS halfvec(3))) halfvec_cosine_ops)',
             options=HALVED,
@@ -4049,8 +4360,17 @@ SLOWER_FINDINGS = [
         id='an index that serves, and a key the database does not hold unique',
     ),
     pytest.param(
-        SlowerFinding(('INHERITS', *EXACT_ALREADY), local=INHERITED, unnamed=('unique',)),
+        SlowerFinding(('dtb_test_vec_items', 'INHERITS', *EXACT_ALREADY), local=INHERITED, unnamed=('unique',)),
         id='an index that serves, on a table another inherits from',
+    ),
+    pytest.param(
+        SlowerFinding(
+            ('dtb_test_vec_chunks', 'INHERITS', *EXACT_ALREADY),
+            local=INHERITED_CHUNKS,
+            on=by_children,
+            unnamed=('unique',),
+        ),
+        id='an index that serves, on a child table another inherits from',
     ),
     pytest.param(
         SlowerFinding(
@@ -4164,6 +4484,84 @@ async def test_each_finding_that_costs_speed_or_leaves_something_unchecked_logs_
         assert (outcome.returned, outcome.error, len(outcome.warnings)) == (False, None, 1), outcome
         assert [name for name in finding.named if name not in outcome.warnings[0]] == [], outcome.warnings
         assert [name for name in finding.unnamed if name in outcome.warnings[0]] == [], outcome.warnings
+
+
+@ON_PGVECTOR
+def test_an_index_of_another_table_or_column_is_never_told_as_the_vector_columns(
+    session: Session, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25: the vector column's two indexes, both under l2 where cosine is declared, are told in the one WARNING,
+    and nothing else is: not the halfvec expression index on another column, made between them, nor the primary key's,
+    whose column has the number that `embedding` has in two other tables, one made before and one after. Catches a
+    catalogue condition that takes the rows of another table, column or index beside the right ones."""
+    pgvector_installed(session)
+    session.execute(text('CREATE TABLE dtb_test_vec_keys (embedding integer)'))
+    created(session, 'vector(3), other vector(3)')
+    for statement in (
+        'CREATE TABLE dtb_test_vec_tags (embedding integer)',
+        'CREATE INDEX ON dtb_test_vec_items USING hnsw (embedding vector_l2_ops)',
+        'CREATE INDEX ON dtb_test_vec_items USING hnsw ((CAST(other AS halfvec(3))) halfvec_cosine_ops)',
+        'CREATE INDEX ON dtb_test_vec_items USING hnsw (embedding vector_l2_ops)',
+    ):
+        session.execute(text(statement))
+    session.commit()
+    set_locally(session, BOTH_ON)
+    checked = checked_sync(checking(), session, caplog)
+    assert (checked.returned, checked.error, len(checked.warnings)) == (False, None, 1), checked
+    assert 'vector_l2_ops over vector(3)' in checked.warnings[0], checked.warnings
+    assert [each for each in ('halfvec', 'int4_ops') if each in checked.warnings[0]] == [], checked.warnings
+
+
+@ON_PGVECTOR
+def test_strict_order_and_the_scan_of_hnsw_are_no_finding_of_an_ivfflat_index(
+    session: Session, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25 (#607): with only an IVFFlat index, whose own iterative scan is on, `hnsw.iterative_scan =
+    strict_order`, pgvector 1.0.0's default, loses it no row: the check returns True. Catches a WARNING of an HNSW index
+    the table does not have, and an IVFFlat scan that is on read as off."""
+    created(session, 'vector(3)', 'USING ivfflat (embedding vector_cosine_ops) WITH (lists = 1)')
+    set_locally(session, {'hnsw.iterative_scan': 'strict_order', 'ivfflat.iterative_scan': 'relaxed_order'})
+    checked = checked_sync(checking(), session, caplog)
+    assert (checked.returned, checked.error, checked.warnings) == (True, None, ()), checked
+
+
+@ON_PGVECTOR
+def test_the_check_reads_the_catalogue_whatever_tables_of_its_names_the_search_path_finds_first(
+    session: Session, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25: in a session with temporary tables named as those of PostgreSQL's catalogue, which an unqualified name
+    finds first, a fitting declaration is no finding. Catches a catalogue table named without its schema, which reads
+    whatever such a table holds."""
+    created(session, 'vector(3)', COSINE_HNSW)
+    set_locally(session, BOTH_ON)
+    for name in (
+        *('pg_extension', 'pg_namespace', 'pg_attribute', 'pg_type', 'pg_class'),
+        *('pg_index', 'pg_depend', 'pg_am', 'pg_opclass'),
+    ):
+        session.execute(text(f'CREATE TEMPORARY TABLE {name} (unread integer) ON COMMIT DROP'))
+    checked = checked_sync(checking(), session, caplog)
+    assert (checked.returned, checked.error, checked.warnings) == (True, None, ()), checked
+
+
+@ON_PGVECTOR
+def test_the_fix_of_the_iterative_scans_quotes_a_role_whose_name_holds_a_quote(
+    session: Session, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25: for a role named `dtb"test` (made in the test's own transaction, rolled back after), the `ALTER ROLE` of
+    the message writes the name as PostgreSQL reads it back, its quote doubled. Catches a statement that fails, or
+    names another role, when it is run as printed."""
+    created(session)
+    set_locally(session, BOTH_OFF)
+    try:
+        session.execute(text('CREATE ROLE "dtb""test"'))
+        session.execute(text('SET LOCAL SESSION AUTHORIZATION "dtb""test"'))
+        login = session.execute(text('SELECT session_user')).scalar_one()
+        precondition(login == 'dtb"test', f'the session runs as {login}')
+        checked = checked_sync(checking(), session, caplog)
+    finally:
+        session.rollback()
+    assert isinstance(checked.error, SchemaError), checked
+    assert 'ALTER ROLE "dtb""test" SET hnsw.iterative_scan' in str(checked.error), str(checked.error)
 
 
 @ON_PGVECTOR
@@ -6625,6 +7023,23 @@ async def both(  # noqa: PLR0913, PLR0917  # fixtures and the cases of the table
     synced = table.fetch_sync(params, session, **options, **nearest(query))
     fetched = await table.fetch(params, async_session, **options, **nearest(query))
     return [synced, fetched], list(by_sync), list(by_async)
+
+
+@ON_PGVECTOR
+async def test_an_index_over_the_rows_with_a_vector_alone_serves_the_draw_above_an_explicit_bound(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-C21: with `max_exact_rows` 5, the draw of a request over 8 rows with a vector and one without is one an HNSW
+    index `WHERE v IS NOT NULL` serves (by its plan), and answers the 3 nearest, through `fetch_sync` and `fetch`.
+    Catches a draw that does not say it reads the rows with a vector alone, for which PostgreSQL can use no such
+    index."""
+    index = text(f'{L2_INDEX.text} WHERE v IS NOT NULL')
+    lined(session, [*on_a_line(8, lambda _: True), item(9, 'crimson', None)], index)
+    table = searching(distance='l2', top_k=3, max_exact_rows=5)
+    responses, *sent = await both(table, request(*ITEM_NAMES), session, async_session, BOTH_ON, ORIGIN_QUERY)
+    for response in responses:
+        assert (response.error, ids(response)) == (None, [1, 2, 3])
+    assert [steps(session, each) for each in sent] == [['count 6', 'index']] * 2
 
 
 @ON_PGVECTOR
