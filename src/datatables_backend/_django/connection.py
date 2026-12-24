@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from datetime import date
 from datetime import datetime
 from datetime import time
+from datetime import timedelta
 import hashlib
 import threading
 from typing import TYPE_CHECKING
@@ -200,7 +201,7 @@ class _Connection:
 
     def cursor(self, *_args: object, **_kwargs: object) -> _Cursor:
         wrapper = connections[cast('str', object.__getattribute__(self, '_alias'))]
-        return _Cursor(wrapper.cursor(), sqlite=wrapper.vendor == 'sqlite')
+        return _Cursor(wrapper.cursor(), _AS_READ.get(wrapper.vendor))
 
     def __getattr__(self, name: str) -> object:
         if name in self._DROPPED:
@@ -232,12 +233,12 @@ class _DjangoCursor(Protocol):
 
 
 class _Cursor:
-    """Django's cursor as SQLAlchemy reads it. On SQLite Django reads dates and datetimes into Python values itself
-    (``detect_types``), where SQLAlchemy's SQLite types read text: they are given back as their ISO text."""
+    """Django's cursor as SQLAlchemy reads it: each value as the driver alone would give it, by ``as_read``
+    (``_AS_READ``), where Django's driver settings already turned it into a Python value."""
 
-    def __init__(self, cursor: object, *, sqlite: bool) -> None:
+    def __init__(self, cursor: object, as_read: Callable[[object], object] | None) -> None:
         self._cursor: _DjangoCursor = cast('_DjangoCursor', cursor)
-        self._sqlite: bool = sqlite
+        self._as_read: Callable[[object], object] | None = as_read
 
     @property
     def description(self) -> object:
@@ -252,22 +253,20 @@ class _Cursor:
 
     def fetchone(self) -> Sequence[object] | None:
         row = self._cursor.fetchone()
-        return _as_text(row) if self._sqlite and row is not None else row
+        return None if row is None else self._row(row)
 
     def fetchmany(self, size: int | None = None) -> Sequence[Sequence[object]]:
         rows = self._cursor.fetchmany() if size is None else self._cursor.fetchmany(size)
-        return [_as_text(row) for row in rows] if self._sqlite else rows
+        return [self._row(row) for row in rows]
 
     def fetchall(self) -> Sequence[Sequence[object]]:
-        rows = self._cursor.fetchall()
-        return [_as_text(row) for row in rows] if self._sqlite else rows
+        return [self._row(row) for row in self._cursor.fetchall()]
 
     def close(self) -> None:
         self._cursor.close()
 
-
-def _as_text(row: Sequence[object]) -> tuple[object, ...]:
-    return tuple(_iso(value) for value in row)
+    def _row(self, row: Sequence[object]) -> Sequence[object]:
+        return row if self._as_read is None else tuple(map(self._as_read, row))
 
 
 def _iso(value: object) -> object:
@@ -278,3 +277,15 @@ def _iso(value: object) -> object:
             return value.isoformat()
         case _:
             return value
+
+
+def _duration(value: object) -> object:
+    if not isinstance(value, time):
+        return value
+    return timedelta(hours=value.hour, minutes=value.minute, seconds=value.second, microseconds=value.microsecond)
+
+
+#: How a value Django's cursor gives becomes the one SQLAlchemy's types read, by Django's vendor. SQLite: a date or a
+#: datetime, which Django reads itself (``detect_types``), as its ISO text. MySQL and MariaDB: a ``time``, which Django
+#: has mysqlclient read, as the ``timedelta`` mysqlclient gives of itself
+_AS_READ: dict[str, Callable[[object], object]] = {'sqlite': _iso, 'mysql': _duration}

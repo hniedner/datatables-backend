@@ -4,6 +4,7 @@ value's text (PRD-F21, PRD-F23, PRD-F42). They register when this module is impo
 from __future__ import annotations
 
 from datetime import datetime
+from functools import reduce
 from typing import TYPE_CHECKING
 from typing import cast
 
@@ -14,9 +15,11 @@ from sqlalchemy import DateTime
 from sqlalchemy import Float
 from sqlalchemy import Numeric
 from sqlalchemy import String
+from sqlalchemy import Uuid
 from sqlalchemy import case
 from sqlalchemy import cast as sql_cast
 from sqlalchemy import func
+from sqlalchemy import literal_column
 from sqlalchemy.dialects.oracle import BINARY_DOUBLE
 from sqlalchemy.dialects.oracle import BINARY_FLOAT
 from sqlalchemy.ext.compiler import compiles
@@ -25,6 +28,8 @@ from sqlalchemy.sql.expression import FunctionElement
 from .stored import stored_type
 
 if TYPE_CHECKING:
+    from sqlalchemy import ColumnElement
+    from sqlalchemy import Dialect
     from sqlalchemy.sql.compiler import SQLCompiler
     from sqlalchemy.types import TypeEngine
 
@@ -182,7 +187,7 @@ def _number_text_default(element: number_text, compiler: SQLCompiler, **kw: obje
 
 class cast_text(FunctionElement[str]):  # noqa: N801
     """A column that holds no text and no float, as text: the database's own ``CAST``, except on Oracle
-    (``_oracle_text``)."""
+    (``_oracle_text``) and for a ``Uuid`` that may be stored as 32 hexadecimal digits (``_uuid_text``)."""
 
     type: TypeEngine[str] = String()
     inherit_cache: bool | None = True
@@ -190,7 +195,36 @@ class cast_text(FunctionElement[str]):  # noqa: N801
 
 @compiles(cast_text)
 def _cast_text_default(element: cast_text, compiler: SQLCompiler, **kw: object) -> str:
-    return compiler.process(sql_cast(element.clauses.clauses[0], String), **kw)
+    column = element.clauses.clauses[0]
+    if _maybe_digits(column, compiler.dialect):
+        return compiler.process(_uuid_text(column, compiler.dialect), **kw)
+    return compiler.process(sql_cast(column, String), **kw)
+
+
+def _maybe_digits(column: ColumnElement[object], dialect: Dialect) -> bool:
+    """Whether ``column`` is a ``Uuid``, also under a ``TypeDecorator``, that its database may store as 32 hexadecimal
+    digits: any but one of a database's own UUID type. Only a database that always has the type is taken to use it, as
+    SQLAlchemy's ``supports_native_uuid`` says no for SQL Server through pyodbc, whose column is a
+    ``UNIQUEIDENTIFIER``, and for MariaDB up to SQLAlchemy 2.0, where Django creates its own ``UUID``."""
+    kind = stored_type(column)
+    return isinstance(kind, Uuid) and not (kind.native_uuid and dialect.name in _WITH_UUIDS)
+
+
+#: The databases whose own UUID type a ``Uuid`` is, unless declared ``native_uuid=False``
+_WITH_UUIDS = frozenset({'postgresql', 'mssql', 'duckdb'})
+
+#: Where the five groups of a UUID's text begin in its 32 hexadecimal digits, and how long each is
+_UUID_GROUPS = ((1, 8), (9, 4), (13, 4), (17, 4), (21, 12))
+
+
+def _uuid_text(column: ColumnElement[object], dialect: Dialect) -> ColumnElement[str]:
+    """The text of a UUID with the hyphens the table shows and a user types, whether the database stores them or not:
+    the hyphens its text has are taken out first, then the five groups are joined."""
+    part = func.substring if dialect.name == 'mssql' else func.substr  # SQL Server has no SUBSTR, Oracle no SUBSTRING
+    stored = sql_cast(column, _ORACLE_TEXT if dialect.name == 'oracle' else String)
+    digits = func.replace(stored, literal_column("'-'"), literal_column("''"), type_=String)
+    groups = [part(digits, *map(literal_column, map(str, group)), type_=String) for group in _UUID_GROUPS]
+    return reduce(lambda text, group: text.concat(literal_column("'-'")).concat(group), groups)
 
 
 #: The significant digits Oracle's text of a BINARY_DOUBLE and of a BINARY_FLOAT keeps (``_oracle_text``)
@@ -219,6 +253,8 @@ def _oracle_text(element: number_text | cast_text, compiler: SQLCompiler, **kw: 
         return f"TO_CHAR({value}, 'YYYY-MM-DD HH24:MI:SS')"
     if isinstance(stored, Date):
         return f"TO_CHAR({value}, 'YYYY-MM-DD')"
+    if _maybe_digits(column, compiler.dialect):
+        return compiler.process(_uuid_text(column, compiler.dialect), **kw)
     if not isinstance(stored, Numeric | Float):  # a Float is no Numeric in SQLAlchemy 2.1
         return compiler.process(sql_cast(column, _ORACLE_TEXT), **kw)
     return _oracle_number_text(value, cast('TypeEngine[object]', stored))
