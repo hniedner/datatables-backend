@@ -483,7 +483,7 @@ an `and_()` of nothing on SQL, add nothing either.
   for none, and nothing refuses it.** A user with whom one row is shared then sees every row. It is so where the
   `exists()`
     - compares with the table inside the source (`docs.c.id` where the source is `rows`);
-    - is a relationship's `.any()` or `.has()` over such a source: write `aliased(Doc, rows).shares.any(...)`;
+    - is a relationship's `.any()` or `.has()` over such a source, as `Doc.shares.any(...)`: use `in_()` instead;
     - names the source in its `join()` or `select_from()`;
     - compares with the source only in another subquery inside it;
     - reads a `lateral()` and compares none of the lateral's columns with the source.

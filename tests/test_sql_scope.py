@@ -800,9 +800,6 @@ REMEDIES = {
         tuple_(people.c.id, people.c.team_id).in_(select(profiles.c.person_id, profiles.c.group_id).where(_IS_USERS)),
         [1],
     ),
-    'a-relationship-of-a-class-read-from-the-subquery': Limiting(
-        picked, PickedPerson.profile.has(Profile.group_id == 1), [3]
-    ),
     'a-key-in-a-select-that-nests-another': Limiting(
         picked,
         picked.c.id.in_(

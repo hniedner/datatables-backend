@@ -14,7 +14,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 shared, where
 
 - it compares with the table inside the source: with `rows = select(docs).subquery()`, or an alias, as the source it must be `rows.c.id`, not `docs.c.id`;
-- it is a relationship's `.any()` or `.has()` over such a source: `aliased(Doc, rows).shares.any(...)`, not `Doc.shares.any(...)`;
+- it is a relationship's `.any()` or `.has()` over such a source, as `Doc.shares.any(...)`: use `in_()` instead;
 - it names the source in its `join()` or `select_from()`: `exists().select_from(shares.join(docs, shares.c.doc_id == docs.c.id))`;
 - it compares with the source only in another subquery inside it;
 - it reads a `lateral()` and compares none of the lateral's columns with the source.
@@ -71,7 +71,7 @@ These notes first said to put "the same words" into `exists()`. An `exists()` li
 every row or for none, and nothing refuses it. If you followed them, check each `exists()`: it shows **every row**, to a user with whom one is shared, where
 
 - it compares with the table inside the source: with `rows = select(docs).subquery()`, or an alias, as the source it must be `rows.c.id`, not `docs.c.id`;
-- it is a relationship's `.any()` or `.has()` over such a source: `aliased(Doc, rows).shares.any(...)`, not `Doc.shares.any(...)`;
+- it is a relationship's `.any()` or `.has()` over such a source, as `Doc.shares.any(...)`: use `in_()` instead;
 - it names the source in its `join()` or `select_from()`: `exists().select_from(shares.join(docs, shares.c.doc_id == docs.c.id))`;
 - it compares with the source only in another subquery inside it;
 - it reads a `lateral()` and compares none of the lateral's columns with the source.
