@@ -5,7 +5,49 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
-## [2.8.0] - 2026-12-23
+## [2.8.0] - 2026-12-24
+
+**A scope or a `base_filter` on another table, which nothing joins to the table's source, is refused on SQL.** The database paired every row with every row
+of that table, so where one of its rows matched, **each user was shown every row**, and the only sign was SQLAlchemy's warning of a cartesian product. The
+likeliest cases: the table's own model where the source is an alias or a subquery of it (`rows = select(docs).subquery()` with `scope=docs.c.tenant == 7`,
+where `rows.c.tenant` is right), and a shares or members table without its join. It raises `SchemaError` now: a scope before any statement is sent, a
+`base_filter` and the pair of a `FullTextSearch` when the table is built.
+
+Every release before this one is affected, on `SQLTable` alone. To see whether your app is, look for SQLAlchemy's warning `SELECT statement has a cartesian product between FROM element(s)` in its
+log.
+
+**When you upgrade:** search your code for `scope=` and `base_filter=` on `SQLTable`, and correct any that reads another table without joining it: use the
+source's own columns, or `exists().where(...)` with a comparison of the two. If one is refused, check who could see the rows before.
+
+Another table is joined only by a condition that must hold and is one comparison, each side of which reads exactly one table (`shares.c.doc_id == docs.c.id`).
+**Some scopes that limited the rows rightly are refused too,** as their join is written another way. Put the same words into `exists().where(...)`:
+
+- a function over both tables (`func.ST_DWithin(zones.c.geom, places.c.geom, 5)`), an operator of your own (`.op('@>')`), a difference of the two, `in_()` over the other's columns, a `case()`, or a condition in `cast()` or
+  compared with true;
+- a join in `text()` or `literal_column()`, or inside a `not_()`, beside a condition on the other table's column;
+- a join in one part of an `or_()`: `or_(docs.c.owner == me, exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == me))`;
+- the same value for both tables (`and_(people.c.id == 1, profiles.c.person_id == 1)`);
+- a column of a `lateral()`.
+
+A condition on a table of one row, such as a table of settings, is read by `select(settings.c.year).scalar_subquery()`.
+
+The check finds a table that nobody joined. It does not judge the join, which may still hold for every pair of rows, and it does not read `text()`, a subquery
+or Django's `extra(tables=...)`. It concerns `SQLTable` alone. A scope that is no SQL expression, such as plain text, a function or a `select()` without its `in_()`, now raises `TypeError`, as a
+`base_filter` does.
+
+**Two more limits that showed everything are refused:**
+
+- **One of no conditions.** `or_(*(docs.c.team_id == team for team in teams))` for a user of no team, and on OpenSearch and Elasticsearch
+  `{'bool': {'should': []}}`, showed every row; they raise `SchemaError`, wherever they stand in the limit. Use `docs.c.team_id.in_(teams)`, or
+  `{'terms': {'team': teams}}`: an empty list then matches nothing. **A query builder hides the empty list:** it drops an empty
+  `should`, and what it leaves limits nothing or, inside an "or", admits everything, unseen. Test the list before you build "one of" from it; so on Django, where an empty
+  list of `Q()` joined by `|` is no condition.
+- **A `scope` or `base_filter` on `SearchTable` or `MongoTable` that is no mapping.** `scope=user.tenant and {'tenant': user.tenant}` is `''` for a user without
+  a tenant, which was taken for no limit; it raises `TypeError`. If your app passes `False` or `''` on purpose for "no limit"
+  (`scope=not user.is_admin and {...}`), write `scope=None if user.is_admin else {...}`. A list of pairs and a Pydantic model raise too: pass `dict(pairs)` or
+  `model.model_dump()`. `{}` still means no limit.
+
+Such a mistake raises also where the user's request holds one of its own, which was answered with its code before.
 
 **A filtered search by meaning on Elasticsearch is exact up to 10,000 matching documents, and further where you allow it (#727).** Under a filter whose
 documents lie far from the query, Elasticsearch fills the page with others than the nearest. A request with a filter (the user's, the `base_filter` or a
@@ -29,9 +71,9 @@ a time, 60 at 20 at once, on a machine busy with other work, so 2.7.0's times to
 **`DjangoTable` answers more, and one shape it ranked wrongly is refused (#714):** a QuerySet filtered on a window function, a `TimeField` on MySQL and MariaDB and the way back of a
 `GenericRelation` are answered; the related rows of a parent whose primary key a multi-table subclass does not share are refused.
 
-These faults and others below came to light as every line of the library was changed in turn, 13,865 small changes, each run on the offline tests and, where those missed it, on every database and search engine that runs the line, to see whether a test notices (#714). Each change a caller can see now fails a test.
+These faults and others below came to light as every line of the library was changed in turn, 13,865 small changes, each run on the offline tests and, where those missed it, on every database and search engine that runs the line, to see whether a test notices (#714). Each change a caller can see now fails a test, the wording of a message aside.
 
-**Upgrade impact:** no public name is removed. One declaration must change: a `DjangoTable` that reads the related rows of a parent whose primary key its model does not share no longer builds, which stops an application at its start. An answer can change for a filtered request with a `query_vector` on Elasticsearch, for a text search on a UUID column that is
+**Upgrade impact:** no public name is removed. A `scope` or `base_filter` that reads a table nothing joins, that asks for one of no conditions, or that is of the wrong type now raises (above). One declaration must change: a `DjangoTable` that reads the related rows of a parent whose primary key its model does not share no longer builds, which stops an application at its start. An answer can change for a filtered request with a `query_vector` on Elasticsearch, for a text search on a UUID column that is
 stored as 32 digits, and for a request with `ranked` over more matches than the search engine's window. Look here if you have one of these:
 
 *An Elasticsearch table with `vector_search`:*
