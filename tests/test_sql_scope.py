@@ -366,6 +366,12 @@ REFUSED = {
     'a-function-of-two-tables-that-is-null-for-most': Unlimited(
         people, func.nullif(archive.c.tenant, people.c.id) == MINE, 'archive', EVERY
     ),
+    'a-value-chosen-from-two-tables-compared-with-an-own-column': Unlimited(
+        people, func.coalesce(func.nullif(archive.c.tenant, MINE), people.c.tenant) == people.c.tenant, 'archive', EVERY
+    ),
+    'an-own-column-compared-with-a-value-chosen-from-two-tables': Unlimited(
+        people, people.c.tenant == func.coalesce(func.nullif(archive.c.tenant, MINE), people.c.tenant), 'archive', EVERY
+    ),
     'a-list-of-a-value-and-an-own-column': Unlimited(
         people, archive.c.tenant.in_([MINE, people.c.tenant]), 'archive', EVERY
     ),
@@ -933,6 +939,18 @@ def test_a_pair_over_a_third_table_is_refused_beside_child_text(db: Databases):
             child_text=ChildText(notes, 'person_id'),
         )
     checked_message(refused, 'full_text_search', 'profiles')
+
+
+def test_a_pair_over_the_childs_columns_is_taken_where_the_base_filter_reads_the_child_too():
+    """PRD-F31, PRD-F50: the base filter joins the notes, whose text the pair ranks by. Catches one that takes the other's
+    table away."""
+    table = table_of(
+        people,
+        base_filter=and_(notes.c.person_id == people.c.id, notes.c.public),
+        full_text_search=words_search(_by_note),
+        child_text=ChildText(notes, 'person_id'),
+    )
+    assert table is not None
 
 
 def _by_profile(words: Any) -> tuple[Any, Any]:

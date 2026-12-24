@@ -123,6 +123,7 @@ async def test_a_bool_query_of_an_empty_should_is_refused_before_anything_is_sen
     [
         {'bool': {'must': [{'term': {'tenant': 1}}], 'should': [], 'filter': []}},
         {'bool': {'must_not': [{'term': {'tenant': 2}}], 'should': []}},
+        {'bool': {'filter': [{'term': {'tenant': 1}}], 'should': []}},
         {'bool': {'must': [], 'filter': []}},
         {'bool': {}},
         {'term': {'bool': {'value': 'a field of that name'}}},
