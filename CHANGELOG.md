@@ -27,8 +27,15 @@ If you cannot upgrade at once, put the text in parentheses: `text("(tenant = :t 
   `text('owner = :id')` with 100 let every level through. Each limit now has its own.
 - SQL text with an `OR` inside an `and_()`, a `not_()`, a comparison or a subquery of your own limit was written without parentheses too: `and_(text("pinned OR public"), docs.c.tenant == 1)` showed
   the pinned rows of every tenant. It now stands as the one condition it looks like. Outside this library SQLAlchemy still writes it as it is.
-- With a `total_cache` or an `options_cache`, a limit that asks the database who the user is (`func.current_setting('app.tenant')`, or SQL text that may) shared one entry between users. Such a request now reads and
-  keeps nothing in a cache, unless you pass a `cache_namespace`.
+- With a `total_cache` or an `options_cache`, a limit, a source or a column that asks the database who the user is shared one entry between users: the second saw the first one's total and option lists. That is
+  `func.current_setting('app.tenant')`, `current_user` in SQL text or a `literal_column()`, or a function of your own, on `SQLTable` and in a QuerySet of `DjangoTable`. Such a request now reads and keeps nothing in a
+  cache, unless you pass a `cache_namespace`.
+
+**Three rarer cases of a shared cache entry are closed too.** You are affected if you use a cache and
+
+- your session chooses the database by the mapped class or by the statement (a `get_bind()` of your own), with a tenant in each database;
+- a column's type is a class of your own whose Python reads who asks, as a mask does; or
+- two PyMongo databases on one client read values differently, by a `TypeDecoder` of yours.
 
 **On `DjangoTable`, SQL text in the QuerySet could read another row's owner.** A QuerySet with `extra(where=...)` or `RawSQL` that names a joined table, beside a filter across a many-valued relation and an aggregate in the
 table's `annotations` (or `distinct('field')`), had that text read the tables of the table's own statement: a condition on the owner's name could be answered with the creator's, and show the rows of another owner. The
@@ -47,8 +54,8 @@ QuerySet's own SQL now finds the keys, unchanged.
   too; `select(Manager).subquery()` shows its own.
 
 **Upgrade impact:** a table with one such limit, as in the second case above, answers a search with fewer rows, the right ones. Every limit now stands in parentheses in the SQL that is
-sent, which matters to a plan you pinned by the text of a statement. A `text()` that ends in a `--` comment is a syntax error now; take the comment out. A table whose limits hold SQL text counts each time where it read a cache before: pass a
-`cache_namespace` that names what the text depends on, or write the limit with columns.
+sent, which matters to a plan you pinned by the text of a statement. A `text()` that ends in a `--` comment is a syntax error now; take the comment out. A table whose SQL calls a function the library does not know, names a variable of the
+session, or holds a comment or a backslash counts each time where it read a cache before: pass a `cache_namespace` that names what the answer depends on. SQL text of plain conditions is cached as before.
 
 ### Security
 
@@ -58,6 +65,16 @@ sent, which matters to a plan you pinned by the text of a statement. A `text()` 
 - `SQLTable` refuses a limit that is a value and no condition, as `scope=docs.c.tenant`, which showed every row whose tenant is not 0; compare it. A number column that stands for true or false needs `== 1`.
 - `DjangoTable` finds the rows of a QuerySet with SQL text by that QuerySet's own SQL (PRD-J1).
 - `SearchTable` refuses the limits named above, and `SearchTable` and `MongoTable` copy a limit when it is passed (PRD-F31).
+- A cache is keyed by the database a session chooses for the statement itself, by what a type of your own sends and by PyMongo's codec options, and a total from a store of your own counts only if it is a whole number (PRD-C15,
+  PRD-C19).
+- An error of a `shape` hook's result no longer holds the row's values.
+- A request of 68 KB with 32,000 mistakes deep in its `searchBuilder` took 3.7 GB before it was refused; it now takes 15 MB (PRD-P22). Every version is affected, on every route.
+- A request that names one column with an option list 1,000 times got 1,000 lists, each with statements of its own: 51 MB and minutes. A column's list now goes under at most four keys (PRD-R8). You are affected if a column has
+  `options=True`.
+- A word a request repeats is asked of the database once: 64 repeated searches took `MongoTable` 10 s over 30,000 documents. The guide says what the largest request costs on each engine, and how to set a time limit on MongoDB:
+  set one where strangers reach the table.
+- A request within the library's budget that OpenSearch finds too large (more than 512 words on `text+keyword` columns) is answered with `request_too_large` and not raised.
+- `SearchTable` refuses a `range` with no bound at all, and its messages say what to write for no document instead of how to drop the limit.
 - A value that Django refuses in the query of a `full_text_search` is in no message.
 - The `distance_column` and the nearest chunk's columns are read under the limits too: with a `unique_key` that two tenants share, a row showed the distance of the other's.
 
@@ -69,6 +86,11 @@ sent, which matters to a plan you pinned by the text of a statement. A `text()` 
 - The guide's section "A filter per user" now says what a filter does in cases it left out: a `None` in it shows the rows without a tenant; OpenSearch's `term` on an
   analysed text field matches single words, so `acme` shows `Acme Labs`; a `not_in(select(...))` or `~exists()` over two tables, one of which the source joins, needs an alias, or it can hide too little;
   and a scope chooses documents and not their chunks.
+- `SearchTable` on OpenSearch no longer hangs on a page of a `date_nanos` column that ends on a document without a value.
+- The guide and the README's example now say to put your app's sign-in on the route, and to render every column of a user's text with `DataTable.render.text()`: a cell is sent as it is stored, and DataTables writes it as HTML.
+- The guide now says what it left out: a column that `RowHooks(shape=...)` drops can still be searched, and so guessed; `scope=user.tenant and ...` is no limit for a user whose tenant is `None`; the order by relevance
+  (OpenSearch, Elasticsearch, SQLite's FTS5) can tell whether a word is in anybody's document; how long an answer takes can tell a little about hidden rows.
+- The example of `SQLTable` in the Django guide left out the `is_active` filter of the view it replaces.
 - The guide now says that a `unique_key` must be unique among all tenants' rows, and that a `cache_namespace` shared by users for whom the cluster itself hides documents shares their totals.
 
 ## [2.8.1] - 2026-12-24

@@ -2351,3 +2351,30 @@ def test_a_failure_inside_a_serializer_of_the_apps_own_is_pydantics_unchanged():
     with pytest.raises(PydanticSerializationError, match='the reading cannot be written') as raised:
         DTResponse(draw=1, data=[{'reading': Reading()}]).model_dump_json()
     assert 'which no JSON can hold' not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        pytest.param(lambda bad: {'searchBuilder': deep_tree(60, bad)}, id='a deep tree'),
+        pytest.param(lambda bad: {'columns': bad}, id='columns'),
+        pytest.param(lambda bad: {'columns': [{'data': 'a'}], 'order': bad}, id='order'),
+        pytest.param(lambda bad: {'search': {'multi_values': bad}}, id='a list of values'),
+    ],
+)
+def test_a_request_of_many_mistakes_is_read_up_to_the_first(body: Callable[[list[Any]], dict[str, Any]]):
+    """PRD-P22: Pydantic kept every mistake with its whole path, 3.7 GB for a tree of 68 KB, outside Python's memory,
+    which `tracemalloc` does not see. So the mistakes are counted. Catches a list of the protocol read to its end."""
+    with pytest.raises(MalformedRequestError):
+        parse_request(body([1] * 1000))
+    with pytest.raises(ValidationError) as refused:
+        DTParams.model_validate(body([1] * 1000))
+    assert refused.value.error_count() == 1
+
+
+def deep_tree(levels: int, criteria: list[Any]) -> dict[str, Any]:
+    """A SearchBuilder tree of ``levels`` groups, one in the other, the last holding ``criteria``."""
+    tree: dict[str, Any] = {'criteria': criteria}
+    for _ in range(levels):
+        tree = {'criteria': [tree]}
+    return tree

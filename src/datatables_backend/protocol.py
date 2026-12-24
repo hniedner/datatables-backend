@@ -23,6 +23,7 @@ from typing import Literal
 from typing import LiteralString
 from typing import Protocol
 from typing import TypeGuard
+from typing import TypeVar
 from typing import cast
 from typing import get_args
 
@@ -31,6 +32,7 @@ from pydantic import BaseModel
 from pydantic import BeforeValidator
 from pydantic import ConfigDict
 from pydantic import Discriminator
+from pydantic import FailFast
 from pydantic import Field
 from pydantic import PrivateAttr
 from pydantic import SerializerFunctionWrapHandler
@@ -160,6 +162,12 @@ def _data_named(value: object) -> object:
 _DataName = Annotated[str, BeforeValidator(_data_named)]
 
 
+_Item = TypeVar('_Item')
+#: A list of the request, read up to its first mistake: Pydantic keeps each with its whole path, so 32,000 of them in a
+#: deep SearchBuilder tree took 54,000 bytes for each byte sent (PRD-P22)
+_Items = Annotated[list[_Item], FailFast()]
+
+
 class _Model(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra='ignore')
 
@@ -200,7 +208,7 @@ class GroupedSearch(_Model):
     """A grouped search (``columns([a, b]).search()`` and its fixed form): a smart search over the request columns at
     these indexes (PRD-F46). The name of a fixed one is not read."""
 
-    columns: list[Annotated[int, BeforeValidator(_column_index)]]
+    columns: _Items[Annotated[int, BeforeValidator(_column_index)]]
     term: _Term
 
 
@@ -211,12 +219,12 @@ class Search(_Model):
     regex: _Boolean = False
     #: Not part of the DataTables protocol: a column's multi-select may send its values as a list here; the global
     #: search refuses one
-    multi_values: list[str] | None = None
+    multi_values: _Items[str] | None = None
     #: DataTables' fixed searches, each one more search ANDed with this one (PRD-F46)
-    fixed: list[FixedSearch] = Field(default=[], max_length=MAX_FIXED_SEARCHES)
+    fixed: _Items[FixedSearch] = Field(default=[], max_length=MAX_FIXED_SEARCHES)
     #: DataTables 3's grouped searches, on the global search only, where DataTables sends them: a column's are refused
-    groups: list[GroupedSearch] = Field(default=[], max_length=MAX_FIXED_SEARCHES)
-    groupsFixed: list[GroupedSearch] = Field(default=[], max_length=MAX_FIXED_SEARCHES)
+    groups: _Items[GroupedSearch] = Field(default=[], max_length=MAX_FIXED_SEARCHES)
+    groupsFixed: _Items[GroupedSearch] = Field(default=[], max_length=MAX_FIXED_SEARCHES)
 
     @property
     def grouped(self) -> list[GroupedSearch]:
@@ -349,7 +357,7 @@ def _entry_text(entry: object) -> str:
     return str(entry)
 
 
-_Entries = Annotated[list[str], BeforeValidator(_entries)]
+_Entries = Annotated[_Items[str], BeforeValidator(_entries)]
 
 
 class ColumnControl(_Model):
@@ -446,7 +454,7 @@ class BuilderCriterion(_Model):
     data: str = ''
     type: str = ''
     #: Each value with SearchBuilder 2's HTML escapes read back (PRD-F27), before PRD-F14 measures it
-    value: Annotated[list[str], AfterValidator(_unescaped)] = []
+    value: Annotated[_Items[str], AfterValidator(_unescaped)] = []
 
     @model_validator(mode='before')
     @classmethod
@@ -466,7 +474,7 @@ class BuilderGroup(_Model):
     is refused (PRD-P6): read as a group, its condition would add nothing, with no sign."""
 
     logic: Literal['AND', 'OR'] = 'AND'
-    criteria: list[SearchNode] = []
+    criteria: _Items[SearchNode] = []
 
     @model_validator(mode='before')
     @classmethod
@@ -560,12 +568,12 @@ class DTParams(_Model):
     draw: _Integer = Field(default=0, ge=0, le=MAX_PAGING_NUMBER)
     start: _Integer = Field(default=0, ge=0, le=MAX_START)
     length: Annotated[_Integer, AfterValidator(_page_length)] = Field(default=10, ge=ALL_ROWS, le=MAX_PAGING_NUMBER)
-    columns: list[DTColumn] = []
-    order: list[DTOrder] = []
+    columns: _Items[DTColumn] = []
+    order: _Items[DTOrder] = []
     search: Search = Search()
     searchBuilder: BuilderGroup | None = None
     #: SearchPanes' selections by pane key, the ``data`` of a request column (PRD-F47); an empty pane selects nothing
-    searchPanes: Annotated[dict[str, list[str | None]], BeforeValidator(_panes)] = {}
+    searchPanes: Annotated[dict[str, _Items[str | None]], BeforeValidator(_panes)] = {}
     #: Present on every SearchPanes request; it asks for the option lists (PRD-R8)
     searchPanes_options: PaneModes | None = None
     #: The pane SearchPanes changed last, by its key in ``searchPanes``: its own selection is left out of its counts
@@ -676,7 +684,8 @@ class DTResponse(_Model):
 
     #: The app builds the answer, so a name it does not have is the app's mistake (`error_code=`, the name before 0.5.0,
     #: or `records_total=`), refused, unlike a request's unknown key (PRD-R5)
-    model_config: ClassVar[ConfigDict] = ConfigDict(extra='forbid')
+    #: An error of a row hook's result tells the field, not the row's values, which would reach the app's log
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra='forbid', hide_input_in_errors=True)
 
     draw: int
     recordsTotal: int = 0

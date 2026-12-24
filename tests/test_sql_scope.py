@@ -17,6 +17,7 @@ from typing import cast as typing_cast
 from typing import override
 import warnings
 
+from pydantic import ValidationError
 import pytest
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
@@ -60,14 +61,17 @@ from sqlalchemy.orm import mapped_column
 from sqlalchemy.orm import relationship
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.sql.functions import FunctionElement
+from sqlalchemy.types import TypeDecorator
 
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
 from datatables_backend import OptionsCache
+from datatables_backend import RowHooks
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
 from datatables_backend import VectorSearch
+from datatables_backend._sqlalchemy.session import may_read_the_session
 from datatables_backend.sqlalchemy import ChildText
 from datatables_backend.sqlalchemy import ChildVectors
 from datatables_backend.sqlalchemy import SQLTable
@@ -1440,14 +1444,38 @@ def test_a_limit_means_the_same_over_a_table_with_child_texts(db: Databases, sco
     assert set(ids(found)) <= set(kept)
 
 
-@pytest.mark.parametrize('scope', [text('tenant = asking()'), people.c.tenant == func.asking()], ids=['text', 'func'])
+@pytest.mark.parametrize(
+    'scope',
+    [
+        text('tenant = asking()'),
+        text("tenant = asking/*'*/() and name <> '*/'"),
+        people.c.tenant == func.asking(),
+        func.asking(people.c.tenant) == people.c.tenant,
+        people.c.tenant == literal_column('asking()'),
+        people.c.tenant == cast(literal_column('"asking"()'), Integer),
+        people.c.tenant.in_([func.asking()]),
+        case((people.c.tenant == func.asking(), 1), else_=0) == 1,
+        people.c.tenant.in_(select(func.asking())),
+    ],
+    ids=[
+        'text',
+        'text-with-a-comment',
+        'func',
+        'func-of-a-column',
+        'literal-column',
+        'quoted-name',
+        'in-a-list',
+        'in-a-case',
+        'in-a-subquery',
+    ],
+)
 def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scope: Any):
-    """PRD-C15, PRD-F31: two users' statements are the same where a function of the database says who asks. Catches the
-    total and the option list of the first shown to the second. With a `cache_namespace` of each user's own the
-    entries are kept."""
+    """PRD-C15, PRD-F31: two users' statements are the same where a function of the database says who asks, however it
+    is written and whatever it is given. Catches the total and the option list of the first shown to the second. With a
+    `cache_namespace` of each user's own the entries are kept."""
     asking = [MINE]
     raw: Any = db.session.connection().connection.driver_connection
-    raw.create_function('asking', 0, lambda: asking[0])
+    raw.create_function('asking', -1, lambda *_given: asking[0])
     table = SQLTable(
         people,
         [Column('id'), Column('name', options=True)],
@@ -1462,6 +1490,118 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
             answer = table.fetch_sync(params, db.session, scope=scope, **options)
             assert (answer.recordsTotal, answer.columnControl is not None) == (2, True)
             assert [one.value for one in (answer.columnControl or {})['name']] == names
+
+
+@pytest.mark.parametrize(
+    ('dialect', 'sql', 'asks'),
+    [
+        ('postgresql', "tenant = ANY (ARRAY[current_setting('app.tenant')::int])", True),
+        ('postgresql', 'tenant = ANY (ARRAY[current_user])', True),
+        ('postgresql', "name = 'a\\' || current_user || '\\'", True),
+        ('postgresql', "name = $a$'$a$ || current_user || $a$'$a$", True),
+        ('postgresql', "words @@ to_tsquery('simple', $1) AND tags @> $2 AND doc #>> '{a}' = 'current_user'", False),
+        ('postgresql', 'app.now() > made', True),
+        ('oracle', "name = q'[']' || USER || q'[']'", True),
+        ('oracle', "tenant = SYS_CONTEXT('app', 'tenant')", True),
+        ('mysql', 'tenant = @tenant', True),
+        ('mysql', 'tenant = @`tenant`', True),
+        ('mysql', 'tenant = @@session.tenant', True),
+        ('mysql', "name = '' # '\n or name = current_user() # '", True),
+        ('mssql', "tenant = SESSION_CONTEXT(N'tenant')", True),
+        ('mssql', 'owner = SUSER_SNAME()', True),
+        ('mssql', "[user].[current_user] = ? AND lower([user].[a (b)]) LIKE ? ESCAPE '\\'", False),
+        ('mssql', "[a'b] = CURRENT_USER AND [a'b] = ?", True),
+        ('sqlite', '"user".id IN (SELECT id FROM "user") AND \'user()\' <> ?', False),
+    ],
+)
+def test_sql_that_asks_who_the_user_is_is_told_from_sql_that_does_not(dialect: str, sql: str, asks: bool):
+    """PRD-C15: the ways the databases CI has no two users on write a value of the session, read as the library reads
+    the SQL it sends. Not through the public API: each needs a server and its own session. Catches one read as an
+    ordinary name, whose total is shown to the next user, and an ordinary statement that would never be cached."""
+    assert may_read_the_session(sql, brackets=dialect == 'mssql') is asks
+
+
+def _cached(source: Any = people, *columns: Column, **options: Any) -> SQLTable:
+    """A table with both caches whose `name` has an option list."""
+    listed = columns or (Column('id'), Column('name', options=True))
+    return SQLTable(
+        source, listed, unique_key='id', total_cache=TotalCache(60), options_cache=OptionsCache(60), **options
+    )
+
+
+def _shown(table: SQLTable, session: Any, **options: Any) -> tuple[int, list[Any]]:
+    """The total and the list of names, on a request that filters, so that the total may come from the cache."""
+    answer = table.fetch_sync(request('id', 'name', search={'value': 'n'}), session, **options)
+    return answer.recordsTotal, [one.value for one in (answer.columnControl or {})['name']]
+
+
+@pytest.mark.parametrize('entry', ['scope', 'base_filter'])
+def test_a_limit_whose_value_is_read_when_it_is_sent_is_read_for_every_request(db: Databases, entry: str):
+    """PRD-F31, PRD-C15: `bindparam(callable_=...)` gives each request's tenant, beside requests that write the same
+    condition with a value, which share SQLAlchemy's compiled statement. Catches the value sent as NULL, which a
+    limit by `is_distinct_from` answers with the rows it hides, and one request's total shown to the next."""
+    asking: list[int] = [MINE]
+    limit = people.c.tenant.is_distinct_from(bindparam('me', callable_=lambda: asking[0]))
+    base: Any = {'base_filter': limit} if entry == 'base_filter' else {}
+    scope: Any = {'scope': limit} if entry == 'scope' else {}
+    table = _cached(**base)
+    for _ in range(2):
+        for asking[0], names in ((MINE, ['Bob', 'Dee']), (THEIRS, ['Ann', 'Cy'])):
+            written = people.c.tenant.is_distinct_from(asking[0])
+            assert _shown(_cached(), db.session, scope=written) == (2, names)
+            assert _shown(table, db.session, **scope) == (2, names)
+
+
+class Masked(TypeDecorator[str]):
+    """A type of the app's that shows a name only to whom it was made for."""
+
+    impl = String
+    cache_ok = True
+
+    def __init__(self, shown: bool) -> None:
+        super().__init__()
+        self.shown: bool = shown
+
+    @override
+    def process_result_value(self, value: str | None, dialect: Any) -> str | None:
+        return value if self.shown else '***'
+
+
+def test_a_list_read_through_a_type_of_the_apps_is_shared_only_under_that_type(db: Databases):
+    """PRD-C19: two sources that read one column through two types of the app's, one of which masks it, on one options
+    cache. Catches the names shown where the second masks them: both send the same SQL."""
+    cache = OptionsCache(60)
+    found = []
+    for shown in (True, False):
+        seen = select(people.c.id, type_coerce(people.c.name, Masked(shown)).label('name')).subquery('seen')
+        table = SQLTable(seen, [Column('id'), Column('name', options=True)], unique_key='id', options_cache=cache)
+        found.append(_shown(table, db.session)[1])
+    assert found == [['Ann', 'Bob', 'Cy', 'Dee'], ['***'] * 4]
+
+
+@pytest.mark.parametrize('stored', [-3, True, 2.0, '5', b'5'], ids=repr)
+def test_a_stored_total_that_is_no_count_is_counted_again(db: Databases, stored: Any):
+    """PRD-C15: a store of the app's own (Redis gives text) hands back what it holds. Catches it shown as the total."""
+
+    class Wrong:
+        def get(self, key: str) -> Any:
+            return stored
+
+        def put(self, key: str, total: int) -> None:
+            pass
+
+    table = table_of(people, total_cache=Wrong())
+    assert table.fetch_sync(request('id', column={'id': '1'}), db.session).recordsTotal == len(EVERY)
+
+
+def test_an_error_of_a_shape_hook_holds_no_value_of_the_row(db: Databases):
+    """PRD-E8: a `shape` that returns something other than a dict, as a model without its `model_dump()`, fails when
+    the answer is built. Catches the row's values in the message, which an app's log keeps."""
+    table = table_of(people, row_hooks=RowHooks(shape=lambda row: typing_cast('Any', [('name', 'Ann')])))
+    with pytest.raises(ValidationError) as refused:
+        table.fetch_sync(request('id', 'name'), db.session)
+    assert 'data.0' in str(refused.value)
+    assert 'Ann' not in str(refused.value)
 
 
 @pytest.mark.filterwarnings('ignore:Invoking or_')

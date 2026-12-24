@@ -62,6 +62,8 @@ MALFORMED = {
         'event': 'datatables_request_malformed',
     }
 }
+#: The row the Django page's two views leave out, by the QuerySet's filter and by `base_filter`
+GONE = {'id': 4, 'email': 'gone@example.org', 'joined': dt.date(2026, 1, 1), 'is_active': False}
 # Too deep for json.loads where the C stack is small (macOS): a RecursionError the view answers 422. Where the stack
 # is larger (Linux), it decodes, and the library refuses the object it holds: 422 too.
 NESTED = b'{"a":' * 100_000 + b'1' + b'}' * 100_000
@@ -86,11 +88,13 @@ def page_scope(page: str, tmp_path: Path, blocks: int = 1, **names: Any) -> dict
         sa.Column('id', sa.Integer, primary_key=True),
         sa.Column('email', sa.String),
         sa.Column('joined', sa.Date),
+        sa.Column('is_active', sa.Boolean, default=True),
     )
     engine = sa.create_engine('sqlite://', poolclass=sa.StaticPool)  # one connection: the in-memory data stays
     metadata.create_all(engine)
     with engine.begin() as connection:
-        connection.execute(sa.insert(table), ROWS)
+        for row in [*ROWS, *([GONE] if page == 'django.md' else [])]:
+            connection.execute(sa.insert(table), row)
     script = tmp_path / page.replace('.md', '_view.py')
     script.write_text(block, encoding='utf-8')
     return runpy.run_path(str(script), {'users_table': table, 'engine': engine, **names}, run_name='views')
@@ -121,7 +125,7 @@ def django_client(request: pytest.FixtureRequest, django_configured: None, tmp_p
         if Member._meta.db_table in connection.introspection.table_names():
             editor.delete_model(Member)
         editor.create_model(Member)
-    for row in [*ROWS, {'id': 4, 'email': 'gone@example.org', 'joined': dt.date(2026, 1, 1), 'is_active': False}]:
+    for row in [*ROWS, GONE]:
         Member.objects.create(**row)
     scope = page_scope('django.md', tmp_path, blocks=1 if request.param == 'DjangoTable' else 2, Member=Member)
     urlpatterns[:] = [urls.path('users/table', scope['users_table_view'])]

@@ -21,6 +21,7 @@ from django.db.models import Model
 from django.db.models import QuerySet
 from django.db.models import Subquery
 from django.db.models.expressions import Col
+from django.db.models.expressions import RawSQL
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import MetaData
 from sqlalchemy import Table
@@ -35,8 +36,6 @@ from ..columns import FullTextSearch
 from ..columns import VectorSearch
 from ..protocol import SchemaError
 from ..sqlalchemy import ChildVectors
-from .session import SelectedKeys
-from .session import may_ask_the_session
 from .source import KEY
 from .source import TEXT_MATCH
 from .source import TEXT_SCORE
@@ -506,7 +505,7 @@ def queryset_rows(queryset: QuerySet[Model], *, grouped: bool, windowed: bool) -
     return queryset.order_by()
 
 
-def _keys(queryset: QuerySet[Model]) -> SelectedKeys:
+def _keys(queryset: QuerySet[Model]) -> RawSQL:
     """The keys ``queryset`` selects, as the SQL it has on its own. In a subquery of Django's its tables would be
     renamed and SQL text of the app's (``extra(where=...)``, ``RawSQL``) would not, so that a table it names would be
     the outer statement's: a condition on the owner could read the creator."""
@@ -514,7 +513,7 @@ def _keys(queryset: QuerySet[Model]) -> SelectedKeys:
     keys = ordered.values('pk')
     query = cast('DjangoQuery', cast('object', keys.query))
     sql, params = query.get_compiler(using=keys.db, elide_empty=False).as_sql()
-    return SelectedKeys(sql, params, asks=may_ask_the_session(query))
+    return RawSQL(sql, params)  # noqa: S611  # Django's own SQL, its values apart
 
 
 def _repeats_distinct(query: DjangoQuery, *, windowed: bool) -> bool:

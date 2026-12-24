@@ -1514,7 +1514,7 @@ values, and it sees nothing else.
   `recordsTotal`, so one scope can be shown the total of another. That state is row-level security or `SET ROLE`
   on PostgreSQL, a tenant per schema through `search_path`, and `USE` of
   another database on MySQL or SQL Server. A scope written into the source, the base filter or the `scope` of `fetch`
-  is told apart. Give each such scope a `TotalCache` of its own. An `OptionsCache` keeps its lists the same way
+  is told apart, and one that asks the session in the SQL itself is not cached (`current_setting('app.tenant')`, `current_user`, a function of yours). Give each such scope a `TotalCache` of its own. An `OptionsCache` keeps its lists the same way
   (PRD-C19), so it shares them across such scopes too, which shows one scope the values of another: give each such
   scope an `OptionsCache` of its own as well.
 - **Example:** one engine, one `SQLTable` with a cache, and `SET ROLE` per request with a row-level security
@@ -1633,9 +1633,10 @@ values, and it sees nothing else.
 
 ### A query text ranks by how rare its words are in the whole index
 
-- **What you see:** a user's rows can change places when other users' documents hold the same words, as both engines score a word by the documents of the whole index (shard), inside a `scope` too. No row and no count of
-  another user is shown. Where even that order must tell nothing, give each tenant an index.
-- **How it is known:** MEASURED 2026-12-24 on OpenSearch 3.10.0 and Elasticsearch 9.5.7.
+- **What you see:** a user's rows can change places when other users' documents hold the same words, as the engines score a word by the documents of the whole index (shard), inside a `scope` too. No row and no count of
+  another user is shown, but a user who can store two documents can learn from their order **whether a word is in anybody's document**. SQLite's FTS5 (`bm25()`) does the same; PostgreSQL's `ts_rank` does not.
+- **What to do** where that must not be learnt: an index, or an FTS5 table, for each tenant; or a score that counts no other documents, such as one `constant_score` query for each word.
+- **How it is known:** MEASURED 2026-12-24 on OpenSearch 3.10.0, Elasticsearch 9.5.7 and SQLite.
 - **Requirement:** PRD-F50.
 
 ### A search by meaning counts its hits, and its filters go inside the `knn` clause
@@ -2135,12 +2136,12 @@ the ASCII or the other character there. The set is computed from Unicode, not li
 
 - **What you see:** an index takes 1,000 fields by default (`index.mapping.total_fields.limit`), and a text+keyword
   field is two of them (the field and its multi-field). A table of searchable columns on distinct fields therefore
-  reaches that limit, about 500 text+keyword columns, before the budget of 960 conditions. The budget itself keeps the
-  widest `bool` the library builds at 960 clauses, within the default `indices.query.bool.max_clause_count` of 1,024,
-  which a server counts per `bool`.
+  reaches that limit, about 500 text+keyword columns, before the budget of 960 conditions. OpenSearch also takes at most
+  1,024 clauses in one search (`indices.query.bool.max_clause_count`) and counts a word on a text+keyword column as two and a phrase as one for each of its words, so more than 512 words on such columns are over it, within the budget.
+  The library answers what the cluster refuses for it with `request_too_large`, as a request over the budget. Elasticsearch 9 sets its limit by its memory (3,449 on a small server).
 - **Example:** the live test of the budget reads 960 columns that name one field, so it does not try the field limit.
 - **How it is known:** the clause limit MEASURED 2026-11-22 on OpenSearch 3.10.0 and 2.19.7
-  (`docs/decisions/005-the-largest-request-the-bounds-allow.md`); the field limit: documented, not run.
+  (`docs/decisions/005-the-largest-request-the-bounds-allow.md`), and that it counts through every `bool` MEASURED 2026-12-24 on 3.10.0: 512 words passed, 520 did not; the field limit: documented, not run.
 - **Requirement:** PRD-C17.
 
 ### OpenSearch 3.0 and 2.19 fold ASCII letters only, and 2.19 is slow on long exact matches
@@ -2860,6 +2861,25 @@ in CI) unless an entry says otherwise.
   OpenSearch answers when `cancel_after_time_interval` cancels a request, and whether `search.default_search_timeout`
   applies to the count API, are unknown.
 - **Requirement:** PRD-E9, PRD-E14.
+
+### The largest request takes seconds to minutes on a large table
+
+- **What you see:** the budget of 960 conditions (PRD-C17) bounds a request's size and not its time. One small request, under 60 KB, can keep a database busy for as long as this:
+
+  | Request | SQLite, 100,000 rows | PostgreSQL, 200,000 | MongoDB, 100,000 | OpenSearch, 100,000 | Elasticsearch, 100,000 |
+  |---|---|---|---|---|---|
+  | 320 words of a letter or two over 3 columns | 11 s | 38 s | 53 s | 0.3 s | 0.6 s |
+  | the same, each negated | 31 s | over 50 s | 71 s | refused | over 50 s |
+  | 192 values of 255 characters | 0.3 s | 1.4 s | 0.8 s | 36 s | 49 s |
+
+- **What to do:** where people you do not trust reach the table, set the engine's time limit (the table above) and limit the requests of one user in your proxy or app. A time limit for a statement stops each of a request's statements, of which
+  an answer with option lists has a few for each listed column.
+- **PostgreSQL with a nondeterministic ICU collation** refuses `ILIKE` (seen on 18.7), so every "contains" search on such a column raises `NotSupportedError`. Give the table a source that reads the column under another collation,
+  `select(people.c.id, people.c.name.collate('und-x-icu').label('name')).subquery()`, or declare the column `searchable=False`.
+- **Unicode normalisation** of a stored text of tens of thousands of accent marks grows with the square of its length: `normalize()` in a PostgreSQL column expression took 12 s for one value of 50,000 marks and did not stop at
+  `statement_timeout`, and a MongoDB collation with `normalization: true` 9 s for a pane selection of 256 values. Limit the length of the text people store.
+- **How it is known:** MEASURED 2026-12-24 on shared small servers (PostgreSQL 18, MongoDB 8.0.40, OpenSearch 3.10.0, Elasticsearch 9.5.7), so roughly.
+- **Requirement:** PRD-C17.
 
 ### A global search costs one condition per word and column, and the budget does not count what the adopter adds
 

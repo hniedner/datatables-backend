@@ -63,6 +63,7 @@ from ._opensearch.clients import is_elastic
 from ._opensearch.clients import is_partial
 from ._opensearch.clients import lower_bound
 from ._opensearch.clients import shard_counts
+from ._opensearch.clients import too_many_clauses
 from ._opensearch.clients import unread_parts
 from ._opensearch.clients import whole
 from ._opensearch.columns import DOCUMENT_ID
@@ -127,6 +128,7 @@ from ._opensearch.vector_check import scripts_answered
 from ._opensearch.vector_check import scripts_answered_async
 from ._opensearch.vector_check import vector_fits
 from ._opensearch.vector_check import vector_not_checked
+from ._plan import REQUEST_TOO_LARGE
 from ._plan import Filter
 from ._plan import Group
 from ._plan import Mistakes
@@ -600,8 +602,29 @@ class SearchTable:
         try:
             request = self._request(params, (scope, *beside), lists)
         except InvalidFilterError as found:
-            kept = await self._read(lists.columns(refused=True), self._limits_query(scope), waits)
-            return extension_lists(refused(params, found), lists, kept)
+            return await self._refused(params, found, (lists, scope), waits)
+        try:
+            return await self._answered(params, request, waits)
+        except Exception as error:
+            if not too_many_clauses(error):
+                raise
+            too_large = mistake('datatables_request_too_large', REQUEST_TOO_LARGE)
+            return await self._refused(params, too_large, (lists, scope), waits)
+
+    async def _refused(
+        self,
+        params: DTParams,
+        found: InvalidFilterError,
+        beside: tuple[Listing, Mapping[str, object] | None],
+        waits: _Waits,
+    ) -> DTResponse:
+        """The answer to the user's mistake, with ColumnControl's lists under the limits alone (PRD-R8)."""
+        lists, scope = beside
+        kept = await self._read(lists.columns(refused=True), self._limits_query(scope), waits)
+        return extension_lists(refused(params, found), lists, kept)
+
+    async def _answered(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
+        """The answer to a request without a mistake, by the way its page is found."""
         if request.nearest is not None:
             return await self._fetch_nearest(params, request, request.nearest, waits)
         if request.counted:

@@ -616,26 +616,35 @@ def test_sql_text_in_a_queryset_reads_the_tables_of_that_queryset(relations: Non
         assert [(row['title'], row['n']) for row in answer.data] == wanted
 
 
-@pytest.mark.parametrize('kind', ['extra', 'raw', 'func', 'in-a-subquery', 'now'])
+@pytest.mark.parametrize(
+    'kind', ['extra', 'raw', 'func', 'of-a-column', 'in-a-when', 'in-an-or', 'in-a-subquery', 'now']
+)
 def test_a_queryset_that_asks_the_session_shares_no_cache_entry(books: None, kind: str):
-    """PRD-C15: SQL text in a QuerySet, or a function of the app's that reads no column, may say who asks, and two users'
+    """PRD-C15: SQL text in a QuerySet, or a function of the database, wherever it stands and whatever it is given, may say who asks, and two users'
     statements are then the same. Catches one user's total and list shown to the next. `Now()` asks nobody, and the
     entry is kept."""
     from django.db import connection
+    from django.db.models import Case
     from django.db.models import Func
     from django.db.models import IntegerField
+    from django.db.models import Q
+    from django.db.models import When
     from django.db.models.functions import Now
 
     asking = [1]
     connection.ensure_connection()
     if connection.vendor != 'sqlite':
         pytest.skip('the function of the database is made on SQLite')
-    connection.connection.create_function('asking', 0, lambda: asking[0])
+    connection.connection.create_function('asking', -1, lambda *_given: asking[0])
+    asked = Func(function='asking', output_field=IntegerField())
     m = orm()
     rows = {
         'extra': m.Book.objects.extra(where=['id <= asking()']),
         'raw': m.Book.objects.filter(id__lte=m.RawSQL('asking()', [])),
-        'func': m.Book.objects.filter(id__lte=Func(function='asking', output_field=IntegerField())),
+        'func': m.Book.objects.filter(id__lte=asked),
+        'of-a-column': m.Book.objects.filter(id__lte=Func('id', function='asking', output_field=IntegerField())),
+        'in-a-when': m.Book.objects.annotate(mine=Case(When(id__lte=asked, then=1), default=0)).filter(mine=1),
+        'in-an-or': m.Book.objects.filter(Q(id__lte=asked) | Q(id__gt=99)),
         'in-a-subquery': m.Book.objects.filter(pk__in=m.Book.objects.extra(where=['id <= asking()'])),
         'now': m.Book.objects.filter(stamped__lte=Now()),
     }[kind]

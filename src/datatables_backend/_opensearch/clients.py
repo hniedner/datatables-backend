@@ -205,6 +205,12 @@ def bad_request(error: Exception) -> bool:
     return status == _BAD_REQUEST
 
 
+def too_many_clauses(error: Exception) -> bool:
+    """Whether the engine refused the search for the number of its clauses (``maxClauseCount``), of which it counts more
+    than the budget does (PRD-C17): two for a word on a ``text+keyword`` column, one for each word of a phrase."""
+    return bad_request(error) and 'maxClauseCount' in repr(error)
+
+
 def whole_number(value: object, minimum: int) -> int | None:
     return value if type(value) is int and value >= minimum else None
 

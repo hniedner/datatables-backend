@@ -63,6 +63,7 @@ from ._mongodb.ranked import key_forms
 from ._mongodb.ranked import ranked_filter
 from ._mongodb.ranked import ranked_key
 from ._mongodb.ranked import ranked_value
+from ._mongodb.ranked import read_as
 from ._plan import Capabilities
 from ._plan import Filter
 from ._plan import Group
@@ -164,12 +165,14 @@ class _Mongo[DB: Database[Any] | AsyncDatabase[Any]]:
         ``cache_identity``), the database's name, the collection and ``document`` (the limits, or a list's pipeline) as
         BSON, so that two values of different types (an ObjectId and its text) never
         share one. The document is encoded with the database's own codec options, as PyMongo sends it: a value only
-        they encode (a UUID under a ``uuidRepresentation``, a type of a ``TypeRegistry``) is keyed, never refused."""
+        they encode (a UUID under a ``uuidRepresentation``, a type of a ``TypeRegistry``) is keyed, never refused; and
+        the options say how a list's values are read, so two of them share none."""
         identity = cache_identity(self.namespace, getattr(self.database, 'client', self.database))
         if identity is None:
             return None
-        encoded = bson.encode(document, codec_options=self.database.codec_options)
-        return cache_key('mongodb', identity, self.database.name, collection, encoded.hex())
+        options = self.database.codec_options
+        encoded = bson.encode(document, codec_options=options)
+        return cache_key('mongodb', identity, self.database.name, collection, encoded.hex(), read_as(options))
 
 
 class _SyncMongo[D: Mapping[str, object]](_Mongo['Database[D]'], SyncWaits):

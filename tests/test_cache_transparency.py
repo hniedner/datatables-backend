@@ -15,14 +15,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import Column as SQLColumn
+from sqlalchemy import Select
+from sqlalchemy import Table
 from sqlalchemy import create_engine
 from sqlalchemy import event
+from sqlalchemy import select
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import async_scoped_session
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import scoped_session
 from sqlalchemy.orm import sessionmaker
@@ -106,6 +111,46 @@ def test_a_cache_answers_every_source_as_no_cache_does(database: tuple[Path, Eng
                 expected = answer(plain.fetch_sync(params, source))
             with _opened(SYNC_SOURCES[kind](engine, mapped)) as source:
                 assert answer(cached.fetch_sync(params, source)) == expected, (kind, mapped, body)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Person(Base):
+    __table__ = Table(
+        'dtb_test_people', Base.metadata, *(SQLColumn(c.name, c.type, primary_key=c.primary_key) for c in people.c)
+    )
+
+
+@pytest.mark.parametrize('by', ['mapper', 'statement'])
+def test_a_cache_follows_a_session_that_chooses_the_database_by_what_it_is_asked(
+    database: tuple[Path, Engine], by: str
+):
+    """PRD-C15: a session of the app's sends a mapped class, or any `select()`, to the database of the tenant and all
+    else to a shared one (SQLAlchemy's custom vertical partitioning). Catches the key read from the shared one, which
+    gives the second tenant the total and the lists of the first."""
+    _, engine = database
+    tenants = {False: engine, True: engine.execution_options(**OTHER)}
+
+    class Routed(Session):
+        def get_bind(self, mapper: Any = None, *, clause: Any = None, **_kw: Any) -> Any:
+            chosen = mapper is not None if by == 'mapper' else isinstance(clause, Select)
+            return tenants[self.info['mapped']] if chosen else engine
+
+    source = select(Person).subquery('persons') if by == 'mapper' else people
+    cached = SQLTable(source, COLUMNS, total_cache=TotalCache(ttl=60), options_cache=OptionsCache(ttl=60))
+    totals = []
+    for body in REQUESTS:
+        for mapped in (False, True):
+            with Routed(info={'mapped': mapped}) as session:
+                response = cached.fetch_sync(request('id', 'name', 'team', **body), session)
+            with Session(tenants[mapped]) as session:
+                assert answer(response) == answer(
+                    SQLTable(people, COLUMNS).fetch_sync(request('id', 'name', 'team', **body), session)
+                )
+            totals.append(response.recordsTotal)
+    assert totals == [5, 1, 5, 1]
 
 
 @asynccontextmanager

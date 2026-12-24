@@ -119,6 +119,11 @@ def _controls(resolved: Iterable[tuple[DTColumn, Column | None]]) -> dict[str, C
     return _listed((requested.name or requested.data, column) for requested, column in resolved if _listable(column))
 
 
+#: The most keys of one answer a column's list goes under. A row holds a column under its own name, so a page has one
+#: or two; a request that names one column 1,000 times got 1,000 lists, 51 MB from a table of 2,000 rows (PRD-C17)
+_MAX_KEYS = 4
+
+
 def _listed(keyed: Iterable[tuple[str, Column | None]]) -> dict[str, Column]:
     """Each key's first column, listed only when it is declared with ``options=True``: a later column of the key is
     never listed in its place. A pane's or a criterion's ``data`` names the first request column of that ``data``
@@ -127,7 +132,15 @@ def _listed(keyed: Iterable[tuple[str, Column | None]]) -> dict[str, Column]:
     for key, column in keyed:
         if key:
             _ = found.setdefault(key, column)
-    return {key: column for key, column in found.items() if _listable(column)}
+    return _first_keys({key: column for key, column in found.items() if _listable(column)})
+
+
+def _first_keys(listed: Mapping[str, Column]) -> dict[str, Column]:
+    """The keys of ``listed``, each column's first ``_MAX_KEYS``."""
+    keys: dict[str, list[str]] = {}
+    for key, column in listed.items():
+        keys.setdefault(column.name, []).append(key)
+    return {key: column for key, column in listed.items() if key in keys[column.name][:_MAX_KEYS]}
 
 
 def _listable(column: Column | None) -> TypeGuard[Column]:

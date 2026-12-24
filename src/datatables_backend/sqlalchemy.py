@@ -126,6 +126,7 @@ from ._sqlalchemy.running import SyncSQL
 from ._sqlalchemy.running import Waits
 from ._sqlalchemy.running import dialect_of
 from ._sqlalchemy.running import note_untested
+from ._sqlalchemy.running import shown_by
 from ._sqlalchemy.running import statements_key
 from ._sqlalchemy.stored import Expr
 from ._sqlalchemy.stored import RowsSelect
@@ -243,7 +244,8 @@ class _Child:
         if not isinstance(self.source, FromClause):  # pyright: ignore[reportUnnecessaryIsInstance]  # an app's mistake
             raise TypeError(
                 f'{name} source must be a table, a join or a subquery, not {type(self.source).__name__}: pass '
-                'the child table, a mapped class as Model.__table__.'
+                'the child table, a mapped class as Model.__table__, or as select(Model).subquery() where other '
+                'classes share its table (single-table inheritance), whose rows it would hold too.'
             )
         if not isinstance(self.parent_key, str):  # pyright: ignore[reportUnnecessaryIsInstance]  # an app's mistake
             raise TypeError(
@@ -1413,8 +1415,9 @@ class SQLTable:
         if cache is None:
             return '', None
         column = listed[0]  # how the list's values are read shapes them (PRD-R8)
-        facts = repr((column.type, column.fold_case, column.many, self._max_options))
-        key = await statements_key(waits, self._source, listed[1], listed[2], facts=facts)
+        shown = shown_by(self._sql(column))
+        facts = repr((column.type, column.fold_case, column.many, self._max_options, shown))
+        key = None if shown is None else await statements_key(waits, listed[1], listed[2], facts=facts)
         return ('', None) if key is None else (key, lists_of(cache).get(key))
 
     def _keep(self, key: str, kept: KeptList) -> KeptList:
@@ -1428,7 +1431,7 @@ class SQLTable:
         the store, else counted (and then stored); the filtered count is the total when nothing filters (PRD-C8), and
         with a query vector the number of rows the draw keeps (PRD-F49). All rows of an unfiltered request are counted
         afresh, as their count decides the answer."""
-        key = await statements_key(waits, self._source, statements.total) if self._total_cache is not None else None
+        key = await statements_key(waits, statements.total) if self._total_cache is not None else None
 
         async def count() -> int:
             return (await waits.execute(statements.total)).scalar_one()

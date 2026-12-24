@@ -10,8 +10,6 @@ from typing import cast
 
 from sqlalchemy import BinaryExpression
 from sqlalchemy import BindParameter
-from sqlalchemy import Boolean
-from sqlalchemy import ColumnClause
 from sqlalchemy import ColumnElement
 from sqlalchemy import FromClause
 from sqlalchemy import Select
@@ -24,7 +22,6 @@ from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import False_
 from sqlalchemy.sql.elements import Grouping
 from sqlalchemy.sql.elements import True_
-from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.sql.visitors import iterate
 from sqlalchemy.sql.visitors import replacement_traverse
 
@@ -122,11 +119,10 @@ def _given(limit: ClauseElement) -> dict[str, object]:
 def _own_bind(named: BindParameter[object], given: Mapping[str, object]) -> BindParameter[object]:
     return bindparam(
         named.key,
-        given.get(named.key, named.value),
+        given.get(named.key, named.effective_value),  # a callable's now: SQLAlchemy forgets a renamed one's
         named.type,
         unique=True,
         required=named.required and named.key not in given,
-        callable_=None if named.key in given else named.callable,
         expanding=named.expanding,
         literal_execute=named.literal_execute,
     )
@@ -157,47 +153,3 @@ def _untied(read: _Read, joined: frozenset[FromClause]) -> _Read:
     if not found or not read._auto_correlate:  # pyright: ignore[reportPrivateUsage]  # told by nothing else
         return read
     return read.correlate_except(*found)
-
-
-# -- who asks ---
-
-#: The functions that answer the same whoever asks, also where they read no column
-_FOR_ALL = frozenset(
-    (
-        *('count', 'row_number', 'rank', 'dense_rank', 'percent_rank', 'cume_dist', 'ntile'),
-        *('now', 'current_timestamp', 'current_date', 'current_time', 'localtime', 'localtimestamp', 'sysdate'),
-        *(
-            'date',
-            'datetime',
-            'strftime',
-            'make_interval',
-            'lower',
-            'upper',
-            'trim',
-            'coalesce',
-            'char_length',
-            'length',
-        ),
-    )
-)
-
-
-def may_read_the_session(statement: ClauseElement) -> bool:
-    """Whether the rows of ``statement`` may depend on who asks, by what no bound value shows: a function that reads no
-    column (``current_setting('app.tenant')``, ``current_user``) or a condition in SQL text, which may call one. Two
-    users' statements are then the same, and so would be their entry in a cache."""
-    return any(_is_condition_text(element) or _asks(element) for element in iterate(statement))
-
-
-def _is_condition_text(element: object) -> bool:
-    if isinstance(element, TextClause):
-        return getattr(element, 'asks_the_session', True) is True  # `DjangoTable`'s text says whether it may
-    kind: object = getattr(element, 'type', None)
-    return _is_text(element) and isinstance(kind, Boolean)
-
-
-def _asks(element: object) -> bool:
-    asked = cast('ClauseElement', element)
-    if not isinstance(element, FunctionElement) or getattr(asked, 'name', '') in _FOR_ALL:
-        return False
-    return not any(isinstance(each, ColumnClause) for each in iterate(asked))

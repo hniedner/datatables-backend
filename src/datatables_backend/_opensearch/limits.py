@@ -21,6 +21,10 @@ _AT_LEAST = frozenset(('minimum_should_match', 'minimumShouldMatch'))
 _KEYS = _CLAUSES | _AT_LEAST | {'boost', '_name', 'adjust_pure_negative'}
 _BOUNDS = frozenset(('gt', 'gte', 'lt', 'lte', 'from', 'to'))
 
+_DECIDE = (
+    'Decide what a user without this value may see: for no document write {"terms": {"tenant": []}}, and for all of '
+    'them pass None as the limit.'
+)
 _TERMS = (
     'For a list that may be empty use a terms query, {"terms": {"tenant": [...]}}: an empty list then matches no '
     'document. None is the way to pass no limit.'
@@ -31,8 +35,10 @@ _SCORES_ONLY = (
     'a bool query whose should stands beside a must or a filter without minimum_should_match, so that it limits '
     'nothing. Add "minimum_should_match": 1, or take the should out.'
 )
-_NO_CLAUSE = 'a bool query with None in place of clauses, which the engine reads as none. Leave the key out.'
-_NO_BOUND = 'a range with None for a bound, which the engine reads as no bound. Leave the bound out, or give it one.'
+_NO_CLAUSE = 'a bool query with None in place of clauses, which the engine reads as none. ' + _DECIDE
+_NO_BOUND = (
+    'a range with None for a bound, or with no bound at all, which every document with the field passes. ' + _DECIDE
+)
 _UNREADABLE = 'a wrapper query, which this check cannot read. Pass the query it holds as a mapping.'
 
 
@@ -88,7 +94,8 @@ def _one_of_none(*, asks: bool, alone: bool) -> Iterator[str]:
 def _in_range(fields: Query) -> Iterator[str]:
     for bounds in fields.values():
         if isinstance(bounds, dict):
-            yield from _none_among(cast('Query', bounds), _BOUNDS, _NO_BOUND)
+            given = cast('Query', bounds)
+            yield from _none_among(given, _BOUNDS, _NO_BOUND) if _BOUNDS.intersection(given) else (_NO_BOUND,)
 
 
 def _in_wrapper(query: Query) -> Iterator[str]:

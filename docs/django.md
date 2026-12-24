@@ -9,7 +9,8 @@ request, hands it to `parse_request`, and answers with what `fetch_sync` returns
 `Member` below is a model of your app, in an app listed in `INSTALLED_APPS`, with the fields `email`, `joined` and
 `is_active`; import it as you import any model (`from members.models import Member`). The view needs no setting
 beyond the `DATABASES` Django already uses and no middleware of its own; a POST still needs Django's CSRF token
-under its default middleware (the CSRF item below).
+under its default middleware (the CSRF item below). It answers anybody who can reach it: put your app's sign-in on it, as `login_required`, and filter
+the QuerySet by the user.
 
 ```python
 import json
@@ -202,14 +203,18 @@ mistake in its declaration, and when a request is answered for one in the QueryS
 ## Answering from SQLAlchemy instead
 
 A table on a database `DjangoTable` does not answer from, or one Django does not model, is answered by `SQLTable`
-over SQLAlchemy, on the database Django uses or any other. Keep the view above and replace `users` and `answer`:
+over SQLAlchemy, on the database Django uses or any other. Keep the view above and replace `users` and `answer`; the rows the QuerySet left out are now the `base_filter`'s:
 
 ```python
 from sqlalchemy.orm import Session
 
 from datatables_backend.sqlalchemy import SQLTable
 
-users = SQLTable(users_table, [Column('id'), Column('email'), Column('joined')])
+users = SQLTable(
+    users_table,
+    [Column('id'), Column('email'), Column('joined')],
+    base_filter=users_table.c.is_active == True,
+)
 
 
 def answer(params: DTParams) -> DTResponse:

@@ -1614,6 +1614,15 @@ def test_a_request_of_the_budget_is_answered(client: SearchClient):
     assert response.error is None
 
 
+def test_a_search_of_more_clauses_than_the_cluster_takes_is_refused_and_not_raised(client: SearchClient):
+    """PRD-C17: 960 different words on one text+keyword column, the budget, are 1,920 clauses. OpenSearch takes 1,024
+    by default, and Elasticsearch as many as its memory allows. Catches OpenSearch's 400 raised."""
+    terms = [' '.join(f'w{first + n}' for n in range(16)) for first in range(0, BUDGET, 16)]
+    params = request('title', search={'value': '', 'fixed': [{'term': term} for term in terms]})
+    response = SearchTable(INDEX, [IndexColumn('title')], unique_key='title').fetch_sync(params, client)
+    assert response.errorCode == (None if ELASTIC else 'request_too_large')
+
+
 def test_a_column_declared_for_the_document_id_shows_the_real_id(client: SearchClient):
     """SPEC-D11.6, measured (issue #96): the documents were indexed with the ids 1 to 5, which no `_source` holds.
     The table is ordered by its keyword key, never by the id."""

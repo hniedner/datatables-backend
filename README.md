@@ -97,9 +97,12 @@ route:
 new DataTable('#users', {
   serverSide: true,
   ajax: { url: '/users/table', type: 'POST' },
-  columns: [{ data: 'id' }, { data: 'email' }, { data: 'team' }],
+  columns: [{ data: 'id' }, { data: 'email', render: DataTable.render.text() }, { data: 'team', render: DataTable.render.text() }],
 });
 ```
+
+The route answers anybody who can reach it: put your app's sign-in on it, and give each user their rows by a `scope` ([usage][usage-scope]). `DataTable.render.text()` shows a value as text: DataTables writes a cell as HTML otherwise, and the library
+sends it as it is stored.
 
 The client needs nothing more: DataTables' default POST (a form) and `submitAs: 'json'` are both read. A user's mistake
 comes back as HTTP 200 with `error` and `errorCode`, which DataTables shows in a browser `alert()` unless the page sets
@@ -164,7 +167,7 @@ from datatables_backend.sqlalchemy import SQLTable
 users = SQLTable(
     users_table,  # a Table, join or subquery; here with the columns email_address, joined and active
     [Column('id'), Column('email', field='email_address'), Column('joined')],
-    base_filter=users_table.c.active.is_(True),  # rows the table shows at all
+    base_filter=users_table.c.active == True,  # rows the table shows at all
 )
 
 params = parse_request(request_json)  # or the flat form/query parameters
@@ -183,9 +186,10 @@ The declaration limits the columns a client reaches, not the rows: to limit rows
 pass `scope` to `fetch` for one user ([usage][usage-scope]).
 
 - A client can search, sort or filter only the columns you declared; another name is refused as `invalid_filter`
-  ([the rule][rules-columns]). Unless `RowHooks(shape=...)` reshapes it, every row holds every declared column, also
-  one the page does not show: declare only what the user may see, and filter by anything else in `base_filter` or
-  `scope`.
+  ([the rule][rules-columns]). Every row holds every declared column, also one the page does not show, and one that `RowHooks(shape=...)` takes out of the row can still be searched, sorted by and so guessed:
+  declare only what the user may see, and filter by anything else in `base_filter` or `scope`.
+- A cell goes to the page as it is stored, and DataTables writes it as HTML: render every column that can hold a user's text with `DataTable.render.text()` or your own escaping. Only the labels of option lists are
+  escaped here.
 - Values reach SQL as bound parameters, OpenSearch and Elasticsearch as the values of structured queries, and MongoDB
   as the values of query documents, never as query text. A
   pattern built from a value has its special characters escaped; its limits are in section 5 of [the PRD][prd].

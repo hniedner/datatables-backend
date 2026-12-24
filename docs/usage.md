@@ -34,8 +34,9 @@ users = SQLTable(users_table, columns, total_cache=cache)
   own included) and the count with every bound value, the request's scope included; on OpenSearch the index's name
   and the query; on MongoDB the database's and the collection's names and the query. A source the table recognises
   as neither a session nor a connection reads and keeps nothing in a cache.
-  On SQL a request whose statement holds a condition in SQL text, or a function that reads no column such as `current_setting('app.tenant')`, and on Django a QuerySet with `extra()`, `RawSQL` or such a `Func`, may differ by
-  the session, so it is counted each time and its option lists are read each time, unless you pass a `cache_namespace`: put what the function answers in it.
+  On SQL and on Django the statement may ask the database who the user is: `current_user`, `current_setting('app.tenant')`, or a function of your own, also one given a column. The library reads the SQL it sends, and where that
+  holds a function it does not know to answer everybody alike, a variable of the session or a text it cannot read, the request is counted each time and its option lists are read each time, unless you pass a
+  `cache_namespace`: put what the function answers in it. A view that asks does not show, so give such a table no shared cache.
   Rows scoped by anything the key cannot see share a total, so give each such scope a cache of its own: a database
   session's state (row-level security, a role, a schema search path, the current database), an option a listener sets
   per statement (`do_orm_execute`) or per copy of an engine (an event that reads an option of `execution_options()`;
@@ -139,10 +140,13 @@ The snippet follows DataTables' reference for `infoCallback` and `ajax.json()`; 
 Source: PRD-C20; decision [026](decisions/026-the-bounded-filtered-count.md); the docstrings of `SQLTable` and
 `MongoTable`.
 
+- How long an answer takes can tell a little about the rows a user may not see, as a database without a fitting index reads them before the limit leaves them out. An index that begins with the column of the limit keeps them unread, and is faster too.
+
 ## Row hooks
 
-`RowHooks` changes the rows a table returns. Each hook takes the row as a dict keyed by the columns' client-facing
-names:
+`RowHooks` changes the rows a table returns. **It hides nothing from a search:** a column that `shape` drops can still be searched, ordered by and listed, and its values guessed that way. Do not declare a column the user may not see, or declare it
+`searchable=False, orderable=False` where a hook needs it. Each hook takes the row as a dict keyed by the columns' client-facing
+names. A whole number above 2^53 loses its last digits in the browser, whose numbers are floating point: where it is a key or an account number, `shape` it to text, or declare the column cast to text.
 
 ```python
 from datatables_backend import RowHooks
@@ -486,7 +490,7 @@ an `and_()` of nothing on SQL, add nothing either.
   `rows = select(...).subquery()` those of `rows.c`, not those of the table inside it. To limit by another table, read
   its keys in a subquery: `docs.c.id.in_(select(shares.c.doc_id).where(shares.c.user_id == user.id))`. The `select()` must
   name the source nowhere, at any depth: run alone, it lists the keys that user may see. For a key of several columns
-  use one `tuple_(...).in_(select(...))`, not an `in_()` for each column (SQL Server has no such form).
+  use one `tuple_(...).in_(select(...))`, not an `in_()` for each column. SQL Server has no such form: use an `exists()` that compares every column of the key, as below.
 - An `exists()` does the same where its own `where()` compares with a column of the source:
   `exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == user.id)`. **Without that it holds for every row or
   for none, and nothing refuses it.** A user with whom one row is shared then sees every row. It is so where the
@@ -526,8 +530,8 @@ an `and_()` of nothing on SQL, add nothing either.
   for an empty one.
 - Decide what a user without a tenant sees before you build the scope. A `None` in it is a value: `users.c.tenant == None`, `filter(tenant=None)` and
   `{'tenant': None}` show the rows that have no tenant, and MongoDB those without the field too. `{'term': {'tenant': None}}` is refused by the cluster, and a `range` with `None` for a bound by the table.
-- Write the case without a limit as `None`: `scope=None if user.is_admin else {'tenant': user.tenant}`. On OpenSearch
-  and MongoDB, `scope=user.tenant and {...}` is `''` for a user without a tenant, and raises `TypeError`. On SQL a scope
+- Write the case without a limit as `None`: `scope=None if user.is_admin else {'tenant': user.tenant}`. **Never write a scope with `and`:** `scope=user.tenant and {...}` is `None` for a user whose tenant is `None`, which is no
+  limit and shows every row, on every table. Where the tenant is `''`, it raises `TypeError` on OpenSearch and MongoDB. On SQL a scope
   of `False` shows no row, and one of `True` every row.
 - The total cache keeps a total per scope (the docstring of `TotalCache`), so one shared cache stays right; set its
   `max_entries` to at least the number of users, as above. Pass only values that are the same on each request: a
@@ -1503,7 +1507,7 @@ async def nearest_keys(session: AsyncSession, text: str, tenant: int, limit: int
     query = (
         select(chunks.c.document_id)
         .where(chunks.c.tenant_id == tenant)
-        .order_by(chunks.c.embedding.cosine_distance(embed(text)))
+        .order_by(chunks.c.embedding.cosine_distance(await embed(text)))
         .limit(limit)
     )
     return list(await session.scalars(query))
@@ -1520,7 +1524,7 @@ index, and each hit's `_source` holds the key field:
 
 ```python
 async def nearest_keys(session: AsyncSession, text: str, tenant: int, limit: int) -> list[str]:
-    hits = await vectors.query(vector=embed(text), top_k=limit, filter={'tenant_id': tenant})
+    hits = await vectors.query(vector=await embed(text), top_k=limit, filter={'tenant_id': tenant})
     return [hit.metadata['document_id'] for hit in hits]  # ids as text: the route converts them
 ```
 
@@ -1619,6 +1623,7 @@ class Selection(BaseModel):
     nodes: Annotated[list[NodeKey], Field(max_length=MAX_SELECTION)]
 
 
+# writes a row: behind a sign-in by cookie, check your app's CSRF token here, as for any route that writes
 @app.post('/documents/selection', dependencies=[Depends(current_tenant)])
 async def selection_route(request: Request, session: Session) -> dict[str, str]:
     body = bytearray()  # read here, after current_tenant: FastAPI reads a body parameter before it
@@ -2326,6 +2331,7 @@ async def users_table_route(params: DataTablesParams, session: SessionDep) -> di
         return DTResponse.query_failed(params.draw).to_dict()
 ```
 
+`log.exception` writes the driver's own error to your log, and SQLAlchemy's holds the statement's values, the user's search among them: create the engine with `hide_parameters=True` where the log must not hold them. PostgreSQL's own message can still quote a value of a row.
 The answer is HTTP 200 with `errorCode` `query_failed` and the text "The table query failed.", which names nothing of
 the request; pass a text of yours as `message` (RUN 2026-11-29 with FastAPI's test client, on a table whose `fetch`
 raised). `USER_ERROR_CODES` tells the two apart where you read answers.
@@ -2415,6 +2421,8 @@ table, set a limit where the query runs. Each engine's setting is listed in
   only part of the hits. `fetch` raises `PartialResultError` for it and logs `opensearch_answer_partial` (PRD-E9,
   PRD-E14), so a partial page is never shown as complete. A filtered search by meaning on Elasticsearch whose exact search or count is cut is answered by the engine's own search
   instead ([above](#on-opensearch-and-elasticsearch)), and raises when that is partial too.
+- **MongoDB:** `timeoutMS` in the client's address, such as `mongodb://.../?timeoutMS=5000`, ends a request that takes longer with PyMongo's `ExecutionTimeout` or `NetworkTimeout`. Set it wherever strangers reach the table: a search
+  over a number, date or `many=True` column makes text of every document's value, and one request of the largest size took up to 14 s over 30,000 documents (MEASURED on 8.0.40). [What the largest request costs](databases.md#the-largest-request-takes-seconds-to-minutes-on-a-large-table) on each engine is in databases.md.
 
 On SQL, the search box is the slow part on a large table. It searches its searchable columns for each word of the
 term with `LIKE '%word%'` (`ILIKE` on PostgreSQL), and INFERRED, no ordinary index serves a pattern that starts with
@@ -2628,8 +2636,7 @@ new DataTable('#tickets', {
   ```
 
   A list is kept per column under its scope and base filter, as a total is (the caveats of
-  [the total cache](#a-shared-total-cache) apply: a session's state or a second cluster with the same index name is
-  not in the key). A cached list can be up to `ttl` old, listing a value no row holds any more or a count other than
+  [the total cache](#a-shared-total-cache) apply: a session's state is not in the key). A cached list can be up to `ttl` old, listing a value no row holds any more or a count other than
   the rows a selection finds; call `clear()` after a write that must show at once. A column over `max_options` is kept
   as such, so its WARNING is logged once per `ttl`. The cache holds the listed values in the process's memory, at
   most `max_values` of them (100,000 by default, about 15 MB for values of 40 characters), the oldest lists dropped
@@ -2679,7 +2686,9 @@ lists when it sends some:
 ```python
 answer = (await tickets.fetch(params, session)).to_dict()
 lists = answer.setdefault('searchPanes', {'options': {}})['options']
-lists['owner'] = [{'label': html.escape(name), 'value': name, 'total': rows, 'count': rows} for name, rows in owners]
+lists['owner'] = [
+    {'label': html.escape(name or 'none'), 'value': name or '', 'total': rows, 'count': rows} for name, rows in owners
+]
 ```
 
 Read it under the table's `base_filter` and the request's `scope`, as the library does. What SearchPanes sends and
@@ -2751,7 +2760,7 @@ A list of your own goes into the dumped answer, keyed by `data` (an entry keyed 
 ```python
 answer = (await tickets.fetch(params, session)).to_dict()
 lists = answer.setdefault('searchBuilder', {'options': {}})['options']
-lists['owner'] = [{'label': html.escape(name), 'value': name} for name in owners]  # or [] for no list
+lists['owner'] = [{'label': html.escape(name), 'value': name} for name in owners if name]  # or [] for no list
 ```
 
 - Give a list to every column the builder offers except a date column, an empty one included, or send no

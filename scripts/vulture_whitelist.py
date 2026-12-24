@@ -52,8 +52,6 @@ _MySQLBackend
 SearchAnswer  # _opensearch.clients, and their imports in opensearch
 CountAnswer
 _BooleanBucket  # _opensearch.lists
-_Query  # _django.session
-_Expression  # _django.session
 
 # Read by a library
 _bindparams  # _django.source._DjangoSQL: SQLAlchemy's TextClause builds its cache key from it (_traverse_internals)

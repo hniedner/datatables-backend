@@ -477,6 +477,11 @@ class TotalWaits(Protocol):
     async def write_total(self, store: TotalStore | AsyncTotalStore, key: str, total: int) -> None: ...
 
 
+def _as_total(stored: object) -> int | None:
+    """``stored``, which a store of the app's gave, where it is a total: a whole number that is not negative."""
+    return stored if type(stored) is int and stored >= 0 else None
+
+
 async def stored_total(
     waits: TotalWaits,
     store: TotalStore | AsyncTotalStore | None,
@@ -490,7 +495,7 @@ async def stored_total(
     client no weak reference follows) it counts and keeps nothing."""
     if store is None or key is None:
         return await count()
-    cached = None if fresh else await waits.read_total(store, key)
+    cached = None if fresh else _as_total(await waits.read_total(store, key))
     if cached is not None:
         return cached
     total = await count()

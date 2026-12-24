@@ -33,6 +33,7 @@ import uuid
 
 from elastic_transport import ObjectApiResponse
 from opensearchpy.exceptions import ConnectionError as NoConnection
+from opensearchpy.exceptions import RequestError
 import pytest
 
 from datatables_backend import Column
@@ -3489,6 +3490,35 @@ def test_a_user_error_never_sends_a_page_search_and_only_a_refused_page_sends_co
     refused(searched.fetch_sync(request(*names, **body), client), code)
     assert client.searches == []
     assert bool(client.counts) == (code == 'page_out_of_range')
+
+
+@pytest.mark.parametrize('through', ['sync', 'async'])
+async def test_a_search_the_cluster_finds_too_large_is_the_users_mistake(through: str):
+    """PRD-C17, PRD-E2: OpenSearch counts more clauses than the budget does (two for a word on a text+keyword column)
+    and answers a request within it with a 400, by the reason it was MEASURED to give. Catches it raised, which the
+    user sees as a failure of the server. Any other 400 raises."""
+
+    def fails(reason: str) -> Any:
+        async def later(**_kw: Any) -> Any:
+            raise RequestError(400, 'search_phase_execution_exception', {'error': {'root_cause': [{'reason': reason}]}})
+
+        def now(**_kw: Any) -> Any:
+            raise RequestError(400, 'search_phase_execution_exception', {'error': {'root_cause': [{'reason': reason}]}})
+
+        client: Any = AsyncClient() if through == 'async' else Client()
+        client.search = later if through == 'async' else now
+        return client
+
+    async def fetched(client: Any) -> DTResponse:
+        params = request('title', search={'value': 'ann'})
+        return await table.fetch(params, client) if through == 'async' else table.fetch_sync(params, client)
+
+    refused(
+        await fetched(fails('Query contains too many nested clauses; maxClauseCount is set to 1024')),
+        'request_too_large',
+    )
+    with pytest.raises(RequestError):
+        await fetched(fails('failed to parse'))
 
 
 class Unreachable(Client):

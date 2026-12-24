@@ -156,6 +156,8 @@ NO_LIMIT: list[tuple[dict[str, Any], str]] = [
         'None in place of clauses',
     ),
     ({'range': {'level': {'lte': None}}}, 'None for a bound'),
+    ({'range': {'level': {}}}, 'no bound at all'),
+    ({'range': {'level': {'format': 'yyyy'}}}, 'no bound at all'),
     ({'bool': {'filter': [{'range': {'level': {'gte': 1, 'lt': None}}}]}}, 'None for a bound'),
     ({'wrapper': {'query': 'eyJtYXRjaF9hbGwiOnt9fQ=='}}, 'wrapper'),
 ]

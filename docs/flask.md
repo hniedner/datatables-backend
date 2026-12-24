@@ -2,7 +2,8 @@
 
 datatables-backend has no Flask integration and needs none: a Flask view reads the request, hands it to
 `parse_request`, and answers with what `fetch_sync` returns. This page is the whole view, for a SQL table through
-SQLAlchemy. [A route without FastAPI](usage.md#a-route-without-fastapi) describes the same steps for any framework.
+SQLAlchemy. [A route without FastAPI](usage.md#a-route-without-fastapi) describes the same steps for any framework. The view answers anybody who can reach it: put your app's sign-in on it, and pass a `scope` where users see different rows
+([a filter per user](usage.md#a-filter-per-user-pass-it-to-fetch)).
 
 ```python
 from typing import Any

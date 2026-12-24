@@ -18,7 +18,8 @@ def document_limit(limit: object, argument: str) -> dict[str, object] | None:
     if not isinstance(limit, Mapping):
         raise TypeError(
             f'{argument} is a {type(limit).__name__}: pass a mapping that limits the documents, or None for no limit. '
-            'An expression such as `user.tenant and {...}` gives its first part where that is empty or false.'
+            'An expression such as `user.tenant and {...}` gives its first part where that is empty or false, and None '
+            '(no limit) for a user whose tenant is None: write what such a user sees with an if.'
         )
     return cast('dict[str, object]', _copied(cast('object', limit))) or None
 

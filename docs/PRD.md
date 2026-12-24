@@ -2120,7 +2120,8 @@ the global, fixed and grouped searches over all their columns only until the bud
 column it covers, so alone it allows 16 words over 60 columns, 8 over 120, 4 over 240, 2 over 480 and 1 over 960;
 every column search word, fixed or grouped search word (PRD-F46), list value, range and criterion takes one from
 that, and so does each key of a ranked list (PRD-F48): a list of n keys leaves 960 - n for the request, and a request
-over the rest is refused with `request_too_large` as any other. A `base_filter`, a scope and an
+over the rest is refused with `request_too_large` as any other. A word that a request repeats over the same columns
+counts each time and is asked of the data source once. A `base_filter`, a scope and an
 expression column add conditions of their own, which the budget does not count.
 
 On SQL the library's statements run with a cache of compiled statements of its own, one for the process, which holds
@@ -2580,7 +2581,8 @@ number of rows that hold it, under the table's base filter and the request's sco
 A request asks for them when it holds `searchPanes_options`, which SearchPanes sends on every request. The lists are
 `searchPanes.options`, keyed by the `data` of each request column whose declared column (PRD-P15) has `options=True`,
 a `data` naming its column as PRD-F47 says: the first request column of that `data` decides, and a later one with
-`options=True` does not list it.
+`options=True` does not list it. A declared column has its list under at most four keys, the first ones of the request,
+in each of the three kinds of list below.
 An entry is `{label, value, total, count}`: `value` is the value's text (a number in plain notation without trailing
 zeros, a NaN or an infinity `NaN`, `Infinity` or `-Infinity`, a boolean `true` or `false`, an `Enum`'s stored text,
 not a member's name); `label` is that text HTML-escaped (`&`, `<`, `>`, `"`, `'`); `total` is the rows

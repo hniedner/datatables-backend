@@ -1481,6 +1481,69 @@ async def test_a_cached_list_is_read_once_per_scope_collection_and_database_and_
     assert len(counted.aggregates) == 3  # the list once, the counts of each request
 
 
+class Hidden(TypeDecoder):
+    """An app's decoder, which shows a text of the database as three stars."""
+
+    bson_type = str  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]  # as PyMongo's guide
+
+    def transform_bson(self, value: Any) -> Any:
+        return '***'
+
+
+@MODES
+async def test_a_cached_list_is_shared_only_by_databases_that_read_values_alike(mode: str):
+    """PRD-C19: one client, one database and one collection, read with the codec options of two kinds of user, one of
+    which hides names. Catches the names of the first shown to the second. Two handles with equal options share."""
+    cached = MongoTable('people', [Column('name', options=True)], options_cache=OptionsCache(60))
+    client = Database()  # any object a weak reference can follow
+    hidden = CodecOptions(type_registry=TypeRegistry([Hidden()]))
+    first = database(mode, codec_options=CodecOptions(), groups=answering({'name': [group('Ann', 1)]}))
+    first.client = client  # type: ignore[attr-defined]
+    for options, wanted in ((hidden, '***'), (CodecOptions(tz_aware=True), 'aware'), (CodecOptions(), 'Ann')):
+        db = database(mode, codec_options=options, groups=answering({'name': [group(wanted, 1)]}))
+        db.client = client  # type: ignore[attr-defined]
+        assert pane_options(await fetch(cached, request('name', **PANES), first), 'name') == {'Ann': (1, 1)}
+        assert pane_options(await fetch(cached, request('name', **PANES), db), 'name') == {wanted: (1, 1)}
+        assert len(db.aggregates) == (wanted != 'Ann')
+
+
+async def test_a_word_that_a_request_repeats_is_sent_once():
+    """PRD-F46, PRD-C17: 64 fixed searches of one text, or one word 16 times, ask what one asks. Catches each sent to
+    the database, which reads every document's text again for each: 10 s instead of 0.2 s for 30,000 documents. The
+    text a hook of the app's gave is compared as often as it was asked for, since a hook may give two values."""
+    plain = [each for each in COLUMNS if each.search_value is None]
+    found = []
+    for text, fixed in (('an !be', []), ('an !be', [{'term': 'an !be'}] * 64), ('an !be an !be an', [])):
+        db = database('sync')
+        params = request(*(each.name for each in plain), search={'value': text, 'fixed': fixed})
+        await fetch(MongoTable('people', plain), params, db)
+        found.append(db.finds[0]['filter'])
+    assert found[0] == found[1] == found[2]
+    hooked = [Column('name', search_value=lambda text: text)]
+    db = database('sync')
+    await fetch(MongoTable('people', hooked), request('name', search={'value': 'an', 'fixed': [{'term': 'an'}]}), db)
+    assert db.finds[0]['filter'] == {'$and': [{'name': {'$eq': 'an'}}, {'name': {'$eq': 'an'}}]}
+
+
+async def test_a_column_a_request_names_a_thousand_times_has_its_list_four_times():
+    """PRD-R8: each key a request makes up for one column got its own list and, with counts, its own `aggregate`: 1,000
+    lists and 51 MB for a request of 35 KB. Catches a list, a pane's count or ColumnControl's list for every key."""
+    db = database('sync', groups=answering({'name': [group('Bo', 1)]}))
+    columns = [{'name': 'name', 'data': f'k{n}'} for n in range(1000)]
+    params = parse_request(
+        {'draw': 1, 'columns': columns, 'search': {'value': 'b'}, 'searchPanes_options': {'cascade': True}}
+    )
+    listed = MongoTable('people', [Column('name', options=True)], searchbuilder_options=True)
+    answer = await fetch(listed, params, db)
+    assert answer.searchPanes is not None
+    assert answer.searchBuilder is not None
+    assert list(answer.searchPanes.options or {}) == list(answer.searchBuilder.options) == ['k0', 'k1', 'k2', 'k3']
+    assert len(db.aggregates) == 5  # the list, and four panes' counts
+    named = [{'name': f'k{n}', 'data': 'name'} for n in range(1000)]
+    answer = await fetch(listed, parse_request({'draw': 1, 'columns': named}), db)
+    assert list(answer.columnControl or {}) == ['k0', 'k1', 'k2', 'k3']
+
+
 @MODES
 async def test_a_client_no_cache_can_follow_reads_its_own_lists_on_every_request(mode: str):
     """PRD-C15, PRD-C19: a client Python can hold no weak reference to (a stand-in of an app's own with `__slots__`)
