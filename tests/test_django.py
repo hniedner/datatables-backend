@@ -542,6 +542,12 @@ def answers_as_django(rows: Any) -> None:
 
 #: QuerySets across a relation that never repeat a row: Django writes a subquery, joins a single-valued relation,
 #: or groups by the model's fields
+def count_of(path: str) -> Any:
+    from django.db.models import Count
+
+    return Count(path)
+
+
 def place_of_each_author() -> Any:
     """A book's place among its author's, the newest first."""
     from django.db.models import F
@@ -644,8 +650,18 @@ def test_a_model_over_a_single_valued_relation_is_answered_as_django_evaluates_i
     assert (answer.recordsTotal, answer.recordsFiltered) == (len(expected), len(expected))
 
 
-@pytest.mark.parametrize('grouped', [False, True], ids=['a row each', 'a table that aggregates'])
-def test_a_window_a_table_shows_is_counted_before_the_filter_on_it(relations: None, grouped: bool):
+@pytest.mark.parametrize(
+    ('grouped', 'also'),
+    [
+        pytest.param(False, lambda rows: rows, id='a row each'),
+        pytest.param(True, lambda rows: rows, id='a table that aggregates'),
+        pytest.param(False, lambda rows: rows.distinct(), id='distinct'),
+        pytest.param(False, lambda rows: rows.annotate(shelved=count_of('shelves')).distinct(), id='grouped, distinct'),
+    ],
+)
+def test_a_window_a_table_shows_is_counted_before_the_filter_on_it(
+    relations: None, grouped: bool, also: Callable[[Any], Any]
+):
     """SPEC-J1.1: a QuerySet filtered on a window function, and a table that shows one, answer the values Django does: each
     row's place among all its author's books, not among those the filter left. The key is shown too, and one path twice.
     Breaks when the rows are selected again by their keys, which counts the places anew, or when Django's SQL, which
@@ -659,7 +675,7 @@ def test_a_window_a_table_shows_is_counted_before_the_filter_on_it(relations: No
     shown = {'place': place_of_each_author(), 'age': Window(RowNumber(), order_by=F('id').asc())}
     shown |= {'tagged': Count('tags')} if grouped else {}
     columns = [Column('id'), Column('title'), Column('again', field='title'), *(Column(name) for name in shown)]
-    rows = book.objects.annotate(rank=place_of_each_author()).filter(rank=2)
+    rows = also(book.objects.annotate(rank=place_of_each_author()).filter(rank=2))
     expected = [list(row) for row in rows.annotate(**shown).order_by('pk').values_list('id', 'title', *shown)]
     assert {row[2] for row in expected} == {2}  # the case is real: a second book of an author
     answer = django_table(book, columns, annotations=shown).fetch_sync(every('id', 'title', 'again', *shown), rows)
@@ -1069,16 +1085,40 @@ def test_a_queryset_that_repeats_rows_is_refused_naming_distinct_and_answers_eac
     assert answer.recordsTotal == len(set(keys))
 
 
-def test_a_queryset_that_repeats_rows_under_a_window_filter_is_refused_with_distinct_too(relations: None):
+@pytest.mark.parametrize('grouped', [False, True], ids=['a row each', 'a table that aggregates'])
+def test_distinct_answers_each_row_once_under_a_window_filter_too(relations: None, grouped: bool):
     """SPEC-J1.6: Django applies `distinct()` inside the select it filters a window function in, where a repeated row has
-    another place each time, so it leaves the row twice. Breaks when `distinct()` is taken for the cure there, or when the
-    message names it."""
-    rows = app().Book.objects.filter(tags__name__startswith='t').annotate(place=place_of_each_author())
-    rows = rows.filter(place__lte=3).distinct()
-    keys = [row.pk for row in rows]
+    another place each time, so the ORM gives it twice. The table answers it once, as the message that names `distinct()`
+    says, and without it refuses the QuerySet. Breaks when Django's rows are counted as they come."""
+    from django.db.models import Count
+
+    book = app().Book
+    rows = book.objects.filter(tags__name__startswith='t').annotate(place=place_of_each_author()).filter(place__lte=3)
+    keys = [row.pk for row in rows.distinct()]
     assert len(keys) > len(set(keys))  # the case is real: the ORM gives a row twice
-    with pytest.raises(SchemaError, match=r'also with \.distinct\(\): filter with Exists'):
-        django_table(app().Book, [Column('id')]).fetch_sync(every('id'), rows)
+    shown = {'tagged': Count('tags')} if grouped else {}
+    table = django_table(book, [Column('id'), *(Column(name) for name in shown)], annotations=shown)
+    with pytest.raises(SchemaError, match=r'\.distinct\(\)'):
+        table.fetch_sync(every('id', *shown), rows)
+    answer = table.fetch_sync(every('id', *shown), rows.distinct())
+    assert answered(answer) == sorted(set(keys))
+    assert answer.recordsTotal == len(set(keys))
+
+
+def test_distinct_answers_each_row_once_beside_a_window_the_table_shows(relations: None):
+    """SPEC-J1.6: a window function the table shows counts a row that a join repeats at another place each time, so the
+    ORM's `distinct()` leaves it twice. The table shows each row once, with its place among the rows the QuerySet
+    leaves. Breaks when such a row comes twice, under one key."""
+    book = app().Book
+    rows = book.objects.filter(tags__name__startswith='t').distinct()
+    assert (
+        len(rows.annotate(place=place_of_each_author()).values_list('pk', 'place')) > rows.count()
+    )  # the case is real
+    table = django_table(book, [Column('id'), Column('place')], annotations={'place': place_of_each_author()})
+    answer = table.fetch_sync(every('id', 'place'), rows)
+    left = list(book.objects.filter(pk__in=rows.values('pk')).annotate(place=place_of_each_author()).order_by('pk'))
+    assert [(row['id'], row['place']) for row in answer.data] == [(row.pk, row.place) for row in left]
+    assert answer.recordsTotal == rows.count()
 
 
 def test_an_annotation_across_a_many_valued_relation_is_refused_and_an_aggregate_over_it_is_answered(books: None):

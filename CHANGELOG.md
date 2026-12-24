@@ -72,6 +72,7 @@ table is built (#714). It ranked rows by other rows' texts or vectors. Declare t
 - Where a UUID is stored as 32 hexadecimal digits, as on SQLite and MySQL, a search finds it as the table shows it (PRD-F23, #714), a `UUIDField` of Django and an app's type over `Uuid` included. It found none that held a hyphen, but on `as_uuid=False`.
 - `DjangoTable` answers a QuerySet filtered on a window function (Django 4.2's `filter()` on `RowNumber()` and the like, for the newest row of each group), where the table shows
   one path twice, as one that shows its key does, and a `nearest_child_filter` on one; the database refused the SQL (#714).
+- `DjangoTable` answers each row once for a `.distinct()` QuerySet that joins over a many-valued relation where the table shows a window function (#714); a row came once for each place it had.
 - `DjangoTable` answers a QuerySet filtered over the way back of a `GenericRelation` (its `related_query_name`), which gives each row once; it raised `SchemaError` for repeated rows (#714).
 - `DjangoTable` on MySQL and MariaDB answers a table with a `TimeField` (#714); it raised `AttributeError`.
 - `DjangoTable` no longer joins related rows to the wrong rows for a multi-table subclass that does not share its parent's primary key (PRD-D26, PRD-F50, #714): it refuses the relation.
