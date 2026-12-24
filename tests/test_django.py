@@ -43,6 +43,7 @@ from datatables_backend import OptionsCache
 from datatables_backend import RowHooks
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
+from datatables_backend import VectorSearch
 from datatables_backend import parse_request
 from datatables_backend.sqlalchemy import SQLTable
 
@@ -695,6 +696,45 @@ def test_the_day_of_an_aware_datetime_is_its_utc_day_with_its_midnight(books: No
     assert sorted(answered(answer)) == sorted(titles)
 
 
+def cast_kinds() -> dict[str, Any]:
+    """A book's field as each field type the books hold none of, by a column's name."""
+    from django.db import models as db
+    from django.db.models.functions import Cast
+
+    whole = ('AutoField', 'SmallAutoField', 'SmallIntegerField', 'PositiveIntegerField', 'PositiveSmallIntegerField',
+             'PositiveBigIntegerField')  # fmt: skip
+    kinds = {name.lower(): Cast('pages', output_field=getattr(db, name)()) for name in whole}
+    return kinds | {
+        'text': db.ExpressionWrapper(db.F('title'), output_field=db.TextField()),  # MySQL casts to no VARCHAR
+        'slug': db.ExpressionWrapper(db.F('title'), output_field=db.SlugField()),
+        'ratio': Cast('pages', output_field=db.FloatField()),
+        'at': Cast('stamped', output_field=db.TimeField()),
+    }
+
+
+def test_a_value_of_every_field_type_is_the_one_django_reads(books: None):
+    """SPEC-J1.3: a column of each of Django's plain field types, here the output field of an annotation, is answered with
+    the ORM's values. Breaks when a field type is no longer read (the table is refused when it is built) or is read as
+    another type (a time as its text; on MySQL and MariaDB, where Django's cursor gives a `time`, a time taken for the
+    `timedelta` the driver itself gives, which fails the request)."""
+    book, kinds = app().Book, cast_kinds()
+    names = ('id', *kinds)
+    table = django_table(book, [Column(name) for name in names], annotations=kinds)
+    answer = table.fetch_sync(every(*names), book.objects.all())
+    assert answered(answer)
+    expected = [tuple(row) for row in book.objects.annotate(**kinds).order_by('pk').values_list(*names)]
+    assert [tuple(row[name] for name in names) for row in answer.data] == expected
+
+
+def test_a_uuid_fields_text_is_searched_as_the_table_shows_it(books: None):
+    """PRD-F23: the search box finds a `UUIDField`'s row by its UUID as the table shows it, hyphens included, where Django
+    stores 32 hex digits (SQLite, MySQL) too. Breaks when those digits are searched as they are stored."""
+    book = app().Book
+    table = django_table(book, [Column('title', searchable=False), Column('ref')])
+    params = every('title', 'ref', search={'value': '9b7d-4E2A'})
+    assert answered(table.fetch_sync(params, book.objects.all())) == ['50% off']
+
+
 def test_an_exact_match_on_a_uuid_field_finds_its_row(books: None):
     """#517: Django stores a `UUIDField` as 32 hex digits where the database has no UUID type (SQLite, MySQL). Breaks
     when the field's type does not take the client's text as a UUID: the query fails there."""
@@ -1174,8 +1214,6 @@ def test_a_plain_request_carries_the_distance_column_as_none_on_every_row(vec_ro
     child vectors, so a request without a query vector answers each row with the field, None. Catches the declaration
     dropped on DjangoTable's way to SQLTable (rows without the field, unlike SQLTable's), and a field added only where a
     query vector was given."""
-    from datatables_backend import VectorSearch
-
     declared = getattr(app(), model)
     columns = [Column('id'), Column('label'), Column('team')]
     table = django_table(declared, columns, vector_search=VectorSearch(field, 3, distance_column='distance'))
@@ -1203,8 +1241,6 @@ def test_a_search_by_meaning_on_another_database_than_postgresql_is_refused_befo
     raise `SchemaError`, naming PostgreSQL and `SQLTable`, and send nothing. Catches a database that `SQLTable` searches
     by meaning (MariaDB, #649) reached through DjangoTable, which has no test there and answered with the database's own
     error for a column that is no vector."""
-    from datatables_backend import VectorSearch
-
     item = app().VecItem
     table = django_table(item, [Column('id')], vector_search=VectorSearch('v', 3))
     sent: list[str] = []
@@ -1257,8 +1293,6 @@ def test_a_plain_request_carries_the_nearest_chunks_columns_as_none_on_every_row
     the columns left out where no query vector is given (the rows' shape changing with the request, unlike SQLTable's),
     a chunk's text read without a query vector, and the fields added after the app's shape ran, which it never sees."""
     from django.db.models import Q
-
-    from datatables_backend import VectorSearch
 
     document = app().VecDocument
     keywords: dict[str, Any] = {
@@ -1532,6 +1566,32 @@ def test_a_child_text_beside_a_mistake_of_its_own_raises_when_built(
     assert [name for name in named if name not in str(caught.value)] == [], caught.value
 
 
+@pytest.mark.parametrize('relation', ['chunks', 'proxy_notes'])
+@pytest.mark.parametrize('model', ['VecNumbered', 'VecNumberedSub'])
+@pytest.mark.parametrize(
+    'keywords',
+    [
+        pytest.param(
+            lambda name: {'full_text_search': words_search(words_in('body'), 10), **by_child_text(name)},
+            id='child_text',
+        ),
+        pytest.param(lambda name: {'vector_search': VectorSearch(f'{name}__body', 3)}, id='vector_search'),
+    ],
+)
+def test_child_rows_that_name_a_parent_whose_key_the_model_does_not_share_are_refused_when_built(
+    django_configured: None, relation: str, model: str, keywords: Callable[[str], dict[str, Any]]
+):
+    """PRD-D26, PRD-F50: a multi-table subclass inherits its parent's relations, and one that declares a primary key of its
+    own beside the pointer to its parent (`VecNumbered`, and `VecNumberedSub`, which is keyed as it is) has other key
+    values than the parent's row, which the chunks' foreign key holds. The rows are joined to their chunks on the primary
+    key, so the relation is refused as a foreign key to another column is, naming it. Breaks when the relation is taken
+    because the foreign key points at a parent's primary key: with the subclass's keys 2 and 1 over the parent's 1 and 2,
+    `kiwi` in the chunk of the row 2 answered the row 1; or because it names a proxy of the parent (`proxy_notes`). The
+    message says which model to declare the table over."""
+    with pytest.raises(SchemaError, match=f'{relation}.*declare the table over VecItem'):
+        django_table(getattr(app(), model), [Column('number')], **keywords(relation))
+
+
 #: A query text no message may show (PRD-F50)
 UNSAID = 'kiwi-unsaid-678'
 
@@ -1713,6 +1773,7 @@ from django.db import connection, transaction
 from django.db.models.functions import Length
 
 from datatables_backend import Column, parse_request
+from datatables_backend import VectorSearch
 from datatables_backend.django import DjangoTable
 from tests.djangoapp.models import Book
 

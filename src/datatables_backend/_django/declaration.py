@@ -351,9 +351,11 @@ def _not_to_the_key(model: type[Model], relation: ManyToOneRel) -> str | None:
     """What the reverse foreign key ``relation`` is when it is not one to ``model``'s primary key from another model,
     else None."""
     target = relation.field.target_field
-    # under multi-table inheritance the model's key is its pointer to the parent, whose key holds the same values
+    # under multi-table inheritance the model's key is mostly its pointer to the parent, whose key holds the same values
     if not (target.primary_key and issubclass(model, target.model)):
         return f'a reverse foreign key to {target.name}, not to the primary key'
+    if not shares_key(model, target.model):
+        return other_key(model, target.model)
     if relation.related_model is model:
         return 'a reverse foreign key from the model to itself'
     return None
@@ -447,21 +449,30 @@ def _columns_of(field: Field[object, object]) -> StoredVector | None:
 def stored_under(queryset: QuerySet[Model], stored: StoredVector | None, name: str | None) -> StoredVector | None:
     """``stored``, of the vector field ``name``, where a probed row is a row of ``queryset`` by its primary key, and
     PostgreSQL can read that row without computing the others; None for a distinct or a grouped one, which every draw
-    computes in full, and for a model whose key is not its parent's (``_shares_key``)."""
+    computes in full, and for a model whose key is not its parent's (``shares_key``)."""
     query = cast('DjangoQuery', cast('object', queryset.query))
     if stored is None or query.distinct or query.group_by is not None:
         return None
     owner = queryset.model._meta.get_field(cast('str', name)).model
-    return stored if _shares_key(queryset.model, owner) else None
+    return stored if shares_key(queryset.model, owner) else None
 
 
-def _shares_key(model: type[Model], owner: type[Model]) -> bool:
+def other_key(model: type[Model], owner: type[Model]) -> str:
+    """What a relation of ``owner``, a parent whose key ``model`` does not share, is to ``model``, and the way out."""
+    return (
+        f'a relation of {owner.__name__}, whose primary key {model.__name__} does not share, so its rows would be '
+        f'joined to the wrong ones (declare the table over {owner.__name__} to read it)'
+    )
+
+
+def shares_key(model: type[Model], owner: type[Model]) -> bool:
     """Whether a row of ``model`` has the primary key of its row in ``owner``, itself or a parent under multi-table
     inheritance: not where the pointer to the parent is not the key (one declared beside it, a second parent)."""
-    link: OneToOneField[Model] | None = model._meta.get_ancestor_link(owner)
+    # a proxy is no ancestor of its own: its table's model is
+    link: OneToOneField[Model] | None = model._meta.get_ancestor_link(cast('type[Model]', owner._meta.concrete_model))
     if link is None:
         return True
-    return link.primary_key and _shares_key(cast('type[Model]', link.remote_field.model), owner)
+    return link.primary_key and shares_key(cast('type[Model]', link.remote_field.model), owner)
 
 
 def check_queryset(model: type[Model], queryset: object) -> None:
