@@ -542,6 +542,16 @@ def answers_as_django(rows: Any) -> None:
 
 #: QuerySets across a relation that never repeat a row: Django writes a subquery, joins a single-valued relation,
 #: or groups by the model's fields
+def newest_of_each_author(book: Any) -> Any:
+    """The last book of each author, as an app asks for the first rows of each group."""
+    from django.db.models import F
+    from django.db.models import Window
+    from django.db.models.functions import RowNumber
+
+    place = Window(RowNumber(), partition_by='author', order_by=F('id').desc())
+    return book.objects.annotate(place=place).filter(place=1)
+
+
 SINGLE_ROW_QUERYSETS: list[Any] = [
     pytest.param(lambda m: m.Book.objects.exclude(tags__name='t1'), id='exclude across a many-to-many (a subquery)'),
     pytest.param(
@@ -574,6 +584,7 @@ SINGLE_ROW_QUERYSETS: list[Any] = [
         lambda m: m.Book.objects.alias(shelf=m.F('shelves__name')).annotate(n=m.Count('tags')),
         id='grouped, with an alias() across a many-to-many',
     ),
+    pytest.param(lambda m: newest_of_each_author(m.Book), id='filter on a window function, the newest of each author'),
 ]
 
 
@@ -601,6 +612,12 @@ def test_a_queryset_across_a_relation_that_gives_each_row_once_is_answered_as_dj
             [Column('id'), Column('city'), Column('author', field='author__name')],
             lambda m: m.Profile.objects.all(),
             id='a forward one-to-one',
+        ),
+        pytest.param(
+            'Note',
+            [Column('id'), Column('text')],
+            lambda m: m.Note.objects.filter(noted_book__title__contains='a'),
+            id='a filter over the way back of a GenericRelation',
         ),
         pytest.param(
             'Book',
@@ -814,6 +831,15 @@ def test_a_ranked_key_of_more_digits_than_a_decimal_key_declares_is_refused(book
     assert answered(table.fetch_sync(params, rows, **ranking([999, 200]))) == ["It's café"]
     with pytest.raises(ValueError, match='ranked'):
         table.fetch_sync(params, rows, **ranking([1000]))
+
+
+def test_a_uuid_fields_text_is_searched_as_the_table_shows_it(books: None):
+    """PRD-F23: the search box finds a `UUIDField`'s row by its UUID as the table shows it, hyphens included, where Django
+    stores 32 hex digits (SQLite, MySQL) too. Breaks when those digits are searched as they are stored."""
+    book = app().Book
+    table = django_table(book, [Column('title', searchable=False), Column('ref')])
+    params = every('title', 'ref', search={'value': '9b7d-4E2A'})
+    assert answered(table.fetch_sync(params, book.objects.all())) == ['50% off']
 
 
 def test_an_exact_match_on_a_uuid_field_finds_its_row(books: None):
@@ -1846,27 +1872,30 @@ def test_a_full_text_query_that_returns_no_pair_is_refused_when_built(django_con
         django_table(app().Book, [Column('id')], full_text_search=words_search(lambda _: returned))
 
 
+@pytest.mark.parametrize('relation', ['chunks', 'proxy_notes'])
 @pytest.mark.parametrize('model', ['VecNumbered', 'VecNumberedSub'])
 @pytest.mark.parametrize(
     'keywords',
     [
         pytest.param(
-            lambda: {'full_text_search': words_search(words_in('body'), 10), **by_child_text('chunks')}, id='child_text'
+            lambda name: {'full_text_search': words_search(words_in('body'), 10), **by_child_text(name)},
+            id='child_text',
         ),
-        pytest.param(lambda: {'vector_search': VectorSearch('chunks__body', 3)}, id='vector_search'),
+        pytest.param(lambda name: {'vector_search': VectorSearch(f'{name}__body', 3)}, id='vector_search'),
     ],
 )
 def test_child_rows_that_name_a_parent_whose_key_the_model_does_not_share_are_refused_when_built(
-    django_configured: None, model: str, keywords: Callable[[], dict[str, Any]]
+    django_configured: None, relation: str, model: str, keywords: Callable[[str], dict[str, Any]]
 ):
     """PRD-D26, PRD-F50: a multi-table subclass inherits its parent's relations, and one that declares a primary key of its
     own beside the pointer to its parent (`VecNumbered`, and `VecNumberedSub`, which is keyed as it is) has other key
     values than the parent's row, which the chunks' foreign key holds. The rows are joined to their chunks on the primary
     key, so the relation is refused as a foreign key to another column is, naming it. Breaks when the relation is taken
     because the foreign key points at a parent's primary key: with the subclass's keys 2 and 1 over the parent's 1 and 2,
-    `kiwi` in the chunk of the row 2 answered the row 1."""
-    with pytest.raises(SchemaError, match='chunks'):
-        django_table(getattr(app(), model), [Column('number')], **keywords())
+    `kiwi` in the chunk of the row 2 answered the row 1; or because it names a proxy of the parent (`proxy_notes`). The
+    message says which model to declare the table over."""
+    with pytest.raises(SchemaError, match=f'{relation}.*declare the table over VecItem'):
+        django_table(getattr(app(), model), [Column('number')], **keywords(relation))
 
 
 #: A query text no message may show (PRD-F50)
@@ -2122,6 +2151,7 @@ from django.db import connection, transaction
 from django.db.models.functions import Length
 
 from datatables_backend import Column, parse_request
+from datatables_backend import VectorSearch
 from datatables_backend.django import DjangoTable
 from tests.djangoapp.models import Book
 

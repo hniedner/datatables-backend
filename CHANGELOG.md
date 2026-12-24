@@ -37,6 +37,14 @@ a time, 60 at 20 at once, on a machine busy with other work, so 2.7.0's times to
 **On OpenSearch** a set `max_exact_rows` now raises `SchemaError` at the first request with a query vector and in `check_vector_search`; it raised `ValueError` when the table was
 built, which cannot know its engine. `SearchTable` takes it for Elasticsearch.
 
+**A UUID column on SQL is searched as the table shows it, hyphens included, on every database (#714).** On SQLite, MySQL and Oracle, which store 32
+hexadecimal digits, two searches that found a row no longer do: a whole UUID typed **without** its hyphens, and digits that a hyphen parts (`56781234` for
+`...5678-1234...`). On PostgreSQL neither ever did. A UUID with its hyphens, as copied from the table, is now found everywhere. Only the search box, a column search and SearchBuilder's
+text conditions (`contains`, `starts`, `ends` and their opposites) change: `=`, `!=`, lists and the order are as before, and `=` takes a UUID in any spelling.
+
+**A `DjangoTable` over a multi-table subclass that does not share its parent's primary key** (it has one of its own, or the parent is its second) refuses that parent's related rows as `child_text` or as a vector's path, with `SchemaError` when the
+table is built (#714). It ranked rows by other rows' texts or vectors. Declare the table over the parent model instead.
+
 ### Added
 
 - Elasticsearch: `VectorSearch(max_exact_rows=...)` on `SearchTable`, the most documents (nested vectors under `nested_vectors`) a filtered request is answered exactly for
@@ -60,6 +68,15 @@ built, which cannot know its engine. `SearchTable` takes it for Elasticsearch.
   `flat` method, which OpenSearch compresses unasked. The PRD names the `sq` encoder on `lucene`, which was logged already.
 - The PRD and `docs/differences.md` say that a request to Elasticsearch replaces a mapping's larger `oversample`, and how to bring its number back, and the PRD that
   a page there could miss most of the nearest documents under a filter far from the query (PRD-C21, #739).
+- PostgreSQL: a text search on a column declared `Uuid(as_uuid=False)` answers; it raised the database's error, as PostgreSQL has no `ILIKE` for a UUID (PRD-F23, #714).
+- SQLite, MySQL and Oracle: a search finds a UUID as the table shows it (PRD-F23, #714), a `UUIDField` of Django included. It found none that held a hyphen, but on `as_uuid=False`.
+- `DjangoTable` answers a QuerySet filtered on a window function (Django 4.2's `filter()` on `RowNumber()` and the like, for the newest row of each group); the database refused
+  the SQL (#714).
+- `DjangoTable` answers a QuerySet filtered over the way back of a `GenericRelation` (its `related_query_name`), which gives each row once; it raised `SchemaError` for repeated rows (#714).
+- `DjangoTable` on MySQL and MariaDB answers a table with a `TimeField` (#714); it raised `AttributeError`.
+- `DjangoTable` no longer joins related rows to the wrong rows for a multi-table subclass that does not share its parent's primary key (PRD-D26, PRD-F50, #714): it refuses the relation.
+- MySQL: a query vector is refused with `SchemaError` also when another request connects the engine at the same moment (PRD-D25, #714); its first request could get
+  the database's error for pgvector's SQL.
 
 ## [2.7.0] - 2026-12-23
 

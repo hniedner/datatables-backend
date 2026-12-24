@@ -65,12 +65,18 @@ _DJANGO_PLACEHOLDER = re.compile(r'%(%|s)')
 type StoredVector = tuple[str, KeyedColumnElement[object], KeyedColumnElement[object]]
 
 
+class _Where(Sized, Protocol):
+    """A query's conditions, and whether one reads a window function."""
+
+    contains_over_clause: bool
+
+
 class DjangoQuery(Protocol):
     """What the table reads of a QuerySet's ``query`` (Django's ``Query``, which its stubs leave thin)."""
 
     model: type[Model]
     base_table: str | None
-    where: Sized
+    where: _Where
     is_sliced: bool
     combinator: str | None
     distinct: bool

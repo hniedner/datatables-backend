@@ -91,7 +91,7 @@ class Book(models.Model):
     pages = models.IntegerField(null=True)
     tags = models.ManyToManyField(Tag)
     shelves = models.ManyToManyField(Shelf, through='Placement')
-    notes = GenericRelation(Note)
+    notes = GenericRelation(Note, related_query_name='noted_book')
     meta = models.JSONField(null=True)
     code = UpperField(max_length=10, null=True)
     lower_code = LowerUpper(max_length=10, null=True)
@@ -278,6 +278,20 @@ class VecNote(models.Model):
     item = models.ForeignKey(VecItem, models.DO_NOTHING, db_column='parent_id', null=True, related_name='+')
 
     objects: ClassVar[models.Manager['VecNote']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_vec_chunks'
+
+
+class VecProxyNote(models.Model):
+    """A row that names a `VecItem` through its proxy, over the same table as `VecNote`."""
+
+    id = models.IntegerField(primary_key=True)
+    item = models.ForeignKey(VecItemProxy, models.DO_NOTHING, db_column='parent_id', related_name='proxy_notes')
+    body = models.TextField(null=True)
+
+    objects: ClassVar[models.Manager['VecProxyNote']] = models.Manager()
 
     class Meta:
         managed = False

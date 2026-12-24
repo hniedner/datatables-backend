@@ -351,9 +351,11 @@ def _not_to_the_key(model: type[Model], relation: ManyToOneRel) -> str | None:
     """What the reverse foreign key ``relation`` is when it is not one to ``model``'s primary key from another model,
     else None."""
     target = relation.field.target_field
-    # under multi-table inheritance the model's key is its pointer to the parent, whose key holds the same values
+    # under multi-table inheritance the model's key is mostly its pointer to the parent, whose key holds the same values
     if not (target.primary_key and issubclass(model, target.model)):
         return f'a reverse foreign key to {target.name}, not to the primary key'
+    if not shares_key(model, target.model):
+        return other_key(model, target.model)
     if relation.related_model is model:
         return 'a reverse foreign key from the model to itself'
     return None
@@ -447,21 +449,30 @@ def _columns_of(field: Field[object, object]) -> StoredVector | None:
 def stored_under(queryset: QuerySet[Model], stored: StoredVector | None, name: str | None) -> StoredVector | None:
     """``stored``, of the vector field ``name``, where a probed row is a row of ``queryset`` by its primary key, and
     PostgreSQL can read that row without computing the others; None for a distinct or a grouped one, which every draw
-    computes in full, and for a model whose key is not its parent's (``_shares_key``)."""
+    computes in full, and for a model whose key is not its parent's (``shares_key``)."""
     query = cast('DjangoQuery', cast('object', queryset.query))
     if stored is None or query.distinct or query.group_by is not None:
         return None
     owner = queryset.model._meta.get_field(cast('str', name)).model
-    return stored if _shares_key(queryset.model, owner) else None
+    return stored if shares_key(queryset.model, owner) else None
 
 
-def _shares_key(model: type[Model], owner: type[Model]) -> bool:
+def other_key(model: type[Model], owner: type[Model]) -> str:
+    """What a relation of ``owner``, a parent whose key ``model`` does not share, is to ``model``, and the way out."""
+    return (
+        f'a relation of {owner.__name__}, whose primary key {model.__name__} does not share, so its rows would be '
+        f'joined to the wrong ones (declare the table over {owner.__name__} to read it)'
+    )
+
+
+def shares_key(model: type[Model], owner: type[Model]) -> bool:
     """Whether a row of ``model`` has the primary key of its row in ``owner``, itself or a parent under multi-table
     inheritance: not where the pointer to the parent is not the key (one declared beside it, a second parent)."""
-    link: OneToOneField[Model] | None = model._meta.get_ancestor_link(owner)
+    # a proxy is no ancestor of its own: its table's model is
+    link: OneToOneField[Model] | None = model._meta.get_ancestor_link(cast('type[Model]', owner._meta.concrete_model))
     if link is None:
         return True
-    return link.primary_key and _shares_key(cast('type[Model]', link.remote_field.model), owner)
+    return link.primary_key and shares_key(cast('type[Model]', link.remote_field.model), owner)
 
 
 def check_queryset(model: type[Model], queryset: object) -> None:
@@ -481,11 +492,12 @@ def check_queryset(model: type[Model], queryset: object) -> None:
 def queryset_rows(queryset: QuerySet[Model], *, grouped: bool) -> QuerySet[Model]:
     """The rows the table selects from: ``queryset`` without its order, or the model's rows whose keys it selects when
     its own SQL would change the table's answer: a join over a many-valued relation (or its own aggregate) would
-    multiply or narrow what a ``grouped`` table's aggregates count (#523), and ``DISTINCT ON`` keeps the row its order
-    picks, which the table's own order would replace (#524). No manager's filter is added to the keys it selects, and
+    multiply or narrow what a ``grouped`` table's aggregates count (#523), ``DISTINCT ON`` keeps the row its order
+    picks, which the table's own order would replace (#524), and a filter on a window function wraps the SQL in a select
+    that renames the columns. No manager's filter is added to the keys it selects, and
     neither path keeps the model's ``Meta.ordering``, a sort PostgreSQL would not flatten."""
     query = cast('DjangoQuery', cast('object', queryset.query))
-    if query.distinct_fields or (grouped and _joins(query)):
+    if query.distinct_fields or query.where.contains_over_clause or (grouped and _joins(query)):
         unfiltered: QuerySet[Model] = QuerySet(model=queryset.model, using=queryset.db)  # on the QuerySet's database
         return unfiltered.filter(pk__in=queryset.values('pk')).order_by()
     return queryset.order_by()
@@ -551,9 +563,8 @@ def _column_across(query: DjangoQuery, expression: object) -> bool:
 
 
 def _repeats(join: object) -> bool:
-    """Whether a join of a query can give a row of the model more than once: one over a many-valued relation."""
+    """Whether a join of a query can give a row of the model more than once: one over the many side of a relation, whose
+    field, the relation's reverse, is ``multiple``. The way back over a ``GenericRelation`` is a join by the relation
+    itself, which gives each row once."""
     field = cast('object', getattr(join, 'join_field', None))
-    if field is None:
-        return False
-    many = bool(getattr(field, 'many_to_many', False) or getattr(field, 'one_to_many', False))
-    return many or (bool(getattr(field, 'multiple', False)) and not bool(getattr(field, 'concrete', True)))
+    return bool(getattr(field, 'multiple', False)) and not bool(getattr(field, 'concrete', True))
