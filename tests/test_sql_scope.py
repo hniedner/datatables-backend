@@ -28,6 +28,7 @@ from sqlalchemy import MetaData
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import and_
+from sqlalchemy import bindparam
 from sqlalchemy import case
 from sqlalchemy import cast
 from sqlalchemy import create_engine
@@ -62,7 +63,9 @@ from sqlalchemy.sql.functions import FunctionElement
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
+from datatables_backend import OptionsCache
 from datatables_backend import SchemaError
+from datatables_backend import TotalCache
 from datatables_backend import VectorSearch
 from datatables_backend.sqlalchemy import ChildText
 from datatables_backend.sqlalchemy import ChildVectors
@@ -1003,6 +1006,36 @@ async def test_what_a_scope_does_and_does_not_do_to_the_chunks_of_a_table(sqlite
                     assert (answer.recordsTotal, answer.recordsFiltered) == (len(shown), len(shown))
 
 
+async def test_the_distance_of_a_row_is_read_under_the_limits(sqlite_vec: VecEngines):
+    """PRD-F31, #602: the row fields are read in a statement of their own, by the page's keys. Catches a key two tenants
+    share that shows the distance of the other's row."""
+    numbered = Table(
+        'numbered',
+        MetaData(),
+        SQLColumn('number', Integer),
+        SQLColumn('tenant', Integer),
+        SQLColumn('embedding', LargeBinary),
+    )
+    rows = [(1, MINE, 0), (1, THEIRS, 1)]
+    with sqlite_vec.engine.begin() as connection:
+        numbered.create(connection)
+        connection.execute(
+            numbered.insert(),
+            [
+                {'number': key, 'tenant': tenant, 'embedding': struct.pack('<3f', near, 1, 0)}
+                for key, tenant, near in rows
+            ],
+        )
+    vectors = VectorSearch('embedding', 3, distance='l2', distance_column='distance')
+    table = SQLTable(numbered, [Column('number')], unique_key='number', vector_search=vectors)
+    with Session(sqlite_vec.engine) as session:
+        for tenant, distance in ((MINE, 0), (THEIRS, 1)):
+            answer = table.fetch_sync(
+                request('number'), session, scope=numbered.c.tenant == tenant, **nearest([0, 1, 0])
+            )
+            assert [(row['number'], row['distance']) for row in answer.data] == [(1, distance)]
+
+
 @pytest.mark.filterwarnings('ignore:SELECT statement has a cartesian product')  # of the last scope
 def test_a_lateral_is_read_by_its_tables_in_an_exists():
     """PRD-F31: the notes' two ways out for a `lateral()` show its one person, on DuckDB, as SQLite has no LATERAL. The
@@ -1290,14 +1323,95 @@ def test_a_value_as_a_limit_is_still_compared_with_true(db: Databases, limit: An
     assert all(re.search(r'WHERE \(.* = 1\)', sent) for sent in db.sent[-2:]), db.sent
 
 
-def test_sql_text_inside_an_and_of_the_app_needs_parentheses_of_its_own(db: Databases):
-    """PRD-F31, today's result: SQLAlchemy writes the text inside an `and_()` as it stands, which docs/usage.md warns of; the
-    parentheses it advises keep the other tenant out. Catches the advice going wrong."""
-    shown = [
-        ids(table_of(people).fetch_sync(request('id'), db.session, scope=and_(text(each), people.c.tenant == THEIRS)))
-        for each in (_OPEN, f'({_OPEN})')
-    ]
-    assert shown == [[1, 2], [2]]
+@pytest.mark.parametrize(
+    ('scope', 'kept'),
+    [
+        (and_(text(_OPEN), people.c.tenant == THEIRS), [2]),
+        (or_(and_(text(_OPEN), people.c.tenant == THEIRS), people.c.id == 3), [2, 3]),
+        (and_(not_(literal_column(_OPEN, Boolean)), people.c.tenant == THEIRS), [4]),
+        (people.c.id.in_(select(profiles.c.person_id).where(text('user = 1 OR group_id = 1'), _IS_USERS)), [1]),
+        (exists().where(_LINKED, text('group_id = 1 OR group_id = 2'), _IS_USERS), [1]),
+    ],
+    ids=['and', 'and-in-an-or', 'not', 'in-a-subquery', 'in-an-exists'],
+)
+def test_sql_text_inside_a_limit_ends_no_condition_around_it(db: Databases, scope: Any, kept: list[int]):
+    """PRD-F31: text with an OR inside an `and_()`, a `not_()` or a subquery of the app's is one condition of it. Catches
+    it written as it is, where `a OR b AND c` shows another tenant's rows."""
+    answer = table_of(people).fetch_sync(request('id'), db.session, scope=scope)
+    assert (ids(answer), answer.recordsTotal) == (kept, len(kept))
+
+
+def _up_to(key: int) -> Any:
+    return text('people.id <= :id').bindparams(id=key)
+
+
+@pytest.mark.parametrize('beyond', [text('people.id > :id').bindparams(id=1), people.c.id > bindparam('id', 1)])
+async def test_a_name_two_limits_give_a_value_has_the_value_of_each(db: Databases, beyond: Any):
+    """PRD-F31: `:id` in the base filter, in the scope and in the source is the value each was given. Catches the last one
+    sent for all, by which a scope widens the base filter; and a total kept for one value and shown for another."""
+    few = select(people).where(people.c.id < bindparam('id', 4)).subquery('people')
+    for entry in ('fetch_sync', 'fetch'):
+        for base, scope in ((_up_to(3), beyond), (beyond, _up_to(3))):
+            table = table_of(people, base_filter=base, total_cache=TotalCache(60) if entry == 'fetch_sync' else None)
+            answer = await db.answer(entry, table, request('id'), scope=scope)
+            assert (ids(answer), answer.recordsTotal, answer.recordsFiltered) == ([2, 3], 2, 2)
+        inside = await db.answer(entry, table_of(few), request('id'), scope=few.c.id > bindparam('id', 1))
+        assert ids(inside) == [2, 3]
+        both = and_(people.c.id > bindparam('id', 1), people.c.id < bindparam('id', 3))
+        assert ids(await db.answer(entry, table_of(people), request('id'), scope=both)) == [2]
+
+
+def _twin(inner: Any) -> Any:
+    """The people but those with a note whose words are among those `inner` reads."""
+    twin = notes.alias()
+    return people.c.id.not_in(select(twin.c.person_id).where(twin.c.body.in_(inner)))
+
+
+_ANNS = select(notes.c.body).where(notes.c.person_id == people.c.id, people.c.id == 1)
+
+
+@pytest.mark.parametrize(
+    'scope',
+    [_twin(_ANNS), _twin(select(_ANNS.subquery().c.body)), _twin(_ANNS.correlate(None))],
+    ids=['nested', 'nested-in-a-from', 'tied-to-nothing-by-the-app'],
+)
+def test_a_limit_means_the_same_over_a_table_with_child_texts(db: Databases, scope: Any):
+    """PRD-F31, PRD-D26: a subquery inside a subquery, which SQLAlchemy ties to the one around it alone, stays so where
+    the library joins a child table. Catches one tied to the row as well, which hides nothing."""
+    kept = db.paired(people, scope)
+    assert len(kept) < len(EVERY)
+    texted = table_of(
+        people,
+        full_text_search=words_search(lambda words: (notes.c.body.contains(words), func.length(notes.c.body))),
+        child_text=ChildText(notes, 'person_id'),
+    )
+    assert ids(texted.fetch_sync(request('id'), db.session, scope=scope)) == kept
+    found = texted.fetch_sync(request('id'), db.session, scope=scope, query_text='kiwi')
+    assert set(ids(found)) <= set(kept)
+
+
+@pytest.mark.parametrize('scope', [text('tenant = asking()'), people.c.tenant == func.asking()], ids=['text', 'func'])
+def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scope: Any):
+    """PRD-C15, PRD-F31: two users' statements are the same where a function of the database says who asks. Catches the
+    total and the option list of the first shown to the second. With a `cache_namespace` of each user's own the
+    entries are kept."""
+    asking = [MINE]
+    raw: Any = db.session.connection().connection.driver_connection
+    raw.create_function('asking', 0, lambda: asking[0])
+    table = SQLTable(
+        people,
+        [Column('id'), Column('name', options=True)],
+        unique_key='id',
+        total_cache=TotalCache(60),
+        options_cache=OptionsCache(60),
+    )
+    params = request('id', 'name', search={'value': 'n'})
+    for named in (False, True):
+        for asking[0], names in ((MINE, ['Ann', 'Cy']), (THEIRS, ['Bob', 'Dee'])):
+            options: Any = {'cache_namespace': str(asking[0])} if named else {}
+            answer = table.fetch_sync(params, db.session, scope=scope, **options)
+            assert (answer.recordsTotal, answer.columnControl is not None) == (2, True)
+            assert [one.value for one in (answer.columnControl or {})['name']] == names
 
 
 @pytest.mark.filterwarnings('ignore:Invoking or_')

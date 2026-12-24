@@ -21,8 +21,14 @@ first with `scope`, is affected.
 
 If you cannot upgrade at once, put the text in parentheses: `text("(tenant = :t OR owner = :u)")`. `DjangoTable`, `SearchTable` and `MongoTable` are not affected.
 
-**Upgrading does not repair text inside an `and_()`, a `not_()` or an `exists()` of your own.** There SQLAlchemy writes it as it is:
-`and_(text("pinned OR public"), docs.c.tenant == 1)` shows the pinned rows of every tenant, in any version. Give such text its own parentheses.
+**Three more ways in which two right limits were joined wrongly are closed:**
+
+- A named value, `:id` in `text()` or `bindparam('id', ...)`, that both the `base_filter` and the `scope` give (or the source) had the last one's value in both. `text('level <= :id')` with 1 and
+  `text('owner = :id')` with 100 let every level through. Each limit now has its own.
+- SQL text with an `OR` inside an `and_()`, a `not_()`, a comparison or a subquery of your own limit was written without parentheses too: `and_(text("pinned OR public"), docs.c.tenant == 1)` showed
+  the pinned rows of every tenant. It now stands as the one condition it looks like. Outside this library SQLAlchemy still writes it as it is.
+- With a `total_cache` or an `options_cache`, a limit that asks the database who the user is (`func.current_setting('app.tenant')`, or SQL text that may) shared one entry between users. Such a request now reads and
+  keeps nothing in a cache, unless you pass a `cache_namespace`.
 
 **Two messages and the guide gave advice that can show more rows than the app meant.** Look at your code if you followed one:
 
@@ -31,11 +37,15 @@ If you cannot upgrade at once, put the text in parentheses: `text("(tenant = :t 
   too; `select(Manager).subquery()` shows its own.
 
 **Upgrade impact:** a table with one such limit, as in the second case above, answers a search with fewer rows, the right ones. Every limit now stands in parentheses in the SQL that is
-sent, which matters to a plan you pinned by the text of a statement. A `text()` that ends in a `--` comment is a syntax error now; take the comment out.
+sent, which matters to a plan you pinned by the text of a statement. A `text()` that ends in a `--` comment is a syntax error now; take the comment out. A table whose limits hold SQL text counts each time where it read a cache before: pass a
+`cache_namespace` that names what the text depends on, or write the limit with columns.
 
 ### Security
 
-- `SQLTable` puts each `scope`, `base_filter` and full-text condition in parentheses (PRD-F31).
+- `SQLTable` puts each `scope`, `base_filter` and full-text condition, and SQL text inside one, in parentheses (PRD-F31).
+- `SQLTable` gives each limit its own named values (PRD-F31).
+- `SQLTable` keeps no total and no list of a statement that may depend on the session, unless a `cache_namespace` is given (PRD-C15, PRD-C19).
+- The `distance_column` and the nearest chunk's columns are read under the limits too: with a `unique_key` that two tenants share, a row showed the distance of the other's.
 
 ### Fixed
 

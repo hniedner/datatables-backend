@@ -4,6 +4,7 @@ statements, and what a cache key reads of the connection (PRD-C15, PRD-C17, PRD-
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import MutableMapping
@@ -27,12 +28,14 @@ from ..cache import SyncWaits
 from ..cache import cache_identity
 from ..cache import cache_key
 from ..cache import exact_json
+from .joined_limits import may_read_the_session
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Compiled
     from sqlalchemy.engine import Result
     from sqlalchemy.ext.asyncio import AsyncConnection
     from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.sql import ClauseElement
     from sqlalchemy.sql import FromClause
     from sqlalchemy.sql import Select
     from sqlalchemy.sql.selectable import TypedReturnsRows
@@ -239,7 +242,8 @@ async def statements_key(
     them, under the schema map they run under, with every bound value of ``table`` (the table's source), the base
     filter and the request's scope written exactly, and ``facts`` that shape the answer: two scopes that differ only in
     a value never share a total, nor a list (PRD-C15, PRD-C19). None for a source whose connection the table does not
-    recognise or a bound value that has no exact text: the request reads and keeps nothing in a cache."""
+    recognise or a bound value that has no exact text, and without a ``cache_namespace`` for a statement that may read
+    the session's state (``may_read_the_session``): the request reads and keeps nothing in a cache."""
     running = await waits.running(table)
     if running is None:
         return None
@@ -249,8 +253,17 @@ async def statements_key(
         if (text := _key_text(statement, bind.dialect)) is None:
             return None
         parts.append(text)
-    identity = cache_identity(waits.namespace, pool_of(running))
+    identity = _whose(waits, running, statements)
     return None if identity is None else cache_key('sql', identity, *parts)
+
+
+def _whose(
+    waits: Waits, running: Engine | Connection | AsyncConnection, statements: Iterable[ClauseElement]
+) -> str | None:
+    """Whose data the statements read; None where they may differ by the session, unless the app names it."""
+    if waits.namespace is None and any(map(may_read_the_session, statements)):
+        return None
+    return cache_identity(waits.namespace, pool_of(running))
 
 
 def _key_text(statement: Select[int] | Select[object, int], dialect: Dialect) -> str | None:

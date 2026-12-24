@@ -100,9 +100,10 @@ from ._sqlalchemy.exact import server_unknown
 from ._sqlalchemy.exact import unanswered
 from ._sqlalchemy.inside import Probed
 from ._sqlalchemy.inside import seen_inside
-from ._sqlalchemy.limits import apart_from
+from ._sqlalchemy.joined_limits import grouped
+from ._sqlalchemy.joined_limits import joined_limit
+from ._sqlalchemy.joined_limits import with_own_binds
 from ._sqlalchemy.limits import check_limit
-from ._sqlalchemy.limits import grouped
 from ._sqlalchemy.limits import own_tables
 from ._sqlalchemy.lists import Counts
 from ._sqlalchemy.lists import Held
@@ -474,6 +475,8 @@ class SQLTable:
         self._text_top_k: int = text_top_k(cast('FullTextSearch[object] | None', full_text_search), self._vector_search)
         self._child_text: ChildText | None = _check_child_text(child_text, full_text_search, self._tie_breakers[0])
         _check_text_limits(self._joined, self._child_text, self._full_text)
+        #: The tables a draw joins, which the app's limits are kept apart from
+        self._children: tuple[FromClause, ...] = _sources(self._child, self._child_text)
         #: The row fields of a search by meaning, the distance and the nearest child's columns (#602), None for none
         self._shown: Shown | None = _shown_of(self._columns, self._vector_search, self._child)
 
@@ -829,7 +832,7 @@ class SQLTable:
         length = params.max_length if all_rows else params.length
         length = bounded_length(length, params.start, self._bound, filters=narrows)
         page, ranking, nearest = self._page_of(filters, dialect, (params.start, length), (vector, text))
-        fields = self._fields_of(vector, dialect)
+        fields = self._fields_of(vector, limits, dialect)
         # The panes' counts are built only for a request that asks for them (PRD-R8)
         asked = counts_asked(params, filtered=narrows)
         counts, last_nearest = self._pane_counts(filters, dialect, lists.panes, (vector, text)) if asked else ({}, None)
@@ -888,12 +891,12 @@ class SQLTable:
             page = self._ordered(keyed, request, dialect).offset(start).limit(length) if request.order else keyed
         return page, None, self._with_text(nearest, rows, dialect, text)
 
-    def _fields_of(self, vector: Query | None, dialect: Dialect) -> RowsSelect | None:
-        """The statement of the page's row fields under ``vector`` (#602, ``fields_statement``): over the rows whose
-        key is among the page's, bound as ``NEAREST_KEYS``, and their vectors with a usable distance, a number on
-        PostgreSQL (where the statement holds the vector, so it takes ``fresh_condition``), as the ``ExactEngine``
-        writes it elsewhere (``ExactEngine.usable``), on MariaDB and SQL Server filtered first (``ExactEngine.kept``).
-        None without a query vector or row fields."""
+    def _fields_of(self, vector: Query | None, limits: list[Limit], dialect: Dialect) -> RowsSelect | None:
+        """The statement of the page's row fields under ``vector`` (#602, ``fields_statement``): over the rows under
+        ``limits`` whose key is among the page's, bound as ``NEAREST_KEYS``, and their vectors with a usable distance,
+        a number on PostgreSQL (where the statement holds the vector, so it takes ``fresh_condition``), as the
+        ``ExactEngine`` writes it elsewhere (``ExactEngine.usable``), on MariaDB and SQL Server filtered first
+        (``ExactEngine.kept``). None without a query vector or row fields."""
         if vector is None or self._shown is None:
             return None
         declaration = vector[0]
@@ -905,7 +908,8 @@ class SQLTable:
             computed, fresh, usable, kept = distance(vector, vectors, dialect)[0], [fresh_condition()], a_number, None
         rows = (self._source, self._tie_breakers[0], self._drawn_key(dialect))
         with_vector = vectors.is_not(None) if exact is None else exact.has_vector(declaration, vectors)
-        conditions = [self._in_draw(dialect, by_vector=True), with_vector, *fresh]
+        limiting = cast('list[ColumnElement[bool]]', limits)
+        conditions = [*limiting, self._in_draw(dialect, by_vector=True), with_vector, *fresh]
         return fields_statement(self._shown, rows, computed, (conditions, usable), kept=kept)
 
     def _pane_counts(
@@ -1135,7 +1139,8 @@ class SQLTable:
         (``best_children``)."""
         if text is None or self._full_text is None:
             return nearest
-        match, score = grouped(self._full_text[0]), self._full_text[1]
+        match, score = self._full_text
+        match, score = grouped(with_own_binds(match, keep=QUERY_TEXT)), with_own_binds(score, keep=QUERY_TEXT)
         key = self._drawn_key(dialect)
         if self._child_text is None:
             # best first, a NULL score last, written as each database takes it (MySQL and SQL Server have no NULLS LAST)
@@ -1178,10 +1183,8 @@ class SQLTable:
         return self._ordered(keyed, request, dialect), (key, request.ranked, start, length)
 
     def _limits(self, scope: Limit | None) -> list[Limit]:
-        """The base filter and the scope, those that are set, each whole beside the other (``grouped``) and with its
-        subqueries apart from the child tables a draw joins (``apart_from``)."""
-        children = [child.source for child in (self._child, self._child_text) if child is not None]
-        return [grouped(apart_from(children, limit)) for limit in (self._base_filter, scope) if limit is not None]
+        """The base filter and the scope, those that are set, each as it stands beside the other (``joined_limit``)."""
+        return [joined_limit(limit, self._children) for limit in (self._base_filter, scope) if limit is not None]
 
     def _plain(self, columns: Sequence[Column], scope: Limit | None, dialect: Dialect) -> dict[str, Listed]:
         """The statements of each column's own list under the base filter and the scope, by the column's name."""
@@ -1610,6 +1613,10 @@ def _check_child_vectors(child_vectors: object, vector_search: object, key: Expr
         )
     _check_parent_key(child_vectors, key)
     return child_vectors
+
+
+def _sources(*children: _Child | None) -> tuple[FromClause, ...]:
+    return tuple(child.source for child in children if child is not None)
 
 
 def _check_text_limits(

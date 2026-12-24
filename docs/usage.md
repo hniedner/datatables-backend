@@ -32,6 +32,8 @@ users = SQLTable(users_table, columns, total_cache=cache)
   own included) and the count with every bound value, the request's scope included; on OpenSearch the index's name
   and the query; on MongoDB the database's and the collection's names and the query. A source the table recognises
   as neither a session nor a connection reads and keeps nothing in a cache.
+  On SQL a request whose statement holds a condition in SQL text, or a function that reads no column such as `current_setting('app.tenant')`, may differ by
+  the session, so it is counted each time and its option lists are read each time, unless you pass a `cache_namespace`: put what the function answers in it.
   Rows scoped by anything the key cannot see share a total, so give each such scope a cache of its own: a database
   session's state (row-level security, a role, a schema search path, the current database), an option a listener sets
   per statement (`do_orm_execute`) or per copy of an engine (an event that reads an option of `execution_options()`;
@@ -505,8 +507,6 @@ an `and_()` of nothing on SQL, add nothing either.
   `base_filter` reads too. SQLAlchemy ties the table itself to the statement's own, so the subquery sees one
   joined row in place of all and can hide too little: for a table over `docs.join(users)`, `u = users.alias()`, then
   `docs.c.id.not_in(select(shares.c.doc_id).where(shares.c.user_id == u.c.id, u.c.name == 'ann'))`. The chunks of `ChildVectors` and `ChildText` need none.
-- SQL text with an `OR` in it, inside an `and_()`, a `not_()` or an `exists()` of your own, needs its own parentheses: `and_(text('(pinned OR public)'), docs.c.tenant == 7)`.
-  SQLAlchemy writes the text as it is, and without them every pinned row is shown. The table puts parentheses around each whole limit, not inside it.
 - A scope chooses rows of the table, not chunks. With `ChildVectors` or `ChildText`, a user who may see a document is
   shown its nearest chunk and finds it by the words of every chunk. Where chunks of one document have different readers, make the source and the chunk
   table subqueries over what every user of the table may read, or build a table for each group of readers.

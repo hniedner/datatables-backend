@@ -19,13 +19,11 @@ from typing import cast
 from sqlalchemy import BinaryExpression
 from sqlalchemy import Boolean
 from sqlalchemy import ColumnClause
-from sqlalchemy import ColumnElement
 from sqlalchemy import FromClause
 from sqlalchemy import Join
 from sqlalchemy import Label
 from sqlalchemy import Lateral
 from sqlalchemy import ScalarSelect
-from sqlalchemy import Select
 from sqlalchemy import SelectBase
 from sqlalchemy import SQLColumnExpression
 from sqlalchemy import TableValuedAlias
@@ -33,13 +31,10 @@ from sqlalchemy import TextClause
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import BooleanClauseList
 from sqlalchemy.sql.elements import ClauseElement
-from sqlalchemy.sql.elements import False_
 from sqlalchemy.sql.elements import Grouping
-from sqlalchemy.sql.elements import True_
 from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.sql.selectable import FromGrouping
 from sqlalchemy.sql.visitors import iterate
-from sqlalchemy.sql.visitors import replacement_traverse
 
 from ..protocol import SchemaError
 
@@ -115,47 +110,6 @@ def check_limit(own: frozenset[FromClause], limit: object, argument: str, *besid
     return own | read
 
 
-def grouped[Limit](limit: Limit) -> Limit:
-    """``limit`` in parentheses, as it stands beside others. SQLAlchemy writes what it cannot read (SQL text, an
-    operator or a construct of the app's) as it is, so an OR in it would let rows past every other limit. All limits get
-    them, since a list of the kinds that need none was wrong before."""
-    element = _plain(limit)
-    if not isinstance(element, ColumnElement | TextClause) or isinstance(element, True_ | False_):
-        return limit  # a bool of either language, which SQLAlchemy writes for each database
-    whole = element.self_group(against=operators.and_)  # a column as a condition, `= 1` where a database has no boolean
-    return cast('Limit', whole if _stands_alone(whole) else Grouping(cast('ColumnElement[bool]', whole)))
-
-
-def apart_from[Limit](children: Iterable[FromClause], limit: Limit) -> Limit:
-    """``limit`` whose subqueries read all rows of ``children``, the tables the library joins itself (``ChildVectors``,
-    ``ChildText``). SQLAlchemy would tie a subquery's table to the statement's own, and the app cannot know of that
-    join: a ``not_in()`` over the chunks would look at the one chunk of a joined row and hide nothing. A subquery the
-    app ties itself, by ``correlate()``, stays as it is, as does one inside a subquery that reads the child already."""
-    joined = frozenset(children)
-    if not joined or not isinstance(element := _plain(limit), ClauseElement):
-        return limit
-
-    def untied(element: object, **_: object) -> ClauseElement | None:
-        found = _froms(element) & joined
-        return cast('Select[tuple[object]]', element).correlate_except(*found) if found else None
-
-    return cast('Limit', replacement_traverse(element, {}, untied))
-
-
-def _froms(element: object) -> frozenset[FromClause]:
-    """The tables a ``select()`` reads that SQLAlchemy ties by itself; none for another element."""
-    if not isinstance(element, Select):
-        return frozenset()
-    read = cast('Select[tuple[object]]', element)
-    said = read._correlate or read._correlate_except is not None  # pyright: ignore[reportPrivateUsage]  # SQLAlchemy says it nowhere else
-    return frozenset(() if said else read.get_final_froms())
-
-
-def _stands_alone(element: object) -> bool:
-    """Whether ``element`` has its parentheses, or is an ``and_()`` of nothing, which is not written at all."""
-    return isinstance(element, Grouping) or (isinstance(element, BooleanClauseList) and not element.clauses)
-
-
 def _told(apart: frozenset[FromClause], own: frozenset[FromClause], argument: str) -> str:
     """The message of a limit that reads tables ``apart``."""
     names = ', '.join(sorted(_name(table) + _hint(table, own) for table in apart))
@@ -188,13 +142,14 @@ def _shows(source: FromClause, table: FromClause) -> bool:
 
 def _element(expression: object, argument: str) -> ClauseElement:
     """``expression`` as SQLAlchemy's own element: a mapped attribute stands for its column."""
-    element = _plain(expression)
+    element = plain_element(expression)
     if isinstance(element, SQLColumnExpression | TextClause):
         return cast('ClauseElement', element)
     raise _no_condition(expression, argument)
 
 
-def _plain(expression: object) -> object:
+def plain_element(expression: object) -> object:
+    """``expression``, a mapped attribute as its column."""
     while not isinstance(expression, ClauseElement) and hasattr(expression, '__clause_element__'):
         expression = cast('Callable[[], object]', getattr(expression, '__clause_element__', None))()
     return expression
