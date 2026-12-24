@@ -78,7 +78,8 @@ class SyncOptionsAdapter[Handle, Clause](SyncAdapter[Handle, Clause], Protocol):
 
 
 class AsyncAdapter[Handle, Clause](_Compiles[Clause], Protocol):
-    """``SyncAdapter`` for a connection that is awaited."""
+    """``SyncAdapter`` for a connection that is awaited. Its methods are seen to be ``async def``; a
+    decorator that hides that marks what it returns with ``inspect.markcoroutinefunction``."""
 
     async def page(  # noqa: PLR0913  # as SyncAdapter.page
         self,

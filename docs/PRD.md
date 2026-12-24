@@ -3030,7 +3030,8 @@ A filter reaches an adapter as a tree of a few kinds: a text match, one of a lis
 They are the frozen classes `TextMatch`, `InList`, `Range`, `Missing`, `And`, `Or` and `Not`, together `FilterNode`, made with keywords
 alone. Each of the first four names a `SourceField`: the column's name, the name the database reads, and its declared
 type. A `Range` has a `RangeEnd` on one side or on both, and days are half open. A `TextMatch` ignores case; an `InList` says by `fold`
-whether it does; `Missing` takes `''` on a text field for no value. Every adapter compiles all of them. Values are bound, never
+whether it does; `Missing` takes `''` on a text field for no value. A None that a
+`search_value` hook returns is `Missing` too, and in a list it equals nothing. Every adapter compiles all of them. Values are bound, never
 written into a query's text.
 
 - **Reason:** what a day or an empty entry means is spent before an adapter is asked; what the database must do itself, such

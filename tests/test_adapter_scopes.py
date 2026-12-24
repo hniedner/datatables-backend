@@ -15,6 +15,7 @@ from datetime import UTC
 from datetime import date
 from datetime import datetime
 from decimal import Decimal
+from enum import IntEnum
 from itertools import product
 from typing import Any
 from typing import cast
@@ -378,12 +379,50 @@ def test_a_name_that_means_two_fields_is_refused_when_the_table_is_built(limit: 
         AdapterTable(ADAPTER, [Column('id', type='number')], unique_key='id', limited_by=[limit])
 
 
-def test_a_limit_is_a_column_every_adapter_can_read():
-    """PRD-X2, PRD-X8: a field of several values, or one declared for a search engine, is no limit either. Catches a
-    scope compared with a whole array, which matches nobody or everybody as the database decides."""
-    for limit in (Column('tenant', many=True), IndexColumn('tenant', text='text')):
-        with pytest.raises(SchemaError, match='"tenant"'):
-            AdapterTable(ADAPTER, [Column('id', type='number')], unique_key='id', limited_by=[limit])
+BAD_LIMITS: dict[str, list[Column]] = {
+    'several values': [Column('tenant', many=True)],
+    'of a search engine': [IndexColumn('tenant', text='text')],
+    'one name twice': [Column('tenant', field='org'), Column('tenant', field='region')],
+    'no such type': [Column('tenant', type=cast('Any', 'text'))],
+    'a blank field': [Column('tenant', field=' ')],
+}
+
+
+@pytest.mark.parametrize('limits', BAD_LIMITS.values(), ids=BAD_LIMITS)
+def test_a_limit_is_declared_as_strictly_as_a_column(limits: list[Column]):
+    """PRD-X2, PRD-X8: what no column may be, no limit may. Catches a scope compared with a whole array, and of two limits
+    of one name the last taken without a word, which shows one tenant another's rows."""
+    with pytest.raises(SchemaError, match='tenant'):
+        AdapterTable(ADAPTER, [Column('id', type='number')], unique_key='id', limited_by=limits)
+
+
+class Level(IntEnum):
+    ONE = 1
+
+
+class Day(date):
+    pass
+
+
+class Amount(Decimal):
+    pass
+
+
+@pytest.mark.parametrize(
+    ('column', 'given', 'plain'),
+    [
+        (Column('level', type='number'), Level.ONE, 1),
+        (Column('level', type='number'), Amount('1.5'), Decimal('1.5')),
+        (Column('since', type='date'), Day(2024, 3, 5), date(2024, 3, 5)),
+    ],
+)
+def test_a_value_of_a_subclass_reaches_the_adapter_as_its_plain_type(column: Column, given: object, plain: object):
+    """PRD-X8: a driver and a cache key are given the type they know. Catches an enum's member bound as an object."""
+    kept = Recording()
+    table_of(kept, limited_by=[column]).fetch_sync(request('id'), Handle(), scope=equals(column.name, given))
+    clause = kept.called('page')[0]['clause']
+    value = cast('Any', clause.lower).value if isinstance(clause, Range) else clause.values[0]
+    assert (type(value), value) == (type(plain), plain)
 
 
 def test_two_limits_of_one_name_never_share_a_total():

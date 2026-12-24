@@ -80,6 +80,8 @@ if TYPE_CHECKING:
 
 #: What a later version adds to what an adapter is handed, by the name the adapter takes it under (PRD-X5)
 SUPPORTED: frozenset[str] = frozenset()
+#: What a message says of an adapter whose ``async def`` cannot be seen
+_MARKED = 'If its methods are async inside a decorator, mark them with inspect.markcoroutinefunction().'
 #: The event of a value an adapter refuses, by its field's type; its code is in ``MISTAKES``
 _REFUSED = {'number': 'datatables_number_out_of_range', 'date': 'datatables_date_out_of_range'}
 
@@ -110,12 +112,14 @@ class _SyncAdapted[Handle, Clause](SyncWaits):
         self.handle: Handle = handle
 
     async def page(self, clause: Clause | None, asked: _Page) -> Sequence[Mapping[str, object]]:
-        return self.adapter.page(
-            self.handle, clause, order=asked.order, fields=asked.fields, start=asked.start, length=asked.length
+        return _at_once(
+            self.adapter.page(
+                self.handle, clause, order=asked.order, fields=asked.fields, start=asked.start, length=asked.length
+            )
         )
 
     async def count(self, clause: Clause | None, limit: int | None) -> int:
-        return self.adapter.count(self.handle, clause, limit=limit)
+        return _at_once(self.adapter.count(self.handle, clause, limit=limit))
 
     async def values(self, clause: Clause | None, field: SourceField, limit: int) -> ValueCounts:
         adapter = cast('SyncOptionsAdapter[Handle, Clause]', self.adapter)
@@ -228,7 +232,10 @@ class AdapterTable[Handle, Clause]:
         _check_sources(self._columns)
         check_options(self._columns, _describe, self._unlistable)
         self._key: tuple[SourceField, ...] = tuple(map(field_of, declared_key(self._columns, unique_key)))
-        self._limited_by: dict[str, SourceField] = _fields(_declared(limited_by, 'limited_by'))
+        limits = _declared(limited_by, 'limited_by')
+        if limits:
+            check_declaration(limits, _describe)
+        self._limited_by: dict[str, SourceField] = _fields(limits)
         _check_names(self._limited_by, _fields(self._columns))
         self._base: FilterNode | None = self._based(base_filter)
 
@@ -261,7 +268,7 @@ class AdapterTable[Handle, Clause]:
             RefusedValueError: The adapter refuses a value of the scope.
         """
         if not _is_async(self._adapter):
-            raise TypeError("The table's adapter is a sync one: call fetch_sync(), or give the table an AsyncAdapter.")
+            raise TypeError(f"The table's adapter is a sync one: call fetch_sync(). {_MARKED}")
         waits = _AsyncAdapted(cast('AsyncAdapter[Handle, Clause]', self._adapter), handle)
         return await self._fetch(params, waits, self._limits(scope, ranked, self._owner(handle, cache_namespace)))
 
@@ -530,11 +537,21 @@ def _check_supports(supports: frozenset[str]) -> None:
 
 
 def _is_async(adapter: object) -> bool:
-    """Whether the adapter's ``page`` is an ``async def``, also inside a decorator made with ``functools.wraps``."""
-    page: object = getattr(adapter, 'page', None)
-    if not callable(page):
-        return False
-    return inspect.iscoroutinefunction(cast('object', inspect.unwrap(page)))
+    """Whether the adapter's ``page`` is an ``async def`` or marked as one. A decorator says so itself, as
+    ``functools.wraps`` tells what it wraps and not what it returns."""
+    return inspect.iscoroutinefunction(getattr(adapter, 'page', None))
+
+
+def _at_once[T](answer: T) -> T:
+    """``answer``, which a sync adapter gave.
+
+    Raises:
+        TypeError: It is a coroutine: the method stands in a decorator that hides its ``async def``.
+    """
+    if not inspect.iscoroutine(answer):
+        return answer
+    answer.close()
+    raise TypeError(f'The adapter answered with a coroutine, so it is an async one. {_MARKED}')
 
 
 def _declared(given: Sequence[Column], argument: str) -> tuple[Column, ...]:

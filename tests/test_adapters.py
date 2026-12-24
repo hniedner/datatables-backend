@@ -12,6 +12,7 @@ from dataclasses import FrozenInstanceError
 from datetime import date
 from decimal import Decimal
 import functools
+import inspect
 import logging
 import sqlite3
 from typing import Any
@@ -814,27 +815,50 @@ async def test_lists_that_fit_alone_and_not_together_are_the_users_mistake(mode:
     assert 'tenant' not in answer.error  # a field the user neither sees nor can change
 
 
-class Traced(AsyncRecording):
-    """An async adapter whose `page` stands in a decorator, as one that traces or tries again."""
+def traced(page: Callable[..., Any]) -> Callable[..., Any]:
+    """A decorator that adds a trace, or tries again, and is no ``async def`` itself."""
 
-    @staticmethod
-    def traced(page: Callable[..., Any]) -> Callable[..., Any]:
-        @functools.wraps(page)
-        def call(*args: Any, **options: Any) -> Any:
-            return page(*args, **options)
+    @functools.wraps(page)
+    def call(*args: Any, **options: Any) -> Any:
+        return page(*args, **options)
 
-        return call
+    return call
 
+
+class Hidden(AsyncRecording):
     page = traced(AsyncRecording.page)
 
 
-async def test_an_async_adapter_in_a_decorator_is_an_async_one():
-    """PRD-X2: `fetch` answers over it and `fetch_sync` raises. Catches it taken for a sync one, whose coroutine would then
-    be read as the rows."""
-    table = AdapterTable(Traced(Recording()), COLUMNS, unique_key='id', limited_by=())
+class Marked(AsyncRecording):
+    page = inspect.markcoroutinefunction(traced(AsyncRecording.page))
+
+
+class Threaded(AsyncRecording):
+    """An async `page` made of a sync one, which `functools.wraps` names."""
+
+    @functools.wraps(Recording.page)
+    async def page(self, *args: Any, **options: Any) -> Any:  # pyright: ignore[reportIncompatibleMethodOverride]
+        return self.kept.page(*args, **options)
+
+
+@pytest.mark.parametrize('kind', [Marked, Threaded])
+async def test_an_async_adapter_in_a_decorator_is_an_async_one(kind: type[AsyncRecording]):
+    """PRD-X2: `fetch` answers over it and `fetch_sync` raises. Catches an adapter judged by what a decorator wraps."""
+    table = AdapterTable(kind(Recording()), COLUMNS, unique_key='id', limited_by=())
     assert (await table.fetch(request('id'), Handle())).data == []
     with pytest.raises(TypeError, match='async'):
         table.fetch_sync(request('id'), Handle())
+
+
+async def test_a_decorator_that_hides_an_async_method_is_told_how_to_mark_it():
+    """PRD-X2: neither call can answer over it, and both say what to write. Catches the coroutine read as the rows."""
+    kept = Recording()
+    table = AdapterTable(Hidden(kept), COLUMNS, unique_key='id', limited_by=())
+    with pytest.raises(TypeError, match='markcoroutinefunction'):
+        await table.fetch(request('id'), Handle())
+    with pytest.raises(TypeError, match='markcoroutinefunction'):
+        table.fetch_sync(request('id'), Handle())
+    assert kept.calls == []
 
 
 def test_two_columns_of_one_field_have_one_type():
@@ -861,8 +885,8 @@ def test_columns_and_limits_are_lists_of_columns(argument: str, columns: Any):
 
 @MODES
 async def test_a_hook_that_knows_no_value_finds_the_rows_without_one(mode: str):
-    """PRD-X3, PRD-D14: a `search_value` hook that returns None, as `codes.get` does, asks for a missing value, and in a list
-    for nothing, as on SQL. Catches None handed to an adapter as a value, which it can only fail on."""
+    """PRD-X3, PRD-D14: a `search_value` hook that returns None, as `codes.get` does, asks for a missing value (`''`
+    too, as every test for one, where SQL compares with NULL alone), and in a list for nothing, as on SQL. Catches None handed to an adapter as a value, which it can only fail on."""
     kept = Recording()
     hooked = Column('name', search_value={'one': 'ONE'}.get)
     table = table_of(kept, mode, columns=[ID_COLUMN, hooked])
