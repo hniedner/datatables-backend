@@ -2,14 +2,14 @@
 
 ``plan MUTANTS`` writes every mutant of ``src`` as a JSON line: cosmic-ray's, and three kinds of its own (a dropped
 keyword argument, a dropped condition, a changed string). ``run MUTANTS COVERAGE RESULTS`` runs a share of them, each on
-the tests that cover its statement, and appends a JSON line for each as it ends, so a stopped run keeps what it has.
-``report MUTANTS RESULTS...`` counts them and lists what no test killed.
+the tests that cover its statement, and appends a JSON line for each in their order, so a stopped run keeps what it has.
+``report RESULTS...`` counts them and lists what no test killed.
 
 ``COVERAGE`` is a coverage file of the same commit with ``--cov-context=test`` and ``COVERAGE_CORE=ctrace``: the default
 core on Python 3.14 keeps one test a line. That run is the control too: every test of it must have passed.
 
-Left out: annotations, ``TYPE_CHECKING`` blocks, ``*`` and ``|`` that are no operators, docstrings, the text of raised
-messages, and strings of five words or more.
+Left out: annotations, ``TYPE_CHECKING`` blocks, ``*`` and ``|`` that are no operators, docstrings, every string in a
+``raise`` or inside an f-string, and strings of five words or more. Cosmic-ray has no mutant of ``in`` or ``not in``.
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ from coverage import CoverageData
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = 'src/datatables_backend/'
 MEMORY = 3 * 2**30  # bytes the tests of one mutant may take
+USAGE = 4  # pytest's exit code for a path that is not there, and for a conftest.py that does not import
 WORDS = 4  # a string of more spaces than this is prose
 #: The tests that read a module's data and run none of its rows
 READERS = {
@@ -321,6 +322,8 @@ def pytest_collection_modifyitems(items: list[Any]) -> None:
 
 # -- the run ---
 
+PYTEST = [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider']
+
 
 class Runner:
     """Runs one mutant at a time in a copy of the checkout of its own."""
@@ -332,6 +335,15 @@ class Runner:
         shutil.rmtree(self.home, ignore_errors=True)
         ignored = shutil.ignore_patterns('.venv', '.git', '__pycache__', '.*_cache', 'local')
         shutil.copytree(ROOT, self.home, ignore=ignored)
+        control = subprocess.run(
+            [*PYTEST, '--collect-only'], cwd=self.home, env=self.env(), capture_output=True, check=False, text=True
+        )
+        if control.returncode:  # each mutant would be told as killed
+            raise SystemExit(f'the copy of the checkout collects no tests without a mutant:\n{control.stdout[-2000:]}')
+
+    def env(self) -> dict[str, str]:
+        paths = f'{self.home / "src"}{os.pathsep}{self.home / "scripts"}'
+        return {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': paths}
 
     def result(self, mutant: Mutant, tests: list[str]) -> Mutant:
         started = time.monotonic()
@@ -353,27 +365,12 @@ class Runner:
             return {'result': 'reset failed'}  # told as not run, and the others go on
         listed = self.home / 'mutation-tests.txt'
         listed.write_text('\n'.join(tests))
-        paths = f'{self.home / "src"}{os.pathsep}{self.home / "scripts"}'
-        env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': paths, 'MUTATION_TESTS': str(listed)}
         # The property tests last: they are the slowest, and the others kill most mutants
         files = sorted({test.split('::')[0] for test in tests}, key=lambda name: ('reference' in name, name))
-        command = [
-            sys.executable,
-            '-m',
-            'pytest',
-            '-q',
-            '-x',
-            '-rfE',
-            '-p',
-            'no:cacheprovider',
-            '-p',
-            'mutation',
-            *files,
-        ]
         process = subprocess.Popen(
-            command,
+            [*PYTEST, '-x', '-rfE', '-p', 'mutation', *files],
             cwd=self.home,
-            env=env,
+            env={**self.env(), 'MUTATION_TESTS': str(listed)},
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -389,8 +386,11 @@ class Runner:
 
 
 def verdict(code: int, out: str) -> Mutant:
-    """0: every test passed; 5: no test ran, which is a fault of the run. Any other is a failed test, a module that
-    no longer imports or a process that died."""
+    """0: every test passed; 5, or 4 for a file that is not there: no test ran, which is a fault of the run. Any other
+    is a failed test, a module that no longer imports (4 too, where ``conftest.py`` imports it) or a process that
+    died."""
+    if code == USAGE and 'file or directory not found' in out:
+        return {'result': f'exit {USAGE}', 'why': out.strip().splitlines()[-1][:300]}
     why = re.findall(r'^(?:FAILED|ERROR) .*$', out, re.MULTILINE)[:1] or out.strip().splitlines()[-1:]
     result = {0: 'survived', 5: 'exit 5'}.get(code, 'killed')
     return {'result': result, 'why': why[0][:300] if why else ''}
@@ -405,23 +405,24 @@ def wanted(args: argparse.Namespace) -> list[Mutant]:
 def unkilled(mutants: list[Mutant], results: dict[int, Mutant]) -> list[Mutant]:
     if lost := {each['id'] for each in mutants} - set(results):
         raise SystemExit(f'{len(lost)} mutants have no earlier result ({min(lost)} is the first): a run was lost')
-    return [each for each in mutants if results[each['id']]['result'] in ('survived', 'uncovered')]
+    return [each for each in mutants if results[each['id']]['result'] not in ('killed', 'timeout', 'no change')]
 
 
 def run(args: argparse.Namespace) -> None:
     covering = Covering(args.coverage)
-    chosen = [(mutant, covering.tests(mutant['module'], mutant['row'])) for mutant in wanted(args)]
-    covered = [each for each in chosen if each[1]][args.shard :: args.shards]
+    # The share is taken of the mutants, not of the covered ones: each share measures a coverage of its own
+    share = wanted(args)[args.shard :: args.shards]
+    chosen = [(mutant, covering.tests(mutant['module'], mutant['row'])) for mutant in share]
     with Path(args.results[0]).open('a') as log:
-        for result in chain(untested(args, chosen), run_all(args, covered)):
+        for result in chain(untested(chosen), run_all(args, [each for each in chosen if each[1]])):
             log.write(json.dumps({**result, 'leg': args.leg}) + '\n')
             log.flush()  # a stopped run keeps what it has
     report(args)
 
 
-def untested(args: argparse.Namespace, chosen: list[tuple[Mutant, list[str]]]) -> list[Mutant]:
-    """The mutants on rows no test runs, told by the first share alone."""
-    return [{**each, 'result': 'uncovered'} for each, tests in chosen if not tests] if args.shard == 0 else []
+def untested(chosen: list[tuple[Mutant, list[str]]]) -> list[Mutant]:
+    """The mutants on rows no test runs."""
+    return [{**each, 'result': 'uncovered'} for each, tests in chosen if not tests]
 
 
 def run_all(args: argparse.Namespace, covered: list[tuple[Mutant, list[str]]]) -> Iterator[Mutant]:

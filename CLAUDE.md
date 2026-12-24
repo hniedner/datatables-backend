@@ -34,6 +34,10 @@ requirements and milestones. Notes about the application this was derived from l
   --compare-branch=origin/main --fail-under=95` checks the changed lines close to CI (CI's `coverage` job compares with
   the PR base or the push's previous commit, and adds the container legs' coverage, so a line only a database or
   OpenSearch runs counts there but not here).
+- The `Mutation` workflow, started by hand before a release (`gh workflow run mutation.yml --ref <branch>`), changes one
+  thing at a time in the package and runs the tests that cover it, offline and on each server; `scripts/mutation.py`'s
+  docstring says how to run a part of it here (`uv sync --group mutation`) and read the results. Each mutant left over is
+  killed by a test before the release or named in its pull request as one no caller can see, with the reason.
 - `uv audit --locked` checks every package in `uv.lock` against the OSV advisory database, as the `Audit` workflow
   does daily; its header in `.github/workflows/audit.yml` says how a finding is dealt with.
 - Container tests (CI runs them; locally they need the servers): `uv sync --group containers`, then
