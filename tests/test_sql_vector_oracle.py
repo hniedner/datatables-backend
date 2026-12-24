@@ -40,6 +40,10 @@ so. The IVF case needs none (MEASURED: it builds at `vector_memory_size` 0).
 The tests of docs/databases.md's Oracle Text recipe (#694) run the recipe as printed over a `CTXSYS.CONTEXT` index on
 a table's text, and need a server with Oracle Text (gvenzl's regular image; its slim one has none): without it they
 skip, saying so (`NO_ORACLE_TEXT`), unless DTB_REQUIRE_ORACLE_TEXT=1 (CI's `oracle` job), which makes it a failure.
+
+The tests of docs/usage.md's graph data inside a SQL database (#735) run the guide's blocks as printed
+(tests/graph_recipe.py) over the tables `dtb_test_graph_person` and `dtb_test_graph_knows` and the property graph
+`dtb_test_graph_people`, which they own too (CREATE PROPERTY GRAPH, which the image's APP_USER holds).
 """
 
 import array
@@ -104,6 +108,18 @@ from .conftest import async_engine
 from .conftest import nearest
 from .conftest import request
 from .conftest import words_search
+from .graph_recipe import FRIEND_NAMES
+from .graph_recipe import KNOWN_NAMES
+from .graph_recipe import KNOWN_PANES
+from .graph_recipe import KNOWS
+from .graph_recipe import PAIR_CASES
+from .graph_recipe import PAIR_PANES
+from .graph_recipe import PANES
+from .graph_recipe import PEOPLE
+from .graph_recipe import ddl
+from .graph_recipe import declared
+from .graph_recipe import panes
+from .graph_recipe import rows
 from .reference_evaluator import Distance
 from .reference_evaluator import pgvector_distance
 from .test_sql import ids
@@ -2886,3 +2902,66 @@ async def test_under_the_oracle_text_recipe_a_text_of_stopwords_alone_finds_noth
         assert found == []
     for found in await found_by(table, oracle_text, 'the plum'):
         assert found == [1]
+
+
+# -- docs/usage.md's graph data inside a SQL database, as printed (#735) ----------------------------------------------
+
+
+def people(engine: Ora) -> dict[str, Any]:
+    """docs/usage.md's tables and property graph for Oracle, created by its own SQL with `PEOPLE` and `KNOWS` in them, and
+    the names its Python defines over them."""
+    engine.run('DROP PROPERTY GRAPH IF EXISTS dtb_test_graph_people')
+    for name in ('dtb_test_graph_knows', 'dtb_test_graph_person'):
+        engine.run(f'DROP TABLE IF EXISTS {name} PURGE')
+    for statement in ddl('Oracle'):
+        engine.run(statement)
+    engine.run('INSERT INTO dtb_test_graph_person (id, name, age, team) VALUES (:1, :2, :3, :4)', PEOPLE)
+    edges = [(key, *edge) for key, edge in enumerate(KNOWS, 1)]
+    engine.run('INSERT INTO dtb_test_graph_knows (id, person_id, friend_id, since) VALUES (:1, :2, :3, :4)', edges)
+    return declared('Oracle')
+
+
+async def test_a_pattern_over_an_oracle_property_graph_is_searched_ordered_paged_counted_and_listed(ora: Ora):
+    """PRD-D11, PRD-F23, PRD-F26, PRD-O3, PRD-O6, PRD-R8 (#735): docs/usage.md's `friends_table`, run as printed over
+    an Oracle property graph (`GRAPH_TABLE`), answers each of `PAIR_CASES` through `fetch_sync` and `fetch`: the page, the search, a
+    condition on the edge's own column, "empty", both directions with a person of no age lowest and ties by the pair,
+    and the team pane's entries with their totals and counts. Catches a recipe that no longer runs as printed (its SQL,
+    its columns' names or types), and a source of SQL text that the library wraps, counts or groups wrongly."""
+    recipe = people(ora)
+    for case, params, pairs, matched in PAIR_CASES:
+        for response in await answered(recipe['friends_table'], ora, params):
+            assert rows(response, 'person_id', 'friend_id') == pairs, case
+            assert (response.recordsTotal, response.recordsFiltered) == (5, matched), case
+    for response in await answered(recipe['friends_table'], ora, request(*FRIEND_NAMES, **PANES)):
+        assert panes(response) == PAIR_PANES
+
+
+async def test_a_person_of_a_property_graph_known_three_times_is_one_row_only_where_the_select_gives_each_once(
+    ora: Ora,
+):
+    """PRD-D11 (#735): the trap docs/usage.md states, and its way out as printed. Over the pairs with
+    `unique_key='friend_id'`, which is not unique, nothing raises, and the three people somebody knows are counted as 5,
+    Cy (3) in three rows; `known_table` counts 3 and shows Cy once, and its pane counts `red` once. Without a key the
+    table is refused. Catches a guide whose wrong count is not real, and a `known` that does not give each person
+    once."""
+    recipe = people(ora)
+    known = [Column('friend_id'), Column('name'), Column('age'), Column('team', options=True)]
+    params = request(*KNOWN_NAMES, **PANES)
+    wrong = SQLTable(recipe['friends'], known, unique_key='friend_id')
+    for response in await answered(wrong, ora, request(*KNOWN_NAMES)):
+        assert (response.recordsTotal, rows(response, 'friend_id')) == (5, [(2,), (3,), (3,), (3,), (4,)])
+    for response in await answered(recipe['known_table'], ora, request(*KNOWN_NAMES)):
+        assert (response.recordsTotal, rows(response, 'friend_id')) == (3, [(2,), (3,), (4,)])
+    for table, expected in ((wrong, PAIR_PANES), (recipe['known_table'], KNOWN_PANES)):
+        for response in await answered(table, ora, params):
+            assert panes(response) == expected
+    assert 'unique_key' in str(raised(lambda: SQLTable(recipe['friends'], known)))
+
+
+async def test_a_scope_on_the_start_of_a_pattern_of_a_property_graph_answers_one_persons_friends(ora: Ora):
+    """PRD-F31 (#735): docs/usage.md's `friends_of` as printed: Ann's (1) friends are Bob and Cy, and the total is
+    theirs, 2. Catches a scope that does not reach the select's own column, and a total over every person."""
+    recipe = people(ora)
+    async with AsyncSession(ora.async_engine) as session:
+        answer = await recipe['friends_of'](request(*FRIEND_NAMES), session, 1)
+    assert (answer['recordsTotal'], [row['name'] for row in answer['data']]) == (2, ['Bob', 'Cy'])

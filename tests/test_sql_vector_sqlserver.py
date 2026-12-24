@@ -23,6 +23,10 @@ each test skips (`NO_SQLSERVER`). The tests own the tables `dtb_test_vec_items`,
 `dtb_test_vec_chunks` and `dtb_test_vec_passages` in the database's default schema, each dropped before each test, the
 synonym `dtb_test_vec_alias`, and the database `dtb_test_vec_other` with its `dtb_test_vec_items`; one
 test turns the database's `PREVIEW_FEATURES` on for a float16 column and off again when it ends.
+
+The tests of docs/usage.md's graph data inside a SQL database (#735) need no vectors, so they run on both releases: they
+run the guide's blocks as printed (tests/graph_recipe.py) over the node table `dtb_test_graph_person` and the edge table
+`dtb_test_graph_knows`, which they own too.
 """
 
 from collections.abc import AsyncIterator
@@ -57,11 +61,13 @@ from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import Unicode
 from sqlalchemy import Uuid
+from sqlalchemy import column
 from sqlalchemy import create_engine
 from sqlalchemy import event
 from sqlalchemy import func
 from sqlalchemy import literal_column
 from sqlalchemy import select
+from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -86,6 +92,20 @@ from .conftest import async_engine
 from .conftest import nearest
 from .conftest import request
 from .conftest import words_search
+from .graph_recipe import FRIEND_NAMES
+from .graph_recipe import KNOWN_NAMES
+from .graph_recipe import KNOWN_PANES
+from .graph_recipe import KNOWS
+from .graph_recipe import PAIR_CASES
+from .graph_recipe import PAIR_PANES
+from .graph_recipe import PANES
+from .graph_recipe import PEOPLE
+from .graph_recipe import PERSON_NAMES
+from .graph_recipe import by
+from .graph_recipe import ddl
+from .graph_recipe import declared
+from .graph_recipe import panes
+from .graph_recipe import rows
 from .reference_evaluator import Distance
 from .reference_evaluator import pgvector_distance
 from .test_sql import CASCADE
@@ -161,6 +181,9 @@ HAS_VECTOR_TYPE = (
 )
 #: The tables the tests own, each dropped before each test
 OWNED = ('dtb_test_vec_items', 'dtb_test_vec_keys', 'dtb_test_vec_chunks', 'dtb_test_vec_passages')
+
+#: The edge and the node table of docs/usage.md's graph recipe (#735), dropped where a test creates them
+GRAPH_OWNED = ('dtb_test_graph_knows', 'dtb_test_graph_person')
 
 #: The synonym the tests own, and the other database, which they create when it is missing
 ALIAS = 'dtb_test_vec_alias'
@@ -2092,3 +2115,122 @@ async def test_a_stored_zero_vector_under_cosine_is_never_nearest_and_its_row_sh
     ]
     for response in await answered(table, mss, request(*NAMES), **nearest(TOWARD_X), query_text='kiwi'):
         assert [(each['id'], *(each[name] for name in shown)) for each in response.data] == expected
+
+
+# -- docs/usage.md's graph data inside a SQL database, as printed (#735) ----------------------------------------------
+
+
+def people(engine: Mss) -> dict[str, Any]:
+    """docs/usage.md's tables for SQL Server, created by its own SQL with `PEOPLE` and `KNOWS` in them, and the names its
+    Python defines over them."""
+    for name in GRAPH_OWNED:
+        engine.run(f'DROP TABLE IF EXISTS {name}')
+    for statement in ddl('SQL Server'):
+        engine.run(statement)
+    engine.run('INSERT INTO dtb_test_graph_person (id, name, age, team) VALUES (?, ?, ?, ?)', PEOPLE)
+    engine.run(
+        'INSERT INTO dtb_test_graph_knows ($from_id, $to_id, since) VALUES ('
+        '(SELECT $node_id FROM dtb_test_graph_person WHERE id = ?), '
+        '(SELECT $node_id FROM dtb_test_graph_person WHERE id = ?), ?)',
+        KNOWS,
+    )
+    return declared('SQL Server')
+
+
+async def test_a_pattern_over_node_and_edge_tables_is_searched_ordered_paged_counted_and_listed(server: Mss):
+    """PRD-D11, PRD-F23, PRD-F26, PRD-O3, PRD-O6, PRD-R8 (#735): docs/usage.md's `friends_table`, run as printed over
+    SQL Server's node and edge tables (both releases), answers each of `PAIR_CASES` through `fetch_sync` and `fetch`: the page, the search, a
+    condition on the edge's own column, "empty", both directions with a person of no age lowest and ties by the pair,
+    and the team pane's entries with their totals and counts. Catches a recipe that no longer runs as printed (its SQL,
+    its columns' names or types), and a source of SQL text that the library wraps, counts or groups wrongly."""
+    recipe = people(server)
+    for case, params, pairs, matched in PAIR_CASES:
+        for response in await answered(recipe['friends_table'], server, params):
+            assert rows(response, 'person_id', 'friend_id') == pairs, case
+            assert (response.recordsTotal, response.recordsFiltered) == (5, matched), case
+    for response in await answered(recipe['friends_table'], server, request(*FRIEND_NAMES, **PANES)):
+        assert panes(response) == PAIR_PANES
+
+
+async def test_a_person_of_node_tables_known_three_times_is_one_row_only_where_the_select_gives_each_once(server: Mss):
+    """PRD-D11 (#735): the trap docs/usage.md states, and its way out as printed. Over the pairs with
+    `unique_key='friend_id'`, which is not unique, nothing raises, and the three people somebody knows are counted as 5,
+    Cy (3) in three rows; `known_table` counts 3 and shows Cy once, and its pane counts `red` once. Without a key the
+    table is refused. Catches a guide whose wrong count is not real, and a `known` that does not give each person
+    once."""
+    recipe = people(server)
+    known = [Column('friend_id'), Column('name'), Column('age'), Column('team', options=True)]
+    params = request(*KNOWN_NAMES, **PANES)
+    wrong = SQLTable(recipe['friends'], known, unique_key='friend_id')
+    for response in await answered(wrong, server, request(*KNOWN_NAMES)):
+        assert (response.recordsTotal, rows(response, 'friend_id')) == (5, [(2,), (3,), (3,), (3,), (4,)])
+    for response in await answered(recipe['known_table'], server, request(*KNOWN_NAMES)):
+        assert (response.recordsTotal, rows(response, 'friend_id')) == (3, [(2,), (3,), (4,)])
+    for table, expected in ((wrong, PAIR_PANES), (recipe['known_table'], KNOWN_PANES)):
+        for response in await answered(table, server, params):
+            assert panes(response) == expected
+    assert 'unique_key' in str(raised(lambda: SQLTable(recipe['friends'], known)))
+
+
+async def test_a_scope_on_the_start_of_a_pattern_of_node_tables_answers_one_persons_friends(server: Mss):
+    """PRD-F31 (#735): docs/usage.md's `friends_of` as printed: Ann's (1) friends are Bob and Cy, and the total is
+    theirs, 2. Catches a scope that does not reach the select's own column, and a total over every person."""
+    recipe = people(server)
+    async with AsyncSession(server.async_engine) as session:
+        answer = await recipe['friends_of'](request(*FRIEND_NAMES), session, 1)
+    assert (answer['recordsTotal'], [row['name'] for row in answer['data']]) == (2, ['Bob', 'Cy'])
+
+
+async def test_a_node_table_is_served_as_the_ordinary_table_it_is_declared_or_reflected(server: Mss):
+    """PRD-A7, PRD-F23, PRD-O6, PRD-R8 (#735): docs/usage.md's `people_table`, and the same table reflected, whose
+    `graph_id_...` column SQL Server refuses to read (error 13908), answer the people, a search, an order by age with
+    Bob, who has none, lowest, and the team pane, through `fetch_sync` and `fetch`. Catches a page or a list that
+    selects a column the table does not declare."""
+    recipe = people(server)
+    reflected = Table('dtb_test_graph_person', MetaData(), autoload_with=server.engine)
+    with Session(server.engine) as session:
+        unread = raised(lambda: session.execute(select(reflected)))
+    precondition('13908' in str(unread), f'SQL Server reads every reflected column: {unread}')
+    columns = [Column('id'), Column('name'), Column('age'), Column('team', options=True)]
+    cases = [
+        (request(*PERSON_NAMES), [1, 2, 3, 4, 5], 5),
+        (request(*PERSON_NAMES, search={'value': 'cy'}), [3], 1),
+        (request(*PERSON_NAMES, **by(PERSON_NAMES, 'age', 'asc')), [2, 1, 3, 5, 4], 5),
+    ]
+    for table in (recipe['people_table'], SQLTable(reflected, columns)):
+        for params, expected, matched in cases:
+            for response in await answered(table, server, params):
+                assert (ids(response), response.recordsTotal, response.recordsFiltered) == (expected, 5, matched)
+        for response in await answered(table, server, request(*PERSON_NAMES, **PANES)):
+            assert panes(response) == [('blue', 1, 0), ('green', 1, 0), ('red', 2, 1), (None, 1, 0)]
+
+
+#: Everyone a person reaches over any number of edges, by the shortest path
+REACHED = """
+    SELECT p.id AS person_id, LAST_VALUE(f.id) WITHIN GROUP (GRAPH PATH) AS friend_id,
+      LAST_VALUE(f.name) WITHIN GROUP (GRAPH PATH) AS name, LAST_VALUE(f.team) WITHIN GROUP (GRAPH PATH) AS team
+    FROM dtb_test_graph_person AS p, dtb_test_graph_knows FOR PATH AS k, dtb_test_graph_person FOR PATH AS f
+    WHERE MATCH(SHORTEST_PATH(p(-(k)->f)+))
+"""
+
+
+async def test_a_path_of_any_length_is_served_and_its_searchpanes_counts_are_refused_by_sql_server(server: Mss):
+    """PRD-R8 (#735), the limit docs/databases.md states, pinned as today's result: a table over a `SHORTEST_PATH`
+    answers its nine pairs, a search and its option list, and a request for the panes' counts raises SQL Server's own
+    error 13957 (a recursive MATCH in a subquery), through `fetch_sync` and `fetch`. Catches a documentation that says
+    otherwise: a SQL Server that takes the statement, or a library that no longer sends it, fails here."""
+    people(server)
+    typed = [column(name, String) for name in ('name', 'team')]
+    source = text(REACHED).columns(column('person_id', Integer), column('friend_id', Integer), *typed).subquery()
+    names = ('person_id', 'friend_id', 'name', 'team')
+    columns = [Column('person_id'), Column('friend_id'), Column('name'), Column('team', options=True)]
+    table = SQLTable(source, columns, unique_key=('person_id', 'friend_id'))
+    reached = [(1, 2), (1, 3), (1, 4), (2, 3), (2, 4), (3, 3), (3, 4), (4, 3), (4, 4)]
+    cy = [(person, friend) for person, friend in reached if friend == 3]
+    for params, expected in ((request(*names), reached), (request(*names, search={'value': 'cy'}), cy)):
+        for response in await answered(table, server, params):
+            assert (rows(response, 'person_id', 'friend_id'), response.recordsTotal) == (expected, 9)
+            listed = response.to_dict()['columnControl']['team']
+            assert [entry['value'] for entry in listed] == ['blue', 'red', '']
+    for error in await refused(table, server, request(*names, **PANES)):
+        assert '(13957)' in str(error)

@@ -360,6 +360,46 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `Exists()` keeps the index is INFERRED: it is a plain subquery with one more condition.
 - **Requirement:** PRD-D25, PRD-C21.
 
+### Apache AGE is read through a view that casts its `agtype`
+
+- **What you see:** AGE's `cypher()` returns its own type `agtype`. A search over it fails (`operator does not exist:
+  agtype ~~* text`), and so do an exact match on text and an option list. Cast to PostgreSQL's types, in a view, the
+  same rows are searched, ordered, paged, counted and listed as any table's, with a missing property as NULL, the lowest
+  in the order ([the recipe](usage.md#on-postgresql-with-apache-age)). The unique key trap of that recipe is AGE's too.
+- **The casts:**
+
+  | Property | Cast | Beware |
+  |---|---|---|
+  | text | `v::text` | `v::varchar`, or a column declared `varchar(n)` in `cypher()`'s `AS`, keeps the JSON quotes: `"Ann"` |
+  | whole number | `v::bigint`, `v::int` | a fraction is rounded without an error: 2.7 is 3 |
+  | decimal | `(v::text)::numeric` | `v::numeric` is refused (`cannot cast type agtype to numeric`); `v::float8` is a float |
+  | boolean | `v::boolean` | |
+  | date | `(v::text)::date` | `v::date` is refused |
+
+- **What each connection needs:** nothing, to read the view, on a server with or without AGE in
+  `shared_preload_libraries`; a role with `SELECT` on the view alone reads it. A `cypher()` in the app's own select needs
+  `LOAD 'age'` and `ag_catalog` in the `search_path` on every connection of the pool (that a server which preloads AGE
+  needs only the path is INFERRED). Without the path a pattern with an edge fails with `operator does not exist: ag_catalog.graphid = ag_catalog.graphid`, even when
+  every name is qualified; without the library with `unhandled cypher(cstring) function call`. A role that is no
+  superuser may not `LOAD` it. In `sqlalchemy.text()` write `\:KNOWS` for `:KNOWS` after a bracket, which SQLAlchemy
+  otherwise takes for a bound value.
+- **Which PostgreSQL:** AGE 1.8.0 has a release for PostgreSQL 18 and none for 19 (READ 2026-12-23 in
+  https://github.com/apache/age/releases; its image repository holds a development snapshot for 19).
+- **How it is known:** MEASURED 2026-12-23 by hand on PostgreSQL 18.6 with AGE 1.8.0
+  (`apache/age:release_PG18_1.8.0`), the recipe as printed through psycopg, psycopg2, psycopg's async form and asyncpg. CI runs
+  no server with AGE, so no test pins it.
+- **Requirement:** PRD-A7, PRD-D11.
+
+### PostgreSQL has no graph queries of its own
+
+- **What you see:** neither the current release, PostgreSQL 19, nor an earlier one has `CREATE PROPERTY GRAPH` or
+  `GRAPH_TABLE` (SQL/PGQ). It was committed for 19 and taken out before the release. Use AGE (above), or an ordinary
+  join or recursive query over the tables, as a subquery.
+- **How it is known:** READ 2026-12-23: the release notes of PostgreSQL 19, dated 2026-11-19
+  (https://www.postgresql.org/docs/19/release-19.html), do not name it, and the commit that took it out, of 2026-09-07,
+  is `b1f106c80cb` (https://github.com/postgres/postgres/commit/b1f106c80cbeb18d3a0219994d98a51a6eca8ede). Not run.
+- **Requirement:** none.
+
 ## MySQL
 
 ### An exact match ignores trailing spaces under a PAD SPACE collation
@@ -743,6 +783,43 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   after its search ([decision 036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)).
 - **How it is known:** MEASURED 2026-12-22 on SQL Server 2025, pinned by `tests/test_sql_vector_sqlserver.py`.
 - **Requirement:** PRD-D25, PRD-D26, PRD-F50.
+
+### A node or an edge table is an ordinary table, but for its own identifiers
+
+- **What you see:** a node table (`CREATE TABLE ... AS NODE`), and a select with `MATCH` over an edge table, are served
+  as any table and subquery ([the recipe](usage.md#on-sql-server)). SQL Server adds columns of its own to such a table,
+  and reflection lists them: `graph_id_<hex>`, which no query may read (error 13908), and `$node_id_<hex>`. The library
+  reads the declared columns only, so a reflected node table works; a `select()` of the whole reflected table fails.
+- **`$node_id` and `$edge_id`:** they are not columns, so a `Column('$edge_id')` of a SQLAlchemy table fails (error 207,
+  as SQLAlchemy quotes the name). Select one under a name of your own in the SQL text, `$edge_id AS edge`; it is a JSON
+  text and serves as the `unique_key` of a table of matches. Microsoft advises against taking a dependency on its form
+  and against comparing these identifiers in a condition, for which `MATCH` is there (READ in
+  https://learn.microsoft.com/en-us/sql/relational-databases/graphs/sql-graph-architecture, opened 2026-12-23).
+- **`MATCH` in a SQLAlchemy `select()`:** `.where(text('MATCH(p-(k)->f)'))` over three aliases answers the same, but
+  SQLAlchemy cannot see that the text joins them and warns of a cartesian product at every new statement. The recipe's
+  `text(...).columns(...)`, or a view, does not.
+- **How it is known:** MEASURED 2026-12-23 on SQL Server 2025 CU11-GDR1 and 2022 CU27-GDR2 with ODBC Driver 18. The recipe
+  and the reflected table are pinned by the tests on `dtb_test_graph_person` in `tests/test_sql_vector_sqlserver.py`, which run on both
+  legs of CI's `sqlserver` job.
+- **Requirement:** PRD-A7, PRD-D11.
+
+### A `SHORTEST_PATH` source has no SearchPanes counts
+
+- **What you see:** a table over a select with `MATCH(SHORTEST_PATH(...))` is searched, ordered, paged and counted, and
+  its option lists are read. A request for SearchPanes' counts (`cascadePanes` or `viewTotal`), once a filter is set, raises SQL Server's error
+  13957, `Recursive MATCH queries cannot be used in subqueries`: the library reads the source twice in one statement
+  there.
+- **Do not put the path in a view to avoid it.** SQL Server then answers a statement that reads the view twice, but with
+  wrong numbers and no error, also without this library: over 12 rows,
+  `SELECT (SELECT COUNT(*) FROM reach), (SELECT COUNT(*) FROM reach WHERE id = 1)` gave 17 and 5 where 12 and 4 are
+  right, and the panes' totals were wrong in the same way.
+- **What to do:** leave `cascadePanes` and `viewTotal` off for such a table, or write the paths into a table and give the
+  library that one, over which the same statements were right.
+- **How it is known:** MEASURED 2026-12-23 on SQL Server 2025 CU11-GDR1 and 2022 CU27-GDR2, the wrong numbers by hand in
+  raw SQL. The
+  error is pinned as today's result by
+  `test_a_path_of_any_length_is_served_and_its_searchpanes_counts_are_refused_by_sql_server`.
+- **Requirement:** PRD-R8.
 
 ## SQLite
 
@@ -1248,6 +1325,22 @@ documents = SQLTable(documents_table, [Column('id'), Column('title')], full_text
   (a container with 4 CPUs on a machine it shared; the range of the medians of 2 runs at 100,000 rows and 3 at
   1,000,000, 21 requests each).
 - **Requirement:** PRD-F50.
+
+### `GRAPH_TABLE` is written as SQL text and needs Oracle Database 23ai
+
+- **What you see:** a select from `GRAPH_TABLE (... MATCH ... COLUMNS ...)` is served as any subquery
+  ([the recipe](usage.md#on-oracle)), a path of several edges (`-[k IS knows]->{1,3}`) with `DISTINCT` too. SQLAlchemy has
+  no construct for the clause, so it stands in `text()`, whole or as the `FROM` of a `select()`. The user needs the
+  privilege `CREATE PROPERTY GRAPH` to create the graph.
+- **A bound value in the pattern** works (`WHERE p.id = :first_id`), but not under a name Oracle reserves: SQLAlchemy
+  quotes `:start`, and Oracle refuses the statement (`ORA-01745`).
+- **How it is known:** MEASURED 2026-12-23 on Oracle Database Free 23.26.4 with SQLAlchemy 2.0.31 and 2.1.10. The recipe
+  is pinned by the tests on `dtb_test_graph_people` in `tests/test_sql_vector_oracle.py`, on both legs of CI's `oracle` job. Documented,
+  not run: SQL property graphs came with 23ai
+  (https://docs.oracle.com/en/database/oracle/property-graph/24.1/spgdg/graph-developers-guide-property-graph.pdf), so an
+  older release has none; the privilege
+  (https://docs.oracle.com/en/database/oracle/oracle-database/23/sqlrf/create-property-graph.html).
+- **Requirement:** PRD-A7, PRD-D11.
 
 ## Every SQL database
 
