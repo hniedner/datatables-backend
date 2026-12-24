@@ -158,10 +158,8 @@ async def a_person_of_several_edges_is_one_row_only_where_the_select_gives_each_
 async def a_scope_gives_one_persons_part_where_it_is_on_the_tables_own_source(
     recipe: dict[str, Any], answered: Answered, engine: AsyncEngine
 ) -> None:
-    """PRD-F31: the section's two functions: Ann (1) has three edges, one to Bob and two to Cy, and knows two people. The
-    edges' scope on the table of people is joined to nothing and shows everybody, each three times, as the section
-    warns. Catches a scope that does not reach the select's own column, a total over every person, and a warning about
-    a mistake that is none."""
+    """PRD-F31: the section's two functions: Ann (1) has three edges, one to Bob and two to Cy, and knows two people.
+    Catches a scope that does not reach the select's own column, and a total over every person."""
     async with AsyncSession(engine) as session:
         for name, names, expected in (
             ('friends_of', FRIEND_NAMES, ['Bob', 'Cy', 'Cy']),
@@ -169,9 +167,6 @@ async def a_scope_gives_one_persons_part_where_it_is_on_the_tables_own_source(
         ):
             answer = await recipe[name](request(*names), session, 1)
             assert (answer['recordsTotal'], [row['name'] for row in answer['data']]) == (len(expected), expected), name
-    unjoined = recipe['friends'].c.person_id == 1
-    for response in await answered(recipe['known_table'], request(*KNOWN_NAMES), scope=unjoined):
-        assert (response.recordsTotal, rows(response, 'friend_id')) == (9, [(key,) for key in (2, 3, 4) for _ in '123'])
 
 
 #: What each engine's test runs over the section's names for it (`declared`)

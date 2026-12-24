@@ -2133,7 +2133,6 @@ def people(engine: Mss) -> dict[str, Any]:
     return declared('SQL Server')
 
 
-@pytest.mark.filterwarnings('ignore:SELECT statement has a cartesian product')  # the scope the guide warns of
 @pytest.mark.parametrize('check', CHECKS, ids=lambda check: check.__name__)
 async def test_the_graph_recipe_as_printed_on_sqlserver(server: Mss, check: Any):
     """PRD-D11, PRD-F31, PRD-R8 (#735): each of `CHECKS` (tests/graph_recipe.py), whose docstrings say what it holds and

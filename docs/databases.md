@@ -383,6 +383,9 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   every name is qualified; without the library with `unhandled cypher(cstring) function call`. A role that is no
   superuser may not `LOAD` it. In `sqlalchemy.text()` write `\:KNOWS` for `:KNOWS` after a bracket, which SQLAlchemy
   otherwise takes for a bound value.
+- **An edge's `id(k)` as a row id:** it is the label's number times 2^48 plus a counter, so from label number 32 on it
+  passes 2^53 and a browser may round it. Cast it to text, `edge_id::text`, where the page uses it as a row id (READ in
+  `src/include/utils/graphid.h` of AGE 1.8.0; not run with so many labels).
 - **Which PostgreSQL:** AGE 1.8.0 has a release for PostgreSQL 18 and none for 19 (READ 2026-12-23 in
   https://github.com/apache/age/releases; its image repository holds a development snapshot for 19).
 - **How it is known:** MEASURED 2026-12-23 by hand on PostgreSQL 18.6 with AGE 1.8.0

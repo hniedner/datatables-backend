@@ -1799,7 +1799,10 @@ of the three has two edges to that person.
 
 **Never format text from a request into a pattern,** nor into the `$$...$$` of AGE's `cypher()`: it is SQL or Cypher, and
 the text can end it and add its own. Keep the pattern constant and filter its rows with a
-[scope](#one-users-part-of-the-graph), or bind the value with `.bindparams(...)`.
+[scope](#one-users-part-of-the-graph). In a pattern of SQL Server or Oracle a value may also be bound, with
+`.bindparams(...)`. **Never put a bound value inside `$$...$$`:** PostgreSQL reads all of it as one text, so there is no
+place to bind. psycopg2 writes the value into that text, where it can end it as formatted text does, and asyncpg leaves
+the placeholder standing. With AGE, filter the view with a scope.
 
 ### On SQL Server
 
@@ -2037,8 +2040,7 @@ async def friends_of(params, session, person_id):
     return (await friends_table.fetch(params, session, scope=friends.c.person_id == person_id)).to_dict()
 ```
 
-The source of `known_table` is `known`. The scope above would only stand beside it, joined to nothing: the table would
-show everybody, each person several times. Ask for the nodes by their key instead:
+The source of `known_table` is `known`, so its scope is on `known`, and asks for the nodes by their key:
 
 ```python
 async def known_by(params, session, person_id):
