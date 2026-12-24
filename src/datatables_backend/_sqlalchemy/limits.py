@@ -19,6 +19,7 @@ from typing import cast
 from sqlalchemy import BinaryExpression
 from sqlalchemy import Boolean
 from sqlalchemy import ColumnClause
+from sqlalchemy import ColumnElement
 from sqlalchemy import FromClause
 from sqlalchemy import Join
 from sqlalchemy import Label
@@ -28,10 +29,14 @@ from sqlalchemy import SelectBase
 from sqlalchemy import SQLColumnExpression
 from sqlalchemy import TableValuedAlias
 from sqlalchemy import TextClause
+from sqlalchemy import UnaryExpression
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import BooleanClauseList
 from sqlalchemy.sql.elements import ClauseElement
+from sqlalchemy.sql.elements import False_
 from sqlalchemy.sql.elements import Grouping
+from sqlalchemy.sql.elements import Null
+from sqlalchemy.sql.elements import True_
 from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.sql.selectable import FromGrouping
 from sqlalchemy.sql.visitors import iterate
@@ -69,6 +74,8 @@ _JOINING = frozenset(
 )
 
 
+#: The conditions SQLAlchemy puts in parentheses itself where they need them
+_GROUPED = (BinaryExpression, BooleanClauseList, UnaryExpression, ColumnClause, FunctionElement, True_, False_, Null)
 #: What a message calls a table SQLAlchemy names only in the statement
 _UNNAMED = 'an unnamed subquery or alias'
 #: What a message adds to a table named as the source is, as one made from another ``MetaData``
@@ -110,6 +117,21 @@ def check_limit(own: frozenset[FromClause], limit: object, argument: str, *besid
     return own | read
 
 
+def grouped[Limit](limit: Limit) -> Limit:
+    """``limit`` as it stands beside others: in parentheses, but for a condition of SQLAlchemy's own kinds that holds
+    no SQL text. SQLAlchemy writes text as it is, so an OR in it, also inside an ``and_()`` or a ``not_()``, would let
+    rows past every other limit."""
+    element = _plain(limit)
+    if isinstance(limit, bool) or (isinstance(element, _GROUPED) and not _holds_text(cast('ClauseElement', element))):
+        return limit
+    return cast('Limit', Grouping(cast('ColumnElement[bool]', element)))
+
+
+def _holds_text(element: ClauseElement) -> bool:
+    """Whether ``element`` holds a ``text()`` or a ``literal_column()``."""
+    return any(isinstance(each, TextClause) or getattr(each, 'is_literal', False) for each in iterate(element))
+
+
 def _told(apart: frozenset[FromClause], own: frozenset[FromClause], argument: str) -> str:
     """The message of a limit that reads tables ``apart``."""
     names = ', '.join(sorted(_name(table) + _hint(table, own) for table in apart))
@@ -142,12 +164,16 @@ def _shows(source: FromClause, table: FromClause) -> bool:
 
 def _element(expression: object, argument: str) -> ClauseElement:
     """``expression`` as SQLAlchemy's own element: a mapped attribute stands for its column."""
-    element = expression
-    while not isinstance(element, ClauseElement) and hasattr(element, '__clause_element__'):
-        element = cast('Callable[[], object]', getattr(element, '__clause_element__', None))()
+    element = _plain(expression)
     if isinstance(element, SQLColumnExpression | TextClause):
         return cast('ClauseElement', element)
     raise _no_condition(expression, argument)
+
+
+def _plain(expression: object) -> object:
+    while not isinstance(expression, ClauseElement) and hasattr(expression, '__clause_element__'):
+        expression = cast('Callable[[], object]', getattr(expression, '__clause_element__', None))()
+    return expression
 
 
 def _condition(limit: object, argument: str) -> ClauseElement:

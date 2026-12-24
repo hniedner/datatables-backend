@@ -1051,6 +1051,68 @@ def test_an_empty_and_still_limits_nothing(db: Databases):
     assert ids(table_of(people, base_filter=and_(*NOTHING)).fetch_sync(request('id'), db.session)) == EVERY
 
 
+#: "Ann, or anybody who is active" (1 and 2), in each way SQL text gets into a limit. Written as it is beside
+#: another one, `people.id = 1 OR people.active AND ...` lets Ann past it
+_OPEN = 'people.id = 1 OR people.active'
+WITH_AN_OR: dict[str, Any] = {
+    'text': text(_OPEN),
+    'a-literal-column': literal_column(_OPEN, Boolean),
+    'a-typed-text': type_coerce(literal_column(_OPEN), Boolean),
+    'a-label': literal_column(_OPEN, Boolean).label('open'),
+    'text-in-an-and': and_(text(_OPEN), people.c.id > 0),
+    # which SQLAlchemy writes on SQLite as `people.id = 1 OR NOT people.active = 0`
+    'text-in-a-not': not_(literal_column('people.id = 1 OR NOT people.active', Boolean)),
+    'columns': or_(people.c.id == 1, people.c.active),
+}
+
+
+@pytest.mark.parametrize('limit', [pytest.param(each, id=name) for name, each in WITH_AN_OR.items()])
+@pytest.mark.parametrize(
+    ('other', 'kept'), [(people.c.id > 1, [2]), (people.c.tenant == THEIRS, [2])], ids=['id', 'tenant']
+)
+@pytest.mark.parametrize('entry', ['fetch_sync', 'fetch'])
+async def test_a_limit_in_sql_text_with_an_or_lets_no_row_past_the_other_limit(
+    db: Databases, entry: str, other: Any, kept: list[int], limit: Any
+):
+    """PRD-F31: the base filter and the scope apply together, whichever of the two is written as SQL text. Catches the text
+    beside the other limit without parentheses, where AND binds first and another tenant's rows are shown; in the
+    rows, in both counts, in an option list and in its counts under a filter."""
+    columns = [Column('id'), Column('name', options=True)]
+    asked = request('id', 'name', search={'value': 'n'}, searchPanes_options={'viewTotal': True})
+    for base, scope in ((limit, other), (other, limit)):
+        table = SQLTable(people, columns, unique_key='id', base_filter=base)
+        response = await db.answer(entry, table, request('id', 'name'), scope=scope)
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == (kept, 1, 1)
+        searched = await db.answer(entry, table, asked, scope=scope)
+        assert (ids(searched), searched.recordsTotal, searched.recordsFiltered) == ([], 1, 0)
+        assert searched.searchPanes is not None
+        assert [(each.value, each.total, each.count) for each in searched.searchPanes.options['name']] == [
+            ('Bob', 1, 0)
+        ]
+
+
+async def test_a_full_text_condition_in_sql_text_lets_no_row_past_the_limits(db: Databases):
+    """PRD-F31, PRD-F50: the condition of a pair stands beside the base filter, the scope and the user's filters. Catches an
+    OR in it that ranks another tenant's rows, or counts them."""
+
+    def query(words: Any) -> tuple[Any, Any]:
+        return literal_column('people.id = 1 OR people.active', Boolean), func.length(people.c.name) + func.length(
+            words
+        )
+
+    table = table_of(people, base_filter=people.c.tenant == THEIRS, full_text_search=words_search(query))
+    for entry in ('fetch_sync', 'fetch'):
+        response = await db.answer(entry, table, request('id'), query_text='n')
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([2], 2, 1)
+
+
+def test_a_limit_without_sql_text_is_sent_as_it_was(db: Databases):
+    """PRD-F31: parentheses stand around SQL text alone. Catches a change of every statement, which a query plan pinned by an
+    app (a hint, a plan guide on SQL Server) is found by."""
+    _ = table_of(people, base_filter=people.c.active).fetch_sync(request('id'), db.session, scope=people.c.id > 1)
+    assert all('(' not in sent.split('WHERE')[1].split('ORDER')[0] for sent in db.sent)
+
+
 @pytest.mark.filterwarnings('ignore:Invoking or_')
 @pytest.mark.parametrize(
     'limit',
