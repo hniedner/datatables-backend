@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import field
+import operator
 import re
 import struct
 from typing import Any
@@ -796,6 +797,26 @@ def test_a_table_function_over_a_subquery_is_another_table():
     checked_message(refused, 'base_filter', 'each_tenant')
 
 
+@pytest.mark.parametrize(
+    'compares',
+    [
+        operator.lt,
+        operator.le,
+        operator.gt,
+        operator.ge,
+        _AS_TEXT[0].endswith,
+        _AS_TEXT[0].iendswith,
+        _AS_TEXT[0].match,
+    ],
+    ids=['<', '<=', '>', '>=', 'endswith', 'iendswith', 'match'],
+)
+def test_an_order_and_a_pattern_join_too(compares: Callable[..., Any]):
+    """PRD-F31: a period that starts before the row's day, a name by its ending. What they keep is the app's affair, so the
+    table is only built. Catches a comparison left out of the list, which refuses an app that works."""
+    of_two = (people.c.id, profiles.c.person_id) if compares.__name__ in ('lt', 'le', 'gt', 'ge') else (_AS_TEXT[1],)
+    assert table_of(people, base_filter=and_(compares(*of_two), profiles.c.user == USER)) is not None
+
+
 #: Conditions that do limit the rows, by a join the check does not read
 UNREAD: dict[str, Any] = {
     'a-function-of-both': and_(func.abs(profiles.c.person_id - people.c.id) == 0, profiles.c.user == USER),
@@ -931,6 +952,14 @@ async def test_a_table_a_scope_joins_in_fetch_is_joined_for_that_request_alone(d
     assert ids(await table.fetch(request('id'), db.async_session, scope=seen_by_user)) == [1]
     with pytest.raises(SchemaError):
         await table.fetch(request('id'), db.async_session, scope=profiles.c.user == USER)
+
+
+@pytest.mark.filterwarnings('ignore:Invoking or_')
+def test_a_source_that_holds_an_empty_or_is_not_blamed_on_the_scope(db: Databases):
+    """PRD-F31: the source is the app's to write, and a scope of its own column answers as before. Catches a scope refused
+    for an `or_()` that is not its own."""
+    source = select(people).where(or_(*NOTHING)).subquery('everyone')
+    assert ids(table_of(source).fetch_sync(request('id'), db.session, scope=source.c.tenant == MINE)) == OWN
 
 
 # -- the full-text pair ---
