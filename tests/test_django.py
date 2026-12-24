@@ -1105,6 +1105,22 @@ def test_distinct_answers_each_row_once_under_a_window_filter_too(relations: Non
     assert answer.recordsTotal == len(set(keys))
 
 
+def test_distinct_answers_each_row_once_beside_a_window_the_table_shows(relations: None):
+    """SPEC-J1.6: a window function the table shows counts a row that a join repeats at another place each time, so the
+    ORM's `distinct()` leaves it twice. The table shows each row once, with its place among the rows the QuerySet
+    leaves. Breaks when such a row comes twice, under one key."""
+    book = app().Book
+    rows = book.objects.filter(tags__name__startswith='t').distinct()
+    assert (
+        len(rows.annotate(place=place_of_each_author()).values_list('pk', 'place')) > rows.count()
+    )  # the case is real
+    table = django_table(book, [Column('id'), Column('place')], annotations={'place': place_of_each_author()})
+    answer = table.fetch_sync(every('id', 'place'), rows)
+    left = list(book.objects.filter(pk__in=rows.values('pk')).annotate(place=place_of_each_author()).order_by('pk'))
+    assert [(row['id'], row['place']) for row in answer.data] == [(row.pk, row.place) for row in left]
+    assert answer.recordsTotal == rows.count()
+
+
 def test_an_annotation_across_a_many_valued_relation_is_refused_and_an_aggregate_over_it_is_answered(books: None):
     """SPEC-J1.5: The table's own annotation ``F('tags__name')`` joins the tags, so a book with two tags comes twice, and
     ``.distinct()`` on the QuerySet cannot help: the tag differs. Breaks when such an annotation is answered with

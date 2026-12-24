@@ -4706,6 +4706,8 @@ def test_postgresqls_day_text_does_not_follow_the_sessions_datestyle(session: Se
     a day is found by `1980-07` there too. Catches the generic cast, which finds no day in such a session."""
     if session.get_bind().dialect.name != 'postgresql':
         pytest.skip("SPEC-F23.2 under `DateStyle`, PostgreSQL's setting")
+    if session.get_bind().dialect.driver == 'psycopg2':
+        pytest.skip('psycopg2 reads the dates of an ISO session alone, so no row of such a session')
     session.execute(text("SET LOCAL datestyle TO 'German'"))
     assert ids(table.fetch_sync(request(*ALL, column_search={'born': {'value': '1980-07'}}), session)) == [2]
 

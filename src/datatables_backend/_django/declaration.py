@@ -489,24 +489,26 @@ def check_queryset(model: type[Model], queryset: object) -> None:
         raise SchemaError(_REPEATS)
 
 
-def queryset_rows(queryset: QuerySet[Model], *, grouped: bool) -> QuerySet[Model]:
+def queryset_rows(queryset: QuerySet[Model], *, grouped: bool, windowed: bool) -> QuerySet[Model]:
     """The rows the table selects from: ``queryset`` without its order, or the model's rows whose keys it selects when
     its own SQL would change the table's answer: a join over a many-valued relation (or its own aggregate) would
-    multiply or narrow what a ``grouped`` table's aggregates count (#523), and ``DISTINCT ON`` keeps the row its
-    order picks, which the table's own order would replace (#524); under a filter on a window function Django
-    applies ``distinct()`` inside the select that filters, which leaves a row a join repeats at each of its
-    places. No manager's filter is added to the keys it selects, and neither path keeps the model's
-    ``Meta.ordering``, a sort PostgreSQL would not flatten."""
+    multiply or narrow what a ``grouped`` table's aggregates count (#523), ``DISTINCT ON`` keeps the row its
+    order picks, which the table's own order would replace (#524), and ``distinct()`` leaves a row that a join
+    repeats at each value of a window function, the filter's or the table's. No manager's filter is added to the
+    keys it selects, and neither path keeps the model's ``Meta.ordering``, a sort PostgreSQL would not flatten."""
     query = cast('DjangoQuery', cast('object', queryset.query))
-    if query.distinct_fields or (grouped and _joins(query)) or _distinct_in_a_window(query):
+    if query.distinct_fields or (grouped and _joins(query)) or _repeats_distinct(query, windowed=windowed):
         unfiltered: QuerySet[Model] = QuerySet(model=queryset.model, using=queryset.db)  # on the QuerySet's database
         return unfiltered.filter(pk__in=queryset.values('pk')).order_by()
     return queryset.order_by()
 
 
-def _distinct_in_a_window(query: DjangoQuery) -> bool:
-    """Whether ``query`` is distinct under a filter on a window function and can repeat a row all the same."""
-    return query.distinct and query.where.contains_over_clause and query.group_by is None and _repeating_join(query)
+def _repeats_distinct(query: DjangoQuery, *, windowed: bool) -> bool:
+    """Whether ``query`` can repeat a row although it is distinct (``check_queryset`` refuses one that is not): it
+    joins over a many-valued relation beside a window function, its own filter's or, ``windowed``, the table's, which
+    gives each repeated row another value."""
+    windows = windowed or query.where.contains_over_clause
+    return windows and query.group_by is None and _repeating_join(query)
 
 
 def _joins(query: DjangoQuery) -> bool:
@@ -526,6 +528,12 @@ def annotations_group(model: type[Model], annotations: Mapping[str, Expression])
         return False
     query = cast('DjangoQuery', cast('object', model._default_manager.annotate(**annotations).query))
     return query.group_by is not None
+
+
+def annotations_window(model: type[Model], annotations: Mapping[str, Expression]) -> bool:
+    """Whether one of ``annotations`` over the model's rows reads a window function."""
+    query = cast('DjangoQuery', cast('object', model._default_manager.annotate(**annotations).query))
+    return any(cast('Selected', query.annotations[name]).contains_over_clause for name in annotations)
 
 
 def _reshaped(queryset: object, query: DjangoQuery) -> str | None:

@@ -36,6 +36,7 @@ from ._django.connection import django_engine
 from ._django.declaration import REFUSED_TEXT
 from ._django.declaration import annotated_fields
 from ._django.declaration import annotations_group
+from ._django.declaration import annotations_window
 from ._django.declaration import check_full_text
 from ._django.declaration import check_path
 from ._django.declaration import check_queryset
@@ -166,6 +167,7 @@ class DjangoTable:
         selected = annotated_fields(model, self._annotations)
         #: Whether an annotation aggregates, so that the table groups each row's related values
         self._grouped: bool = annotations_group(model, self._annotations)
+        self._windowed: bool = annotations_window(model, self._annotations)
         for column in self._columns:
             check_path(model, column, selected)
         vector, child = vector_location(model, vector_search, self._columns, unique_key, selected)
@@ -378,7 +380,7 @@ class DjangoTable:
             return self._child_texts.texts(queryset.db, (match, score))
         wrapped = ExpressionWrapper(cast('Expression', match), output_field=BooleanField())
         # the rows as `_values` reads them
-        rows = queryset_rows(queryset, grouped=self._grouped).annotate(**self._annotations)
+        rows = queryset_rows(queryset, grouped=self._grouped, windowed=self._windowed).annotate(**self._annotations)
         values = rows.values(**{KEY: F('pk'), TEXT_MATCH: wrapped, TEXT_SCORE: score})
         query = cast('DjangoQuery', cast('object', values.query))
         if any(reads_across(query, query.annotations[alias]) for alias in (TEXT_MATCH, TEXT_SCORE)):
@@ -396,7 +398,7 @@ class DjangoTable:
         sources = {self._aliases[column.name]: column.source for column in self._columns} | {KEY: 'pk'}
         if vector is not None:
             sources[VECTOR] = vector
-        rows = queryset_rows(queryset, grouped=self._grouped)
+        rows = queryset_rows(queryset, grouped=self._grouped, windowed=self._windowed)
         expressions = selected(cast('DjangoQuery', cast('object', rows.query)), sources)
         return cast('QuerySet[Model]', rows.annotate(**self._annotations).values(**expressions))
 
