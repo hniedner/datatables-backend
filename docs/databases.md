@@ -1309,6 +1309,20 @@ documents = SQLTable(documents_table, [Column('id'), Column('title')], full_text
   runs.
 - **Requirement:** PRD-F23.
 
+### A UUID is searched as the table shows it, however it is stored
+
+- **What you see:** SQLite, MySQL and Oracle have no UUID type, so SQLAlchemy and Django store 32 hexadecimal digits there, as
+  SQLAlchemy does on every database for `Uuid(native_uuid=False)`. A search reads the column as the UUID's text, with its
+  hyphens and in any case, on every database: `1234-5678` finds the row, and `12345678` finds it only where no hyphen
+  parts those digits. A UUID without its hyphens finds none; SearchBuilder's `=` takes it in any spelling. Where the
+  digits are stored the search puts the hyphens in, so it reads every row, as a search with a wildcard on both sides
+  does anyway.
+- **How it is known:** pinned by `tests/test_sql.py`
+  (`test_a_text_search_of_a_uuid_column_reads_the_uuid_as_the_table_shows_it` and
+  `test_a_text_search_reads_a_uuid_declared_as_digits_with_its_hyphens`), which every SQL job of CI runs, and for a
+  `UUIDField` by `tests/test_django.py`.
+- **Requirement:** PRD-F23.
+
 ### `= 1e-400` finds a row holding zero on MySQL and MariaDB
 
 This is a limit of the databases, not of the library: the library sends the number exactly.

@@ -570,10 +570,11 @@ def _binary(sql_type: TypeEngine[object]) -> bool:
 
 def _text(column: Expr) -> ColumnElement[str]:
     """The column as text, for a search or a fold: itself when it holds text, else converted by a SQL ``CAST``. An
-    ``Enum`` is cast too: PostgreSQL stores one as a type of its own, which has no text functions. A float column
+    ``Enum`` is cast too, and a ``Uuid`` read as text (``as_uuid=False``): PostgreSQL stores each as a type of its own,
+    which has no text functions. A float column
     (``Float``, ``REAL``, ``DOUBLE``, also under a ``TypeDecorator``; a ``Numeric`` is none) is written by
     ``number_text``, so that no database writes it with fewer digits than the table shows (PRD-F23)."""
-    if _is_text(column) and not isinstance(column.type, Enum):
+    if _is_text(column) and not isinstance(column.type, Enum | Uuid):
         return cast('ColumnElement[str]', column)  # its type's Python type is str or a subclass (`_is_text`)
     if isinstance(stored_type(column), Float):
         return number_text(column)

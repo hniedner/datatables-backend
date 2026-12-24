@@ -1996,6 +1996,43 @@ def test_a_value_that_is_no_uuid_on_a_uuid_column_is_refused_naming_the_fix(
     assert needs in message
 
 
+@pytest.mark.parametrize('column', ['uid', 'uid_text'])
+@pytest.mark.parametrize(
+    ('asked', 'expected'),
+    [
+        pytest.param({'search': {'value': ref(1)}}, [1], id='the whole UUID in the search box'),
+        pytest.param({'search': {'value': '-4000-8000-'}}, [1, 2, 3, 4, 5], id='digits across hyphens'),
+        pytest.param({'column_search': 'F960000-0000'}, [1, 2, 3, 4, 5], id='a column search in capitals'),
+        pytest.param({'contains': '000000003'}, [3], id='a condition over the last group'),
+        pytest.param({'starts': f'{ref(2)[:13]}'}, [2], id='a condition over the first two groups'),
+        pytest.param({'search': {'value': '96000000004'}}, [], id='no digits but the ones a hyphen parts'),
+    ],
+)
+def test_a_text_search_of_a_uuid_column_reads_the_uuid_as_the_table_shows_it(
+    session: Session, tags: Table, column: str, asked: dict[str, Any], expected: list[int]
+):
+    """PRD-F23: a search reads a `Uuid` column as its text with hyphens, in any case, on every database, whether its type
+    gives a `uuid.UUID` or text. Breaks when a column that gives text is searched without a cast (PostgreSQL has no
+    `uuid ILIKE`, so the request fails), or a UUID stored as 32 hex digits (SQLite, MySQL, Oracle) as those digits: the
+    UUID copied from the table finds no row."""
+    body = {'column_search': {column: {'value': asked['column_search']}}} if 'column_search' in asked else asked
+    for condition in ('contains', 'starts'):
+        if condition in asked:
+            body = criterion(column, condition, asked[condition])
+    table = SQLTable(tags, [Column('id', searchable=False), Column(column)])
+    assert ids(table.fetch_sync(request('id', column, **body), session)) == expected
+
+
+def test_a_text_search_reads_a_uuid_declared_as_digits_with_its_hyphens(session: Session):
+    """PRD-F23: `Uuid(native_uuid=False)` holds 32 hex digits on every database, one with a UUID type too. Breaks when a
+    database's own type alone tells how the column is stored: the UUID copied from the table finds no row there."""
+    stored = Table('dtb_test_tags', MetaData(), SQLColumn('id', Uuid(native_uuid=False), primary_key=True))
+    stored.create(session.connection())
+    session.execute(stored.insert(), [{'id': uuid.UUID(ref(1))}, {'id': uuid.UUID(ref(2))}])
+    table = SQLTable(stored, [Column('id')])
+    assert ids(table.fetch_sync(request('id', search={'value': ref(2)}), session)) == [uuid.UUID(ref(2))]
+
+
 def test_a_value_that_is_no_uuid_comes_after_a_number_outside_its_integer_column(session: Session, tags: Table):
     """PRD-E3: a value that is no UUID is a mistake of step 4, a number the integer column `id` cannot hold one of step
     3, so the number is answered though the UUID is read first. Catches the two, both found while the query is built,

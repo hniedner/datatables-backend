@@ -904,7 +904,7 @@ table is built.
 
 On `DjangoTable` the child is named by `vector_search`'s field path, with no declaration of its own:
 `VectorSearch('chunks__embedding', 768)`. The path is exactly two parts: a reverse foreign key of the model (the
-related model's `ForeignKey` to the model's primary key, or to a parent's under multi-table inheritance, named as a
+related model's `ForeignKey` to the model's primary key, or to a parent's whose values it shares under multi-table inheritance, named as a
 QuerySet filter names it: its `related_query_name`, else its `related_name`, else the related model's name) and a
 vector field in the related model's own table. It is read as `ChildVectors` over the related model's table, its `parent_key` the
 foreign key's column, so every rule above holds. A path of any other shape raises `SchemaError` when the table is
@@ -1225,7 +1225,8 @@ On SQL and MongoDB, a number or a date column takes part in the global and colum
 `multi_values` lists on a number or date column excepted, PRD-F21, PRD-F33): a whole number as its digits, any other
 number as the database spells it, a date as `YYYY-MM-DD`; "7" finds 17. A search for a number as the table shows it
 finds its row on a float or decimal column; how a database spells an exponent, a trailing `.0` or a decimal's
-trailing zeros is its own (section 5).
+trailing zeros is its own (section 5). On SQL a UUID column (SQLAlchemy's `Uuid`, Django's `UUIDField`) is searched as the
+UUID's text, hyphens included and in any case, however the database stores it; its exact matches are PRD-F9's.
 
 - **Reason:** As in DataTables' client, which searches every searchable cell as its text (READ, 3.1.6
   dataTables.mjs:5999-6007).

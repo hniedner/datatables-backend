@@ -73,6 +73,7 @@ from typing import Any
 from typing import ClassVar
 from typing import SupportsFloat
 from typing import cast
+from typing import override
 
 import pytest
 from sqlalchemy import CHAR
@@ -335,6 +336,34 @@ async def sessions_on(url: str, async_url: str) -> AsyncIterator[Sessions]:
         await sessions.async_session.close()
         engine.dispose()
         await async_engine.dispose()
+
+
+class ConnectedMeanwhile(Session):
+    """A session whose engine another request connects between the library's first look at its dialect and its next."""
+
+    looks = 0
+
+    @override
+    def get_bind(self, *args: Any, **kwargs: Any) -> Any:
+        self.looks += 1
+        bind: Any = super().get_bind(*args, **kwargs)
+        if self.looks == 2:  # the second look
+            bind.connect().close()
+        return bind
+
+
+def test_a_query_vector_is_refused_where_another_request_connects_the_engine_meanwhile():
+    """PRD-D25, #649: MySQL's dialect tells MySQL from MariaDB at its first connection only, so before it the refusal waits
+    for the connection. Breaks when a request that finds the engine connected by another one takes that for its own
+    check done: pgvector's SQL is sent to MySQL, whose error the app gets instead of the refusal."""
+    engine = create_engine('dtb_no_vectors+pysqlite://')
+    precondition(engine.dialect.server_version_info is None, 'the engine has not connected')
+    table = searching()
+    try:
+        with ConnectedMeanwhile(engine) as session, pytest.raises(SchemaError, match='query_vector'):
+            table.fetch_sync(request(*ITEM_NAMES), session, **nearest([1.0, 0.0, 0.0]))
+    finally:
+        engine.dispose()
 
 
 async def refusals(
