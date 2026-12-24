@@ -56,6 +56,7 @@ from ._django.source import VECTOR
 from ._django.source import DjangoQuery
 from ._django.source import StoredVector
 from ._django.source import selectable
+from ._django.source import selected
 from ._lists import MAX_OPTIONS
 from ._meaning import query_vector as checked_query_vector
 from ._meaning import read_query_text
@@ -392,11 +393,11 @@ class DjangoTable:
         """``queryset``'s rows as the declared columns' values and the key, and the ``vector`` path if any, under their
         aliases."""
         check_queryset(self._model, queryset)
-        expressions: dict[str, object] = {self._aliases[column.name]: F(column.source) for column in self._columns}
-        expressions[KEY] = F('pk')
+        sources = {self._aliases[column.name]: column.source for column in self._columns} | {KEY: 'pk'}
         if vector is not None:
-            expressions[VECTOR] = F(vector)
+            sources[VECTOR] = vector
         rows = queryset_rows(queryset, grouped=self._grouped)
+        expressions = selected(cast('DjangoQuery', cast('object', rows.query)), sources)
         return cast('QuerySet[Model]', rows.annotate(**self._annotations).values(**expressions))
 
 

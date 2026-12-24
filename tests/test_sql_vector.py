@@ -1163,6 +1163,12 @@ CHILD_COLUMN_MISTAKES = [
         id='a path as text',
     ),
     pytest.param(
+        lambda: leaves_shown(nearest_child_columns=''),  # a setting left empty: a sequence too, of no columns
+        TypeError,
+        ('nearest_child_columns', 'Column('),
+        id='an empty text',
+    ),
+    pytest.param(
         lambda: leaves_shown(nearest_child_columns=['leaves__label']),
         TypeError,
         ('nearest_child_columns', 'Column('),
@@ -5660,6 +5666,33 @@ async def test_djangotable_ranks_and_shows_each_rows_nearest_chunk_among_those_i
     for response in await django_answers(table, request(*ITEM_NAMES), **nearest(FAMILY_QUERY)):
         assert (response.recordsTotal, response.recordsFiltered) == (8, 5)
         assert [(row['id'], *(row[name] for name in fields)) for row in response.data] == expected
+
+
+@ON_PGVECTOR
+async def test_djangotable_ranks_by_the_newest_chunk_a_window_filter_keeps(session: Session, django_configured: None):
+    """PRD-D26, #682: a `nearest_child_filter` on a window function, here each document's chunk of the highest key, is
+    answered, with the chunk's key shown, which is the tie too. Catches the draw's columns lost where Django wraps the
+    filter in a select that names an expression once (the database's error)."""
+    from django.db.models import F
+    from django.db.models import Q
+    from django.db.models import Window
+    from django.db.models.functions import RowNumber
+    from django.db.models.lookups import Exact
+
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    shown_loaded(session, FAMILY_PARENTS, SHOWN_CHUNKS)
+    newest = Q(Exact(Window(RowNumber(), partition_by='document', order_by=F('id').desc()), 1))
+    table = await sync_to_async_built(
+        lambda: by_shown_chunks(top_k=10, nearest_child_filter=newest, nearest_child_columns=CHUNK_FIELDS)
+    )
+    for response in await django_answers(table, request(*ITEM_NAMES), **nearest(FAMILY_QUERY)):
+        assert [(row['id'], row['chunk_text']) for row in response.data] == [
+            (1, 'one near'),
+            (3, 'three near'),
+            (6, 'six near'),
+            (8, 'eight visible'),
+            (7, 'seven far'),
+        ]
 
 
 @ON_PGVECTOR

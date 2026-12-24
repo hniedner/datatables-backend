@@ -55,6 +55,7 @@ APPROVED = {
         'ChildText',  # #643 (PRD-F50)
     },
     'datatables_backend.mongodb': {'MongoTable'},  # #459
+    'datatables_backend.django': {'DjangoTable'},  # #442
     'datatables_backend.opensearch': {
         'SearchTable',
         'IndexColumn',

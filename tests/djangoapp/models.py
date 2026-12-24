@@ -91,7 +91,7 @@ class Book(models.Model):
     pages = models.IntegerField(null=True)
     tags = models.ManyToManyField(Tag)
     shelves = models.ManyToManyField(Shelf, through='Placement')
-    notes = GenericRelation(Note)
+    notes = GenericRelation(Note, related_query_name='noted_book')
     meta = models.JSONField(null=True)
     code = UpperField(max_length=10, null=True)
     lower_code = LowerUpper(max_length=10, null=True)
