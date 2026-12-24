@@ -79,8 +79,7 @@ What exists (READ, researched 2026-11-19):
   keeps each working on every release of its engine that it supports; one more engine is that work again, and graph
   engines share no one query language to plan for. Records that a supported source holds are served as rows whatever
   graph they also form, and a table is linked to a graph view as the guide shows. How an application connects a database
-  the package does not ship, with code it maintains itself, is tracked in
-  [#737](https://github.com/hniedner/datatables-backend/issues/737).
+  the package does not ship, with code it maintains itself, is section 4.13.
 - Building, tuning or measuring a search index. The app creates its full-text and vector indexes and measures how well
   they find; the library reads them, refuses one it cannot use, and says when an answer may miss the nearest rows.
 - Computing embeddings. The app turns text into vectors, for the rows and for the query, with the model it chose; the
@@ -92,8 +91,8 @@ Priority: **must** (in 1.0), **should** (in 1.0 unless the owner moves it), **la
 
 Ids: `PRD-P` parsing, `PRD-D` column declaration (the server's schema, which every other group reads), `PRD-F`
 filtering and search, `PRD-O` ordering, `PRD-C` counts and paging, `PRD-E` errors, `PRD-R` rows and the response,
-`PRD-A` API, `PRD-Q` packaging and quality, `PRD-L` Elasticsearch, `PRD-M` MongoDB, `PRD-J` Django. Each id holds one
-behaviour.
+`PRD-A` API, `PRD-Q` packaging and quality, `PRD-L` Elasticsearch, `PRD-M` MongoDB, `PRD-J` Django, `PRD-X` adapters.
+Each id holds one behaviour.
 
 A **request parameter** is one of `draw`, `start`, `length`, `columns`, `order`, `search`, `searchBuilder`,
 `searchPanes`, `searchPanes_options` and `searchPanesLast`. A flat key's **first segment** is its text before the first `.`, `[` or `]`.
@@ -2948,8 +2947,8 @@ An Elasticsearch backend behind the same contract.
 
 A MongoDB backend behind the same contract.
 
-- **Reason:** MongoDB is a common store behind Python web applications, and no Python server for DataTables answers
-  from it (`docs/comparison.md` lists none that does). `MongoTable` (module `datatables_backend.mongodb`, extra
+- **Reason:** MongoDB is a common store behind Python web applications, and few Python servers for DataTables answer
+  from it (`docs/comparison.md`). `MongoTable` (module `datatables_backend.mongodb`, extra
   `mongodb`) runs on PyMongo's own sync and async clients, 4.13 or later, the first with a stable async API (Motor is
   end of life). A
   collection has no schema, so the declared type decides each comparison, as on OpenSearch. Text is searched by an
@@ -2983,6 +2982,137 @@ A Django ORM backend behind the same contract.
   backend (#502); every other database is refused when a request is answered, as a QuerySet it cannot answer row by
   row is, and section 5 states what differs from the ORM. Not tested: Oracle, SQL Server, ASGI's thread-sensitive
   mode.
+- **Priority:** should
+
+### 4.13 Adapters (X)
+
+An **adapter** connects a database this package does not ship. Its author maintains it, in a project of their own. The
+public names are in `datatables_backend.adapters`; those for a filter per user in `datatables_backend.adapters.scope`,
+and those for the contract tests in `datatables_backend.adapters.testing`.
+
+#### PRD-X1
+
+An adapter gives the database's own part and nothing else: it turns a filter into the database's form, reads one page,
+counts rows and, optionally, lists a field's values.
+
+`SyncAdapter` and `AsyncAdapter` are the two protocols, with the methods `check`, `compile`, `page` and `count`;
+`SyncListsValues` and `AsyncListsValues` add `values`. An adapter never sees the request, a column's settings, a scope or a
+cache, defines no error code and counts by no rule of its own.
+
+- **Reason:** what a request means is the same on every backend. An author who had to read requests would write it again,
+  and differently.
+- **Priority:** should
+
+#### PRD-X2
+
+`AdapterTable` answers a request over an adapter by the rules of the other tables: the same columns, search grammar,
+order, counts, caches, option lists, row hooks and error codes.
+
+`fetch` takes an `AsyncAdapter` and `fetch_sync` a `SyncAdapter`; the other one raises `TypeError` before anything is sent. A
+column that is an expression, holds several values or is searched by full text, `query_vector` and `ranked` are refused
+when the table is built or the request is made.
+
+- **Reason:** decision 044 measured that a filter, an order, counts, lists and caches pass through a small interface, and
+  that ranked keys gave a silent empty answer. A refusal can be widened later; a wrong answer cannot be taken back.
+- **Priority:** should
+
+#### PRD-X3
+
+A filter reaches an adapter as a tree of a few kinds: a text match, one of a list, a range, a missing value, and, or, not.
+
+They are the frozen classes `Text`, `OneOf`, `Range`, `Missing`, `And`, `Or` and `Not`, made with keywords alone. Each of the
+first four names a `SourceField`: the column's name, the name the database reads, and its declared type. A `Range` has a
+`RangeEnd` on one side or on both. Days are half-open ranges, `''` on a text field is a missing value, and a filter that
+matches no row is told to the adapter as one it can compile. Every adapter compiles all of them.
+
+- **Reason:** the rules of days, empty entries and case are the package's, so they are spent before an adapter is asked. A kind
+  an adapter could leave out would be a condition the page offers and the server then refuses.
+- **Priority:** should
+
+#### PRD-X4
+
+A kind of filter, or a detail of one, that a later version adds reaches only an adapter that says it takes it; for any other
+the request is refused before `compile` is called.
+
+An adapter names what it takes in `takes`. `compile` raises for a kind it does not know. A request refused so is answered with
+`invalid_filter`, and the table logs once which name is missing.
+
+- **Reason:** an adapter written today does not know tomorrow's detail. Handed one without a word, it would leave it out, and
+  the page would show rows the user excluded.
+- **Priority:** should
+
+#### PRD-X5
+
+An adapter refuses a value its database cannot hold before anything is sent, by raising `RefusedValueError` from `compile`,
+and the request is answered with the stable code of the value's type.
+
+`compile` is called for every filter of a request, also when a mistake is already known, so that the first mistake is the one
+answered (PRD-E3). It is given no connection.
+
+- **Reason:** a number past 64 bits is a user's mistake on one database and none on another. Only the adapter knows, and an
+  error of the query would reach the user as a failure of the server.
+- **Priority:** should
+
+#### PRD-X6
+
+A filter per user on an `AdapterTable` is built from the fields the table names in `limited_by` and exact values, by the
+functions of `datatables_backend.adapters.scope`, and by nothing else.
+
+`equals(name, value)`, `one_of(name, values)`, `all_of(...)`, `any_of(...)` and `everything()`. A value is of the field's declared
+type and not empty. An empty list, and `any_of()` of nothing, match no row; `all_of()` of nothing raises. A text given as the
+list, a field that `limited_by` does not name, `None` and any other value raise before anything is sent, with a message that names
+the field and never the value. The table joins scope, base filter and request into one filter, so an adapter cannot forget
+one. The fields of `limited_by` are in no row unless they are columns too.
+
+- **Reason:** the filter's own classes are the wrong tool here: a text match ignores case, so `acme` shows `ACME` its rows, and
+  a text taken for a list matches its letters (MEASURED 2026-12-24 on `sqlite3`). On SQL a scope is free, and one that names a table
+  nobody joined showed every row (PRD-F31). A path prefix, a right that follows a relationship and a filter in the
+  database's language are left out: the app reads the keys first and passes them.
+- **Priority:** should
+
+#### PRD-X7
+
+A table with `limited_by` takes a scope with every request, and one without `limited_by` takes none; either way around
+raises `TypeError`.
+
+No limit is written out, as `everything()`. This is the one table on which `scope` has another default than PRD-A12 gives.
+
+- **Reason:** a forgotten scope shows every row, and nothing on the page tells. The shipped tables cannot ask for one without
+  breaking the applications that use them; a new table can.
+- **Priority:** should
+
+#### PRD-X8
+
+The package ships contract tests that an author runs against their own database, and the first of them is who sees what.
+
+`run_contract_tests` (module `datatables_backend.adapters.testing`, extra `adapter-testing`) takes the adapter, a function that
+loads given rows, and `Dialect`, what a database orders or spells its own way. In order: the rows, counts and lists of two users
+and of nobody under every form of scope; directed requests; names and values that try to become query text; nothing sent after
+a refusal; generated requests against the reference evaluator. A case of the first part first shows that its right answer
+differs from the one without the scope.
+
+- **Reason:** decision 044: 5,000 generated requests missed a case-sensitive `=`, and one directed case finds it. A test of a
+  scope whose answer is the same without it proves nothing.
+- **Priority:** should
+
+#### PRD-X9
+
+The repository holds a template project for an adapter that passes the contract tests as it stands, against the built package.
+
+`examples/adapter/`, over Python's `sqlite3`. CI copies it to an empty directory and runs it with the wheel. Each piece of code
+its README and the guide advise is run, and its rows are counted.
+
+- **Reason:** an example that is not run is wrong before long, and an author copies it as it is.
+- **Priority:** should
+
+#### PRD-X10
+
+The names of `datatables_backend.adapters` are provisional in 2.9: a minor release may change them and lists each change under a
+heading of its own, until one declares them stable.
+
+`docs/versioning.md` says so. The rest of the package keeps its promise.
+
+- **Reason:** no adapter from outside has used them yet, and names fixed too early would have to be kept.
 - **Priority:** should
 
 ## 5. Stated differences
