@@ -464,7 +464,8 @@ response = await users.fetch(params, session, scope=users_table.c.owner_id == cu
 ```
 
 On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={'term': {'owner': user.id}})`, and
-`fetch_sync` takes the same keyword. `None` adds nothing, and on OpenSearch neither does an empty mapping.
+`fetch_sync` takes the same keyword. `None` is the way to pass no limit; an empty mapping on OpenSearch and MongoDB, and
+an `and_()` of nothing on SQL, add nothing either.
 
 - Build the scope on the server, from the authenticated user, never from the request's parameters: a scope taken from
   the request lets a client choose another user's rows. A DataTables fixed search (`search.fixed()`) is no scope
@@ -472,6 +473,35 @@ On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={
   answers it as one more search (PRD-F46).
 - A scope is written in the terms of the stored fields, as `base_filter` is, so column hooks (`search_value`, `field=`,
   `IndexColumn.text`) do not apply to it. On SQL it is a condition on the source's columns.
+- On SQL, use the columns of the very object the table was built on: of an alias the alias's, of
+  `rows = select(...).subquery()` those of `rows.c`, not those of the table inside it. To limit by another table, read
+  it in a subquery that compares its column with the source's, such as
+  `exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == user.id)`; an `exists()` that compares nothing with
+  the source is the same for every row.
+- A scope or `base_filter` on another table that nothing joins to the source raises `SchemaError`, since the database
+  would pair each row with every row of that table. Another table is joined only by a condition that must hold and is
+  one comparison (`==`, an order, `between()`, `is_()`, a pattern), each side of which reads exactly one table:
+  `and_(profiles.c.user_id == users.c.id, profiles.c.team == 7)`, where the other table holds one row for each of
+  yours. An `or_()` joins what each of its parts does, and a table function such as `func.json_each(docs.c.tags)` is
+  joined to what its arguments read. Nothing else is a join: not `!=`, `not_()` of an equality, `in_()`, a function over both
+  tables, `.op(...)`, PostgreSQL's array, JSONB and range operators, or `text()`. Write such a condition in an
+  `exists()`. Where the `base_filter` joins the table already, a
+  scope names its columns directly, as SQLAlchemy refuses an `exists()` over it.
+- The check finds a table that nobody joined. It does not judge the join: `archive.c.tenant == docs.c.id * 0 + 7` passes
+  and limits nothing. So test a scope with two users. Python's own `and` between
+  two conditions keeps only one of them, unseen: write `and_()`. `text()` and the tables a subquery reads are not checked.
+- `DjangoTable` takes a QuerySet, which joins through the model's relations; a table named in `extra(tables=...)` is SQL
+  text, not checked either. A query on `SearchTable` or `MongoTable` reads the one index or collection.
+- For a list that may be empty, such as a user's teams, use what matches nothing then: `docs.c.team_id.in_(teams)`,
+  `team__in=teams` on Django, `{'terms': {'team': teams}}`, `{'team': {'$in': teams}}`. One of no conditions, `or_(*[])`
+  or a `bool` query of an empty `should`, shows every row, so it raises `SchemaError` where the library sees it.
+- With a query builder the library cannot see an empty list. The builder removes it, and what is left (`{'bool': {}}`, or
+  the other clauses alone) limits nothing or, inside an "or", admits everything. On Django an empty list of `Q()` objects
+  joined by `|` is no filter. Test the list before you build "one of" from it, or write it as `terms`, which matches nothing
+  for an empty one.
+- Write the case without a limit as `None`: `scope=None if user.is_admin else {'tenant': user.tenant}`. On OpenSearch
+  and MongoDB, `scope=user.tenant and {...}` is `''` for a user without a tenant, and raises `TypeError`. On SQL a scope
+  of `False` shows no row, and one of `True` every row.
 - The total cache keeps a total per scope (the docstring of `TotalCache`), so one shared cache stays right; set its
   `max_entries` to at least the number of users, as above. Pass only values that are the same on each request: a
   `datetime.now()` never finds its total again, and one entry is stored for each request until `max_entries` (the

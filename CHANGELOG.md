@@ -5,6 +5,58 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Added
+
+- The guide's section "Graph data inside a SQL database" (#735): a table over the matches of a graph pattern on SQL Server, Oracle and PostgreSQL with Apache AGE,
+  with the key such a table needs and a scope for one user's part. `docs/databases.md` says what each engine does differently. The library itself is unchanged.
+
+## [2.8.0] - 2026-12-24
+
+**A scope or a `base_filter` on another table, which nothing joins to the table's source, is refused on SQL.** The database paired every row with every row
+of that table, so where one of its rows matched, **each user was shown every row**, and the only sign was SQLAlchemy's warning of a cartesian product. The
+likeliest cases: the table's own model where the source is an alias or a subquery of it (`rows = select(docs).subquery()` with `scope=docs.c.tenant == 7`,
+where `rows.c.tenant` is right), and a shares or members table without its join. It raises `SchemaError` now: a scope before any statement is sent, a
+`base_filter` and the pair of a `FullTextSearch` when the table is built.
+
+Every release before this one is affected, on `SQLTable` alone. To see whether your app is, run its tests with SQLAlchemy's warning turned into an error
+(`pytest -W error::sqlalchemy.exc.SAWarning`): it is `SELECT statement has a cartesian product between FROM element(s)`. It is a Python warning, so a log holds it only
+where the app captures warnings (`logging.captureWarnings(True)`), and an engine made with `enable_from_linting=False` gives none.
+
+**When you upgrade:** search your code for `scope=` and `base_filter=` on `SQLTable`, and correct any that reads another table without joining it: use the
+source's own columns, or `exists().where(...)` with a comparison of the two. If one is refused, check who could see the rows before.
+
+Another table is joined only by a condition that must hold and is one comparison, each side of which reads exactly one table (`shares.c.doc_id == docs.c.id`);
+by an `or_()` each part of which does so; and a table function's rows by what its arguments read.
+**Some scopes that limited the rows rightly are refused too,** as their join is written another way. Put the same words into `exists().where(...)`:
+
+- a function over both tables (`func.ST_DWithin(zones.c.geom, places.c.geom, 5)`), an operator of your own (`.op('@>')`) or of PostgreSQL's arrays,
+  JSONB and ranges (`.contains()`, `.contained_by()`, `.overlap()`, `.has_key()`), a difference of the two, `in_()` over the other's columns, a `case()`, or a condition in `cast()` or
+  compared with true;
+- a join in `text()` or `literal_column()`, or inside a `not_()`, beside a condition on the other table's column;
+- a join in one part of an `or_()`: `or_(docs.c.owner == me, exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == me))`;
+- the same value for both tables (`and_(people.c.id == 1, profiles.c.person_id == 1)`);
+- a column of a `lateral()`.
+
+A condition on a table of one row, such as a table of settings, is read by `select(settings.c.year).scalar_subquery()`.
+
+The check finds a table that nobody joined. It does not judge the join, which may still hold for every pair of rows, and it does not read `text()`, a subquery
+or Django's `extra(tables=...)`. It concerns `SQLTable` alone. A scope that is no SQL expression, such as plain text, a function or a `select()` (or its `scalar_subquery()`) without its `in_()`, now raises `TypeError`, as a
+`base_filter` does.
+
+**Two more limits that showed everything are refused:**
+
+- **One of no conditions.** `or_(*(docs.c.team_id == team for team in teams))` for a user of no team, and on OpenSearch and Elasticsearch
+  `{'bool': {'should': []}}`, showed every row; they raise `SchemaError`, wherever they stand in the limit. Use `docs.c.team_id.in_(teams)`, or
+  `{'terms': {'team': teams}}`: an empty list then matches nothing. **A query builder hides the empty list:** it drops an empty
+  `should`, and what it leaves limits nothing or, inside an "or", admits everything, unseen. Test the list before you build "one of" from it; so on Django, where an empty
+  list of `Q()` joined by `|` is no condition.
+- **A `scope` or `base_filter` on `SearchTable` or `MongoTable` that is no mapping.** `scope=user.tenant and {'tenant': user.tenant}` is `''` for a user without
+  a tenant, which was taken for no limit; it raises `TypeError`. If your app passes `False` or `''` on purpose for "no limit"
+  (`scope=not user.is_admin and {...}`), write `scope=None if user.is_admin else {...}`. A list of pairs and a Pydantic model raise too: pass `dict(pairs)` or
+  `model.model_dump()`. `{}` still means no limit.
+
+Such a mistake raises also where the user's request holds one of its own, which was answered with its code before.
+
 **A filtered search by meaning on Elasticsearch is exact up to 10,000 matching documents, and further where you allow it (#727).** Under a filter whose
 documents lie far from the query, Elasticsearch fills the page with others than the nearest. A request with a filter (the user's, the `base_filter` or a
 `scope`) now counts the documents it leaves and, up to `max_exact_rows` of them, 10,000 by default, scores each. Of the true nearest 10 of 140,416 abstracts under a
@@ -21,34 +73,57 @@ a time, 60 at 20 at once, on a machine busy with other work, so 2.7.0's times to
 | 100,000 | 0.24 s, 0.43 s | 0.75 s, 1.1 s | 1.7 s, 3.8 s | 2.1 s, 7.9 s |
 | 500,000 | 0.28 s, 0.44 s | 1.1 s, 1.3 s | 0.5 s, 4.9 s | 4.8 s, **44 s** |
 
-**What changes for an Elasticsearch table with `vector_search`:**
+**A search finds a UUID as the table shows it, on every SQL database (#714).** Copied from the table into the search box, a UUID found nothing on SQLite and MySQL (a column declared
+`as_uuid=False` aside), and on PostgreSQL a column declared `Uuid(as_uuid=False)` failed the request.
+
+**`DjangoTable` answers more, and one shape it ranked wrongly is refused (#714):** a QuerySet filtered on a window function, a `TimeField` on MySQL and MariaDB and the way back of a
+`GenericRelation` are answered; the related rows of a parent whose primary key a multi-table subclass does not share are refused.
+
+These faults and others below came to light as every line of the library was changed in turn, 13,865 small changes, each run on the offline tests and, where those missed it, on every database and search engine that runs the line, to see whether a test notices (#714). Each change a caller can see now fails a test, but for 26 in cases that no app is expected to meet, and for the wording of messages.
+
+**Upgrade impact:** no public name is removed. A `scope` or `base_filter` that reads a table nothing joins, that asks for one of no conditions, or that is of the wrong type now raises (above). One declaration must change: a `DjangoTable` that reads the related rows of a parent whose primary key its model does not share no longer builds, which stops an application at its start. An answer can change for a filtered request with a `query_vector` on Elasticsearch, for a text search on a UUID column that is
+stored as 32 digits, and for a request with `ranked` over more matches than the search engine's window. Look here if you have one of these:
+
+*An Elasticsearch table with `vector_search`:*
 
 - A filtered request sends one more search, the count, and at most `max_exact_rows` matches one with an inline script. Under `nested_vectors` the count reads every nested vector the filter
   leaves; what that costs on a large index was not measured.
-- Where Elasticsearch does not score the documents (it refuses scripts, the field holds bytes, or a shard fails), the request is answered as in 2.7.0, with a WARNING: one for each client of a cluster that
-  refuses scripts, which is not asked again until the application restarts, and one a request for anything else. A count answered in part or cut by a timeout is answered so too, with none; one
+- Where Elasticsearch does not score the documents (it refuses scripts, the field holds bytes, or a shard fails), the request is answered as in 2.7.0, with a WARNING. A cluster that
+  refuses scripts is told once for each client and not asked again until the application restarts: allow scripts, or set `candidates`. Anything else is tried again on every filtered request up to
+  `max_exact_rows`, each with a count, a failed search and a WARNING; for a field that holds bytes, which no setting of the cluster helps, set `candidates`. A count answered in part or cut by a timeout is answered so too, with none; one
   that fails by a client's timeout, a 429 or a 5xx raises, where 2.7.0 sent no count. `check_vector_search` then logs a WARNING and returns False, so a start-up check that insists on True fails; so it does for a user who may
-  read mappings and not search (403). Allow scripts, or set `candidates`.
+  read mappings and not search (403).
 - The new WARNING comes on every filtered request above 10,000 matches. `max_exact_rows=10_000`, written out, keeps the answers and ends it.
 - A table that sets `candidates` answers as in 2.7.0. Remove it, or set `max_exact_rows` beside it, for the exact answers.
 - An exact answer is ranked by the declared `distance`: where the mapping ranks by another, which `check_vector_search` raises for, the order changes.
 - On a field of the similarity `dot_product` a query vector that is not of unit length, which Elasticsearch refuses, is now answered where the answer is exact. Normalise it.
 
-**On OpenSearch** a set `max_exact_rows` now raises `SchemaError` at the first request with a query vector and in `check_vector_search`; it raised `ValueError` when the table was
+*An OpenSearch table with `max_exact_rows`:* it raises `SchemaError` at the first request with a query vector and in `check_vector_search`; it raised `ValueError` when the table was
 built, which cannot know its engine. `SearchTable` takes it for Elasticsearch.
 
-**A UUID column on SQL is searched as the table shows it, hyphens included, on every database (#714).** Where a UUID is stored as 32
+*A search engine table asked with `ranked`:* where more documents match than the index's `max_result_window` (10,000 by default), which takes a key field that is not unique in the index, a request in the list's order is answered with `page_out_of_range` and no
+rows, where it answered a page that could lack the best ones (#730). Rank by a field that is unique in the index.
+
+*A UUID column on SQL.* Where a UUID is stored as 32
 hexadecimal digits (SQLite, MySQL and Oracle, MariaDB before 10.7 and, for `SQLTable` under SQLAlchemy 2.0, any MariaDB, and `Uuid(native_uuid=False)` anywhere), two searches that found a row no longer do: a whole UUID typed **without** its hyphens, and digits that a hyphen parts (`56781234` for
 `...5678-1234...`). On a database's own UUID type, as PostgreSQL's, neither ever did. A UUID with its hyphens, as copied from the table, is now found everywhere. Only the search box, a column search and SearchBuilder's
 text conditions (`contains`, `starts`, `ends` and their opposites) change: `=`, `!=`, lists and the order are as before, and `=` takes a UUID in any spelling.
 
-**A `DjangoTable` over a multi-table subclass that does not share its parent's primary key** (it has one of its own, or the parent is its second) refuses that parent's related rows as `child_text` or as a vector's path, with `SchemaError` when the
+*A `DjangoTable`* over a multi-table subclass that does not share its parent's primary key (it has one of its own, or the parent is its second) refuses that parent's related rows as `child_text` or as a vector's path, with `SchemaError` when the
 table is built (#714). It ranked rows by other rows' texts or vectors. Declare the table over the parent model instead.
+
+New is `max_exact_rows` for `SearchTable`; there is no new error code and no new log event. The event `datatables_nearest_rows_approximate` now comes from Elasticsearch
+tables too, with the `cause` `filtered` above `max_exact_rows` and the new `cause` `refused` where the documents could not be scored, then with the attribute `error` unless the cluster refuses scripts.
+
+**Security:** fixes GHSA-5gm9-f46w-397w (three limits of an app that were taken for no limit, above). `SECURITY.md` takes reports through GitHub's private
+vulnerability reporting only.
 
 ### Added
 
 - Elasticsearch: `VectorSearch(max_exact_rows=...)` on `SearchTable`, the most documents (nested vectors under `nested_vectors`) a filtered request is answered exactly for
   (PRD-D25, PRD-C21, #727, decision 042). With `candidates` beside it, `candidates` holds above that number.
+- Documentation: a recipe for [a table linked to a graph view](docs/usage.md#a-table-linked-to-a-graph-view) of the same records, in both directions and on every backend (#734).
+- Documentation: the first scores of a fresh OpenSearch 3.10 node can differ in the seventh decimal; pages and their order stayed the same (`docs/databases.md`, #734).
 
 ### Fixed
 
@@ -61,15 +136,15 @@ table is built (#714). It ranked rows by other rows' texts or vectors. Declare t
   for none, and so logged the cause `short` or, with pgvector's iterative scans off, raised `SchemaError` about settings that have no part in it.
 - PostgreSQL: `check_vector_search` no longer advises a unique index PostgreSQL refuses (PRD-D25, #739). On a partitioned table a key can be held unique only
   together with every partition column, so where another column partitions the table the WARNING now says that filtered requests are answered exactly, up to
-  500,000 matching rows. So do the WARNINGs of a key not held unique and of a table others inherit from, and all three name `max_exact_rows`, which gives
-  exact answers up, only for where they take too long. The check still returns False in each case.
+  500,000 matching rows. So do the WARNINGs of a key not held unique and of a table others inherit from, and all three name `max_exact_rows`, which
+  gives up exact answers, only for where those take too long. The check still returns False in each case.
 - OpenSearch: `check_vector_search` no longer logs `datatables_vector_search_candidates` for a field under the `binary` encoder without a `mode` or a
   `compression_level`, whose neighbours OpenSearch does not score again, nor before it raises `SchemaError` (PRD-D25, #739). It now logs it for the
   `flat` method, which OpenSearch compresses unasked. The PRD names the `sq` encoder on `lucene`, which was logged already.
 - The PRD and `docs/differences.md` say that a request to Elasticsearch replaces a mapping's larger `oversample`, and how to bring its number back, and the PRD that
   a page there could miss most of the nearest documents under a filter far from the query (PRD-C21, #739).
 - PostgreSQL: a text search on a column declared `Uuid(as_uuid=False)` answers; it raised the database's error, as PostgreSQL has no `ILIKE` for a UUID (PRD-F23, #714).
-- Where a UUID is stored as 32 hexadecimal digits, as on SQLite and MySQL, a search finds it as the table shows it (PRD-F23, #714), a `UUIDField` of Django and an app's type over `Uuid` included. It found none that held a hyphen, but on `as_uuid=False`.
+- Where a UUID is stored as 32 hexadecimal digits, as on SQLite and MySQL, a search finds it as the table shows it (PRD-F23, #714), a `UUIDField` of Django and an app's type over `Uuid` included. Except on a column declared `as_uuid=False`, a search that held a hyphen found none.
 - `DjangoTable` answers a QuerySet filtered on a window function (Django 4.2's `filter()` on `RowNumber()` and the like, for the newest row of each group), where the table shows
   one path twice, as one that shows its key does, and a `nearest_child_filter` on one; the database refused the SQL (#714).
 - `DjangoTable` answers each row once for a `.distinct()` QuerySet that joins over a many-valued relation where the table shows a window function (#714); a row came once for each place it had.

@@ -75,6 +75,16 @@ What exists (READ, researched 2026-11-19):
   answered (PRD-F27); a finished array criterion is refused (PRD-P5). An array column has no portable form: SQLite,
   MySQL and SQL Server have no array type, and their JSON functions differ. A refusal keeps real arrays free to add
   later, where answering them as scalars now would fix a meaning the client does not have.
+- A backend for a graph database, or for any further engine. The package ships the backends listed in the README and
+  keeps each working on every release of its engine that it supports; one more engine is that work again, and graph
+  engines share no one query language to plan for. Records that a supported source holds are served as rows whatever
+  graph they also form, and a table is linked to a graph view as the guide shows. How an application connects a database
+  the package does not ship, with code it maintains itself, is tracked in
+  [#737](https://github.com/hniedner/datatables-backend/issues/737).
+- Building, tuning or measuring a search index. The app creates its full-text and vector indexes and measures how well
+  they find; the library reads them, refuses one it cannot use, and says when an answer may miss the nearest rows.
+- Computing embeddings. The app turns text into vectors, for the rows and for the query, with the model it chose; the
+  library takes the query's vector as numbers.
 
 ## 4. Requirements
 
@@ -1336,11 +1346,27 @@ request, limit the rows the table shows at all, for `recordsTotal`, `recordsFilt
 together.
 
 A scope is written in the terms of the stored fields, as the base filter is, so column hooks do not apply to it. A scope
-of `None`, and on OpenSearch an empty mapping, adds nothing. On SQL either may be SQL text in `text()`; a base filter
+of `None`, and on OpenSearch and MongoDB an empty mapping, adds nothing; there any other value that is no mapping, `''`
+and `False` too, raises `TypeError`. On SQL either may be SQL text in `text()`; a base filter
 that is not a SQL expression, such as plain text, a table or a `select()`, raises `TypeError` when the table is built,
 since SQLAlchemy would refuse it only when a request runs it.
 
-- **Reason:** Row-level scoping belongs to the server, not the client; a scope that differs per user is passed per
+On SQL a scope, a base filter or a full-text pair (PRD-F50) that reads a table which is not the table's source, and
+which nothing joins to it, raises `SchemaError`: a base filter and a pair when the table is built, a scope before any
+statement or cache read. The table inside a subquery source is such a table too. Another table is joined only by a
+condition that must hold and is one comparison (`=`, an order, `BETWEEN`, `IS`, a pattern), each side of which reads
+exactly one table, a different one on each side: the source or one already joined, and the other. An `or_()` joins what
+each of its parts does, and the rows of a table function are joined to what its arguments read. Every other way of
+naming a table outside the source is refused, an operator of the app's own among them; a subquery is the way out. What a
+subquery reads is its own, and `text()` cannot be read, so both pass. The rule finds a table that nobody joined, the
+mistake an app makes by accident. It does not judge the join, which may still hold for every pair of rows.
+
+One of no conditions raises `SchemaError` too, wherever it stands in a scope or a base filter: on SQL an `or_()`, on
+OpenSearch a `bool` query that asks for one of an empty `should` and has no other clause. No row meets it, but the
+database reads it as no condition.
+
+- **Reason:** The database pairs every row with every row of a table that nothing joins, so where that table has one
+  matching row, every user is shown every row, and SQLAlchemy only warns. Row-level scoping belongs to the server, not the client; a scope that differs per user is passed per
   request so the table can stay shared (PRD-A2). A scope is built by the server from the authenticated user, never from
   the request.
 - **Priority:** must

@@ -277,6 +277,29 @@ async def test_the_async_fetch_raises_on_an_answer_not_known_to_cover_every_shar
 NO_SHARD = {'total': 0, 'successful': 0, 'skipped': 0, 'failed': 0}
 
 
+@pytest.mark.parametrize(
+    ('column', 'declares'),
+    [
+        pytest.param(
+            IndexColumn('id', type='number', searchable=False), 'declares no number kind:', id='a number of no kind'
+        ),
+        pytest.param(  # the type as an app reads it from its settings, a text of its own
+            IndexColumn('id', type=json.loads('"number"'), searchable=False),
+            'declares no number kind:',
+            id='a number of no kind, from settings',
+        ),
+        pytest.param(IndexColumn('id', type='number', number='double'), 'declares number="double":', id='a double'),
+        pytest.param(IndexColumn('id', type='date'), 'declares type="date":', id='a date'),
+    ],
+)
+def test_a_ranked_list_over_a_key_of_another_kind_says_what_the_key_column_declares(column: IndexColumn, declares: str):
+    """PRD-F48: the key column takes no list, and the message says what it declares, which is what the app changes: the
+    number kind, that it has none, or the type. Catches one told as another."""
+    with pytest.raises(TypeError) as refused:
+        SearchTable('docs', [column], unique_key='id').fetch_sync(request('id'), cast('Any', Client()), **ranking([1]))
+    assert declares in str(refused.value), str(refused.value)
+
+
 class NoIndexClient(Client):
     """Answers every search and count as OpenSearch answers a pattern that matches no index."""
 
