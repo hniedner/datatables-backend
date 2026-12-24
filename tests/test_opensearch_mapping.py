@@ -4,6 +4,7 @@
 import asyncio
 from collections.abc import Mapping
 from collections.abc import Sequence
+import json
 import logging
 import re
 from typing import Any
@@ -256,6 +257,17 @@ def test_a_field_whose_mapping_does_not_fit_its_column_is_a_schema_error_that_na
         # SPEC-D8.7: a wildcard field is read as keyword; it cannot be sorted by, so these columns are not orderable
         (IndexColumn('n', text='keyword', orderable=False), {'n': caps('wildcard')}),
         (Column('n', orderable=False), {'n': caps('text', aggregatable=False), 'n.keyword': caps('wildcard')}),
+        (  # each index of a pattern maps the sub-field its own way, and each way is read as keyword
+            Column('n', orderable=False),
+            {
+                'n': caps('text', aggregatable=False),
+                'n.keyword': {
+                    **caps('keyword', indices=['docs-1']),
+                    **caps('constant_keyword', indices=['docs-2']),
+                    **caps('wildcard', indices=['docs-3']),
+                },
+            },
+        ),
         # SPEC-D8.8: a number, date or boolean field that is not indexed is still searched from its doc values
         (IndexColumn('n', type='number', number='integer'), {'n': caps('integer', searchable=False)}),
         (Column('n', type='date'), {'n': caps('date', searchable=False)}),
@@ -274,6 +286,7 @@ def test_a_field_whose_mapping_does_not_fit_its_column_is_a_schema_error_that_na
         'number-without-a-kind',
         'wildcard-as-keyword',
         'wildcard-sub-field-as-keyword',
+        'sub-field-of-every-keyword-type',
         'number-not-indexed',
         'date-not-indexed',
         'boolean-not-indexed',
@@ -336,13 +349,17 @@ def test_a_key_some_indices_do_not_map_is_a_schema_error_naming_them():
 
 def test_an_orderable_column_or_the_key_on_a_field_that_cannot_be_sorted_is_a_schema_error():
     """SPEC-D8.5: a field without doc values answers `aggregatable: false` (MEASURED, decision 013), and a sort on it
-    fails the whole search; a column declared `orderable=False` and outside the key may be such a field."""
+    fails the whole search; a column declared `orderable=False` and outside the key may be such a field. One that is not
+    searched but may be ordered is checked too."""
     text = mismatch(
         {**FITTING, 'pages': caps('integer', aggregatable=False), 'id': caps('keyword', aggregatable=False)}
     )
     assert re.search(r'"id".*cannot be sorted.*Declare it orderable=False and name another key', text)
     assert re.search(r'"pages".*cannot be sorted.*Declare it orderable=False, or map', text)
     assert checked({**FITTING, 'meta.author': caps('keyword', aggregatable=False)}) is True
+    ranked = SearchTable('docs', [*COLUMNS, Column('rank', type='number', searchable=False)], unique_key='id')
+    text = mismatch({**FITTING, 'rank': caps('long', aggregatable=False)}, ranked)
+    assert re.search(r'"rank".*cannot be sorted.*Declare it orderable=False', text)
 
 
 @pytest.mark.parametrize(
@@ -431,12 +448,41 @@ def test_a_refused_privilege_returns_false_and_logs_once_what_to_grant(caplog: p
     assert (record.name, record.levelno) == ('datatables_backend', logging.WARNING)
     assert 'datatables_mapping_not_checked' in record.getMessage()
     assert '"docs"' in record.getMessage()
-    assert 'indices:data/read/field_caps' in record.getMessage()
+    assert re.search(r'indices:data/read/field_caps\b', record.getMessage())  # the name a role is granted
     assert 'secret-user' not in record.getMessage()
     assert 'refused (403)' in record.getMessage()
     assert 'may not reach that index' in record.getMessage()
     assert record.exc_info is None
     assert 'secret-user' not in repr(vars(record))
+
+
+def test_a_refusal_an_apps_own_client_raises_names_opensearchs_privilege(caplog: pytest.LogCaptureFixture):
+    """SPEC-D8.6, SPEC-L1.8: any error whose `status_code` is 403 is a refusal, an app's own wrapper's too; only
+    elasticsearch-py's names Elasticsearch's privilege. Catches the error of another module taken for
+    elasticsearch-py's, which would send the adopter after a privilege OpenSearch does not have."""
+
+    class DeniedError(Exception):
+        status_code = 403
+
+    DeniedError.__module__ = 'app.search'
+    assert checked(FITTING, error=DeniedError()) is False
+    [record] = caplog.records
+    assert 'indices:data/read/field_caps' in record.getMessage()
+    assert 'view_index_metadata' not in record.getMessage()
+
+
+def test_columns_read_from_an_apps_settings_are_checked_as_the_same_columns_written_in_code():
+    """SPEC-D8.5, SPEC-D8.8: the types and kinds of columns kept in a settings file are texts equal to the library's and
+    not the same objects. A fitting mapping passes, and a string column without its keyword sub-field, or not indexed,
+    is told. Catches a type or a kind compared by identity: a keyword column refused on a keyword field, and a string
+    column let through as if it were a number."""
+    settings = [{'name': 'id', 'type': 'string', 'text': 'keyword'}, {'name': 'title', 'type': 'string'}]
+    columns = [IndexColumn(**column) for column in json.loads(json.dumps(settings))]
+    table = SearchTable('docs', columns, unique_key='id')
+    fields = {name: FITTING[name] for name in ('id', 'title', 'title.keyword')}
+    assert checked(fields, table) is True
+    assert 'no keyword sub-field' in mismatch({name: fields[name] for name in ('id', 'title')}, table)
+    assert 'not indexed' in mismatch({**fields, 'id': caps('keyword', searchable=False)}, table)
 
 
 @pytest.mark.parametrize(
@@ -539,18 +585,27 @@ def test_elasticsearch_sorts_a_wildcard_field_right_so_it_fits_an_orderable_colu
     header ignored either way: Elasticsearch's tables refused at start-up, or OpenSearch's wrong order let through."""
     table = SearchTable('docs', [IndexColumn('id', text='keyword'), *columns], unique_key='id')
     fields = {'id': caps('keyword'), **mapped}
-    assert table.check_mapping_sync(ElasticMapped(fields)) is True
+    received = bytes(
+        'Elasticsearch', 'ascii'
+    ).decode()  # a header's text as read from the network, no constant of the code
+    assert table.check_mapping_sync(ElasticMapped(fields, product=received)) is True
     assert asyncio.run(table.check_mapping(AsyncElasticMapped(fields))) is True  # its own call, its own answer
     with pytest.raises(SchemaError, match='wildcard'):
         table.check_mapping_sync(ElasticMapped(fields, product=None))
 
 
-def test_elasticsearchs_refusal_of_the_privilege_returns_false_through_both_checks(caplog: pytest.LogCaptureFixture):
+@pytest.mark.parametrize('by_setting', [False, True], ids=['imported', 'imported-by-a-name-from-settings'])
+def test_elasticsearchs_refusal_of_the_privilege_returns_false_through_both_checks(
+    by_setting: bool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
     """SPEC-L1.2 with `SPEC-D8.6`, SPEC-L1.8: elasticsearch-py's 403 is its own `AuthorizationException`, whose status
     lives in its `meta`; read as no 403, a user without the privilege would fail at start-up instead of being warned.
     The warning names what Elasticsearch grants, the index privilege `view_index_metadata` or `read`, not OpenSearch's
     action name, which no Elasticsearch role holds. The refusal carries no `x-elastic-product` header, as a real one
-    does not (MEASURED 2026-12-17 on 9.5.7 with security on), so the client's error, not the header, decides."""
+    does not (MEASURED 2026-12-17 on 9.5.7 with security on), so the client's error, not the header, decides; also where
+    the app imported the package by a text of its settings, which Python keeps as the module of the error's class."""
+    if by_setting:
+        monkeypatch.setattr(ElasticAuthorizationException, '__module__', json.loads('"elasticsearch"'))
     meta = elastic_answer({}, product=None).meta
     refusal = ElasticAuthorizationException(
         'security_exception', ApiResponseMeta(403, '1.1', meta.headers, 0.0, meta.node), {'status': 403}
@@ -559,7 +614,7 @@ def test_elasticsearchs_refusal_of_the_privilege_returns_false_through_both_chec
     assert asyncio.run(TABLE.check_mapping(AsyncElasticMapped(FITTING, error=refusal))) is False
     assert [record.getMessage().split(':')[0] for record in caplog.records] == ['datatables_mapping_not_checked'] * 2
     for record in caplog.records:
-        assert 'view_index_metadata' in record.getMessage()
+        assert re.search(r'view_index_metadata\b', record.getMessage())
         assert 'indices:data/read/field_caps' not in record.getMessage()
         assert record.__dict__['privilege'] == 'view_index_metadata or read'
 
