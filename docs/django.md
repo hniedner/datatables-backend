@@ -128,9 +128,9 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   (`annotate(n=Count('tags')).filter(n__gt=0)`) gives each row once and is answered as it is. The QuerySet only selects
   the rows: an aggregate in the table's `annotations` counts each row's own related values, whatever relation the
   QuerySet filters across, and a `distinct('author')` QuerySet (PostgreSQL's `DISTINCT ON`) answers the row its
-  `order_by` picks. In both cases, and for
-  `.distinct()` on such a join beside a window function, in a filter or in the table's `annotations`, the table reads the model's rows whose keys the QuerySet selects (`pk__in`),
-  so a window function in the table's `annotations` counts those rows alone.
+  `order_by` picks. In both cases, and for `.distinct()` on such a join beside a window function, in a filter or in the
+  table's `annotations`, the table reads the model's rows whose keys the QuerySet selects (`pk__in`): a window function in the table's `annotations` counts those rows alone, and an annotation there cannot refer to one the
+  model's manager adds: write that one out in `annotations` too.
 - **The connection.** Every statement runs through Django's own cursor on the QuerySet's database (`using()`
   included). Inside `transaction.atomic()` a fetch sees the block's writes, a database error reaches the app as
   Django's `DatabaseError`, and Django's query log (`connection.queries` under `DEBUG`, which `TestCase.assertNumQueries`
