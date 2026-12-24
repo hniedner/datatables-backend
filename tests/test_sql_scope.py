@@ -310,7 +310,7 @@ UNEQUAL: dict[str, Any] = {
     'not-like': not_(cast(people.c.id, String).like(cast(profiles.c.person_id, String))),
     'is-not': people.c.id.is_not(profiles.c.person_id),
     'an-operator-of-the-apps-own': people.c.id.op('<>')(profiles.c.person_id),
-    'another-operator-of-the-apps-own': people.c.id.bool_op('!=')(profiles.c.person_id),
+    'another-operator-of-the-apps-own': people.c.id.op('IS DISTINCT FROM')(profiles.c.person_id),
     'is-distinct-from': people.c.id.is_distinct_from(profiles.c.person_id),
     'is-false': _LINKED.is_(False),
     'equal-to-false': false() == _LINKED,
@@ -365,6 +365,12 @@ REFUSED = {
     ),
     'a-function-of-two-tables-that-is-null-for-most': Unlimited(
         people, func.nullif(archive.c.tenant, people.c.id) == MINE, 'archive', EVERY
+    ),
+    'a-value-chosen-from-two-tables-compared-with-an-own-column': Unlimited(
+        people, func.coalesce(func.nullif(archive.c.tenant, MINE), people.c.tenant) == people.c.tenant, 'archive', EVERY
+    ),
+    'an-own-column-compared-with-a-value-chosen-from-two-tables': Unlimited(
+        people, people.c.tenant == func.coalesce(func.nullif(archive.c.tenant, MINE), people.c.tenant), 'archive', EVERY
     ),
     'a-list-of-a-value-and-an-own-column': Unlimited(
         people, archive.c.tenant.in_([MINE, people.c.tenant]), 'archive', EVERY
@@ -595,7 +601,6 @@ LINKS: dict[str, Any] = {
     'istartswith': _AS_TEXT[0].istartswith(_AS_TEXT[1]),
     'a-regular-expression': _AS_TEXT[0].regexp_match(_AS_TEXT[1]),
     'a-label': _LINKED.label('own'),
-    'an-operator-of-the-apps-own': people.c.id.op('=')(profiles.c.person_id),
     'a-tuple': tuple_(people.c.id, people.c.id) == tuple_(profiles.c.person_id, profiles.c.person_id),
     'a-case-over-one-table': profiles.c.person_id == case((people.c.id > 0, people.c.id), else_=0),
     'a-default-for-one-table': func.coalesce(profiles.c.person_id, 0) == people.c.id,
@@ -681,9 +686,6 @@ PASSING = {
     ),
     'joined-by-a-range': Limiting(people, people.c.id.between(archive.c.id, archive.c.id + 1), [1, 2]),
     'joined-by-a-labelled-condition': Limiting(people, and_(_LINKED.label('own'), profiles.c.user == USER), [1]),
-    'joined-by-an-operator-of-the-apps-own': Limiting(
-        people, and_(profiles.c.person_id.op('IS NOT DISTINCT FROM')(people.c.id), profiles.c.user == USER), [1]
-    ),
     'joined-by-a-case-over-one-table': Limiting(
         people,
         and_(profiles.c.person_id == case((people.c.id > 0, people.c.id), else_=0), profiles.c.user == USER),
@@ -785,12 +787,22 @@ def test_a_lateral_subquery_is_another_table(inside: Any):
     assert table_of(people, base_filter=joined) is not None
 
 
+def test_a_table_function_over_a_subquery_is_another_table():
+    """PRD-F31: `column_valued()` reads its rows as one column, which has no table of its own to name; what its function
+    reads in a subquery is not joined. The table is only built, as SQLite names no such column. Catches it passed on."""
+    read = func.json_each(select(archive.c.tenant).scalar_subquery()).column_valued('each_tenant')
+    with pytest.raises(SchemaError) as refused:
+        table_of(people, base_filter=read == MINE)
+    checked_message(refused, 'base_filter', 'each_tenant')
+
+
 #: Conditions that do limit the rows, by a join the check does not read
 UNREAD: dict[str, Any] = {
     'a-function-of-both': and_(func.abs(profiles.c.person_id - people.c.id) == 0, profiles.c.user == USER),
     'a-list-of-one-column': and_(people.c.id.in_([profiles.c.person_id]), profiles.c.user == USER),
     'a-cast-condition': and_(cast(_LINKED, Boolean), profiles.c.user == USER),
     'a-condition-that-is-true': and_(_LINKED.is_(True), profiles.c.user == USER),
+    'an-operator-of-the-apps-own': and_(people.c.id.bool_op('=')(profiles.c.person_id), profiles.c.user == USER),
     'a-double-negation': not_(or_(profiles.c.person_id != people.c.id, profiles.c.user != USER)),
     'text': and_(text('profiles.person_id = people.id'), profiles.c.user == USER),
     'the-same-value': and_(people.c.id == 1, profiles.c.person_id == 1),
@@ -829,6 +841,11 @@ def test_a_scope_that_reads_no_table_is_answered(db: Databases, scope: Any, kept
 NOTHING: list[Any] = []
 
 
+def _noted() -> Any:
+    """The people with a note of one of no kinds."""
+    return select(notes.c.person_id).where(or_(*NOTHING)).distinct()
+
+
 @pytest.mark.filterwarnings('ignore:Invoking and_')
 def test_an_empty_and_still_limits_nothing(db: Databases):
     """PRD-F31: `and_(*filters)` of an empty list, which SQLAlchemy deprecates and drops, answers every row as a scope
@@ -850,6 +867,9 @@ def test_an_empty_and_still_limits_nothing(db: Databases):
         pytest.param(
             lambda: people.c.id.in_(select(notes.c.person_id).where(notes.c.id > 0, or_(*NOTHING))), id='in-a-subquery'
         ),
+        pytest.param(lambda: _noted().subquery('noted').c.person_id == people.c.id, id='in-a-joined-subquery'),
+        pytest.param(lambda: _noted().cte('noted').c.person_id == people.c.id, id='in-a-joined-cte'),
+        pytest.param(lambda: exists().where(notes.c.person_id == people.c.id, or_(*NOTHING)), id='in-an-exists'),
     ],
 )
 def test_an_or_of_nothing_is_refused(db: Databases, limit: Callable[[], Any]):
@@ -875,13 +895,16 @@ class Unfolding:
 
 
 @pytest.mark.parametrize(
-    'scope', ['tenant = 1', lambda: archive.c.tenant == MINE, 1], ids=['plain text', 'a function', 'a number']
+    'scope',
+    ['tenant = 1', lambda: archive.c.tenant == MINE, 1, of_mine, people],
+    ids=['plain text', 'a function', 'a number', 'a select() that no in_() holds', 'a table'],
 )
 def test_a_scope_that_is_no_expression_is_refused(db: Databases, scope: Any):
     """PRD-F31: `TypeError` as for a base filter, before any statement; SQLAlchemy would call a function, whose condition
-    nobody had checked. Catches it passed on."""
+    nobody had checked, and read a `select()` of the caller's keys as a value that is true for every row. Catches it
+    passed on."""
     db.sent.clear()
-    with pytest.raises(TypeError, match=r'^scope must be a SQL expression, not (str|function|int)'):
+    with pytest.raises(TypeError, match=r'^scope must be a SQL expression, not (str|function|int|Select|Table)'):
         table_of(people).fetch_sync(request('id'), db.session, scope=scope)
     assert db.sent == []
 
@@ -891,6 +914,23 @@ def test_an_object_that_stands_for_an_expression_is_read_to_its_end(db: Database
     with pytest.raises(SchemaError) as refused:
         table_of(people).fetch_sync(request('id'), db.session, scope=typing_cast('Any', Unfolding()))
     checked_message(refused, 'scope', 'archive')
+
+
+def test_a_table_a_scope_joins_is_joined_for_that_request_alone(db: Databases):
+    """PRD-F31: the table is shared by every request, so the next scope that reads the same table without a join is
+    refused, through both entry points. Catches what a scope joins kept for the next."""
+    table = table_of(people)
+    assert ids(table.fetch_sync(request('id'), db.session, scope=seen_by_user)) == [1]
+    with pytest.raises(SchemaError):
+        table.fetch_sync(request('id'), db.session, scope=profiles.c.user == USER)
+
+
+async def test_a_table_a_scope_joins_in_fetch_is_joined_for_that_request_alone(db: Databases):
+    """The same through `fetch`."""
+    table = table_of(people)
+    assert ids(await table.fetch(request('id'), db.async_session, scope=seen_by_user)) == [1]
+    with pytest.raises(SchemaError):
+        await table.fetch(request('id'), db.async_session, scope=profiles.c.user == USER)
 
 
 # -- the full-text pair ---
@@ -933,6 +973,18 @@ def test_a_pair_over_a_third_table_is_refused_beside_child_text(db: Databases):
             child_text=ChildText(notes, 'person_id'),
         )
     checked_message(refused, 'full_text_search', 'profiles')
+
+
+def test_a_pair_over_the_childs_columns_is_taken_where_the_base_filter_reads_the_child_too():
+    """PRD-F31, PRD-F50: the base filter joins the notes, whose text the pair ranks by. Catches one that takes the other's
+    table away."""
+    table = table_of(
+        people,
+        base_filter=and_(notes.c.person_id == people.c.id, notes.c.public),
+        full_text_search=words_search(_by_note),
+        child_text=ChildText(notes, 'person_id'),
+    )
+    assert table is not None
 
 
 def _by_profile(words: Any) -> tuple[Any, Any]:

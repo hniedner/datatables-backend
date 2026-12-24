@@ -10,7 +10,9 @@ from ..protocol import SchemaError
 
 #: The clause lists of a ``bool`` query, and the keys that ask for one of its ``should``
 _CLAUSES = ('must', 'filter', 'should', 'must_not')
-_ONE_OF = ('should', 'minimum_should_match')
+_ONE_OF = frozenset(('should', 'minimum_should_match'))
+#: Every key of one, which tells it from a field named ``bool``
+_KEYS = frozenset((*_CLAUSES, *_ONE_OF, 'boost', '_name', 'adjust_pure_negative'))
 
 
 def query_limit(limit: object, argument: str) -> dict[str, object] | None:
@@ -32,16 +34,18 @@ def query_limit(limit: object, argument: str) -> dict[str, object] | None:
 
 def _one_of_none(part: object) -> bool:
     """Whether ``part`` of a query is or holds a ``bool`` that asks for one of no clauses and has no other."""
-    if isinstance(part, list | tuple):
-        return any(map(_one_of_none, cast('list[object]', part)))
-    if not isinstance(part, Mapping):
-        return False
-    query = cast('Mapping[str, object]', part)
-    return _asks_for_none(query.get('bool')) or any(map(_one_of_none, query.values()))
+    if isinstance(part, Mapping):
+        return _in_query(cast('Mapping[str, object]', part))
+    return isinstance(part, list | tuple) and any(map(_one_of_none, cast('list[object]', part)))
 
 
-def _asks_for_none(asked: object) -> bool:
-    if not isinstance(asked, Mapping):
-        return False
-    clauses = cast('Mapping[str, object]', asked)
-    return any(name in clauses for name in _ONE_OF) and not any(clauses.get(name) for name in _CLAUSES)
+def _in_query(query: Mapping[str, object]) -> bool:
+    asked = query.get('bool')
+    if isinstance(asked, Mapping) and _asks_for_none(cast('Mapping[str, object]', asked)):
+        return True
+    return any(_one_of_none(each) for name, each in query.items() if name != 'script')  # whose words are the app's own
+
+
+def _asks_for_none(clauses: Mapping[str, object]) -> bool:
+    asks = _KEYS.issuperset(clauses) and not _ONE_OF.isdisjoint(clauses)
+    return asks and not any(map(clauses.get, _CLAUSES))
