@@ -206,6 +206,27 @@ def test_a_start_at_or_past_the_counted_end_runs_no_page(session: Session, body:
     assert counts_then_page(statements) == counts
 
 
+@pytest.mark.parametrize(
+    ('params', 'counts'),
+    [
+        (request(*ALL, start=5, length=10, search={'value': 'example'}), [True]),
+        (every_row(5, start=5), [True]),
+        (every_row(5, search={'value': 'example'}), [True, False]),
+    ],
+    ids=['filtered, past the end', 'all rows, past the end', 'all rows of a search'],
+)
+def test_a_stored_total_adds_no_statement_to_a_count_taken_here(session: Session, params: DTParams, counts: list[bool]):
+    """SPEC-C3.4, SPEC-C8.5 on a table whose cache holds the total: a search, and a request for all rows, take a count of
+    their own, so a `start` past it runs no page; a search for all rows still reads its total from the cache. Catches a
+    page that sorts every matching row to skip them all, and a total counted though it is stored."""
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=math.inf))
+    cached.fetch_sync(request(*ALL), session)
+    statements: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
+    assert cached.fetch_sync(params, session).error is None
+    assert counts_then_page(statements) == counts
+
+
 def test_a_start_past_a_stored_total_still_runs_its_page(session: Session):
     """SPEC-C3.4: an unfiltered request's filtered count is the total, which a total cache may hold from before
     rows were added: the page runs, so the rows that are there are shown."""
@@ -644,24 +665,29 @@ def test_a_cache_namespace_that_is_no_name_is_refused(session: Session, given: o
 def test_one_cache_keeps_the_totals_of_two_schemas_a_translate_map_picks_apart(tmp_path: Path):
     """SPEC-C15.14: `schema_translate_map`, SQLAlchemy's way to run one tenant per schema, is applied when a statement
     runs, not when it is compiled, so the compiled count of `other` was the main schema's and its cached total, 4, was
-    answered for the 2 rows of `other`. The map is part of the key."""
+    answered for the 2 rows of `other`. The map is part of the key, so two tenants' schemas are told apart too."""
     main = create_engine(f'sqlite:///{tmp_path / "main.db"}')
 
     @event.listens_for(main, 'connect')
     def attach(connection: Any, _: Any) -> None:  # the test's own engine: a second schema on every connection
-        connection.execute(f"ATTACH DATABASE '{tmp_path / 'other.db'}' AS other")
+        for tenant in ('other', 'third'):
+            connection.execute(f"ATTACH DATABASE '{tmp_path / f'{tenant}.db'}' AS {tenant}")
 
     people.metadata.create_all(main)
     with main.begin() as connection:
         connection.execute(people.insert(), ROWS[:4])
-        connection.execute(text(f'CREATE TABLE other.{people.name} AS SELECT * FROM {people.name} WHERE id <= 2'))  # noqa: S608  # the test's own table names
+        for tenant, held in (('other', 2), ('third', 3)):
+            connection.execute(
+                text(f'CREATE TABLE {tenant}.{people.name} AS SELECT * FROM {people.name} WHERE id <= {held}')  # noqa: S608  # the test's own table names
+            )
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
     params = request(*ALL, search={'value': 'red'})
     totals = []
-    for engine in (main, main.execution_options(schema_translate_map={None: 'other'})):
+    mapped = [main.execution_options(schema_translate_map={None: tenant}) for tenant in ('other', 'third')]
+    for engine in (main, *mapped):
         with Session(engine) as database_session:
             totals.append(cached.fetch_sync(params, database_session).recordsTotal)
-    assert totals == [4, 2]
+    assert totals == [4, 2, 3]
 
 
 def test_a_schema_map_keys_its_total_alike_before_and_after_sqlalchemy_first_runs_under_it(session: Session):

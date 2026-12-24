@@ -2355,18 +2355,21 @@ def test_a_nearest_row_the_page_cannot_find_again_is_logged_naming_the_key_colum
 ):
     """PRD-F49 (the invariant of #570, checked as a request runs): a key column declared `String(3)` over one the
     database holds as `VARCHAR(10)` casts the draw's key `abcdef` to `abc` in the page's array, which finds no row:
-    the page holds the one row found, `recordsFiltered` the two drawn, and the WARNING `datatables_nearest_rows_lost`
+    the page holds the two rows found, `recordsFiltered` the three drawn, and the WARNING `datatables_nearest_rows_lost`
     gives the number lost and the key column `k`, and no key. Catches a lost row dropped without a word."""
     pgvector_installed(session)
     session.execute(text('CREATE TABLE dtb_test_vec_keys (k varchar(10) PRIMARY KEY, label varchar(10), v vector(3))'))
     session.execute(
-        text("INSERT INTO dtb_test_vec_keys VALUES ('abcdef', 'long', '[1,0,0]'), ('xy', 'short', '[2,0,0]')")
+        text(
+            "INSERT INTO dtb_test_vec_keys VALUES ('abcdef', 'long', '[1,0,0]'), ('xy', 'short', '[2,0,0]'), "
+            "('z', 'one', '[3,0,0]')"
+        )
     )
     session.commit()
     table = SQLTable(short_keyed, [Column('label')], vector_search=VectorSearch('v', 3, distance='l2'))
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     response = table.fetch_sync(request('label'), session, **nearest([0, 0, 0]))
-    assert ([row['label'] for row in response.data], response.recordsFiltered) == (['short'], 2)
+    assert ([row['label'] for row in response.data], response.recordsFiltered) == (['short', 'one'], 3)
     told = [record for record in caplog.records if record.msg.startswith('datatables_nearest_rows_lost')]
     assert [
         (record.levelname, getattr(record, 'lost', None), getattr(record, 'key_column', None)) for record in told
