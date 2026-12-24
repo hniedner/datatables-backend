@@ -34,3 +34,4 @@ Each is stated in the notes of the release that makes it:
 
 Other backends are not a supported extension point: a backend outside this repository would have to import the plan's
 nodes (`datatables_backend._plan`), which are private and may change in any release.
+[A database the library does not list](other-databases.md) says what works today without them.

@@ -2133,7 +2133,8 @@ The record's `extra` holds `dialect` and `driver`. The key is SQLAlchemy's `dial
 `postgresql+psycopg_async` is `postgresql` with `psycopg`. The server's version is not compared, so another version of a
 supported database logs nothing. Two fetches that start at the same moment in a fresh process may both log it.
 
-Once you have checked your database yourself, drop the record with a filter on the library's logger:
+[A database the library does not list](other-databases.md) says what the general form can get wrong, and has a script
+that checks it. Once you have checked your database yourself, drop the record with a filter on the library's logger:
 
 ```python
 import logging

@@ -49,6 +49,8 @@ table is built (#714). It ranked rows by other rows' texts or vectors. Declare t
 
 - Elasticsearch: `VectorSearch(max_exact_rows=...)` on `SearchTable`, the most documents (nested vectors under `nested_vectors`) a filtered request is answered exactly for
   (PRD-D25, PRD-C21, #727, decision 042). With `candidates` beside it, `candidates` holds above that number.
+- `docs/other-databases.md`: what works today on a database the library does not list (#741). With a SQLAlchemy dialect, `SQLTable` answers; the page says what can
+  go wrong there and has a script that checks your database. Without one, it answers a request from a Python list with the public names, and lists what your app then writes itself.
 
 ### Fixed
 

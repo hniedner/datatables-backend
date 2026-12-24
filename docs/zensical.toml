@@ -17,6 +17,7 @@ nav = [
   { "Rules" = "rules.md" },
   { "Differences" = "differences.md" },
   { "Databases" = "databases.md" },
+  { "Other databases" = "other-databases.md" },
   { "DataTables coverage" = "datatables-coverage.md" },
   { "Flask" = "flask.md" },
   { "Django" = "django.md" },
