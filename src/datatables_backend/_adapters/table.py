@@ -1,0 +1,549 @@
+"""The table over an adapter (PRD-X2): everything of a request but the database's own part."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from collections.abc import Sequence
+from dataclasses import dataclass
+import inspect
+from typing import TYPE_CHECKING
+from typing import Protocol
+from typing import cast
+
+from .._lists import MAX_OPTIONS
+from .._lists import Counted
+from .._lists import Listing
+from .._lists import check_max_options
+from .._lists import check_options
+from .._lists import check_searchbuilder_options
+from .._lists import counts_asked
+from .._lists import extension_lists
+from .._lists import kept_list
+from .._lists import last_pane_apart
+from .._lists import listing
+from .._lists import option_lists
+from .._plan import Capabilities
+from .._plan import Filter
+from .._plan import Group
+from .._plan import Mistakes
+from .._plan import Plan
+from .._plan import bounded_count
+from .._plan import bounded_length
+from .._plan import check_declaration
+from .._plan import check_max_filtered_count
+from .._plan import declared_key
+from .._plan import mistake
+from .._plan import plan
+from .._plan import refused
+from .._plan import too_many_rows
+from ..cache import AsyncTotalStore
+from ..cache import AsyncWaits
+from ..cache import KeptList
+from ..cache import OptionsCache
+from ..cache import SyncWaits
+from ..cache import TotalStore
+from ..cache import cache_identity
+from ..cache import cache_key
+from ..cache import check_cache_namespace
+from ..cache import check_options_cache
+from ..cache import check_total_cache
+from ..cache import drive
+from ..cache import lists_of
+from ..cache import require_sync_store
+from ..cache import stored_total
+from ..protocol import ALL_ROWS
+from ..protocol import DTParams
+from ..protocol import DTResponse
+from ..protocol import InvalidFilterError
+from ..protocol import SchemaError
+from ..rows import RowHooks
+from ..rows import check_row_hooks
+from .lowering import field_of
+from .lowering import joined
+from .lowering import lowered
+from .nodes import FilterNode
+from .nodes import OrderEntry
+from .nodes import RefusedValueError
+from .nodes import SourceField
+from .nodes import ValueCounts
+from .scopes import Scope
+from .scopes import checked
+from .scopes import lowered_scope
+
+if TYPE_CHECKING:
+    from ..columns import Column
+    from .protocols import AsyncAdapter
+    from .protocols import AsyncOptionsAdapter
+    from .protocols import SyncAdapter
+    from .protocols import SyncOptionsAdapter
+
+#: What a later version adds to what an adapter is handed, by the name the adapter takes it under (PRD-X5)
+SUPPORTED: frozenset[str] = frozenset()
+#: The event of a value an adapter refuses, by its field's type; its code is in ``MISTAKES``
+_REFUSED = {'number': 'datatables_number_out_of_range', 'date': 'datatables_date_out_of_range'}
+
+
+@dataclass(frozen=True)
+class _Page:
+    """What one page is read by."""
+
+    order: Sequence[OrderEntry]
+    fields: Sequence[SourceField]
+    start: int
+    length: int | None
+
+
+class _Waits[Clause](Protocol):
+    """The adapter on its connection, sync or async, and the total store, as one flow awaits them."""
+
+    async def page(self, clause: Clause | None, asked: _Page) -> Sequence[Mapping[str, object]]: ...
+    async def count(self, clause: Clause | None, limit: int | None) -> int: ...
+    async def values(self, clause: Clause | None, field: SourceField, limit: int) -> ValueCounts: ...
+    async def read_total(self, store: TotalStore | AsyncTotalStore, key: str) -> int | None: ...
+    async def write_total(self, store: TotalStore | AsyncTotalStore, key: str, total: int) -> None: ...
+
+
+class _SyncAdapted[Handle, Clause](SyncWaits):
+    def __init__(self, adapter: SyncAdapter[Handle, Clause], handle: Handle) -> None:
+        self.adapter: SyncAdapter[Handle, Clause] = adapter
+        self.handle: Handle = handle
+
+    async def page(self, clause: Clause | None, asked: _Page) -> Sequence[Mapping[str, object]]:
+        return self.adapter.page(
+            self.handle, clause, order=asked.order, fields=asked.fields, start=asked.start, length=asked.length
+        )
+
+    async def count(self, clause: Clause | None, limit: int | None) -> int:
+        return self.adapter.count(self.handle, clause, limit=limit)
+
+    async def values(self, clause: Clause | None, field: SourceField, limit: int) -> ValueCounts:
+        adapter = cast('SyncOptionsAdapter[Handle, Clause]', self.adapter)
+        return adapter.values(self.handle, clause, field=field, limit=limit)
+
+
+class _AsyncAdapted[Handle, Clause](AsyncWaits):
+    def __init__(self, adapter: AsyncAdapter[Handle, Clause], handle: Handle) -> None:
+        self.adapter: AsyncAdapter[Handle, Clause] = adapter
+        self.handle: Handle = handle
+
+    async def page(self, clause: Clause | None, asked: _Page) -> Sequence[Mapping[str, object]]:
+        return await self.adapter.page(
+            self.handle, clause, order=asked.order, fields=asked.fields, start=asked.start, length=asked.length
+        )
+
+    async def count(self, clause: Clause | None, limit: int | None) -> int:
+        return await self.adapter.count(self.handle, clause, limit=limit)
+
+    async def values(self, clause: Clause | None, field: SourceField, limit: int) -> ValueCounts:
+        adapter = cast('AsyncOptionsAdapter[Handle, Clause]', self.adapter)
+        return await adapter.values(self.handle, clause, field=field, limit=limit)
+
+
+@dataclass(frozen=True)
+class _Under[Clause]:
+    """The rows a statement reads: a filter, None for every row, and the clause the adapter made of it."""
+
+    node: FilterNode | None
+    clause: Clause | None
+
+
+@dataclass(frozen=True)
+class _Limits[Clause](_Under[Clause]):
+    """The base filter and the scope, which ``recordsTotal`` and every option list are read under."""
+
+    #: Whose rows they are, for the caches (PRD-X7); None without a cache
+    owner: str | None
+
+    def key(self, source: str, *what: str) -> str | None:
+        """A key of either cache: whose rows, what the adapter reads, which rows, and ``what``."""
+        return None if self.owner is None else cache_key('adapter', self.owner, source, repr(self.node), *what)
+
+
+@dataclass(frozen=True)
+class _Request[Clause]:
+    limits: _Limits[Clause]
+    #: The limits and every filter of the request
+    whole: _Under[Clause]
+    #: The request narrows the rows beyond the limits
+    filtered: bool
+    order: Sequence[OrderEntry]
+    #: The pane ``searchPanesLast`` names, by key, with what its own counts are read under (PRD-R8)
+    last_pane: dict[str, _Under[Clause]]
+
+
+class AdapterTable[Handle, Clause]:
+    """A DataTables view over an adapter for a database this package does not ship. Build it once; ``fetch`` or
+    ``fetch_sync`` answers each request.
+
+    Args:
+        adapter: The database's part. One with ``async def`` methods answers ``fetch``, any other ``fetch_sync``.
+        columns: The columns the client may see, search and sort on; only their fields are read. Each declares its
+            ``type``, a string where it is None; one of several values (``many=True``) is refused.
+        unique_key: The name of a declared column, or of several, whose values are unique for every row: the
+            tie-breaker of every order (PRD-O3).
+        limited_by: The fields a ``scope`` may name, each a ``Column``; ``()`` where the table is not
+            limited per user. With any, every request needs a scope. They are in no row unless ``columns`` has them.
+        base_filter: A ``Scope`` that limits the rows the table shows at all, ``recordsTotal`` too. It may name the
+            columns beside the fields of ``limited_by``.
+        row_hooks: Hooks that shape each row and add ``DT_RowId`` / ``DT_RowData``.
+        total_cache: Keeps ``recordsTotal`` for requests that filter (PRD-C18).
+        max_options: The most entries of one option list (PRD-R8).
+        options_cache: Keeps each option list for its TTL (PRD-C19).
+        searchbuilder_options: Whether every answer carries SearchBuilder's option lists (PRD-R8).
+        max_filtered_count: Bounds the filtered count of a request that filters (PRD-C20).
+
+    Raises:
+        SchemaError: A declaration the table cannot answer from, a column declared ``options=True`` over an
+            adapter without ``values``, or a name in the adapter's ``supports`` that this version does not know.
+        TypeError: An option of another type.
+        RefusedValueError: The adapter refuses a value of ``base_filter``.
+    """
+
+    def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only
+        self,
+        adapter: SyncAdapter[Handle, Clause] | AsyncAdapter[Handle, Clause],
+        columns: Sequence[Column],
+        *,
+        unique_key: str | Sequence[str],
+        limited_by: Sequence[Column],
+        base_filter: Scope | None = None,
+        row_hooks: RowHooks | None = None,
+        total_cache: TotalStore | AsyncTotalStore | None = None,
+        max_options: int = MAX_OPTIONS,
+        options_cache: OptionsCache | None = None,
+        searchbuilder_options: bool = False,
+        max_filtered_count: int | None = None,
+    ) -> None:
+        self._options_cache: OptionsCache | None = check_options_cache(options_cache)
+        self._searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
+        self._bound: int | None = check_max_filtered_count(max_filtered_count)
+        self._row_hooks: RowHooks = check_row_hooks(row_hooks)
+        self._total_cache: TotalStore | AsyncTotalStore | None = check_total_cache(total_cache)
+        self._max_options: int = check_max_options(max_options)
+        self._adapter: SyncAdapter[Handle, Clause] | AsyncAdapter[Handle, Clause] = adapter
+        _check_supports(adapter.supports)
+        self._columns: tuple[Column, ...] = _declared(columns)
+        check_options(self._columns, _describe, self._unlistable)
+        self._key: tuple[SourceField, ...] = tuple(map(field_of, declared_key(self._columns, unique_key)))
+        self._limited_by: dict[str, SourceField] = _fields(limited_by)
+        self._base: FilterNode | None = self._based(base_filter)
+
+    async def fetch(
+        self,
+        params: DTParams,
+        handle: Handle,
+        /,
+        *,
+        scope: Scope | None = None,
+        cache_namespace: str | None = None,
+        ranked: Sequence[object] | None = None,
+    ) -> DTResponse:
+        """Answer one request on ``handle``, through an adapter with ``async def`` methods.
+
+        ``scope`` limits the rows for this request only, together with ``base_filter``, to every count, list and page
+        alike. A table with ``limited_by`` needs one with every request, ``scopes.everything()`` for no limit; one
+        without takes none. Build it from the authenticated user, never from the request.
+
+        A mistake the user can fix is answered with its ``errorCode`` and logged once, before anything is sent. Any
+        other failure raises, as the driver raises it.
+
+        Raises:
+            TypeError: The scope is missing, is none, or is given to a table without ``limited_by``; the adapter is a
+                sync one; or a cache is set and the connection takes no weak reference, so that nothing says whose rows
+                they are: pass ``cache_namespace``.
+            ValueError: ``ranked`` is given, which a table over an adapter does not answer yet; or a value of the scope
+                is empty.
+            SchemaError: The scope names a field that is not declared.
+            RefusedValueError: The adapter refuses a value of the scope.
+        """
+        if not _is_async(self._adapter):
+            raise TypeError("The table's adapter is a sync one: call fetch_sync(), or give the table an AsyncAdapter.")
+        waits = _AsyncAdapted(cast('AsyncAdapter[Handle, Clause]', self._adapter), handle)
+        return await self._fetch(params, waits, self._limits(scope, ranked, self._owner(handle, cache_namespace)))
+
+    def fetch_sync(
+        self,
+        params: DTParams,
+        handle: Handle,
+        /,
+        *,
+        scope: Scope | None = None,
+        cache_namespace: str | None = None,
+        ranked: Sequence[object] | None = None,
+    ) -> DTResponse:
+        """``fetch`` through an adapter whose methods answer at once.
+
+        Raises:
+            TypeError: The adapter is an async one; the ``total_cache`` is an ``AsyncTotalStore``; or as ``fetch``.
+            ValueError, SchemaError: As ``fetch`` raises them.
+        """
+        if _is_async(self._adapter):
+            raise TypeError("The table's adapter is an async one: await fetch(), or give the table a SyncAdapter.")
+        if self._total_cache is not None:
+            require_sync_store(self._total_cache)
+        waits = _SyncAdapted(cast('SyncAdapter[Handle, Clause]', self._adapter), handle)
+        return drive(self._fetch(params, waits, self._limits(scope, ranked, self._owner(handle, cache_namespace))))
+
+    # -- before anything is sent
+
+    def _unlistable(self, column: Column) -> str | None:
+        del column
+        return None if hasattr(self._adapter, 'values') else "the table's adapter has no values() to list them with"
+
+    def _based(self, base_filter: Scope | None) -> FilterNode | None:
+        """The base filter, compiled once so that a value the adapter refuses is found when the table is built."""
+        if base_filter is None:
+            return None
+        fields = {**_fields(self._columns), **self._limited_by}
+        node = lowered_scope(checked(base_filter, 'base_filter'), fields, self._key[0])
+        _ = self._under(node)
+        return node
+
+    def _limits(self, scope: Scope | None, ranked: Sequence[object] | None, owner: str | None) -> _Limits[Clause]:
+        """The base filter and the scope as one filter."""
+        if ranked is not None:
+            raise ValueError('A table over an adapter does not answer ranked yet: pass the keys in a scope.')
+        limit = self._scoped(scope)
+        under = self._under(joined(node for node in (self._base, limit) if node is not None))
+        return _Limits(under.node, under.clause, owner)
+
+    def _scoped(self, scope: Scope | None) -> FilterNode | None:
+        """The request's scope as a filter (PRD-X9)."""
+        if not self._limited_by:
+            if scope is not None:
+                raise TypeError('The table is limited by no field, so it takes no scope: declare limited_by=.')
+            return None
+        if scope is None:
+            raise TypeError(
+                f'The table is limited by {", ".join(self._limited_by)}, so every request needs a scope: pass '
+                "scope=scopes.equals(...) with the user's value, or scopes.everything() to show every row."
+            )
+        return lowered_scope(checked(scope, 'scope'), self._limited_by, self._key[0])
+
+    def _owner(self, handle: Handle, namespace: str | None) -> str | None:
+        """Whose rows the caches hold, None without a cache (PRD-X7)."""
+        named = check_cache_namespace(namespace)
+        if self._total_cache is None and self._options_cache is None:
+            return None
+        identity = cache_identity(named, handle)
+        if identity is None:
+            raise TypeError(
+                f'The table has a cache, and a {type(handle).__name__} takes no weak reference, so nothing says whose '
+                'rows it reads: pass cache_namespace= with a name of the database.'
+            )
+        return identity
+
+    def _under(self, node: FilterNode | None) -> _Under[Clause]:
+        return _Under(node, None if node is None else self._adapter.compile(node))
+
+    def _request(self, params: DTParams, limits: _Limits[Clause]) -> _Request[Clause]:
+        """What the request sends, with every mistake found before one is answered.
+
+        Raises:
+            InvalidFilterError: The one of the user's mistakes that decides the answer.
+        """
+        mistakes = Mistakes()
+        request = plan(params, self._columns, _describe, mistakes)
+        nodes = [(node, lowered(node)) for node in request.filters]
+        for _, node in nodes:
+            with mistakes.part():
+                self._try(node)
+        mistakes.raise_first()
+        return _Request(
+            limits=limits,
+            whole=self._within(limits, [node for _, node in nodes]),
+            filtered=request.filtered,
+            order=self._ordered(request),
+            last_pane=self._last_pane(request, limits, nodes),
+        )
+
+    def _try(self, node: FilterNode) -> None:
+        """Have the adapter compile one filter of the request, so that a value it refuses is the user's mistake."""
+        try:
+            _ = self._adapter.compile(node)
+        except RefusedValueError as found:
+            column = next(column for column in self._columns if column.name == found.field.name)
+            event = _REFUSED.get(found.field.type, 'datatables_search_refused')
+            raise mistake(event, str(found), column) from None
+
+    def _within(self, limits: _Limits[Clause], nodes: Sequence[FilterNode]) -> _Under[Clause]:
+        """The limits and ``nodes`` as one filter."""
+        if not nodes:
+            return limits
+        return self._under(joined([*([] if limits.node is None else [limits.node]), *nodes]))
+
+    def _last_pane(
+        self, request: Plan, limits: _Limits[Clause], nodes: Sequence[tuple[Filter | Group, FilterNode]]
+    ) -> dict[str, _Under[Clause]]:
+        apart = last_pane_apart(request, nodes)
+        return {} if apart is None else {apart[0]: self._within(limits, apart[2])}
+
+    def _ordered(self, request: Plan) -> list[OrderEntry]:
+        """The user's order, then the unique key; a field stands once, at its first place (PRD-X4)."""
+        entries = [(field_of(item.column), item.descending) for item in request.order]
+        entries += [(field, request.key_descending) for field in self._key]
+        first: dict[str, OrderEntry] = {}
+        for field, descending in entries:
+            _ = first.setdefault(field.source, OrderEntry(field=field, descending=descending))
+        return list(first.values())
+
+    # -- the answer
+
+    async def _fetch(self, params: DTParams, waits: _Waits[Clause], limits: _Limits[Clause]) -> DTResponse:
+        """``fetch`` and ``fetch_sync``, written once. The lists come after the page and the counts, or after a
+        refusal, which carries ColumnControl's only (PRD-R8)."""
+        lists = listing(params, self._columns, builder=self._searchbuilder_options)
+        try:
+            request = self._request(params, limits)
+        except InvalidFilterError as found:
+            kept = await self._read(lists.columns(refused=True), limits, waits)
+            return extension_lists(refused(params, found), lists, kept)
+        response = await (self._all_rows if params.length == ALL_ROWS else self._page)(params, request, waits)
+        return await self._with_lists((params, response), request, lists, waits)
+
+    async def _with_lists(
+        self,
+        answered: tuple[DTParams, DTResponse],
+        request: _Request[Clause],
+        lists: Listing,
+        waits: _Waits[Clause],
+    ) -> DTResponse:
+        """The answer with the option lists it carries (PRD-R8): a refusal ColumnControl's only."""
+        params, response = answered
+        refusal = response.errorCode is not None
+        kept = await self._read(lists.columns(refused=refusal), request.limits, waits)
+        if lists.panes and not refusal:
+            asked = counts_asked(params, filtered=request.filtered)
+            counts = await self._pane_counts(request, lists, kept, waits) if asked else {}
+            response.searchPanes = option_lists(lists.panes, kept, counts)
+        return extension_lists(response, lists, kept)
+
+    async def _page(self, params: DTParams, request: _Request[Clause], waits: _Waits[Clause]) -> DTResponse:
+        """A page, then its counts. A page of a bounded search ends at the bound (PRD-C20), and one that starts at or
+        past it asks for no row."""
+        length = bounded_length(params.length, params.start, self._bound, filters=request.filtered)
+        rows: Sequence[Mapping[str, object]] = ()
+        if length:
+            rows = await self._rows(request, params.start, length, waits)
+        counted, total = await self._counts(request, waits)
+        return self._response(params, rows, total, bounded_count(counted, self._bound, filters=request.filtered))
+
+    async def _all_rows(self, params: DTParams, request: _Request[Clause], waits: _Waits[Clause]) -> DTResponse:
+        """All rows (``length`` -1): the counts first (PRD-C11), then the rows from ``start``; none are asked for past
+        the end, and a refusal with the counts where more match than the request's maximum (PRD-C12)."""
+        counted, total = await self._counts(request, waits)
+        filtered, bounded = bounded_count(counted, self._bound, filters=request.filtered)
+        if params.start >= filtered:
+            return self._response(params, [], total, (filtered, bounded))
+        if (refusal := too_many_rows(params, total, filtered, params.max_length, bounded)) is not None:
+            return refusal
+        rows = await self._rows(request, params.start, filtered - params.start, waits)
+        return self._response(params, rows, total, (filtered, bounded))
+
+    async def _rows(
+        self, request: _Request[Clause], start: int, length: int, waits: _Waits[Clause]
+    ) -> Sequence[Mapping[str, object]]:
+        fields = tuple({column.source: field_of(column) for column in self._columns}.values())
+        return await waits.page(request.whole.clause, _Page(request.order, fields, start, length))
+
+    def _response(
+        self,
+        params: DTParams,
+        rows: Sequence[Mapping[str, object]],
+        total: int,
+        counted: tuple[int, bool | None],
+    ) -> DTResponse:
+        data = [self._row_hooks.apply({column.name: row[column.source] for column in self._columns}) for row in rows]
+        filtered, bounded = counted
+        return DTResponse(
+            draw=params.draw, recordsTotal=total, recordsFiltered=filtered, recordsFilteredBounded=bounded, data=data
+        )
+
+    async def _counts(self, request: _Request[Clause], waits: _Waits[Clause]) -> tuple[int, int]:
+        """``recordsFiltered`` and ``recordsTotal``. A request that filters nothing counts once, and that count is
+        written to the total store; one that filters takes the total from the store, else counts the limits."""
+        limits = request.limits
+
+        async def count() -> int:
+            return await waits.count(limits.clause, None)
+
+        key = None if self._total_cache is None else limits.key(self._adapter.source, 'total')
+        if not request.filtered:
+            total = await stored_total(waits, self._total_cache, key, count, fresh=True)
+            return total, total
+        filtered = await waits.count(request.whole.clause, None if self._bound is None else self._bound + 1)
+        return filtered, await stored_total(waits, self._total_cache, key, count)
+
+    # -- option lists (PRD-R8)
+
+    async def _pane_counts(
+        self, request: _Request[Clause], lists: Listing, kept: Mapping[str, KeptList], waits: _Waits[Clause]
+    ) -> dict[str, KeptList]:
+        """The counts of each pane that has a list, under the whole request; the pane ``searchPanesLast`` names
+        without its own selection. They are never cached."""
+        return {
+            key: await self._listed(column, request.last_pane.get(key, request.whole), waits)
+            for key, column in lists.panes.items()
+            if kept[column.name].entries is not None
+        }
+
+    async def _read(
+        self, columns: Sequence[Column], limits: _Limits[Clause], waits: _Waits[Clause]
+    ) -> dict[str, KeptList]:
+        """Each column's list under the limits, by its name."""
+        return {column.name: await self._kept(column, limits, waits) for column in columns}
+
+    async def _kept(self, column: Column, limits: _Limits[Clause], waits: _Waits[Clause]) -> KeptList:
+        """A column's list from the options cache, else read and then kept there (PRD-C19)."""
+        cache = self._options_cache
+        key = limits.key(self._adapter.source, 'list', repr(field_of(column)), str(self._max_options))
+        if cache is None or key is None:
+            return await self._listed(column, limits, waits)
+        found = lists_of(cache).get(key)
+        if found is None:
+            found = await self._listed(column, limits, waits)
+            lists_of(cache).put(key, found)
+        return found
+
+    async def _listed(self, column: Column, under: _Under[Clause], waits: _Waits[Clause]) -> KeptList:
+        found = await waits.values(under.clause, field_of(column), self._max_options)
+        return kept_list(column, Counted(found.counts, found.missing, over=found.truncated), self._max_options)
+
+
+# -- the declaration ---
+
+
+def _check_supports(supports: frozenset[str]) -> None:
+    """Raise ``SchemaError`` for a name in an adapter's ``supports`` that this version does not know (PRD-X5)."""
+    if unknown := sorted(supports - SUPPORTED):
+        raise SchemaError(
+            f'The adapter supports {", ".join(unknown)}, which this version of datatables-backend does not know: '
+            'upgrade datatables-backend, or take the name out of supports.'
+        )
+
+
+def _is_async(adapter: object) -> bool:
+    return inspect.iscoroutinefunction(getattr(adapter, 'page', None))
+
+
+def _declared(columns: Sequence[Column]) -> tuple[Column, ...]:
+    """The table's columns, of which an adapter reads one value per row."""
+    check_declaration(columns, _describe)
+    for column in columns:
+        if column.many:
+            raise SchemaError(
+                f'The column "{column.name}" declares many=True, which a table over an adapter does not answer: '
+                'declare a column of one value per row.'
+            )
+    return tuple(columns)
+
+
+def _fields(columns: Sequence[Column]) -> dict[str, SourceField]:
+    return {column.name: field_of(column) for column in columns}
+
+
+def _describe(column: Column) -> Capabilities:
+    """Every column holds one whole value; each but a boolean is searched as its text, as on SQL (PRD-F23)."""
+    kind = column.type or 'string'
+    orderable = column.orderable is not False
+    return Capabilities(kind, orderable, searched=kind != 'boolean', whole_string=True)

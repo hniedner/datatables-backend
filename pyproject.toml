@@ -294,6 +294,7 @@ source_modules = [
     "datatables_backend.rows",
     "datatables_backend.cache",
     "datatables_backend.tables",
+    "datatables_backend._adapters",
     "datatables_backend._backends",
 ]
 forbidden_modules = [
