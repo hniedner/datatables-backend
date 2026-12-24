@@ -965,6 +965,7 @@ def test_a_source_that_holds_an_empty_or_is_not_blamed_on_the_scope(db: Database
     for an `or_()` that is not its own."""
     source = select(people).where(or_(*NOTHING)).subquery('everyone')
     assert ids(table_of(source).fetch_sync(request('id'), db.session, scope=source.c.tenant == MINE)) == OWN
+    assert ids(table_of(source).fetch_sync(request('id'), db.session, scope=true())) == EVERY
 
 
 # -- the full-text pair ---
