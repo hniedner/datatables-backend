@@ -200,10 +200,10 @@ pass `scope` to `fetch` for one user ([usage][usage-scope]).
 
 Each backend is **supported** (CI runs the whole suite on it at every change, on the versions shown), **untested** (it
 may work, and the first answer through it logs one warning, [`datatables_untested_backend`][usage-untested]; a dialect
-or driver the table does not list is untested) or **unsupported**. The servers are supported on their release lines,
-OpenSearch 2.19 and 3, Elasticsearch 8.19 and 9 and MongoDB 8.0 and 9.0, and another version of a supported backend is
-not warned about. CI runs Python 3.12 to 3.15; the oldest versions supported are SQLAlchemy 2.0.31, Pydantic 2.10,
-opensearch-py 2.6, elasticsearch-py 8.19, PyMongo 4.13, Django 5.2 and FastAPI 0.133.
+or driver the table does not list is untested; [what to do then][other-databases]) or **unsupported**. The servers are
+supported on their release lines, OpenSearch 2.19 and 3, Elasticsearch 8.19 and 9 and MongoDB 8.0 and 9.0, and another
+version of a supported backend is not warned about. CI runs Python 3.12 to 3.15; the oldest versions supported are
+SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6, elasticsearch-py 8.19, PyMongo 4.13, Django 5.2 and FastAPI 0.133.
 
 <!-- The backend table: written by scripts/backends_table.py from datatables_backend/_backends.py -->
 | Backend | Drivers | Versions CI runs | Status | Note |
@@ -244,6 +244,7 @@ from the latest release.
 - [docs/rules.md][rules]: what the server decides, rule by rule.
 - [docs/differences.md][differences]: where a backend answers otherwise, and why.
 - [docs/databases.md][databases]: what each engine does on its own.
+- [docs/other-databases.md][other-databases]: what works on a database the library does not list, and how to check it.
 - [docs/datatables-coverage.md][coverage]: which parts of DataTables and its extensions the server answers, and the
   frontends and versions tested.
 - [docs/flask.md][flask] and [docs/django.md][django]: a whole route in Flask, and in Django from a model's QuerySet.
@@ -313,6 +314,7 @@ Licence: MIT ([LICENSE](https://github.com/hniedner/datatables-backend/blob/main
 [coverage]: https://github.com/hniedner/datatables-backend/blob/main/docs/datatables-coverage.md
 [coverage-frontends]: https://github.com/hniedner/datatables-backend/blob/main/docs/datatables-coverage.md#frontends
 [differences]: https://github.com/hniedner/datatables-backend/blob/main/docs/differences.md
+[other-databases]: https://github.com/hniedner/datatables-backend/blob/main/docs/other-databases.md
 [versioning]: https://github.com/hniedner/datatables-backend/blob/main/docs/versioning.md
 [flask]: https://github.com/hniedner/datatables-backend/blob/main/docs/flask.md
 [django]: https://github.com/hniedner/datatables-backend/blob/main/docs/django.md

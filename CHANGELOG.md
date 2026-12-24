@@ -9,6 +9,8 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 - The guide's section "Graph data inside a SQL database" (#735): a table over the matches of a graph pattern on SQL Server, Oracle and PostgreSQL with Apache AGE,
   with the key such a table needs and a scope for one user's part. `docs/databases.md` says what each engine does differently. The library itself is unchanged.
+- `docs/other-databases.md`: what works today on a database the library does not list (#741). With a SQLAlchemy dialect, `SQLTable` answers; the page says what can
+  go wrong there and has a script that checks your database. Without one, it answers a request from a Python list with the public names, and lists what your app then writes itself.
 
 ## [2.8.0] - 2026-12-24
 
