@@ -77,6 +77,7 @@ from sqlalchemy.dialects import oracle
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects import registry
 from sqlalchemy.dialects import sqlite
+from sqlalchemy.dialects.mysql import mariadb
 from sqlalchemy.dialects.mysql import mariadbconnector
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.dialects.sqlite.pysqlite import SQLiteDialect_pysqlite
@@ -95,6 +96,7 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.orm import mapped_column
 from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.expression import ColumnElement
+from sqlalchemy.sql.visitors import InternalTraversal
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
 from sqlalchemy.types import UserDefinedType
@@ -538,6 +540,8 @@ def test_an_untested_driver_is_logged_once_naming_the_dialect_and_the_driver(
     for record, driver in zip(events, ('dtb_untested', 'dtb_listed'), strict=True):
         assert "'sqlite'" in record.getMessage()
         assert f"'{driver}'" in record.getMessage()
+        extra = vars(record)  # as docs/usage.md says it holds them, for a filter that keeps every other backend's
+        assert (extra['dialect'], extra['driver']) == ('sqlite', driver)
 
 
 def test_a_session_that_binds_each_table_works_too(database: tuple[str, str]):
@@ -595,6 +599,43 @@ async def test_an_async_session_that_routes_by_the_statement_gets_each_statement
         assert ids(await SQLTable(people, COLUMNS).fetch(request(*ALL), routed)) == [1, 2, 3, 4, 5]
     await engine.dispose()
     await elsewhere.dispose()
+
+
+class CountsApart(Session):
+    """A session that keeps the statement `get_bind` is given each time, as one that routes counts to a replica reads
+    it."""
+
+    def __init__(self, *arguments: Any, **options: Any) -> None:
+        super().__init__(*arguments, **options)
+        self.asked: list[str] = []
+
+    @override
+    def get_bind(self, mapper: Any = None, clause: Any = None, **kw: Any) -> Any:
+        self.asked.append(str(clause))
+        return super().get_bind(mapper, clause=clause, **kw)
+
+
+async def test_a_session_that_routes_by_the_statement_is_given_the_count_and_the_page_themselves(
+    database: tuple[str, str],
+):
+    """#591, sync and async: a session whose `get_bind` sends counts elsewhere is given the count and the page as they
+    run. Catches a select of the table given for each of them, by which no count can be told."""
+
+    def told(asked: list[str]) -> tuple[bool, bool]:
+        return any('count(' in each for each in asked), any('ORDER BY' in each for each in asked)
+
+    engine = create_engine(database[0])
+    with CountsApart(engine) as routed:
+        assert ids(table.fetch_sync(request(*ALL), routed)) == [1, 2, 3, 4, 5]
+        assert told(routed.asked) == (True, True)
+    engine.dispose()
+    if database[1]:
+        async_routed = async_engine(database[1])
+        async with AsyncSession(async_routed, sync_session_class=CountsApart) as fetching:
+            assert ids(await table.fetch(request(*ALL), fetching)) == [1, 2, 3, 4, 5]
+            asked_async: Any = fetching.sync_session
+            assert told(asked_async.asked) == (True, True)
+        await async_routed.dispose()
 
 
 def test_the_base_filter_limits_the_total_too(session: Session):
@@ -916,6 +957,37 @@ def test_a_base_filter_only_its_database_can_compile_works_with_a_cache(session:
     """SPEC-C15.7: a cache key compiled for another dialect than the session's raises on every request."""
     cached = SQLTable(people, COLUMNS, base_filter=_every_row(), total_cache=TotalCache(ttl=60))
     assert cached.fetch_sync(request(*ALL), session).recordsTotal == 5
+
+
+class _up_to(ColumnElement[bool]):  # noqa: N801
+    """A condition of the app's own that holds a value, with a handler for each database and none for SQLAlchemy's
+    default dialect, as `_every_row`."""
+
+    inherit_cache = True
+    _traverse_internals = [('highest', InternalTraversal.dp_clauseelement)]  # noqa: RUF012
+
+    def __init__(self, highest: int) -> None:
+        self.highest = literal(highest)
+
+
+@compiles(_up_to, 'sqlite')
+@compiles(_up_to, 'postgresql')
+@compiles(_up_to, 'mysql')
+@compiles(_up_to, 'mariadb')
+@compiles(_up_to, 'mssql')
+@compiles(_up_to, 'duckdb')
+@compiles(_up_to, 'oracle')
+def _up_to_sql(element: _up_to, compiler: SQLCompiler, **kw: Any) -> str:
+    return f'id <= {compiler.process(element.highest, **kw)}'
+
+
+def test_two_scopes_only_their_database_can_compile_never_share_a_total(session: Session):
+    """SPEC-C15.1, SPEC-C15.7: two scopes of a construct only the session's dialect can write, which differ in the value
+    they hold, are counted apart. Catches a key written by SQLAlchemy's default dialect, which writes such a construct
+    without its value: the second user is answered the first one's total."""
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    totals = [cached.fetch_sync(request(*ALL), session, scope=_up_to(highest)).recordsTotal for highest in (2, 4)]
+    assert totals == [2, 4]
 
 
 SCOPE_VALUE = 'tenant-zq-4711'
@@ -1253,6 +1325,35 @@ def test_a_number_as_the_table_shows_it_finds_its_row(session: Session, column: 
     params = request('id', column, column_search={column: {'value': text}})
     six_digits = column == 'single' and text == '1234567' and session.get_bind().dialect.name in ('mysql', 'mariadb')
     assert ids(shown.fetch_sync(params, session)) == ([] if six_digits else expected)
+
+
+def test_every_digit_of_a_float_the_table_shows_finds_its_row(session: Session):
+    """SPEC-F23.4: a double of 15 digits and one with no exact binary form (9.95, held as 9.9499999999999993), and in a
+    single-precision column 1000000 and 999999.9, on both sides of the size from which PostgreSQL writes a `real` with an
+    exponent. Catches a text of fewer digits (the row of the longer number is lost), one that shows the binary value
+    (`9.949999999999999`, `999999.875`), and one with an exponent (`1e+06`). MySQL and MariaDB keep six digits of a
+    `FLOAT`, so 999999.9 is no row there (`test_a_number_as_the_table_shows_it_finds_its_row`)."""
+    numbers = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('double', Float(53).with_variant(oracle.BINARY_DOUBLE(), 'oracle')),
+        SQLColumn('single', Float(24).with_variant(oracle.BINARY_FLOAT(), 'oracle')),
+    )
+    numbers.create(session.connection())
+    six_digits = session.get_bind().dialect.name in ('mysql', 'mariadb')
+    session.execute(
+        numbers.insert(),
+        [
+            {'id': 1, 'double': 123456789.012345, 'single': 1000000},
+            {'id': 2, 'double': 9.95, 'single': None if six_digits else 999999.9},
+        ],
+    )
+    shown = SQLTable(numbers, [Column('id'), Column('double'), Column('single')])
+    searches = [('double', '123456789.012345', [1]), ('double', '9.95', [2]), ('single', '1000000', [1])]
+    for column, typed, expected in [*searches, *([] if six_digits else [('single', '999999.9', [2])])]:
+        params = request('id', column, column_search={column: {'value': typed}})
+        assert ids(shown.fetch_sync(params, session)) == expected, (column, typed)
 
 
 def test_a_column_search_narrows_by_that_column(session: Session):
@@ -1994,7 +2095,9 @@ def test_a_value_that_is_no_uuid_on_a_uuid_column_is_refused_naming_the_fix(
     table = SQLTable(tags, [Column('id'), Column(column)])
     message = refused(table.fetch_sync(request('id', column, **exact(column, *match)), session))
     assert f'"{column}"' in message
-    assert needs in message
+    assert re.search(rf'{needs}\b', message)
+    shown = message.rstrip('.').rsplit(' ', 1)[-1]  # the example is a value the filter takes
+    assert ids(table.fetch_sync(request('id', column, **exact(column, '=', [shown])), session)) == []
 
 
 @pytest.mark.parametrize('column', ['uid', 'uid_text'])
@@ -2077,16 +2180,25 @@ def test_a_value_that_is_no_uuid_comes_after_a_number_outside_its_integer_column
     refused(table.fetch_sync(request('id', 'uid', searchBuilder={'criteria': criteria}), session), 'invalid_number')
 
 
-@pytest.mark.parametrize(('column', 'expected'), [('text', [6, 7]), ('day', [7])])
+@pytest.mark.parametrize(('column', 'expected'), [('text', [6, 7]), ('day', [7]), ('read', [6, 7])])
 def test_empty_on_an_expression_without_a_type_follows_its_declaration(
     session: Session, tags: Table, column: str, expected: list[int]
 ):
     """SPEC-F26.3: the library cannot know what such an expression stores. Declared a string (the default) it is
-    compared with `''`; declared a date it is not, as a date expression would refuse the comparison. Oracle stores
-    row 6's `''` as NULL, so there both find it."""
+    compared with `''`, also where the app reads `string` from a setting (`read`, a text of its own); declared a date it
+    is not, as a date expression would refuse the comparison. Oracle stores row 6's `''` as NULL, so there both find
+    it."""
     with_blank_rows(session, tags)
     untyped = select(tags.c.id, literal_column('wrapped').label('text')).subquery()
-    declared = SQLTable(untyped, [Column('id'), Column('text'), Column('day', field='text', type='date')])
+    declared = SQLTable(
+        untyped,
+        [
+            Column('id'),
+            Column('text'),
+            Column('day', field='text', type='date'),
+            Column('read', field='text', type=json.loads('"string"')),
+        ],
+    )
     if session.get_bind().dialect.name == 'oracle':
         expected = [6, 7]
     assert ids(declared.fetch_sync(request('id', column, **criterion(column, 'null')), session)) == expected
@@ -2961,8 +3073,9 @@ def test_types_an_app_reads_from_a_setting_decide_as_types_written_in_its_code_d
     """PRD-D8, PRD-D14: an app that reads its columns from a JSON or YAML file declares a `type` that equals `'string'`
     or `'date'` and is another object. The table is built with a hook on such a string column, a time after a day is
     read, a day is compared as a day, and white space in a list is a value and not the empty entry, which would find
-    row 2's NULL. Catches a type recognised only as the text the library's own code holds."""
-    string, day = json.loads('["string", "date"]')
+    row 2's NULL, and the global search leaves a boolean column out. Catches a type recognised only as the text the
+    library's own code holds."""
+    string, day, boolean = json.loads('["string", "date", "boolean"]')
     declared = SQLTable(
         people,
         [
@@ -2980,6 +3093,8 @@ def test_types_an_app_reads_from_a_setting_decide_as_types_written_in_its_code_d
     assert found(**criterion('born', 'contains', '1980-07-15 10:00:00')) == [2]
     assert found(**criterion('born', '>', '1980-07-15')) == [1, 4]
     assert 2 not in found(column_search={'email': {'multi_values': [' ']}})
+    flags = SQLTable(people, [Column('id'), Column('active', type=boolean)])  # its text, `0` on SQLite, is not searched
+    assert ids(flags.fetch_sync(request('id', 'active', search={'value': '0'}), session)) == []
 
 
 def test_an_integer_column_declared_boolean_is_compared_with_one_and_zero(session: Session):
@@ -3297,6 +3412,8 @@ def test_searchbuilder_groups_join_their_criteria_by_their_logic(
         ('=', ['31.0'], [1, 4]),
         ('=', ['31.5'], []),
         ('between', ['30.5', '31.5'], [1, 4]),
+        ('>', ['31.0'], [2, 5]),  # no fraction, so the bound stays as it is: not included
+        ('<', ['31.0'], []),
     ],
 )
 def test_a_number_with_a_fraction_is_compared_as_that_number_on_an_integer_column(
@@ -3821,6 +3938,12 @@ def test_the_lowest_and_the_highest_number_of_an_integer_column_are_answered(ses
         # SPEC-E4.9: the bounds are those of the column's own width
         (
             WORDED,
+            criterion('age', '>', '40000'),  # one bound, so it is not told that each of its values must be a number
+            'invalid_number',
+            'The filter on "age" needs a number between -32768 and 32767.',
+        ),
+        (
+            WORDED,
             criterion('age', '=', '32768'),
             'invalid_number',
             'The filter on "age" needs a number between -32768 and 32767.',
@@ -4142,6 +4265,42 @@ def test_the_first_whole_number_outside_64_bits_is_answered_too(session: Session
     assert ids(wide(session).fetch_sync(params, session)) == []
 
 
+@pytest.mark.parametrize(
+    ('value', 'found'),
+    [
+        (-(2**53) - 1, [2]),  # as a float it is row 1's number
+        (-(2**62) - 1, [3]),
+        (2**62 + 1, [4]),
+        (-(2**63), [5]),  # the lowest one; as a float it is row 6's number too where the database compares floats
+        (-(2**63) - 1, []),  # one below 64 bits: a driver refuses it as an integer
+    ],
+)
+def test_a_whole_number_of_64_bits_is_compared_exactly_with_an_expression_without_a_type(
+    session: Session, value: int, found: list[int]
+):
+    """PRD-F25: every whole number a signed 64-bit integer holds, the negative ones too, goes to a column without a
+    number type of its own as that integer; only a number outside goes as a float. Catches a number of more than 53
+    bits sent as a float, which finds its neighbour's row or none, and one outside 64 bits sent as an integer, which
+    fails the request."""
+    numbers = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('n', BigInteger),
+    )
+    numbers.create(session.connection())
+    held = [-(2**53), -(2**53) - 1, -(2**62) - 1, 2**62 + 1]
+    if value == -(2**63):  # not beside the number one below, which as a float is this one
+        held += [value, value + 1]
+    session.execute(numbers.insert(), [{'id': row, 'n': number} for row, number in enumerate(held, 1)])
+    untyped = SQLTable(
+        select(numbers.c.id, literal_column('n').label('untyped')).subquery(),
+        [Column('id'), Column('untyped', type='number')],
+    )
+    params = request('id', 'untyped', **criterion('untyped', '=', str(value)))
+    assert ids(untyped.fetch_sync(params, session)) == found
+
+
 def test_a_whole_number_outside_64_bits_is_compared_exactly_with_a_numeric_column(session: Session):
     """SPEC-F25.5: 2^64 + 1 is not the 2^64 the row holds, though as floats they are the same number. SQLite is the
     stated exception (PRD section 5): SQLAlchemy binds a decimal as a float there, so it finds the row."""
@@ -4435,18 +4594,21 @@ def test_a_number_reaches_the_database_exactly_where_the_driver_binds_a_decimal_
 
 
 class Compiling:
-    """A source that runs nothing: it keeps the `Decimal` parameters of each statement as `dialect` would send them."""
+    """A source that runs nothing: it keeps each statement as `dialect` would send it, with every value it binds, and its
+    `Decimal` ones apart."""
 
     def __init__(self, dialect: Dialect) -> None:
         self.dialect = dialect
         self.decimals: list[Decimal] = []
         self.types: list[Any] = []
+        self.values: list[Any] = []
         self.statements: list[str] = []
 
     def execute(self, statement: Any, **_: Any) -> Any:  # execution_options, as a Session takes them
         compiled = statement.compile(dialect=self.dialect, compile_kwargs={'render_postcompile': True})
         binds = [bind for bind in compiled.binds.values() if isinstance(bind.value, Decimal)]
         self.decimals += [bind.value for bind in binds]
+        self.values += [bind.value for bind in compiled.binds.values()]
         self.statements.append(str(compiled))
         self.types += [bind.type for bind in binds]
         return self
@@ -4477,6 +4639,7 @@ class Compiling:
         ('1e38', None),  # 39 digits
         ('1' * 39, None),
         ('0.' + '1' * 38 + '0' * 5 + '1', None),
+        ('0.' + '0' * 38 + '1', None),  # the zeros after the point are digits
     ],
 )
 def test_the_38_digits_of_sql_server_are_counted_as_it_counts_them(value: str, sent: Decimal | None):
@@ -4516,6 +4679,206 @@ def test_the_mysql_day_text_holds_no_percent_sign_a_driver_could_leave_doubled()
     assert table.fetch_sync(request('id', 'born', column_search={'born': {'value': '2024'}}), source).error is None
     assert source.statements
     assert not [statement for statement in source.statements if '%' in statement]
+
+
+def mariadb_dialect() -> Dialect:
+    """The dialect of a `mariadb+pymysql` URL, without its driver."""
+    dialect = mariadb.MariaDBDialect()
+    dialect.driver = 'pymysql'
+    return dialect
+
+
+def test_oracles_text_of_a_value_has_room_for_the_longest_one():
+    """SPEC-F23.1 on Oracle: a `RAW(2000)`, the longest Oracle keeps in a row, is written in 4,000 hexadecimal digits, the
+    most a `VARCHAR2` holds by default, so a search casts to that length. Catches a shorter one, by which the search of a
+    full value fails or misses its end."""
+    keys = Table(
+        'dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('raw', oracle.RAW(2000))
+    )
+    table = SQLTable(keys, [Column('id'), Column('raw', type='string')])
+    source: Any = Compiling(oracle.dialect())
+    assert table.fetch_sync(request('id', 'raw', column_search={'raw': {'value': 'ff'}}), source).error is None
+    assert [statement for statement in source.statements if 'AS VARCHAR2(4000 CHAR))' in statement]
+
+
+def test_postgresqls_day_text_does_not_follow_the_sessions_datestyle(session: Session):
+    """SPEC-F23.2: PostgreSQL writes a date cast to text by the session's `DateStyle` (`15.07.1980` under `German`), and
+    a day is found by `1980-07` there too. Catches the generic cast, which finds no day in such a session."""
+    if session.get_bind().dialect.name != 'postgresql':
+        pytest.skip("SPEC-F23.2 under `DateStyle`, PostgreSQL's setting")
+    if session.get_bind().dialect.driver == 'psycopg2':
+        pytest.skip('psycopg2 reads the dates of an ISO session alone, so no row of such a session')
+    session.execute(text("SET LOCAL datestyle TO 'German'"))
+    assert ids(table.fetch_sync(request(*ALL, column_search={'born': {'value': '1980-07'}}), session)) == [2]
+
+
+@pytest.mark.parametrize('dialect', [mysql.dialect, mariadb_dialect, mssql.dialect])
+def test_no_null_placement_is_written_for_a_database_without_the_clause(dialect: Callable[[], Dialect]):
+    """PRD-O2: MySQL, MariaDB and SQL Server have no `NULLS FIRST` and order NULL lowest themselves, so an order by a
+    column that can hold NULL is written without it. Catches a statement each of them refuses, on every ordered
+    request."""
+    source: Any = Compiling(dialect())
+    assert table.fetch_sync(request(*ALL, order=[{'column': 3, 'dir': 'asc'}]), source).error is None
+    assert [statement for statement in source.statements if 'ORDER BY' in statement]
+    assert not [statement for statement in source.statements if 'NULLS' in statement]
+
+
+@pytest.mark.parametrize('name', ['a_database', 'z_database'])
+def test_a_database_the_library_does_not_know_gets_the_generic_form(name: str):
+    """PRD-A14: a dialect the library writes no SQL for, whatever its name, is sent the generic form: a day as a cast, a
+    number of 39 digits as a decimal, `[` escaped (a character class where the database has them), an `Enum` compared
+    with any text. Catches a statement that cannot be compiled for it, and a rule of DuckDB's, Oracle's or PostgreSQL's
+    own applied to it."""
+    dialect = sqlite.dialect()
+    dialect.name = name
+    source: Any = Compiling(dialect)
+    values = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        SQLColumn('day', Date),
+        SQLColumn('n', Numeric(20, 2)),
+        SQLColumn('kind', String(20)),
+        SQLColumn('size', Enum('Small', 'LARGE')),
+    )
+    table = SQLTable(
+        values, [Column('id'), Column('day'), Column('n'), Column('kind'), Column('size', fold_case=False)]
+    )
+    names = ('id', 'day', 'n', 'kind', 'size')
+    for body in (
+        {'column_search': {'day': {'value': '2024'}}},
+        criterion('n', '=', '1' * 39),
+        criterion('kind', 'contains', 'a[b'),
+        criterion('size', '=', 'small'),
+    ):
+        assert table.fetch_sync(request(*names, **body), source).error is None, body
+    assert [statement for statement in source.statements if 'CAST(dtb_test_tags.day AS VARCHAR(10))' in statement]
+    assert Decimal('1' * 39) in source.decimals
+    assert '%a\\[b%' in source.values
+    assert 'small' in source.values
+
+
+class CaselessText(UserDefinedType[str]):
+    """A text type of the app's own, as an app declares PostgreSQL's `citext`: its values read as `str`."""
+
+    cache_ok = True
+    python_type = str  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]  # a property there
+
+    def get_col_spec(self, **_: Any) -> str:
+        return 'CITEXT'
+
+
+class Slug(str):
+    """A text of the app's own class."""
+
+
+class SlugText(String):
+    """A string type of the app's own, whose values read as the app's class."""
+
+    python_type = Slug  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]  # a property there
+
+
+@pytest.mark.parametrize('sql_type', [CaselessText(), SlugText(20)], ids=['reads as str', 'a String subclass'])
+def test_a_text_type_of_the_apps_own_is_compared_without_a_cast(sql_type: TypeEngine[Any]):
+    """PRD-F9, PRD-F23: a type whose values read as `str`, and any `String`, holds text, so a search and an exact match
+    name the column itself, whose own collation and index then serve them. Catches a cast to `VARCHAR`, under which
+    PostgreSQL compares a `citext` by case and reads no index."""
+    values = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('name', sql_type))
+    table = SQLTable(values, [Column('id'), Column('name')])
+    source: Any = Compiling(postgresql.dialect())
+    for condition in ('=', 'contains'):
+        assert table.fetch_sync(request('id', 'name', **criterion('name', condition, 'Ann')), source).error is None
+    assert not [statement for statement in source.statements if 'CAST(' in statement]
+
+
+@pytest.mark.parametrize(
+    ('sql_type', 'value', 'sent'),
+    [
+        (postgresql.INET(), '10.0.0.1/8', True),  # an address with its network's prefix
+        (postgresql.INET(), 'fe80::1', True),
+        (postgresql.INET(), 'abc', False),
+        (postgresql.INET(), '10.0.0.1/255.0.0.0', False),
+        (postgresql.CIDR(), '10.0.0.0/8', True),
+        (postgresql.CIDR(), '10.0.0.1/8', False),  # host bits set: no network
+    ],
+)
+def test_a_postgresql_address_column_is_sent_only_an_address_it_can_hold(
+    sql_type: TypeEngine[Any], value: str, sent: bool
+):
+    """SPEC-F9.22: an `INET` or `CIDR` column is compared as it is, with an address (a network for a `CIDR`): PostgreSQL
+    refuses any other text with an error, so such a value is not sent and matches nothing. Catches an address the column
+    holds left out (its row is not found), a text that fails the query, and the column cast to text, which always
+    carries its mask (`10.0.0.1/32`) and so equals no address as a client writes it."""
+    values = Table(
+        'dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('address', sql_type)
+    )
+    table = SQLTable(values, [Column('id'), Column('address', type='string')])
+    source: Any = Compiling(postgresql.dialect())
+    assert table.fetch_sync(request('id', 'address', **criterion('address', '=', value)), source).error is None
+    assert (value in source.values) is sent
+    assert not [statement for statement in source.statements if 'CAST(' in statement]
+
+
+def test_an_enum_stored_as_text_is_compared_with_any_text(tmp_path: Path):
+    """SPEC-D21.4, PRD-D21: only PostgreSQL's own enum type refuses a text that is no label. An `Enum` stored as text, on
+    SQLite or on PostgreSQL with `native_enum=False`, is sent any value, and its column's collation decides: under
+    `NOCASE` the row of `Small` is found by `small`. Catches a value left out because the declaration does not spell it
+    so."""
+    engine, sizes = _numbers_table(tmp_path, Enum('Small', 'LARGE'), ['Small', 'LARGE'], String(10, collation='NOCASE'))
+    table = SQLTable(sizes, [Column('id'), Column('n', fold_case=False)])
+    params = request('id', 'n', **criterion('n', '=', 'small'))
+    with Session(engine) as database_session:
+        assert ids(table.fetch_sync(params, database_session)) == [1]
+    engine.dispose()
+    as_text = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        SQLColumn('n', Enum('Small', 'LARGE', native_enum=False)),
+    )
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(as_text, [Column('id'), Column('n', fold_case=False)])
+    assert table.fetch_sync(params, source).error is None
+    assert 'small' in source.values
+
+
+def test_a_decimal_column_declared_boolean_is_compared_with_a_number_on_postgresql():
+    """SPEC-D8.2 on a `Numeric` column holding 1 and 0: PostgreSQL has no `numeric = boolean`, so the value goes as 1.
+    Catches `n = true`, which fails the query there."""
+    flags = Table(
+        'dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', Numeric(1, 0))
+    )
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(flags, [Column('id'), Column('n', type='boolean')])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '=', 'true')), source).error is None
+    assert not [statement for statement in source.statements if 'true' in statement]
+    assert [value for value in source.values if value == 1 and not isinstance(value, bool)]
+
+
+def test_what_a_hook_returns_reaches_a_uuid_column_as_the_hook_returns_it():
+    """PRD-D15 on a `Uuid` column that takes text: the hook decides what is compared, so its result is neither read as a
+    UUID nor written anew. Catches a hook whose result is no UUID (a code the column's own type reads) refused as the
+    user's mistake."""
+    refs = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        SQLColumn('uid', Uuid(as_uuid=False)),
+    )
+    source: Any = Compiling(sqlite.dialect())
+    table = SQLTable(refs, [Column('id'), Column('uid', search_value=lambda typed: f'code-{typed}')])
+    assert table.fetch_sync(request('id', 'uid', **criterion('uid', '=', '7')), source).error is None
+    assert 'code-7' in source.values
+
+
+def test_a_number_stored_in_a_column_declared_text_is_not_empty(tmp_path: Path):
+    """PRD-F26: SQLite keeps a number in a column declared text as a number, which it orders before every text, `''`
+    too. Only the row without a value is empty."""
+    engine, texts = _numbers_table(tmp_path, String(20), [5, None], Integer)
+    table = SQLTable(texts, [Column('id'), Column('n')])
+    with Session(engine) as database_session:
+        assert ids(table.fetch_sync(request('id', 'n', **criterion('n', 'null')), database_session)) == [2]
+    engine.dispose()
 
 
 def integer_numbers() -> SQLTable:
@@ -5826,6 +6189,32 @@ def test_an_order_by_the_key_of_a_join_names_the_key_once(session: Session):
     assert statements[-1][statements[-1].rindex('ORDER BY') :].count('dtb_test_people.id') == 1
 
 
+class NullSafe(Integer.Comparator[int]):
+    """Compares with `IS DISTINCT FROM`, as an app does whose `!=` is to count a missing value as another one."""
+
+    def __ne__(self, other: Any) -> Any:
+        return self.expr.is_distinct_from(other)
+
+
+class NullSafeKey(TypeDecorator[int]):
+    """A whole number compared by `NullSafe`."""
+
+    impl = Integer
+    cache_ok = True
+    comparator_factory = NullSafe  # pyright: ignore[reportAssignmentType]  # documented by SQLAlchemy
+
+
+def test_an_order_by_a_key_whose_type_compares_in_its_own_way_is_answered(session: Session):
+    """PRD-O3 on a key column whose type gives `!=` another meaning: whether the user already orders by the key is told
+    by the column itself, not by comparing it, which writes SQL here that is neither true nor false in Python. Catches
+    every request ordered by such a key failing."""
+    keyed = Table('dtb_test_tags', MetaData(), SQLColumn('id', NullSafeKey, primary_key=True, autoincrement=False))
+    keyed.create(session.connection())
+    session.execute(keyed.insert(), [{'id': 1}, {'id': 2}])
+    params = request('id', order=[{'column': 0, 'dir': 'desc'}])
+    assert ids(SQLTable(keyed, [Column('id')]).fetch_sync(params, session)) == [2, 1]
+
+
 def test_two_columns_on_one_field_are_ordered_by_once(session: Session):
     """SPEC-O8.4 for two declared columns that read the same field: the second entry is the first one's repeat. The
     field's name is put together when the table is built, as an app that reads its columns from a setting does, so it
@@ -6377,312 +6766,6 @@ def test_a_join_and_a_subquery_are_tables_too(session: Session, tags: Table):
     assert ids(over_join.fetch_sync(request('id', 'name'), session)) == [2, 5]
     reds = select(people).where(people.c.team == 'red').subquery()
     assert ids(SQLTable(reds, [Column('id'), Column('team')]).fetch_sync(request('id', 'team'), session)) == [1, 3]
-
-
-# -- ColumnControl's per-column search and list (PRD-F45) --------------------------------------------------------------
-
-
-def _found(*, flags: dict[str, dict[str, Any]], session: Session, using: SQLTable = table, **body: Any) -> list[Any]:
-    return sorted(ids(using.fetch_sync(request(*ALL, flags=flags, **body), session)))
-
-
-def _refusal(*, flags: dict[str, dict[str, Any]], session: Session, using: SQLTable = table, **body: Any) -> str:
-    response = using.fetch_sync(request(*ALL, flags=flags, **body), session)
-    assert response.errorCode is not None
-    return response.errorCode
-
-
-def test_columncontrol_contains_gives_the_rows_of_a_column_search(session: Session):
-    """SPEC-F45.2: the control's own `contains` is the column search it sits beside (PRD-F2): the same words, the same
-    rows, on a column of text, of numbers and of days."""
-    for column, words in (('name', 'an'), ('team', 'RED'), ('age', '31'), ('born', '2001')):
-        plain = sorted(ids(table.fetch_sync(request(*ALL, column_search={column: {'value': words}}), session)))
-        assert plain
-        assert _found(flags=columncontrol(column, 'contains', words), session=session) == plain
-
-
-@pytest.mark.parametrize(
-    ('column', 'logic', 'value', 'expected'),
-    [
-        ('team', 'equal', 'RED', [1, 3]),
-        ('team', 'notEqual', 'red', [2, 4, 5]),
-        ('team', 'starts', 'bl', [2, 5]),
-        ('team', 'ends', 'en', [4]),
-        ('team', 'notContains', 'lu', [1, 3, 4]),
-        ('email', 'empty', '', [2, 3]),
-        ('email', 'notEmpty', '', [1, 4, 5]),
-    ],
-)
-def test_columncontrol_logics_answer_as_the_searchbuilder_condition_they_name(
-    session: Session, column: str, logic: str, value: str, expected: list[int]
-):
-    """SPEC-F45.3, SPEC-F45.4: `equal`, `notEqual`, `starts`, `ends`, `notContains` and `empty` give the rows of `=`,
-    `!=`, `starts`, `ends`, `!contains` and `null`, and `notEmpty` those of `!null`: a NULL and the empty text are both
-    empty on SQL (PRD-F26)."""
-    conditions = {'equal': '=', 'notEqual': '!=', 'notContains': '!contains', 'empty': 'null', 'notEmpty': '!null'}
-    flags = columncontrol(column, logic, value)
-    assert _found(flags=flags, session=session) == expected
-    as_criterion = criterion(column, conditions.get(logic, logic), *([value] if value else []))
-    assert _found(flags={}, session=session, **as_criterion) == expected
-
-
-def test_a_columncontrol_list_answers_as_a_list_of_exact_values(session: Session):
-    """SPEC-F45.5: a list of values is the exact values of `multi_values` (PRD-F20), the empty entry meaning empty."""
-    assert _found(flags=columncontrol_list('team', ['RED', 'green']), session=session) == [1, 3, 4]
-    assert _found(flags=columncontrol_list('email', ['', 'ann@example.org']), session=session) == [1, 2, 3]
-
-
-def test_a_plain_search_a_columncontrol_search_and_a_list_on_one_column_all_apply(session: Session):
-    """SPEC-F45.6: three filters of one column are ANDed; PRD-F39 refuses a value beside a list in one search, not
-    across them."""
-    flags = {'name': {'search': {'value': 'an', 'regex': False}, **columncontrol('name', 'starts', 'anna')['name']}}
-    assert _found(flags=flags, session=session) == [3]
-    search = columncontrol('team', 'notEqual', 'blue')['team']['columnControl']['search']
-    both = {'team': {'columnControl': {'search': search, 'list': {'0': 'red', '1': 'blue'}}}}
-    assert _found(flags=both, session=session) == [1, 3]
-
-
-@pytest.mark.parametrize('text', ['x', 'x' * 300])
-def test_the_text_left_in_the_input_of_an_empty_search_is_neither_read_nor_measured(session: Session, text: str):
-    """SPEC-F45.7: `empty` and `notEmpty` take no value, so the text ColumnControl leaves in its input is no
-    `value_too_long` and no search."""
-    assert _found(flags=columncontrol('email', 'empty', text), session=session) == [2, 3]
-    assert _found(flags=columncontrol('email', 'notEmpty', text), session=session) == [1, 4, 5]
-
-
-@pytest.mark.parametrize(
-    ('column', 'logic', 'value'),
-    [('age', 'starts', '3'), ('age', 'ends', '1'), ('age', 'notContains', '3'), ('born', 'starts', '2001')],
-)
-def test_a_columncontrol_logic_the_columns_type_does_not_take_is_refused(
-    session: Session, column: str, logic: str, value: str
-):
-    """SPEC-F45.8: the condition a logic names is refused on a number or a date as SearchBuilder refuses it (PRD-F27)."""
-    assert _refusal(flags=columncontrol(column, logic, value), session=session) == 'invalid_filter'
-
-
-def test_a_columncontrol_number_that_is_no_number_is_invalid_number(session: Session):
-    """SPEC-F45.8: the number rules of a condition come with it (PRD-F25): `equal` `abc` on a number column."""
-    assert _refusal(flags=columncontrol('age', 'equal', 'abc'), session=session) == 'invalid_number'
-    assert _refusal(flags=columncontrol_list('age', ['abc']), session=session) == 'invalid_number'
-
-
-def test_columncontrol_on_a_hooked_column_is_equality_or_refused(session: Session):
-    """SPEC-F45.9: `contains` is the whole text through the hook (PRD-D17), `equal` is the hooked value, `starts` is
-    refused (PRD-D18), and `empty` is answered."""
-    hooked = SQLTable(people, [Column('id'), Column('secret', search_value=lambda text: f's{text}')])
-    columns = ('id', 'secret')
-
-    def found(flags: dict[str, dict[str, Any]]) -> list[Any]:
-        return sorted(ids(hooked.fetch_sync(request(*columns, flags=flags), session)))
-
-    assert found(columncontrol('secret', 'contains', '1')) == [1]
-    assert found(columncontrol('secret', 'equal', '2')) == [2]
-    assert found(columncontrol_list('secret', ['3', '4'])) == [3, 4]
-    assert found(columncontrol('secret', 'empty')) == []
-    assert found(columncontrol('secret', 'notEmpty')) == [1, 2, 3, 4, 5]
-    refused = hooked.fetch_sync(request(*columns, flags=columncontrol('secret', 'starts', '1')), session)
-    assert refused.errorCode == 'invalid_filter'
-
-
-def test_a_columncontrol_list_holds_at_most_256_values_and_512_in_all(session: Session):
-    """SPEC-F45.10: a list of 256 is answered and one of 257 refused; three lists of 256 are over the request's 512."""
-    names = [f'v{number}' for number in range(255)]
-    assert _found(flags=columncontrol_list('team', ['red', *names]), session=session) == [1, 3]
-    assert _refusal(flags=columncontrol_list('team', ['red', *names, 'v255']), session=session) == 'invalid_filter'
-    three = {column: columncontrol_list(column, ['red', *names])[column] for column in ('team', 'name', 'email')}
-    assert _refusal(flags=three, session=session) == 'invalid_filter'
-
-
-def _wide_control_request(words_on: int, *, extra_word: bool) -> tuple[SQLTable, DTParams]:
-    """``words_on`` columns that read `email_address`, each with a ColumnControl `contains` of 16 words (16
-    conditions), and one more with a word, which is the 961st condition when ``words_on`` is 60."""
-    names = [f'e{number}' for number in range(words_on + extra_word)]
-    wide = SQLTable(people, [Column(name, field='email_address') for name in names])
-    flags: dict[str, dict[str, Any]] = {}
-    for number, name in enumerate(names):
-        flags |= columncontrol(name, 'contains', LARGEST_WORDS if number < words_on else 'ann')
-    return wide, request(*names, flags=flags)
-
-
-def test_columncontrol_searches_count_toward_the_budget_of_conditions(session: Session):
-    """SPEC-F45.10: 60 searches of 16 words are exactly the budget and answered; one more word is `request_too_large`,
-    with nothing run."""
-    wide, params = _wide_control_request(60, extra_word=False)
-    assert wide.fetch_sync(params, session).error is None
-    sent: list[str] = []
-    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
-    wide, params = _wide_control_request(60, extra_word=True)
-    assert wide.fetch_sync(params, session).errorCode == 'request_too_large'
-    assert sent == []
-
-
-def test_columncontrol_filters_count_toward_the_64_column_searches(session: Session):
-    """SPEC-F45.10: a search and a list of one column are two of the 64 (PRD-F38): 32 columns of both are answered, and
-    a 33rd column's search makes 65."""
-    names = [f'e{number}' for number in range(33)]
-    wide = SQLTable(people, [Column(name, field='email_address') for name in names])
-    flags: dict[str, dict[str, Any]] = {}
-    for name in names[:32]:
-        flags[name] = {
-            'columnControl': {**columncontrol(name, 'equal', 'x')[name]['columnControl'], 'list': {'0': 'y'}}
-        }
-    assert wide.fetch_sync(request(*names, flags=flags), session).error is None
-    flags |= columncontrol(names[32], 'equal', 'x')
-    assert wide.fetch_sync(request(*names, flags=flags), session).errorCode == 'invalid_filter'
-
-
-def test_the_idle_columncontrol_parts_of_a_wide_table_count_for_nothing(session: Session):
-    """SPEC-F45.10: ColumnControl sends an idle search and an empty list for every column on every request, so 70 of
-    them are no 70 column searches (PRD-F38) and the request is answered."""
-    names = [f'e{number}' for number in range(70)]
-    wide = SQLTable(people, [Column(name, field='email_address') for name in names])
-    flags = {
-        name: {'columnControl': {**columncontrol(name, 'contains')[name]['columnControl'], 'list': {}}}
-        for name in names
-    }
-    assert wide.fetch_sync(request(*names, flags=flags), session).error is None
-
-
-def test_a_columncontrol_value_is_checked_for_a_control_character_and_for_its_length_first(session: Session):
-    """SPEC-F45.11: a control character is `invalid_character` and a value over 255 code points `value_too_long`, each
-    before the `invalid_filter` of another column's refused logic (PRD-E3 step 1 against step 4)."""
-    refused_logic = columncontrol('age', 'starts', '3')
-    for flags, code in (
-        (columncontrol('name', 'contains', 'a\x07'), 'invalid_character'),
-        (columncontrol('name', 'equal', 'a\x07'), 'invalid_character'),
-        (columncontrol_list('team', ['red\x07']), 'invalid_character'),
-        (columncontrol('name', 'equal', 'a' * 256), 'value_too_long'),
-        (columncontrol('name', 'contains', 'a' * 256), 'value_too_long'),
-    ):
-        assert _refusal(flags={**refused_logic, **flags}, session=session) == code
-
-
-@pytest.mark.parametrize('logic', ['equal', 'empty'])
-def test_a_columncontrol_search_on_a_column_the_server_does_not_offer_is_refused(session: Session, logic: str):
-    """SPEC-F45.12: a column the server declares unsearchable, one it does not declare and one with no name are refused
-    as a column search on them is (PRD-F41), and never dropped."""
-    closed = SQLTable(people, [Column('id'), Column('team', searchable=False)])
-    names = ('id', 'team', 'nope', '')
-    part = columncontrol('any', logic, 'x')['any']  # the column's ColumnControl part, whichever column holds it
-    for name in ('team', 'nope', ''):
-        flags: dict[str, dict[str, Any]] = {'': {'data': None}}  # the column with no name renders only
-        flags[name] = {**flags.get(name, {}), **part}
-        response = closed.fetch_sync(request(*names, flags=flags), session)
-        assert response.errorCode == 'invalid_filter', name
-    listed = closed.fetch_sync(request(*names, flags=columncontrol_list('team', ['red'])), session)
-    assert listed.errorCode == 'invalid_filter'
-
-
-@pytest.mark.parametrize(
-    ('value', 'code'), [('a\x07', 'invalid_character'), ('a' * 300, 'value_too_long')], ids=['control', 'long']
-)
-def test_a_columncontrol_value_on_a_nameless_column_is_checked_before_the_refusals_of_later_steps(
-    session: Session, value: str, code: str
-):
-    """SPEC-F45.12, SPEC-F45.11: the control character and the length are step 1 of PRD-E3, whichever column holds the
-    value; the refusal of a column with no name is step 4, so another column's number mistake (step 2) does not hide
-    them either."""
-    names = ('id', 'age', '')
-    nameless = {'': {'data': None, **columncontrol('', 'equal', value)['']}}
-    for flags in (nameless, {**nameless, **columncontrol('age', 'greater', 'abc')}):
-        response = table.fetch_sync(request(*names, flags=flags), session)
-        assert response.errorCode == code
-
-
-def test_what_a_column_refuses_is_answered_in_the_order_plain_search_then_columncontrol_search(session: Session):
-    """SPEC-F45.6, PRD-E3: a plain search and a ColumnControl search of one column that are both refused at step 4 are
-    answered with the plain search's message."""
-    plain = {'value': '.*', 'regex': True}
-    flags = {'age': {'search': plain, **columncontrol('age', 'starts', '3')['age']}}
-    error = table.fetch_sync(request(*ALL, flags=flags), session).error
-    assert error is not None
-    assert 'regular expressions' in error
-    assert _refusal(flags=columncontrol('age', 'starts', '3'), session=session) == 'invalid_filter'
-
-
-def test_a_columncontrol_value_of_white_space_is_a_value_and_not_dropped(session: Session):
-    """SPEC-F45.3, PRD-F30: `equal` two spaces matches the rows that hold exactly that, here none, and the request is
-    not answered as if the filter were absent."""
-    assert _found(flags=columncontrol('team', 'equal', '  '), session=session) == []
-    assert _found(flags=columncontrol('team', 'notEqual', '  '), session=session) == [1, 2, 3, 4, 5]
-
-
-@pytest.mark.parametrize(
-    ('logic', 'value', 'expected'),
-    [
-        ('greater', '31', [2, 5]),
-        ('greaterOrEqual', '45', [2, 5]),
-        ('less', '45', [1, 4]),
-        ('lessOrEqual', '45', [1, 2, 4]),
-    ],
-)
-def test_columncontrol_number_logics_answer_as_a_comparison_and_leave_null_out(
-    session: Session, logic: str, value: str, expected: list[int]
-):
-    """SPEC-F45.13: `greater`, `greaterOrEqual`, `less` and `lessOrEqual` compare, as `>`, `>=`, `<` and `<=`; the row
-    with no age is in none of them (the stated difference, section 5)."""
-    assert _found(flags=columncontrol('age', logic, value), session=session) == expected
-
-
-def test_columncontrol_number_logics_follow_the_number_rules_and_the_type(session: Session):
-    """SPEC-F45.14: a text that is no number is `invalid_number`; the four are refused on text as their conditions are
-    (PRD-F27)."""
-    assert _refusal(flags=columncontrol('age', 'greater', 'abc'), session=session) == 'invalid_number'
-    assert _refusal(flags=columncontrol('team', 'greater', 'a'), session=session) == 'invalid_filter'
-
-
-def test_columncontrol_not_equal_lets_a_null_through(session: Session):
-    """SPEC-F45.15: `notEqual` is `!=`, which keeps the row with no value (PRD-F37), on a number as on text."""
-    assert _found(flags=columncontrol('age', 'notEqual', '31'), session=session) == [2, 3, 5]
-
-
-@pytest.mark.parametrize(
-    ('logic', 'expected'),
-    [('greater', [4]), ('greaterOrEqual', [1, 4]), ('less', [2, 5]), ('lessOrEqual', [1, 2, 5])],
-)
-def test_columncontrol_comparisons_on_a_date_compare_days(session: Session, logic: str, expected: list[int]):
-    """SPEC-F45.16: sent with `type` `text`, the four answer as `>`, `>=`, `<` and `<=` on the date column, compared
-    as days; row 1 holds the day itself, and row 3, with no date, is in none. On text they are refused (PRD-F27).
-    Catches the four refused, dropped or read as numbers on a date column, and the bound day put on the wrong side."""
-    assert _found(flags=columncontrol('born', logic, '1994-03-01'), session=session) == expected
-    assert _refusal(flags=columncontrol('team', logic, 'red'), session=session) == 'invalid_filter'
-
-
-@pytest.mark.parametrize(
-    ('logic', 'value', 'mask', 'expected'),
-    [
-        ('equal', '1994-03-01', '', [1]),
-        ('notEqual', '1994-03-01', '', [2, 3, 4, 5]),
-        ('greater', '1994-03-01', '', [4]),
-        ('less', '1994-03-01', '', [2, 5]),
-        ('empty', '', '', [3]),
-        ('notEmpty', '', '', [1, 2, 4, 5]),
-        ('greater', '1994-03-01 10:30', '', [4]),  # PRD-F21: the time after the day is read and ignored
-        ('equal', '1994-03-01 10:30', 'YYYY-MM-DD hh:mm', [1]),
-        ('less', '1994-03-01', 'YYYY-MM-DD', [2, 5]),
-    ],
-)
-def test_columncontrol_date_control_answers_as_its_text_form_on_whole_days(
-    session: Session, logic: str, value: str, mask: str, expected: list[int]
-):
-    """SPEC-F45.17: sent with `type` `date` and a mask of a whole day (`''`, or one holding `YYYY`, `MM` and `DD`),
-    `equal`, `notEqual`, `greater`, `less`, `empty` and `notEmpty` give the rows the same logic gives with `type`
-    `text`: `=`, `!=`, `>` and `<` on whole days, a time after the day ignored, and `null` and `!null`; `notEqual` keeps
-    row 3, with no date (PRD-F37). Catches the date control refused, dropped, or read otherwise than its text form."""
-    date_control = columncontrol('born', logic, value, type='date', mask=mask)
-    assert _found(flags=date_control, session=session) == expected
-    assert _found(flags=columncontrol('born', logic, value), session=session) == expected
-
-
-@pytest.mark.parametrize('value', ['1994-03-01T10:30:00Z', 'Jan 5 2024'])
-@pytest.mark.parametrize('logic', ['equal', 'notEqual', 'greater', 'less'])
-def test_columncontrol_date_control_value_that_is_no_day_is_invalid_date(session: Session, logic: str, value: str):
-    """SPEC-F45.17: a value PRD-F21 cannot read as a day, one with a zone (the default control is a free-text input)
-    or free text, is the user's mistake, answered `invalid_date` and not raised. Catches it answered by a reading of
-    its own (the zone dropped, a parser that guesses) or raised as a malformed request."""
-    flags = columncontrol('born', logic, value, type='date', mask='')
-    assert _refusal(flags=flags, session=session) == 'invalid_date'
 
 
 # -- DataTables' fixed and grouped searches (PRD-F46) ------------------------------------------------------------------
@@ -7511,8 +7594,21 @@ OPTION_TYPES = Table(
             Column('untyped', type='string', options=True),
         ),
         (OPTION_TYPES, Column('whole', type='string', options=True)),
+        (
+            select(OPTION_TYPES.c.id, literal_column('whole').label('untyped')).subquery(),
+            Column('untyped', type='number', options=True),
+        ),
     ],
-    ids=['unsearchable', 'hooked', 'date', 'float', 'json', 'untyped-expression', 'integer-declared-string'],
+    ids=[
+        'unsearchable',
+        'hooked',
+        'date',
+        'float',
+        'json',
+        'untyped-expression',
+        'integer-declared-string',
+        'untyped-expression-declared-number',
+    ],
 )
 def test_options_on_a_column_whose_values_cannot_be_listed_and_selected_fails_when_the_table_is_built(
     source: Any, column: Column
@@ -7745,6 +7841,24 @@ def test_an_options_cache_that_is_no_options_cache_fails_when_the_table_is_built
         SQLTable(people, [Column('id'), Column('team', options=True)], options_cache=given)
 
 
+def test_one_options_cache_keeps_a_columns_lists_of_two_declared_types_apart(tmp_path: Path):
+    """PRD-C19, PRD-R8: SQLite holds a boolean as 1 or 0, so one table may declare it a number and another a boolean, and
+    each lists it as it reads it. Catches the list one of them read answered to the other, whose entries (`1`, not
+    `true`) select nothing there."""
+    engine, as_number = _numbers_table(tmp_path, Integer, [1, 0], Integer)
+    _, as_boolean = _numbers_table(tmp_path / 'again', Boolean, [1], Integer)
+    cache = OptionsCache(ttl=60)
+    declarations: list[tuple[Table, Any]] = [(as_number, 'number'), (as_boolean, 'boolean')]
+    lists: list[Any] = []
+    with Session(engine) as database_session:
+        for source, declared in declarations:
+            columns = [Column('id'), Column('n', type=declared, options=True)]
+            response = SQLTable(source, columns, options_cache=cache).fetch_sync(request('id', 'n'), database_session)
+            lists.append([each['value'] for each in column_control(response)['n']])
+    engine.dispose()
+    assert lists == [['0', '1'], ['false', 'true']]
+
+
 @pytest.mark.usefixtures('item_rows')
 def test_a_cleared_options_cache_reads_the_lists_again(session: Session):
     """SPEC-C19.6: `clear()` is how an application shows a change at once (PRD-C19); one that kept the lists would
@@ -7790,6 +7904,34 @@ def test_a_list_longer_than_max_values_is_not_kept_and_drops_no_other(session: S
     asked = [lists_read(session, table) for table in (active, colour, active, colour)]
     assert [len(read) for _, read in asked] == [2, 2, 0, 2]
     assert len(listed(asked[3][0])['colour']) == 4
+
+
+class Age:
+    """An age as the app's own class, which has no text of its own."""
+
+    def __init__(self, years: int) -> None:
+        self.years = years
+
+
+class AgeType(TypeDecorator[Age]):
+    """An `Age` stored as its years."""
+
+    impl = Integer
+    cache_ok = True
+
+    def process_bind_param(self, value: Age | None, dialect: Dialect) -> int | None:
+        return None if value is None else value.years
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_a_list_that_cannot_be_kept_drops_no_other(session: Session):
+    """PRD-C15, PRD-C19: under a scope that binds a value of the app's own class, which a cache key cannot write
+    exactly, a list is read on each request and never kept, so with room for one list the one kept without the scope
+    stays. Catches such a list stored where no request finds it, which empties the cache of those that are asked for."""
+    table = item_table(options=('active',), options_cache=OptionsCache(ttl=60, max_values=3))
+    scope = people.c.age >= literal(Age(0), AgeType())
+    asked = [lists_read(session, table, scope=each) for each in (None, scope, scope, None)]
+    assert [len(read) for _, read in asked] == [2, 2, 2, 0]
 
 
 @pytest.mark.usefixtures('item_rows')
@@ -8443,6 +8585,22 @@ def test_column_control_lists_are_keyed_by_name_else_data_and_the_first_request_
     assert logged(caplog) == ['datatables_too_many_options']
 
 
+@pytest.mark.usefixtures('item_rows')
+def test_searchbuilder_lists_each_column_of_two_that_share_a_name_and_a_refusal_reads_none_of_them(session: Session):
+    """SPEC-R8.19, SPEC-R8.20, SPEC-R8.21: of two request columns of one `name`, ColumnControl lists the first, while
+    SearchBuilder lists both by their `data`; a refused answer carries ColumnControl's list alone. Catches the lists of an
+    answer and those of a refusal read for each other: a request that raises, as the second column's list was never
+    built."""
+    table = item_table(options=('colour', 'note'), searchbuilder_options=True)
+    named_x = {'note': {'name': 'x'}, 'colour': {'name': 'x'}}
+    names = ('id', 'note', 'colour')
+    answered = table.fetch_sync(item_request(names=names, flags=named_x), session)
+    assert (set(search_builder(answered)), column_control(answered)) == ({'note', 'colour'}, {'x': CC_NOTE})
+    refusal = table.fetch_sync(item_request(names=names, flags=named_x, searchPanes={'nope': ['x']}), session)
+    refused(refusal)
+    assert (refusal.searchBuilder, column_control(refusal)) == (None, {'x': CC_NOTE})
+
+
 #: The requests SPEC-R8.20 refuses before the page: an undeclared pane (`invalid_filter`) and SearchBuilder's `price`
 #: `=` `abc` (`invalid_number`, SPEC-E1.1)
 REFUSED_BEFORE_THE_PAGE: list[tuple[dict[str, Any], str]] = [
@@ -8720,6 +8878,97 @@ def test_a_repeated_request_of_many_conditions_is_compiled_once(tmp_path: Path):
     assert hits[first:] == [True] * (len(hits) - first) and len(hits) > first, hits
 
 
+def test_a_repeated_search_of_a_date_a_number_and_a_float_is_compiled_once(tmp_path: Path):
+    """SPEC-C17.7: the SQL the library writes for each database (a day's text and bounds, a UTC time, a number's text)
+    takes part in the cache of compiled statements as SQLAlchemy's own does. Catches a statement that holds one of them
+    compiled afresh on every draw."""
+    engine = create_engine(f'sqlite:///{tmp_path / "kinds.db"}')
+    kinds = Table(
+        'dtb_test_kinds',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        SQLColumn('n', Integer),
+        SQLColumn('ratio', Float),
+        SQLColumn('seen', DateTime),
+        SQLColumn('at', DateTime(timezone=True)),
+    )
+    kinds.metadata.create_all(engine)
+    table = SQLTable(kinds, [Column(name) for name in ('id', 'n', 'ratio', 'seen', 'at')])
+    hits: list[bool] = []
+
+    @event.listens_for(engine, 'before_cursor_execute')
+    def record(*arguments: Any) -> None:  # the test's own engine
+        hits.append(arguments[4].cache_hit == engine.dialect.CACHE_HIT)
+
+    bodies = [
+        *({'column_search': {name: {'value': '1'}}} for name in ('n', 'ratio', 'seen', 'at')),
+        *(criterion(name, '=', '2024-03-05') for name in ('seen', 'at')),
+    ]
+    with Session(engine) as database_session:
+        for body in bodies:
+            params = request('id', 'n', 'ratio', 'seen', 'at', start=0, **body)
+            table.fetch_sync(params, database_session)
+            hits.clear()
+            table.fetch_sync(params, database_session)
+            assert hits and all(hits), body
+    engine.dispose()
+
+
+async def test_the_async_fetch_compiles_a_repeated_request_once_without_the_engines_cache(tmp_path: Path):
+    """SPEC-C17.7 through `fetch`: the statements run with the library's own bounded cache, so a repeated request compiles
+    nothing also on an engine whose cache is off (`query_cache_size=0`). Catches the async statements kept in the
+    engine's cache, which holds each shape of a wide table for the life of the process."""
+    engine = create_async_engine(f'sqlite+aiosqlite:///{tmp_path / "people.db"}', query_cache_size=0)
+    async with engine.begin() as connection:
+        await connection.run_sync(people.metadata.create_all)
+    hits: list[bool] = []
+
+    @event.listens_for(engine.sync_engine, 'before_cursor_execute')
+    def record(*arguments: Any) -> None:  # the test's own engine
+        hits.append(arguments[4].cache_hit == engine.dialect.CACHE_HIT)
+
+    params = request(*ALL, search={'value': 'ann'})
+    async with AsyncSession(engine) as database_session:
+        await table.fetch(params, database_session)
+        hits.clear()
+        await table.fetch(params, database_session)
+    await engine.dispose()
+    assert hits and all(hits), hits
+
+
+def test_a_statement_too_large_for_the_cache_drops_no_other(tmp_path: Path):
+    """SPEC-C17.7: a statement heavier than the whole cache of compiled statements (1,900 columns named in 60 letters and
+    answered under another name, about 260,000 characters) is not kept, and the statements of other tables stay. Catches
+    one request of a very wide table that has every other table's statements compiled again."""
+    engine = create_engine(f'sqlite:///{tmp_path / "wide.db"}')
+    names = [f'{"c" * 56}{number:04}' for number in range(1900)]
+    metadata = MetaData()
+    enormous = Table(
+        'dtb_test_wide',
+        metadata,
+        SQLColumn('id', Integer, primary_key=True),
+        *(SQLColumn(name, Integer) for name in names),
+    )
+    small = Table('dtb_test_small', metadata, SQLColumn('id', Integer, primary_key=True))
+    metadata.create_all(engine)
+    hits: list[bool] = []
+
+    @event.listens_for(engine, 'before_cursor_execute')
+    def record(*arguments: Any) -> None:  # the test's own engine
+        hits.append(arguments[4].cache_hit == engine.dialect.CACHE_HIT)
+
+    narrow = SQLTable(small, [Column('id')])
+    wide = SQLTable(enormous, [Column('id'), *(Column(f'as_{name}', field=name) for name in names)])
+    with Session(engine) as database_session:
+        narrow.fetch_sync(request('id'), database_session)
+        database_session.execute(enormous.insert(), {'id': 1})
+        assert ids(wide.fetch_sync(request('id'), database_session)) == [1]
+        hits.clear()
+        narrow.fetch_sync(request('id'), database_session)
+    engine.dispose()
+    assert hits and all(hits), hits
+
+
 def _numbers_table(
     tmp_path: Path, sql_type: Any, values: list[Any], stored_type: Any = Numeric
 ) -> tuple[Engine, Table]:
@@ -8773,6 +9022,79 @@ def test_duckdbs_wide_and_unsigned_integers_take_their_own_range(tmp_path: Path)
 
 
 @pytest.mark.parametrize(
+    ('name', 'lowest', 'highest'),
+    [
+        ('TinyInteger', -(2**7), 2**7 - 1),
+        ('UTinyInteger', 0, 2**8 - 1),
+        ('UInt8', 0, 2**8 - 1),
+        ('USmallInteger', 0, 2**16 - 1),
+        ('UInt16', 0, 2**16 - 1),
+        ('UInteger', 0, 2**32 - 1),
+        ('UInt32', 0, 2**32 - 1),
+        ('UBigInteger', 0, 2**64 - 1),
+        ('UInt64', 0, 2**64 - 1),
+        ('HugeInteger', -(2**127), 2**127 - 1),
+        ('UHugeInteger', 0, 2**128 - 1),
+    ],
+)
+def test_each_duckdb_integer_type_takes_the_numbers_duckdb_documents_for_it(name: str, lowest: int, highest: int):
+    """SPEC-F25.20: the lowest and the highest number of each integer type duckdb_engine names are answered and the next
+    one past each is the user's mistake. Catches a type read as another width or sign: a row's own number refused, or a
+    number sent that fails the query in DuckDB."""
+    datatypes = pytest.importorskip('duckdb_engine.datatypes')
+    declared = Table(
+        'dtb_test_numbers',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        SQLColumn('n', getattr(datatypes, name)()),
+    )
+    table = SQLTable(declared, [Column('id'), Column('n')])
+    source: Any = Compiling(sqlite.dialect())
+    codes = [
+        table.fetch_sync(request('id', 'n', **criterion('n', '=', str(value))), source).errorCode
+        for value in (lowest - 1, lowest, highest, highest + 1)
+    ]
+    assert codes == ['invalid_number', None, None, 'invalid_number']
+
+
+@pytest.mark.parametrize(
+    ('sql_type', 'condition', 'value'),
+    [
+        (Numeric(38, 0), '=', '1' * 38),
+        (Numeric(38, 0), '=', '1e3'),
+        (Numeric(38, 38), '=', '0.5'),
+        (Numeric(38, 38), '=', '0.05'),
+        (Numeric(37, 37), '<', '5'),
+        (Numeric(38, 38), '=', '0'),
+        (Numeric(10), '<', '1' * 38),  # no scale: DuckDB's DECIMAL(10, 0)
+        (Numeric(10), '>', '0.' + '1' * 28),
+    ],
+    ids=['38-whole', 'exponent', 'tenths', 'hundredths', 'one-digit', 'zero', 'no-scale-whole', 'no-scale-fraction'],
+)
+def test_a_number_that_fits_beside_a_duckdb_decimal_in_38_digits_is_answered(sql_type: Any, condition: str, value: str):
+    """SPEC-F25.17 on DuckDB in memory: a number whose digits and the column's take exactly 38 is compared, whichever side
+    of the point they are on and however the number is written. Catches one digit too many counted (the number refused),
+    and the number cast to a wider decimal than it needs or to one DuckDB refuses (the query fails)."""
+    pytest.importorskip('duckdb_engine')
+    engine = create_engine('duckdb:///:memory:')
+    decimals = Table(
+        'dtb_test_numbers',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('n', sql_type),
+    )
+    stored = value if condition == '=' else '0' if sql_type.scale else '1'
+    with Session(engine) as database_session:
+        decimals.create(database_session.connection())
+        kind = f'DECIMAL({sql_type.precision}, {sql_type.scale or 0})'
+        database_session.execute(text(f'INSERT INTO dtb_test_numbers VALUES (1, CAST({stored!r} AS {kind}))'))  # noqa: S608  # the test's own literals
+        table = SQLTable(decimals, [Column('id'), Column('n')])
+        response = table.fetch_sync(request('id', 'n', **criterion('n', condition, value)), database_session)
+    engine.dispose()
+    assert (response.error, ids(response)) == (None, [1])
+
+
+@pytest.mark.parametrize(
     ('sql_type', 'held', 'refused'), [(mssql.TINYINT(), 200, -1), (mysql.TINYINT(), -100, 200)], ids=['mssql', 'mysql']
 )
 def test_a_tinyint_takes_its_own_dialects_range(tmp_path: Path, sql_type: Any, held: int, refused: int):
@@ -8803,6 +9125,36 @@ def test_an_exact_match_on_a_binary_column_compares_the_texts_bytes(tmp_path: Pa
         response = table.fetch_sync(request('id', 'n', **body), database_session)
     engine.dispose()
     assert (response.errorCode, ids(response)) == (None, [1])
+    # SQLite compares the bytes' text alike; PostgreSQL's text of them is `\x616263`, which no client's text equals
+    source: Any = Compiling(postgresql.dialect())
+    assert table.fetch_sync(request('id', 'n', **body), source).error is None
+    assert [value for value in source.values if value in (b'abc', [b'abc'])]
+
+
+class Reversed(TypeDecorator[str]):
+    """Text the type keeps as bytes of its own making, as an encrypted column does: it says that it stores bytes."""
+
+    impl = LargeBinary
+    cache_ok = True
+    python_type = bytes  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]  # a property there
+
+    def process_bind_param(self, value: str | None, dialect: Dialect) -> bytes | None:
+        return None if value is None else value[::-1].encode()
+
+    def process_result_value(self, value: Any, dialect: Dialect) -> str | None:
+        return None if value is None else bytes(value).decode()[::-1]
+
+
+def test_an_exact_match_gives_a_type_that_converts_text_to_bytes_the_text(tmp_path: Path):
+    """SPEC-F9.21: a `TypeDecorator` over a binary type converts what the client sent itself, so it is given the text and
+    the row that holds what it makes of it matches. Catches the text's bytes given to it, which such a type cannot
+    read: an exception for every value."""
+    engine, values = _numbers_table(tmp_path, Reversed(), [b'cba', b'zyx'], LargeBinary())
+    table = SQLTable(values, [Column('id'), Column('n', type='string')])
+    with Session(engine) as database_session:
+        response = table.fetch_sync(request('id', 'n', **criterion('n', '=', 'abc')), database_session)
+    engine.dispose()
+    assert [(row['id'], row['n']) for row in response.data] == [(1, 'abc')]
 
 
 @pytest.mark.parametrize(
@@ -8821,6 +9173,33 @@ def test_an_integer_variant_takes_the_wider_range(tmp_path: Path, sql_type: Any)
         response = table.fetch_sync(request('id', 'n', **criterion('n', '=', '3000000000')), database_session)
     engine.dispose()
     assert (response.errorCode, ids(response)) == (None, [1])
+
+
+@pytest.mark.parametrize(
+    ('sql_type', 'value', 'code'),
+    [
+        # no integer on both sides: the variant is what SQLite stores, whatever its range
+        (Numeric().with_variant(SmallInteger(), 'sqlite'), '40000', 'invalid_number'),
+        (BigInteger().with_variant(Numeric(30, 0), 'sqlite'), str(2**63), None),
+        # both from 0 up, the variant wider: its range
+        (mysql.INTEGER(unsigned=True).with_variant(mysql.BIGINT(unsigned=True), 'sqlite'), '5000000000', None),
+        # the variant holds no negative number, so the declared range stands
+        (SmallInteger().with_variant(mysql.INTEGER(unsigned=True), 'sqlite'), '-5', None),
+    ],
+    ids=['numeric-to-integer', 'integer-to-numeric', 'wider-unsigned', 'signed-to-unsigned'],
+)
+def test_a_variants_range_counts_unless_it_leaves_out_a_number_the_integer_declares(
+    sql_type: Any, value: str, code: str | None
+):
+    """SPEC-F25.22: the variant decides which numbers a filter may hold, but for an integer whose variant is an integer
+    that misses some of its numbers. Catches a filter refused for a number the column holds, and one sent that the
+    stored type cannot hold, where one of the two types is no integer or the two differ in sign."""
+    declared = Table(
+        'dtb_test_numbers', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', sql_type)
+    )
+    source: Any = Compiling(sqlite.dialect())
+    table = SQLTable(declared, [Column('id'), Column('n', type='number')])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '=', value)), source).errorCode == code
 
 
 def test_the_lists_of_a_column_follow_its_variant(session: Session):

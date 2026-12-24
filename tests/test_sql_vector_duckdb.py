@@ -45,6 +45,7 @@ from sqlalchemy import Table
 from sqlalchemy import Uuid
 from sqlalchemy import create_engine
 from sqlalchemy import event
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
@@ -414,6 +415,7 @@ def test_the_check_returns_true_for_every_list_or_array_of_float_or_double_holdi
             ('embedding',),
             id='a FLOAT[4] column holding a vector of 4',
         ),
+        pytest.param(CREATE.format(kind='FLOAT[4]'), [], ('embedding', 'FLOAT[4]'), id='a FLOAT[4] column, no row'),
     ],
 )
 def test_the_check_reports_a_missing_vector_column_and_one_that_holds_no_vectors_of_float_or_double(
@@ -637,6 +639,36 @@ def test_the_page_reads_a_draw_of_1000_keys_in_one_statement_in_its_order_and_un
             response = table.fetch_sync(params, session, **nearest([0, 0, 0]))
         assert (ids(response), response.recordsFiltered) == (expected, 1000), case
         assert len(duck.sent) == 3, (case, len(duck.sent))
+
+
+def test_the_check_of_a_select_in_the_apps_own_words_reports_a_column_its_table_lacks(duck: Duck):
+    """PRD-D25 on DuckDB (#648): over a select written as text, whose table lacks the vector column, DuckDB says that a
+    referenced column was not found, in other words than for a table: `check_vector_search_sync` raises `SchemaError`
+    naming the vector column all the same. Catches DuckDB's own error passed on for the app's mistake."""
+    duck.run(CREATE_UNVECTORED)
+    named = {'id': Integer, 'label': String, 'team': String, 'embedding': ARRAY(Float)}
+    written = text('SELECT id, label, team, embedding FROM dtb_test_vec_items').columns(**cast('Any', named))
+    table = SQLTable(
+        written.subquery('dtb_shown'), COLUMNS, unique_key='id', vector_search=VectorSearch('embedding', 3)
+    )
+    outcome = checked(table, duck)
+    assert isinstance(outcome, SchemaError), repr(outcome)
+    assert 'embedding' in str(outcome), str(outcome)
+
+
+def test_a_text_key_declared_with_a_collation_is_read_back(duck: Duck):
+    """PRD-F49 on DuckDB: the rows of a table whose text key is declared with a collation are drawn and read back.
+    Catches the draw's keys cast to an array type with that collation, which no database takes."""
+    duck.run('CREATE TABLE dtb_test_vec_keys (id VARCHAR PRIMARY KEY, embedding FLOAT[3])')
+    duck.run('INSERT INTO dtb_test_vec_keys (id, embedding) VALUES (?, ?)', [('far', [2, 0, 0]), ('near', [1, 0, 0])])
+    source = Table(
+        'dtb_test_vec_keys',
+        MetaData(),
+        SQLColumn('id', String(10, collation='NOCASE'), primary_key=True),
+        SQLColumn('embedding', ARRAY(Float)),
+    )
+    table = SQLTable(source, [Column('id')], vector_search=VectorSearch('embedding', 3, distance='l2'))
+    assert ids(answered(table, duck, request('id'), **nearest([0, 0, 0]))) == ['near', 'far']
 
 
 @pytest.mark.parametrize('native', [True, False], ids=['a UUID', '32 hex digits'])

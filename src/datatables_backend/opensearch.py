@@ -683,7 +683,12 @@ class SearchTable:
         answer = await waits.search(index=self._index, body=exact.counted)
         if not whole(answer):
             return 0
-        return self._filtered(answer) if exact.vector.nested is None else nested_count(answer)
+        if exact.vector.nested is None:
+            return self._filtered(answer)
+        _ = partial_answer(
+            answer, index=self._index
+        )  # whole, but told where it has no shard, as ``_filtered`` tells it
+        return nested_count(answer)
 
     async def _scored(self, waits: _Waits, exact: Exact) -> list[str] | None:
         """The ids of ``exact``'s search, a document without a distance, whose score is 0, left out; None, after a

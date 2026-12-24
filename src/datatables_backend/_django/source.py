@@ -212,6 +212,7 @@ class Selected(Protocol):
     """A selected expression of a query: its type is its output field's."""
 
     output_field: Field[object, object]
+    contains_over_clause: bool
 
     def get_source_expressions(self) -> Sequence[object | None]: ...
     def flatten(self) -> Iterator[object]: ...
