@@ -1421,6 +1421,26 @@ def _twin(inner: Any) -> Any:
     return people.c.id.not_in(select(twin.c.person_id).where(twin.c.body.in_(inner)))
 
 
+def test_what_the_advisory_says_to_write_on_an_older_version_is_right(db: Databases):
+    """The remedies of GHSA-5gm9-f46w-397w for an app that cannot upgrade: SQL text in its own parentheses, a name for
+    each value, and the child table read through an alias. They showed the right rows on 2.8.1 too (run there on
+    2026-12-24). Catches a release that breaks who followed the advice."""
+    mine_or_first = text('(tenant = :mine OR id = :first)').bindparams(mine=MINE, first=2)
+    active = text('active = :active').bindparams(active=True)
+    table = table_of(people, base_filter=active)
+    assert ids(table.fetch_sync(request('id'), db.session, scope=mine_or_first)) == [1, 2]
+    twin = notes.alias()
+    unnoted = people.c.id.not_in(select(twin.c.person_id).where(twin.c.body.contains('kiwi')))
+    texted = table_of(
+        people,
+        full_text_search=words_search(lambda words: (notes.c.body.contains(words), func.length(notes.c.body))),
+        child_text=ChildText(notes, 'person_id'),
+    )
+    found = texted.fetch_sync(request('id'), db.session, scope=unnoted, query_text='a')
+    assert set(ids(found)) <= set(db.paired(people, unnoted)) < set(EVERY)
+    assert found.recordsTotal == len(db.paired(people, unnoted))
+
+
 _ANNS = select(notes.c.body).where(notes.c.person_id == people.c.id, people.c.id == 1)
 
 

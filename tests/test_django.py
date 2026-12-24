@@ -616,6 +616,19 @@ def test_sql_text_in_a_queryset_reads_the_tables_of_that_queryset(relations: Non
         assert [(row['title'], row['n']) for row in answer.data] == wanted
 
 
+def test_what_the_advisory_says_to_write_for_sql_text_on_an_older_version_is_right(books: None):
+    """The remedy of GHSA-5gm9-f46w-397w for such a QuerySet: the keys read first, which 2.8.1 answered rightly too
+    (run there on 2026-12-24)."""
+    from django.db.models import Count
+
+    m = orm()
+    counted = django_table(app().Book, [Column('title'), Column('n')], annotations={'n': Count('tags__name')})
+    rows = m.Book.objects.filter(tags__name__isnull=False).extra(where=['dtb_test_dj_tag.name = %s'], params=['t1'])
+    mine = m.Book.objects.filter(pk__in=list(rows.values_list('pk', flat=True)))
+    wanted = [(book.title, book.tags.count()) for book in m.Book.objects.filter(tags__name='t1').order_by('title')]
+    assert [(row['title'], row['n']) for row in counted.fetch_sync(every('title', 'n'), mine).data] == wanted
+
+
 @pytest.mark.parametrize(
     'kind', ['extra', 'raw', 'func', 'of-a-column', 'in-a-when', 'in-an-or', 'in-a-subquery', 'now']
 )
