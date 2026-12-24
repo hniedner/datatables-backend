@@ -472,6 +472,15 @@ On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={
   answers it as one more search (PRD-F46).
 - A scope is written in the terms of the stored fields, as `base_filter` is, so column hooks (`search_value`, `field=`,
   `IndexColumn.text`) do not apply to it. On SQL it is a condition on the source's columns.
+- On SQL, use the columns of the very object the table was built on: of an alias the alias's, of
+  `rows = select(...).subquery()` those of `rows.c`, not those of the table inside it. To limit by another table, read
+  it in a subquery, such as `exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == user.id)`, or join it in
+  the condition where it holds one row for each of yours. A scope or `base_filter` on a table that nothing joins to the
+  source raises `SchemaError`, since the database would pair it with every row.
+- `text()` is passed on unread, so none of this is checked for it, and neither is what a subquery reads: join the
+  subquery to the source's own columns, as above.
+- The other tables have no such case: `DjangoTable` takes a QuerySet, which joins through the model's relations,
+  and a query on `SearchTable` or `MongoTable` reads the one index or collection.
 - The total cache keeps a total per scope (the docstring of `TotalCache`), so one shared cache stays right; set its
   `max_entries` to at least the number of users, as above. Pass only values that are the same on each request: a
   `datetime.now()` never finds its total again, and one entry is stored for each request until `max_entries` (the

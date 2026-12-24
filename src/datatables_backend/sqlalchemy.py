@@ -376,7 +376,8 @@ class SQLTable:
             ``SchemaError``.
         base_filter: The rows the table shows at all; it applies to ``recordsTotal`` too. For a filter that differs
             per request, such as a user's rows, pass ``scope`` to ``fetch`` instead. A SQL expression, else
-            ``TypeError``: wrap SQL text in ``sqlalchemy.text()``.
+            ``TypeError``: wrap SQL text in ``sqlalchemy.text()``. One on a table that no condition joins to the
+            source raises ``SchemaError``.
         row_hooks: Hooks that shape each row and add ``DT_RowId`` / ``DT_RowData``; a ``RowHooks``, else ``TypeError``.
         total_cache: Keeps ``recordsTotal`` (one ``COUNT(*)`` per TTL instead of per draw), which also answers
             ``recordsFiltered`` when nothing filters beyond the base filter and the scope (PRD-C8): a ``TotalCache``,
@@ -448,7 +449,7 @@ class SQLTable:
         self._columns = tuple(columns)
         check_columns(self._columns)
         self._base_filter = check_base_filter(base_filter)
-        check_limits((self._source,), [self._base_filter], 'base_filter')
+        check_limits((self._source,), (self._base_filter,), 'base_filter')
         self._row_hooks = check_row_hooks(row_hooks)
         self._total_cache = check_total_cache(total_cache)
         self._max_options: int = check_max_options(max_options)
@@ -468,7 +469,7 @@ class SQLTable:
         #: The most rows a query text ranks (PRD-F50), checked by ``full_text_query`` above
         self._text_top_k: int = text_top_k(cast('FullTextSearch[object] | None', full_text_search), self._vector_search)
         self._child_text: ChildText | None = _check_child_text(child_text, full_text_search, self._tie_breakers[0])
-        _check_text_limits(self._source, self._child_text, self._full_text)
+        _check_text_limits(self._source, self._child_text, self._full_text, self._base_filter)
         #: The row fields of a search by meaning, the distance and the nearest child's columns (#602), None for none
         self._shown: Shown | None = _shown_of(self._columns, self._vector_search, self._child)
 
@@ -494,6 +495,7 @@ class SQLTable:
         ``recordsFiltered`` and the page alike (PRD-F31). It is a condition on the source's columns, such as
         ``users.c.owner_id == user.id``, built by the server from the authenticated user and never from the request:
         a scope taken from the request would let a client choose another user's rows. Column hooks do not apply to it.
+        One on a table that no condition joins to the source, which would limit nothing, raises ``SchemaError``.
         Requests with equal scopes may share a cached total; those with different ones never do (PRD-C15).
 
         ``ranked`` is a list of row keys, best first, such as a semantic search answers: the rows are those whose unique
@@ -560,7 +562,7 @@ class SQLTable:
         text = self._query_text(query_text, ranked, source)
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
-        check_limits((self._source,), [scope], 'scope')
+        check_limits((self._source,), (scope, self._base_filter), 'scope')
         return await self._fetch(params, waits, scope, (keys, vector, text))
 
     def fetch_sync(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
@@ -590,7 +592,7 @@ class SQLTable:
         text = self._query_text(query_text, ranked, source)
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
-        check_limits((self._source,), [scope], 'scope')
+        check_limits((self._source,), (scope, self._base_filter), 'scope')
         return drive(self._fetch(params, waits, scope, (keys, vector, text)))
 
     async def check_vector_search(self, source: AsyncSource) -> bool:
@@ -1604,10 +1606,17 @@ def _check_child_vectors(child_vectors: object, vector_search: object, key: Expr
     return child_vectors
 
 
-def _check_text_limits(source: FromClause, child_text: ChildText | None, full_text: TextQuery | None) -> None:
-    """Refuse full-text conditions or scores on any table but the source and the child's (``check_limits``)."""
-    sources = (source,) if child_text is None else (source, child_text.source)
-    check_limits(sources, full_text or (), "full_text_search's query")
+def _check_text_limits(
+    source: FromClause,
+    child_text: ChildText | None,
+    full_text: TextQuery | None,
+    base_filter: SQLColumnExpression[bool] | TextClause | None,
+) -> None:
+    """Refuse a full-text condition or score on a table that no condition joins to the source (``check_limits``)."""
+    if full_text is not None:
+        condition, score = full_text
+        sources = (source,) if child_text is None else (source, child_text.source)
+        check_limits(sources, (condition, base_filter), "full_text_search's query", score)
 
 
 def _check_child_text(child_text: object, full_text_search: object, key: Expr) -> ChildText | None:

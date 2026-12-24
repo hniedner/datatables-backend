@@ -1,91 +1,130 @@
-"""Whether a SQL expression of the app's limits the table's own rows (PRD-F31): one that reads another table, which no
-condition joins to the source, pairs every row with every row of that table and limits nothing."""
+"""Whether the app's SQL conditions limit the table's own rows (PRD-F31): one that reads another table, which no
+condition joins to the source, is paired with every row of that table and limits nothing."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from collections.abc import Iterator
+from itertools import chain
 from typing import cast
 
+from sqlalchemy import ColumnClause
 from sqlalchemy import FromClause
+from sqlalchemy import Join
+from sqlalchemy import Lateral
+from sqlalchemy import ScalarSelect
+from sqlalchemy import SelectBase
 from sqlalchemy import SQLColumnExpression
+from sqlalchemy import TableValuedAlias
 from sqlalchemy import TextClause
-from sqlalchemy import literal
-from sqlalchemy import select
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import BooleanClauseList
+from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import Grouping
 from sqlalchemy.sql.elements import UnaryExpression
+from sqlalchemy.sql.functions import FunctionElement
+from sqlalchemy.sql.visitors import iterate
 
 from ..protocol import SchemaError
 
 type _Condition = SQLColumnExpression[bool] | SQLColumnExpression[object] | TextClause
+#: The tables one condition reads together, which it joins
+type _Link = frozenset[FromClause]
 
 #: The comparisons that hold for all rows but a few, so they pair rows and join none
 _UNEQUAL = (operators.ne, operators.is_not, operators.is_distinct_from)
 
 
-def check_limits(sources: tuple[FromClause, ...], limits: Iterable[_Condition | None], argument: str) -> None:
-    """Raise ``SchemaError`` where one of ``limits``, the app's ``argument``, reads a table that is none of ``sources``
-    and is not joined to them (``_unjoined``). What a subquery reads is its own, and ``text()`` cannot be read."""
-    for limit in limits:
-        if limit is not None and (table := _unjoined(sources, limit)) is not None:
-            raise SchemaError(
-                f'{argument} reads {_name(table)}, which is not the source of this table, and no condition joins the '
-                f'two, so the table would show every row, once for each row of {_name(table)}. Use the columns of the '
-                "source itself (of a subquery, the subquery's: rows.c.tenant), or read the other table in a subquery, "
-                'such as exists() or in_(select(...)).'
-            )
+def check_limits(
+    sources: tuple[FromClause, ...], conditions: tuple[_Condition | None, ...], argument: str, *beside: _Condition
+) -> None:
+    """Raise ``SchemaError`` for the app's ``argument`` where one of ``conditions``, which apply together, or an
+    expression ``beside`` them reads a table that is none of ``sources`` and that no condition joins to them. What a
+    subquery reads is its own, and ``text()`` cannot be read."""
+    given = [_element(condition) for condition in conditions if condition is not None]
+    read = dict.fromkeys(chain.from_iterable(map(_tables, (*given, *map(_element, beside)))))
+    links = [*chain.from_iterable(map(_links, given)), *map(_lateral, read)]
+    if apart := _apart(_others(read, sources), links):
+        names = ', '.join(map(_name, apart))
+        raise SchemaError(
+            f'{argument} reads {names}, which is not the source of this table and which no condition joins to it. The '
+            f'database would pair each row of the table with every row of {names}, so rows the condition is to leave '
+            "out are shown, or rows repeat. Use the columns of the source itself (of a subquery, the subquery's: "
+            'rows.c.tenant), or read the other table in a subquery, such as exists() or in_(select(...)).'
+        )
 
 
-def _unjoined(sources: tuple[FromClause, ...], limit: _Condition) -> FromClause | None:
-    """The first table ``limit`` reads beside ``sources`` that no condition joins to them, None for none."""
-    others = [table for table in _read(limit, *sources) if table not in sources]
-    return next(iter(_left_over(others, [_read(condition) for condition in _must_hold(limit)])), None)
+def _others(read: Iterable[FromClause], sources: tuple[FromClause, ...]) -> list[FromClause]:
+    """Those of the tables ``read`` that are not the table's own."""
+    own = set(chain.from_iterable(map(_sides, sources)))
+    return [table for table in read if table not in own]
 
 
-def _left_over(others: list[FromClause], links: list[list[FromClause]]) -> list[FromClause]:
+def _apart(others: list[FromClause], links: list[_Link]) -> list[FromClause]:
     """Those of ``others`` that no link joins to a source, directly or through another joined one."""
-    apart = [table for table in others if not _joins(table, others, links)]
-    return apart if len(apart) == len(others) else _left_over(apart, links)
+    apart = [table for table in others if not _joined(table, others, links)]
+    return apart if len(apart) == len(others) else _apart(apart, links)
 
 
-def _joins(table: FromClause, others: list[FromClause], links: list[list[FromClause]]) -> bool:
-    """Whether one of ``links``, the tables each condition reads, holds ``table`` and one that is not among ``others``,
-    the tables not joined yet: a source's (a side of a source that is a join, too) or a joined one."""
-    return any(table in link and any(each not in others for each in link) for link in links)
+def _joined(table: FromClause, others: list[FromClause], links: list[_Link]) -> bool:
+    """Whether a link holds ``table`` and one that is not, or no longer, among ``others``."""
+    return any(table in link and link.difference(others) for link in links)
 
 
-def _read(condition: _Condition, *sources: FromClause) -> list[FromClause]:
-    """The tables a statement over ``sources`` with ``condition`` selects from."""
-    statement = select(literal(1)).select_from(*sources)
-    return list(statement.where(cast('SQLColumnExpression[bool]', condition)).get_final_froms())
+def _element(expression: object) -> ClauseElement:
+    """``expression`` as SQLAlchemy's own element: a mapped attribute stands for its column."""
+    written = getattr(expression, '__clause_element__', None)
+    return cast('ClauseElement', expression if written is None else written())
 
 
-def _must_hold(condition: _Condition) -> list[_Condition]:
-    """The conditions that each must hold for ``condition`` to and that may join two tables. An ``or_()``, a ``not_()``
-    and an inequality join nothing: rows pass that match in no way."""
-    return [
-        part
-        for part in _parts(condition)
-        if not isinstance(part, BooleanClauseList | UnaryExpression) and _operator(part) not in _UNEQUAL
-    ]
+def _sides(source: FromClause) -> Iterator[FromClause]:
+    """``source``, and of a join each table in it."""
+    yield source
+    if isinstance(source, Join):
+        yield from _sides(source.left)
+        yield from _sides(source.right)
 
 
-def _parts(condition: _Condition) -> Iterator[_Condition]:
-    """The parts of an ``and_()``, else ``condition`` itself."""
+def _tables(element: ClauseElement) -> Iterator[FromClause]:
+    """The tables whose columns ``element`` reads outside its subqueries."""
+    if (table := _table(element)) is not None:
+        yield table
+    elif not isinstance(element, SelectBase | ScalarSelect):
+        for child in element.get_children():
+            yield from _tables(child)
+
+
+def _table(element: ClauseElement) -> FromClause | None:
+    """The table of a column, and a table itself; a function is a table to SQLAlchemy, but here a value."""
+    if isinstance(element, ColumnClause):
+        return element.table
+    return element if isinstance(element, FromClause) and not isinstance(element, FunctionElement) else None
+
+
+def _lateral(table: FromClause) -> _Link:
+    """``table`` with those it is computed from for each of their rows, as a function's rows and a ``lateral()`` are."""
+    inside = iterate(table.element) if isinstance(table, Lateral | TableValuedAlias) else ()
+    return frozenset((table, *(read for each in inside for read in _tables(cast('ClauseElement', each)))))
+
+
+def _links(condition: ClauseElement) -> set[_Link]:
+    """The tables that ``condition`` joins. A ``not_()`` and an inequality join none, as rows pass that match in no
+    way."""
     if isinstance(condition, Grouping):
-        yield from _parts(cast('_Condition', condition.element))
-    elif isinstance(condition, BooleanClauseList) and condition.operator is operators.and_:
-        for part in condition.clauses:
-            yield from _parts(cast('_Condition', part))
-    else:
-        yield condition
+        return _links(cast('ClauseElement', condition.element))
+    if isinstance(condition, BooleanClauseList):
+        return _links_of_all(condition)
+    unequal = getattr(condition, 'operator', None) in _UNEQUAL
+    return set() if unequal or isinstance(condition, UnaryExpression) else {frozenset(_tables(condition))}
 
 
-def _operator(condition: _Condition) -> object:
-    return cast('object', getattr(condition, 'operator', None))
+def _links_of_all(conditions: BooleanClauseList) -> set[_Link]:
+    """What any part of an ``and_()`` joins, and what every part of an ``or_()`` does."""
+    first, *rest = (_links(part) for part in conditions.clauses)
+    return first.union(*rest) if conditions.operator is operators.and_ else first.intersection(*rest)
 
 
 def _name(table: FromClause) -> str:
-    return str(getattr(table, 'name', None) or type(table).__name__)
+    """The table's name; one SQLAlchemy names only in the statement has none yet."""
+    name = str(getattr(table, 'name', '%('))
+    return 'an unnamed subquery or alias' if name.startswith('%(') else name

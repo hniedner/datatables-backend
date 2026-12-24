@@ -1340,7 +1340,13 @@ of `None`, and on OpenSearch an empty mapping, adds nothing. On SQL either may b
 that is not a SQL expression, such as plain text, a table or a `select()`, raises `TypeError` when the table is built,
 since SQLAlchemy would refuse it only when a request runs it.
 
-- **Reason:** Row-level scoping belongs to the server, not the client; a scope that differs per user is passed per
+On SQL a scope, a base filter or a full-text pair (PRD-F50) that reads a table which is not the table's source, and
+which no condition joins to it, raises `SchemaError`: a base filter and a pair when the table is built, a scope before
+any statement or cache read. The table inside a subquery source is such a table too. What a subquery in the condition
+reads is its own, and `text()` cannot be read, so both pass.
+
+- **Reason:** The database pairs every row with every row of a table that nothing joins, so such a condition limits
+  nothing: every user is shown every row, and SQLAlchemy only warns. Row-level scoping belongs to the server, not the client; a scope that differs per user is passed per
   request so the table can stay shared (PRD-A2). A scope is built by the server from the authenticated user, never from
   the request.
 - **Priority:** must
