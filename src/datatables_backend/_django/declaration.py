@@ -505,14 +505,19 @@ def queryset_rows(queryset: QuerySet[Model], *, grouped: bool) -> QuerySet[Model
 
 
 def _distinct_in_a_window(query: DjangoQuery) -> bool:
-    """Whether ``query`` is distinct under a filter on a window function and joins over a many-valued relation."""
-    return query.distinct and query.where.contains_over_clause and _joins(query)
+    """Whether ``query`` is distinct under a filter on a window function and can repeat a row all the same."""
+    return query.distinct and query.where.contains_over_clause and query.group_by is None and _repeating_join(query)
 
 
 def _joins(query: DjangoQuery) -> bool:
     """Whether ``query`` joins over a many-valued relation, or tables of its own (``extra()``), or groups by an
     aggregate of its own, any of which a ``GROUP BY`` of the table's would read."""
-    return query.group_by is not None or bool(query.extra_tables) or any(_repeats(j) for j in query.alias_map.values())
+    return query.group_by is not None or _repeating_join(query)
+
+
+def _repeating_join(query: DjangoQuery) -> bool:
+    """Whether ``query`` joins over a many-valued relation, or tables of its own (``extra()``)."""
+    return bool(query.extra_tables) or any(_repeats(join) for join in query.alias_map.values())
 
 
 def annotations_group(model: type[Model], annotations: Mapping[str, Expression]) -> bool:
@@ -540,9 +545,7 @@ def repeats_rows(query: DjangoQuery) -> bool:
     relation, or tables of its own (``extra()``), and is neither distinct nor grouped. A grouped one (by an aggregate
     annotation) is grouped by the model's fields and the columns the table selects, which ``annotated_fields`` checks,
     not by a request QuerySet's own annotations: the table does not select those."""
-    if query.distinct or query.group_by is not None:
-        return False
-    return bool(query.extra_tables) or any(_repeats(join) for join in query.alias_map.values())
+    return not query.distinct and query.group_by is None and _repeating_join(query)
 
 
 def reads_across(query: DjangoQuery, expression: object) -> bool:

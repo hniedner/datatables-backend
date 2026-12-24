@@ -542,6 +542,12 @@ def answers_as_django(rows: Any) -> None:
 
 #: QuerySets across a relation that never repeat a row: Django writes a subquery, joins a single-valued relation,
 #: or groups by the model's fields
+def count_of(path: str) -> Any:
+    from django.db.models import Count
+
+    return Count(path)
+
+
 def place_of_each_author() -> Any:
     """A book's place among its author's, the newest first."""
     from django.db.models import F
@@ -644,8 +650,18 @@ def test_a_model_over_a_single_valued_relation_is_answered_as_django_evaluates_i
     assert (answer.recordsTotal, answer.recordsFiltered) == (len(expected), len(expected))
 
 
-@pytest.mark.parametrize('grouped', [False, True], ids=['a row each', 'a table that aggregates'])
-def test_a_window_a_table_shows_is_counted_before_the_filter_on_it(relations: None, grouped: bool):
+@pytest.mark.parametrize(
+    ('grouped', 'also'),
+    [
+        pytest.param(False, lambda rows: rows, id='a row each'),
+        pytest.param(True, lambda rows: rows, id='a table that aggregates'),
+        pytest.param(False, lambda rows: rows.distinct(), id='distinct'),
+        pytest.param(False, lambda rows: rows.annotate(shelved=count_of('shelves')).distinct(), id='grouped, distinct'),
+    ],
+)
+def test_a_window_a_table_shows_is_counted_before_the_filter_on_it(
+    relations: None, grouped: bool, also: Callable[[Any], Any]
+):
     """SPEC-J1.1: a QuerySet filtered on a window function, and a table that shows one, answer the values Django does: each
     row's place among all its author's books, not among those the filter left. The key is shown too, and one path twice.
     Breaks when the rows are selected again by their keys, which counts the places anew, or when Django's SQL, which
@@ -659,7 +675,7 @@ def test_a_window_a_table_shows_is_counted_before_the_filter_on_it(relations: No
     shown = {'place': place_of_each_author(), 'age': Window(RowNumber(), order_by=F('id').asc())}
     shown |= {'tagged': Count('tags')} if grouped else {}
     columns = [Column('id'), Column('title'), Column('again', field='title'), *(Column(name) for name in shown)]
-    rows = book.objects.annotate(rank=place_of_each_author()).filter(rank=2)
+    rows = also(book.objects.annotate(rank=place_of_each_author()).filter(rank=2))
     expected = [list(row) for row in rows.annotate(**shown).order_by('pk').values_list('id', 'title', *shown)]
     assert {row[2] for row in expected} == {2}  # the case is real: a second book of an author
     answer = django_table(book, columns, annotations=shown).fetch_sync(every('id', 'title', 'again', *shown), rows)
