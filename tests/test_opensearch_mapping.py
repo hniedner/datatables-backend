@@ -594,12 +594,18 @@ def test_elasticsearch_sorts_a_wildcard_field_right_so_it_fits_an_orderable_colu
         table.check_mapping_sync(ElasticMapped(fields, product=None))
 
 
-def test_elasticsearchs_refusal_of_the_privilege_returns_false_through_both_checks(caplog: pytest.LogCaptureFixture):
+@pytest.mark.parametrize('by_setting', [False, True], ids=['imported', 'imported-by-a-name-from-settings'])
+def test_elasticsearchs_refusal_of_the_privilege_returns_false_through_both_checks(
+    by_setting: bool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
     """SPEC-L1.2 with `SPEC-D8.6`, SPEC-L1.8: elasticsearch-py's 403 is its own `AuthorizationException`, whose status
     lives in its `meta`; read as no 403, a user without the privilege would fail at start-up instead of being warned.
     The warning names what Elasticsearch grants, the index privilege `view_index_metadata` or `read`, not OpenSearch's
     action name, which no Elasticsearch role holds. The refusal carries no `x-elastic-product` header, as a real one
-    does not (MEASURED 2026-12-17 on 9.5.7 with security on), so the client's error, not the header, decides."""
+    does not (MEASURED 2026-12-17 on 9.5.7 with security on), so the client's error, not the header, decides; also where
+    the app imported the package by a text of its settings, which Python keeps as the module of the error's class."""
+    if by_setting:
+        monkeypatch.setattr(ElasticAuthorizationException, '__module__', json.loads('"elasticsearch"'))
     meta = elastic_answer({}, product=None).meta
     refusal = ElasticAuthorizationException(
         'security_exception', ApiResponseMeta(403, '1.1', meta.headers, 0.0, meta.node), {'status': 403}

@@ -962,9 +962,9 @@ async def test_with_an_applied_order_the_page_sorts_every_hit_by_it_and_cuts_its
     """PRD-O10: with an applied order the query vector only filters: the page searches every hit of the draw by `_id`
     beside its filters, sorted as the request without a vector is (the label descending, then the key), from
     `start` for `length`, and the rows come as the cluster sorted them: k5, k3, k2, k4 by label, so k3 and k2 from
-    `start` 1. The draw itself is sorted by the score and then the key alone, and the page asks for no total, which
-    nothing reads. Catches the nearest-first order kept under the user's order (k5, k3), the window's hits alone sorted
-    (k3, k5 of the nearest-first window), the window cut twice, and a tie of the draw broken by the user's order."""
+    `start` 1. The draw itself is sorted by the score and then the key alone. Catches the nearest-first order kept
+    under the user's order (k5, k3), the window's hits alone sorted (k3, k5 of the nearest-first window), the window cut
+    twice, and a tie of the draw broken by the user's order."""
     params = request(*NAMES, order=[{'column': 2, 'dir': 'desc'}], start=1, length=2)
     client = cluster(through)
     response = await fetched(vector_table(), params, client, scope=SCOPE, **nearest(QUERY))
@@ -974,7 +974,7 @@ async def test_with_an_applied_order_the_page_sorts_every_hit_by_it_and_cuts_its
     found, _ = split_ids(page['query'])
     assert found == sorted(DRAWN_IDS)
     assert page['sort'] == plain_page(params, scope=SCOPE)['sort']
-    assert (page.get('from', 0), page['size'], page['track_total_hits']) == (1, 2, False)
+    assert (page.get('from', 0), page['size']) == (1, 2)
     [draw] = draws(client)
     assert draw['sort'] == BY_SCORE_THEN_KEY
 
@@ -1170,6 +1170,16 @@ async def test_a_query_vector_alone_is_a_filter_whose_nearest_rows_the_counts_ar
         'active': {'false': (2, 2), 'true': (4, 1)},
     }
     assert len(draws(client)) == 1
+
+
+def test_without_a_last_pane_every_panes_counts_are_read_within_the_requests_draw_whatever_its_name():
+    """PRD-R8, PRD-F49: a request that names no `searchPanesLast` has one draw, the request's, and each pane's counts are
+    read within it, a pane of a short name such as a coordinate's too. Catches a name of the library's own, which stands
+    for no pane, taken for one the app declares: that pane is then counted within a draw nobody asked for."""
+    x = IndexColumn('x', field='team', text='keyword', options=True)
+    searched = SearchTable('docs', [COLUMNS[0], x], unique_key='id', vector_search=VectorSearch(FIELD, 3, top_k=3))
+    response = searched.fetch_sync(request('id', 'x', **CASCADE), Cluster(PANE_DOCUMENTS), **nearest(QUERY))
+    assert pane_counts(response) == {'x': {'blue': (2, 1), 'green': (1, 0), 'red': (3, 2)}}
 
 
 # -- the declaration check, `check_vector_search` and `check_vector_search_sync` (PRD-D25) ---------------------------
@@ -1463,6 +1473,19 @@ async def test_a_fitting_mapping_is_read_with_one_call_and_returns_true(
             mappings({'docs-1': knn_mapping(), 'docs-2': None}),
             ('"docs-2" does not map', 'docs-1'),
             id='mapped-in-one-index-of-two',
+        ),
+        # `docs-1` alone fits: only the comparison names it, beside the finding of `docs-2`
+        pytest.param(
+            'cosine',
+            mappings({'docs-1': knn_mapping(), 'docs-2': knn_mapping(data_type='byte')}),
+            ('docs-1', 'docs-2', 'map it as float'),
+            id='byte-in-one-index',
+        ),
+        pytest.param(  # a trained model's field reports no dimension and no space, as a field of numbers reports none
+            'cosine',
+            mappings({'docs-1': {'type': 'knn_vector', 'model_id': 'trained'}, 'docs-2': {'type': 'float'}}),
+            ('docs-1', 'docs-2', 'no knn_vector'),
+            id='a-float-beside-a-trained-model',
         ),
     ],
 )
@@ -2080,6 +2103,19 @@ def test_a_client_of_an_apps_class_derived_from_elasticsearch_is_sent_elasticsea
     assert len(elastic_draws(recorded)) == 1
 
 
+def test_a_client_imported_by_a_name_from_an_apps_settings_is_sent_elasticsearchs_draw(monkeypatch: pytest.MonkeyPatch):
+    """PRD-D25: an app that keeps its client's package in a settings file imports it by that text
+    (`importlib.import_module`), which Python then keeps as the module of its classes: equal to `elasticsearch`, and not
+    the same object. The client is Elasticsearch's all the same. Catches the engine told by identity, which sends such
+    an app OpenSearch's query-level `knn`."""
+    monkeypatch.setattr(Elasticsearch, '__module__', decoded('elasticsearch'))
+    response, recorded = asyncio.run(
+        elastic_fetched(vector_table(base_filter=None), request(*NAMES), 'sync', **nearest(QUERY))
+    )
+    assert response.error is None, response.error
+    assert len(elastic_draws(recorded)) == 1
+
+
 def elastic_draws(client: Cluster) -> list[Mapping[str, Any]]:
     """The top-level knn searches, in the order sent."""
     return [body for body in client.searches if 'knn' in body]
@@ -2469,6 +2505,12 @@ async def test_on_elasticsearch_a_fitting_dense_vector_returns_true_asked_with_i
             mappings({'docs-1': dense_mapping(), 'docs-2': unnamed(dense_mapping(), 'dims')}),
             ('docs-1', 'docs-2'),
             id='dims-in-one-index',
+        ),
+        pytest.param(  # `docs-1` alone fits: only the comparison names it, beside the finding of `docs-2`
+            'cosine',
+            mappings({'docs-1': dense_mapping(), 'docs-2': dense_mapping(index=False)}),
+            ('docs-1', 'docs-2', 'map it index: true'),
+            id='index-false-in-one-index',
         ),
     ],
 )
@@ -4068,8 +4110,8 @@ async def test_each_row_carries_its_distance_to_the_query_vector_as_the_declared
 @ENGINES
 def test_the_fields_are_read_by_one_script_score_search_of_the_pages_documents_after_the_page(engine: str):
     """#681, PRD-D25: the row fields are read by one more search after the page's, of the page's documents alone: a
-    `script_score` over the page's ids that hold the vector field (`exists`), of `size` the page's length, no
-    `_source` and no total, the app's numbers as floats in `params.q` (Fractions here, which no JSON encoder writes); for
+    `script_score` over the page's ids that hold the vector field (`exists`), of `size` the page's length and no
+    `_source`, the app's numbers as floats in `params.q` (Fractions here, which no JSON encoder writes); for
     Elasticsearch's cosine scaled to unit length, with the zero vector in `params.z` (`FIELD_SCRIPTS`). Catches a search
     per row, one of the whole draw (4 ids for a page of 2) or sized by `top_k` or the engine's default of 10 (a page
     longer than 10 left short), the vector sent as the app passed it, a search that reads every document's source, a
@@ -4084,7 +4126,7 @@ def test_the_fields_are_read_by_one_script_score_search_of_the_pages_documents_a
     [fields] = fields_searches(client)
     [page] = of_kind(client, 'page')
     assert client.searches.index(fields) > client.searches.index(page)
-    assert (fields['size'], fields['_source'], fields['track_total_hits']) == (2, False, False)
+    assert (fields['size'], fields['_source']) == (2, False)
     spec = fields['query']['script_score']
     length = math.sqrt(dot(QUERY_FLOATS, QUERY_FLOATS))
     unit = {'q': pytest.approx([x / length for x in QUERY_FLOATS], rel=1e-12), 'z': [0.0, 0.0, 0.0]}
@@ -4755,6 +4797,31 @@ def test_on_elasticsearch_a_filter_nothing_matches_answers_the_empty_page(
     assert draws_sent(client) == ['count', 'knn']
     assert (row_keys(response), response.recordsTotal, response.recordsFiltered) == ([], 6, 0)
     assert told(caplog) == []
+
+
+@SHAPED
+def test_on_elasticsearch_a_pattern_that_matches_no_index_is_the_empty_page_and_scores_nothing(
+    shaped: dict[str, Any], caplog: pytest.LogCaptureFixture
+):
+    """PRD-E9, PRD-C21: a pattern before its first index is answered with no shard and no `aggregations` (RUN on 9.5.7):
+    nothing is there to score, so the count leaves the request to the knn draw, as any count of none does, and the page
+    is empty. Each of the four answers without a shard is told. Catches the missing `aggregations` read as a count,
+    which fails the request or sends a script for nothing, and a count of nested vectors that says nothing."""
+
+    class NoIndex(ElasticCluster):
+        def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+            self.searches.append(body)
+            no_shard = {'total': 0, 'successful': 0, 'skipped': 0, 'failed': 0}
+            return answer([], 0) | {'_shards': no_shard}
+
+        def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+            return {'count': 0, '_shards': {'total': 0, 'successful': 0, 'skipped': 0, 'failed': 0}}
+
+    client = NoIndex()
+    response = asyncio.run(elastic_answered(vector_table(**shaped), request(*NAMES), client, **nearest(QUERY)))
+    assert (response.error, response.data, response.recordsTotal, response.recordsFiltered) == (None, [], 0, 0)
+    assert draws_sent(client) == ['count', 'knn']
+    assert [record.getMessage() for record in caplog.records] == ['opensearch_answer_no_shard'] * 4
 
 
 def test_on_elasticsearch_a_plain_object_on_the_vector_fields_path_is_drawn_exactly():

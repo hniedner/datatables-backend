@@ -20,6 +20,7 @@ import inspect
 import json
 import logging
 import math
+import pickle
 import re
 import sys
 import time
@@ -232,6 +233,7 @@ def test_a_dotted_path_through_a_value_that_is_no_object_reads_nothing(meta: obj
 NOT_COVERED = [
     {'_shards': {'total': 2, 'successful': 1, 'failed': 1}},
     {'_shards': {'total': 2, 'successful': 1, 'failed': 0}},  # SPEC-E9.1: a shard missing, none counted as failed
+    {'_shards': {'total': 2, 'successful': 2, 'failed': 1}},  # SPEC-E9.1: one counted as failed, none as missing
     {'timed_out': True},  # SPEC-E9.4: every shard answered, and the search timed out
     {'_shards': {'total': 2, 'successful': 2}},  # no failed count: cannot be checked
     {'_shards': {'total': 2, 'failed': 0}},  # nor without the count of those that answered
@@ -1592,9 +1594,11 @@ def test_all_rows_are_one_search_sized_by_the_count_that_ran_before_it(
 
 @pytest.mark.parametrize('start', [5, 9], ids=['at-the-end', 'past-the-end'])
 def test_all_rows_from_past_the_end_are_an_empty_page_and_no_search(start: int):
-    """SPEC-C12.8 with PRD-C3: a size of 0 needs no search."""
+    """SPEC-C12.8 with PRD-C3: a size of 0 needs no search. The page names its `data`, as every other page does, so a
+    route that leaves out unset fields (`response_model_exclude_unset`) still sends DataTables the rows it reads."""
     client = Docs(5)
     response = bounded(10).fetch_sync(every_row(start=start), client)
+    assert response.model_dump(exclude_unset=True)['data'] == []
     assert (response.errorCode, response.recordsTotal, response.recordsFiltered, response.data) == (None, 5, 5, [])
     assert client.searches == []
 
@@ -1729,17 +1733,18 @@ async def test_an_answer_object_is_read_from_its_body_by_both_fetches(start: int
 
 def test_partial_answer_reads_an_answer_object_from_its_body(caplog: pytest.LogCaptureFixture):
     """SPEC-L1.1, SPEC-E14.2: `partial_answer` judges an `ObjectApiResponse` by its `body`, the complete one and the
-    partial one, and an object with no `body` to read stays unverifiable, and is logged as any unverifiable answer is.
-    Catches the object taken for unverifiable, and its body taken for complete without being read."""
+    partial one, and an object with no `body` to read stays unverifiable, and is logged as any unverifiable answer is:
+    with the index and `answer` as what could not be read (PRD-E14). Catches the object taken for unverifiable, its body
+    taken for complete without being read, and an ERROR that does not say which index answered it."""
     complete = {'timed_out': False, '_shards': SHARDS}
     assert partial_answer(elastic_answer(complete), index='docs') is False
     assert partial_answer(elastic_answer({**complete, '_shards': PARTIAL}), index='docs') is True
     caplog.clear()
     assert partial_answer(SimpleNamespace(body=None), index='docs') is True
     assert partial_answer(object(), index='docs') is True
-    assert [(record.levelname, record.msg) for record in logged(caplog)] == [
-        ('ERROR', 'opensearch_answer_unverifiable')
-    ] * 2
+    records = logged(caplog)
+    assert [(record.levelname, record.msg) for record in records] == [('ERROR', 'opensearch_answer_unverifiable')] * 2
+    assert [(vars(record)['index'], vars(record)['unreadable']) for record in records] == [('docs', ['answer'])] * 2
 
 
 # -- the document id: shown, never searched, sorted or used as the key (PRD-D11, issue #96) ---
@@ -1927,8 +1932,21 @@ def test_columns_read_from_an_apps_settings_send_and_answer_what_the_same_column
 def test_an_index_column_takes_its_name_alone_by_position():
     """PRD-D1: every option is a keyword, as `Column`'s are, `text`, `number` and `scaling_factor` too. Catches one taken by
     position, which an app would then rely on and an option added later would move."""
-    parameters = inspect.signature(IndexColumn).parameters.values()
-    assert [each.name for each in parameters if each.kind is not each.KEYWORD_ONLY] == ['name']
+    with pytest.raises(TypeError):
+        cast('Any', IndexColumn)('id', 'keyword')
+
+
+def test_a_request_restored_from_a_pickle_sends_what_the_request_itself_does():
+    """PRD-F28: an app may parse a request in its web process and answer it in a worker, to which it goes by pickle: its
+    texts are then equal to the library's and not the same objects. A SearchBuilder tree of both logics sends the same
+    query. Catches a group's `AND` told by identity, whose rows then match any of its conditions."""
+    tree = nested(4, 'title')
+    params = request(*NAMES, searchBuilder=tree)
+    sent, restored = Client(), Client()
+    table.fetch_sync(params, sent)
+    table.fetch_sync(pickle.loads(pickle.dumps(params)), restored)  # noqa: S301  # the test's own bytes
+    assert query(sent) != []
+    assert restored.searches == sent.searches
 
 
 # -- a boolean column ---
