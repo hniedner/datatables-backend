@@ -1,0 +1,359 @@
+name: Mutation
+
+# Mutation testing of the whole library (#714): scripts/mutation.py changes one thing at a time and runs the tests that
+# cover it. It is started by hand before a release, never by a push: a run takes about an hour of 16 runners. The
+# artifact `mutation-results` holds one line for each mutant.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Every mutant, and which offline test runs which line. A failing test stops the run here, so a mutant is never
+  # called killed by a test that fails without it.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COVERAGE_CORE: ctrace
+      DTB_REQUIRE_SQLITE_VEC: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: '3.14'
+      - run: uv sync --locked --group mutation --group recipes --group duckdb
+      - run: uv run --no-sync python scripts/mutation.py plan mutants.jsonl
+      - run: uv run --no-sync pytest tests --cov=datatables_backend --cov-context=test --cov-report=
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-plan
+          path: |
+            mutants.jsonl
+            .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  offline:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    env:
+      DTB_REQUIRE_SQLITE_VEC: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: '3.14'
+      - run: uv sync --locked --group mutation --group recipes --group duckdb
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mutation-plan
+          path: plan
+      - env:
+          SHARD: ${{ matrix.shard }}
+        run: >-
+          uv run --no-sync python scripts/mutation.py run plan/mutants.jsonl plan/.coverage "results-$SHARD.jsonl"
+          --shard "$SHARD" --shards 16 --workers 4 --minutes 160
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-offline-${{ matrix.shard }}
+          path: results-*.jsonl
+          retention-days: 30
+
+  # What no offline test killed, on the servers whose tests run the changed line. Each leg is a job of ci.yml with its
+  # image, environment and tests, which say why each setting is there; the coverage run is its control. `modules` keeps
+  # a leg to its backend, and `reset` empties the server before each mutant, so what one leaves cannot kill the next.
+  servers:
+    needs: offline
+    name: servers (${{ matrix.leg }}, ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 14 # leaves runners to the other workflows
+      matrix:
+        leg: [postgresql, postgresql-checks, postgresql-shared, postgresql-django, mysql, mariadb, oracle, sqlserver, duckdb, opensearch, elasticsearch, elasticsearch-8, mongodb]
+        shard: [0, 1, 2, 3]
+        include:
+          - leg: postgresql
+            image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
+            port: '5432:5432'
+            options: -e POSTGRES_PASSWORD=dtb-test-only -e POSTGRES_DB=dtb
+            modules: '(^|/)(sqlalchemy|vector|pgvector|inside|declaration|nearest)[.]py'
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector.py tests/test_django.py
+            environment: |
+              DTB_SQL_URL=postgresql+psycopg://postgres:dtb-test-only@127.0.0.1:5432/dtb
+              DTB_SQL_ASYNC_URL=postgresql+psycopg_async://postgres:dtb-test-only@127.0.0.1:5432/dtb
+              DTB_SQL_DIALECT=postgresql
+              PGTZ=Pacific/Kiritimati
+            setup: |
+              for _ in $(seq 60); do docker exec "$SERVER" psql -q -h 127.0.0.1 -U postgres -d dtb -c 'CREATE EXTENSION IF NOT EXISTS vector' && break; sleep 2; done
+            reset: |
+              docker exec "$SERVER" psql -q -h 127.0.0.1 -U postgres -c 'DROP DATABASE IF EXISTS dtb WITH (FORCE)' -c 'DROP DATABASE IF EXISTS dtb_test_vec_ext WITH (FORCE)' -c 'DROP DATABASE IF EXISTS dtb_test_django_other WITH (FORCE)' -c 'CREATE DATABASE dtb'
+              docker exec "$SERVER" psql -q -h 127.0.0.1 -U postgres -d dtb -c 'CREATE EXTENSION vector'
+          - leg: postgresql-checks
+            image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
+            port: '5432:5432'
+            options: -e POSTGRES_PASSWORD=dtb-test-only -e POSTGRES_DB=dtb
+            modules: '_sqlalchemy/vector_check'
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector.py tests/test_django.py
+            environment: |
+              DTB_SQL_URL=postgresql+psycopg://postgres:dtb-test-only@127.0.0.1:5432/dtb
+              DTB_SQL_ASYNC_URL=postgresql+psycopg_async://postgres:dtb-test-only@127.0.0.1:5432/dtb
+              DTB_SQL_DIALECT=postgresql
+              PGTZ=Pacific/Kiritimati
+            setup: |
+              for _ in $(seq 60); do docker exec "$SERVER" psql -q -h 127.0.0.1 -U postgres -d dtb -c 'CREATE EXTENSION IF NOT EXISTS vector' && break; sleep 2; done
+            reset: |
+              docker exec "$SERVER" psql -q -h 127.0.0.1 -U postgres -c 'DROP DATABASE IF EXISTS dtb WITH (FORCE)' -c 'DROP DATABASE IF EXISTS dtb_test_vec_ext WITH (FORCE)' -c 'DROP DATABASE IF EXISTS dtb_test_django_other WITH (FORCE)' -c 'CREATE DATABASE dtb'
+              docker exec "$SERVER" psql -q -h 127.0.0.1 -U postgres -d dtb -c 'CREATE EXTENSION vector'
+          - leg: postgresql-shared
+            image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
+            port: '5432:5432'
+            options: -e POSTGRES_PASSWORD=dtb-test-only -e POSTGRES_DB=dtb
+            modules: '_sqlalchemy/(conditions|functions|exact)'
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector.py tests/test_django.py
+            environment: |
+              DTB_SQL_URL=postgresql+psycopg://postgres:dtb-test-only@127.0.0.1:5432/dtb
+              DTB_SQL_ASYNC_URL=postgresql+psycopg_async://postgres:dtb-test-only@127.0.0.1:5432/dtb
+              DTB_SQL_DIALECT=postgresql
+              PGTZ=Pacific/Kiritimati
+            setup: |
+              for _ in $(seq 60); do docker exec "$SERVER" psql -q -h 127.0.0.1 -U postgres -d dtb -c 'CREATE EXTENSION IF NOT EXISTS vector' && break; sleep 2; done
+            reset: |
+              docker exec "$SERVER" psql -q -h 127.0.0.1 -U postgres -c 'DROP DATABASE IF EXISTS dtb WITH (FORCE)' -c 'DROP DATABASE IF EXISTS dtb_test_vec_ext WITH (FORCE)' -c 'DROP DATABASE IF EXISTS dtb_test_django_other WITH (FORCE)' -c 'CREATE DATABASE dtb'
+              docker exec "$SERVER" psql -q -h 127.0.0.1 -U postgres -d dtb -c 'CREATE EXTENSION vector'
+          - leg: postgresql-django
+            image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
+            port: '5432:5432'
+            options: -e POSTGRES_PASSWORD=dtb-test-only -e POSTGRES_DB=dtb
+            modules: '_sqlalchemy/(lists|stored|ranked|running)|(^|/)django[.]py|_django/(child_text|connection|source)'
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector.py tests/test_django.py
+            environment: |
+              DTB_SQL_URL=postgresql+psycopg://postgres:dtb-test-only@127.0.0.1:5432/dtb
+              DTB_SQL_ASYNC_URL=postgresql+psycopg_async://postgres:dtb-test-only@127.0.0.1:5432/dtb
+              DTB_SQL_DIALECT=postgresql
+              PGTZ=Pacific/Kiritimati
+            setup: |
+              for _ in $(seq 60); do docker exec "$SERVER" psql -q -h 127.0.0.1 -U postgres -d dtb -c 'CREATE EXTENSION IF NOT EXISTS vector' && break; sleep 2; done
+            reset: |
+              docker exec "$SERVER" psql -q -h 127.0.0.1 -U postgres -c 'DROP DATABASE IF EXISTS dtb WITH (FORCE)' -c 'DROP DATABASE IF EXISTS dtb_test_vec_ext WITH (FORCE)' -c 'DROP DATABASE IF EXISTS dtb_test_django_other WITH (FORCE)' -c 'CREATE DATABASE dtb'
+              docker exec "$SERVER" psql -q -h 127.0.0.1 -U postgres -d dtb -c 'CREATE EXTENSION vector'
+          - leg: mysql
+            image: mysql:8.4@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
+            port: '3306:3306'
+            options: -e MYSQL_ROOT_PASSWORD=dtb-test-only -e MYSQL_DATABASE=dtb
+            modules: 'conditions|functions|exact|lists|stored'
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
+            environment: |
+              DTB_SQL_URL=mysql+pymysql://root:dtb-test-only@127.0.0.1:3306/dtb
+              DTB_SQL_ASYNC_URL=mysql+aiomysql://root:dtb-test-only@127.0.0.1:3306/dtb
+              DTB_SQL_DIALECT=mysql
+            setup: |
+              for _ in $(seq 90); do docker exec "$SERVER" mysql -h 127.0.0.1 -uroot -pdtb-test-only -e 'SELECT 1' dtb && break; sleep 2; done
+            reset: |
+              docker exec "$SERVER" mysql -h 127.0.0.1 -uroot -pdtb-test-only -e 'DROP DATABASE IF EXISTS dtb; DROP DATABASE IF EXISTS dtb_test_vec_other; CREATE DATABASE dtb'
+          - leg: mariadb
+            image: mariadb:12.3@sha256:4aaf88b3106382c8c18e49f0cec60267be618fc22f858c4503afb2a2555afed3
+            port: '3306:3306'
+            options: -e MARIADB_ROOT_PASSWORD=dtb-test-only -e MARIADB_DATABASE=dtb
+            modules: 'mariadb|conditions|functions|exact|lists|stored'
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector_mariadb.py
+            environment: |
+              DTB_SQL_URL=mariadb+pymysql://root:dtb-test-only@127.0.0.1:3306/dtb
+              DTB_SQL_ASYNC_URL=mariadb+aiomysql://root:dtb-test-only@127.0.0.1:3306/dtb
+              DTB_SQL_DIALECT=mariadb
+            setup: |
+              for _ in $(seq 90); do docker exec "$SERVER" mariadb -h 127.0.0.1 -uroot -pdtb-test-only -e 'SELECT 1' dtb && break; sleep 2; done
+            reset: |
+              docker exec "$SERVER" mariadb -h 127.0.0.1 -uroot -pdtb-test-only -e 'DROP DATABASE IF EXISTS dtb; DROP DATABASE IF EXISTS dtb_test_vec_other; CREATE DATABASE dtb'
+          - leg: oracle
+            image: gvenzl/oracle-free:23.26.4-faststart@sha256:fbcb151fb81c13e6182ccaaa86443da3a623c0998a70c45ca043a75817cd18ef
+            port: '1521:1521'
+            options: -e ORACLE_PASSWORD=Dtb-test-only-1 -e APP_USER=dtb_test -e APP_USER_PASSWORD=Dtb-test-only-1
+            modules: 'oracle|conditions|functions|exact|lists|stored'
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector_oracle.py
+            environment: |
+              DTB_SQL_URL=oracle+oracledb://dtb_test:Dtb-test-only-1@127.0.0.1:1521/?service_name=FREEPDB1
+              DTB_SQL_ASYNC_URL=oracle+oracledb_async://dtb_test:Dtb-test-only-1@127.0.0.1:1521/?service_name=FREEPDB1
+              DTB_SQL_DIALECT=oracle
+              DTB_REQUIRE_ORACLE_TEXT=1
+            setup: |
+              for _ in $(seq 60); do docker exec "$SERVER" healthcheck.sh && break; sleep 5; done
+              docker exec -i "$SERVER" sqlplus -s / as sysdba <<'SQL'
+              WHENEVER SQLERROR EXIT FAILURE
+              ALTER SYSTEM SET vector_memory_size=400M SCOPE=SPFILE;
+              SHUTDOWN IMMEDIATE
+              STARTUP
+              ALTER PLUGGABLE DATABASE ALL OPEN;
+              ALTER SESSION SET CONTAINER=FREEPDB1;
+              CREATE USER dtb_test_other IDENTIFIED BY "Dtb-test-only-1" QUOTA UNLIMITED ON users;
+              GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW TO dtb_test_other;
+              EXIT
+              SQL
+              for _ in $(seq 60); do
+                if docker exec "$SERVER" healthcheck.sh; then exit 0; fi
+                sleep 5
+              done
+              exit 1
+            reset: |
+              docker exec -i "$SERVER" sqlplus -s dtb_test/Dtb-test-only-1@127.0.0.1:1521/FREEPDB1 <<'SQL'
+              WHENEVER SQLERROR EXIT FAILURE
+              BEGIN
+                FOR o IN (SELECT object_type t, object_name n FROM user_objects WHERE object_type IN ('VIEW', 'SYNONYM')) LOOP
+                  EXECUTE IMMEDIATE 'DROP ' || o.t || ' "' || o.n || '"';
+                END LOOP;
+                -- Of a vector or a text index Oracle keeps tables of its own, which go with their table
+                FOR o IN (SELECT table_name n FROM user_tables WHERE table_name NOT LIKE 'DR$%' AND table_name NOT LIKE 'VECTOR$%' AND nested = 'NO') LOOP
+                  BEGIN
+                    EXECUTE IMMEDIATE 'DROP TABLE "' || o.n || '" CASCADE CONSTRAINTS PURGE';
+                  EXCEPTION
+                    WHEN OTHERS THEN NULL; -- the tests drop their own first
+                  END;
+                END LOOP;
+              END;
+              /
+              SQL
+          - leg: sqlserver
+            image: mcr.microsoft.com/mssql/server:2025-CU11-GDR1-ubuntu-24.04@sha256:8b39805405ae65bd6342cc9e848ee8fe33f7af819b85899654610c368ebfb901
+            port: '1433:1433'
+            options: -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=Dtb-test-only-1
+            modules: 'mssql|conditions|functions|exact|lists|stored'
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector_sqlserver.py
+            environment: |
+              DTB_SQL_URL=mssql+pyodbc://sa:Dtb-test-only-1@localhost:1433/dtb?driver=ODBC+Driver+18+for+SQL+Server&TrustServerCertificate=yes
+              DTB_SQL_ASYNC_URL=mssql+aioodbc://sa:Dtb-test-only-1@localhost:1433/dtb?driver=ODBC+Driver+18+for+SQL+Server&TrustServerCertificate=yes
+              DTB_SQL_DIALECT=mssql
+            setup: |
+              for _ in $(seq 90); do docker exec "$SERVER" /opt/mssql-tools18/bin/sqlcmd -C -b -U sa -P Dtb-test-only-1 -Q 'CREATE DATABASE dtb' && break; sleep 2; done
+            reset: |
+              docker exec "$SERVER" /opt/mssql-tools18/bin/sqlcmd -C -b -U sa -P Dtb-test-only-1 -Q "IF DB_ID('dtb') IS NOT NULL BEGIN ALTER DATABASE dtb SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE dtb END"
+              docker exec "$SERVER" /opt/mssql-tools18/bin/sqlcmd -C -b -U sa -P Dtb-test-only-1 -Q "IF DB_ID('dtb_test_vec_other') IS NOT NULL BEGIN ALTER DATABASE dtb_test_vec_other SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE dtb_test_vec_other END"
+              docker exec "$SERVER" /opt/mssql-tools18/bin/sqlcmd -C -b -U sa -P Dtb-test-only-1 -Q 'CREATE DATABASE dtb'
+          - leg: duckdb # it needs no server: an empty image starts none
+            image: ''
+            port: '9999:9999'
+            modules: 'duckdb|conditions|functions|exact|lists|stored'
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
+            environment: |
+              DTB_SQL_URL=duckdb:///dtb_test.duckdb
+              DTB_SQL_DIALECT=duckdb
+          - leg: opensearch
+            image: opensearchproject/opensearch:3.10.0@sha256:02d6d6e40c820ae08233b60540aa5d3d9364d64e2dc724e38d6c8c794879b2a0
+            port: '9200:9200'
+            options: -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true
+            modules: 'opensearch'
+            files: tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py
+            environment: |
+              DTB_OPENSEARCH_URL=http://localhost:9200
+              DTB_REQUIRE_OPENSEARCH=1
+            setup: |
+              for _ in $(seq 90); do curl -fsS "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s" && break; sleep 2; done
+          - leg: elasticsearch
+            image: elasticsearch:9.5.7@sha256:6a49bc82dbe14b1619032578b0769e0ae56f0ddec5e4fe9e3eea1bf468e22500
+            port: '9200:9200'
+            options: -e discovery.type=single-node -e xpack.security.enabled=false
+            modules: 'opensearch'
+            files: tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py
+            environment: |
+              DTB_OPENSEARCH_URL=http://localhost:9200
+              DTB_REQUIRE_OPENSEARCH=1
+            setup: |
+              for _ in $(seq 90); do curl -fsS "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s" && break; sleep 2; done
+          - leg: elasticsearch-8
+            image: elasticsearch:8.19.26@sha256:7c241dfffb830f9603c8734dbc8d93e6e010e28bd75fececdf609736c7daeefe
+            port: '9200:9200'
+            options: -e discovery.type=single-node -e xpack.security.enabled=false
+            modules: 'opensearch'
+            files: tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py
+            environment: |
+              DTB_OPENSEARCH_URL=http://localhost:9200
+              DTB_REQUIRE_OPENSEARCH=1
+            setup: |
+              for _ in $(seq 90); do curl -fsS "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s" && break; sleep 2; done
+              uv pip install 'elasticsearch[async]>=8.19,<9'
+          - leg: mongodb
+            image: mongo:9.0.9@sha256:798193aa1672bb8afd04afd2d1cca5db88e9f2f4a269215e984fbb9ecebcdee5
+            port: '27017:27017'
+            modules: 'mongodb'
+            files: tests/test_mongodb_live.py tests/test_reference_mongodb.py
+            environment: |
+              DTB_MONGODB_URL=mongodb://localhost:27017
+              DTB_REQUIRE_MONGODB=1
+            setup: |
+              for _ in $(seq 60); do docker exec "$SERVER" mongosh --quiet --eval 'db.runCommand({ping: 1})' && break; sleep 2; done
+    services:
+      server:
+        image: ${{ matrix.image }}
+        ports: ['${{ matrix.port }}']
+        options: ${{ matrix.options }}
+    env:
+      TZ: America/Adak # as ci.yml's legs, far from UTC
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: '3.14'
+      - if: matrix.leg == 'sqlserver'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/packages-microsoft-prod.deb" \
+            "https://packages.microsoft.com/config/ubuntu/$(lsb_release -rs)/packages-microsoft-prod.deb"
+          sudo dpkg -i "$RUNNER_TEMP/packages-microsoft-prod.deb"
+          sudo apt-get update -q
+          sudo ACCEPT_EULA=Y apt-get install -q -y msodbcsql18 unixodbc
+          odbcinst -q -d | grep -Fx '[ODBC Driver 18 for SQL Server]'
+      - run: uv sync --locked --group mutation --group containers --group duckdb
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mutation-plan
+          path: plan
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutation-offline-*
+          path: offline
+          merge-multiple: true
+      - name: Run the mutants no offline test killed
+        env:
+          SERVER: ${{ job.services.server.id }}
+          ENVIRONMENT: ${{ matrix.environment }}
+          SETUP: ${{ matrix.setup }}
+          RESET: ${{ matrix.reset }}
+          MODULES: ${{ matrix.modules }}
+          FILES: ${{ matrix.files }}
+          LEG: ${{ matrix.leg }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          while read -r line; do export "${line?}"; done <<< "$(grep . <<< "$ENVIRONMENT")"
+          bash -c "$SETUP"
+          read -ra files <<< "$FILES"
+          COVERAGE_CORE=ctrace uv run --no-sync pytest "${files[@]}" --cov=datatables_backend --cov-context=test --cov-report=
+          uv run --no-sync python scripts/mutation.py run plan/mutants.jsonl .coverage "results-$LEG-$SHARD.jsonl" \
+            --only offline/*.jsonl --modules "$MODULES" --leg "$LEG" --shard "$SHARD" --shards 4 --reset "$RESET" --limit 600
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-${{ matrix.leg }}-${{ matrix.shard }}
+          path: results-*.jsonl
+          retention-days: 30
