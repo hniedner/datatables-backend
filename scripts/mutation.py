@@ -370,9 +370,18 @@ class Runner:
         finally:
             path.write_text(original)
 
+    def emptied(self) -> bool:
+        """Whether ``--reset`` succeeded, in two minutes at most: a server that hangs is as good as a dead one."""
+        try:
+            subprocess.run(
+                ['bash', '-e', '-c', self.reset], cwd=self.home, capture_output=True, check=True, timeout=120
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            return False
+        return True
+
     def pytest(self, tests: list[str]) -> Mutant:
-        reset = ['bash', '-e', '-c', self.reset]
-        if self.reset and subprocess.run(reset, cwd=self.home, capture_output=True, check=False).returncode:
+        if not self.emptied():
             return {'result': 'reset failed'}  # told as not run, and the others go on
         listed = self.home / 'mutation-tests.txt'
         listed.write_text('\n'.join(tests))
@@ -403,15 +412,15 @@ def verdict(code: int, out: str) -> Mutant:
 
 
 def wanted(args: argparse.Namespace) -> list[Mutant]:
-    """Every mutant of ``--modules``, or those no test of the results in ``--only`` killed."""
+    """Every mutant of ``--modules`` but those the results in ``--only`` have done with: one without a result there, as
+    its share was lost, is wanted too."""
     mutants = [each for each in read([args.mutants]) if re.search(args.modules, each['module'])]
-    return unkilled(mutants, best(read(args.only))) if args.only else mutants
+    done = done_with(args.only)
+    return [each for each in mutants if each['id'] not in done]
 
 
-def unkilled(mutants: list[Mutant], results: dict[int, Mutant]) -> list[Mutant]:
-    if lost := {each['id'] for each in mutants} - set(results):
-        raise SystemExit(f'{len(lost)} mutants have no earlier result ({min(lost)} is the first): a run was lost')
-    return [each for each in mutants if results[each['id']]['result'] not in ('killed', 'timeout', 'no change')]
+def done_with(results: Iterable[str]) -> set[int]:
+    return {each['id'] for each in read(results) if each['result'] in DONE}
 
 
 def run(args: argparse.Namespace) -> None:
@@ -424,10 +433,10 @@ def run(args: argparse.Namespace) -> None:
             log.write(json.dumps({**result, 'leg': args.leg}) + '\n')
             log.flush()  # a stopped run keeps what it has
     report(args)
-    check_judged(read(args.results))
+    check_judged(best(read(args.results)).values())
 
 
-def check_judged(results: list[Mutant]) -> None:
+def check_judged(results: Iterable[Mutant]) -> None:
     if faults := [each for each in results if each['result'] not in JUDGED]:
         raise SystemExit(f'{len(faults)} mutants were not judged')
 
@@ -439,6 +448,8 @@ def untested(chosen: list[tuple[Mutant, list[str]]]) -> list[Mutant]:
 
 def run_all(args: argparse.Namespace, covered: list[tuple[Mutant, list[str]]]) -> Iterator[Mutant]:
     """The results in the mutants' order; those not started after ``--minutes`` are ``not run``."""
+    if not covered:
+        return
     ends = time.monotonic() + args.minutes * 60
     runners: Queue[Runner] = Queue()
     for number in range(args.workers):
@@ -466,8 +477,10 @@ def read(paths: Iterable[str]) -> list[Mutant]:
 ORDER = ['killed', 'timeout', 'no change', 'survived', 'not run', 'uncovered']
 
 
+#: No later leg needs to run a mutant with one of these
+DONE = {'killed', 'timeout', 'no change'}
 #: A run on which every mutant has one of these did what it was asked
-JUDGED = {'killed', 'timeout', 'no change', 'survived', 'uncovered'}
+JUDGED = {*DONE, 'survived', 'uncovered'}
 
 
 def rank(result: Mutant) -> int:
@@ -483,8 +496,13 @@ def report(args: argparse.Namespace) -> None:
     print(len(results), 'mutants', dict(Counter(each['result'] for each in results)))
     print_modules(results)
     print('\n'.join(line(each) for each in left_over(results)))
-    if args.plan:
-        unkilled(read([args.plan]), {each['id']: each for each in results})  # stops where one has no result
+    check_complete(args.plan, results)
+
+
+def check_complete(plan: str, results: list[Mutant]) -> None:
+    lost = {each['id'] for each in read([plan] if plan else [])} - {each['id'] for each in results}
+    if lost:
+        raise SystemExit(f'{len(lost)} mutants have no result ({min(lost)} is the first): a run was lost')
 
 
 def print_modules(results: list[Mutant]) -> None:

@@ -508,13 +508,31 @@ def test_a_later_leg_takes_what_the_first_did_not_kill(shop: Path, tmp_path: Pat
     assert {each['id'] for each in told} == {survived['id'], uncovered['id']}
 
 
-def test_a_later_leg_stops_when_a_shard_is_missing(shop: Path, tmp_path: Path) -> None:
-    """The results of one shard of two: its mutants would be left out of every later leg without a word."""
+def test_a_later_leg_takes_what_a_lost_shard_held(shop: Path, tmp_path: Path) -> None:
+    """The results of one shard of two: the other's mutants would be left out of every later leg without a word."""
     here, lost = chosen(shop, 'drop operand name', "'many' -> 'manyx'")
-    only = write(tmp_path / '0.jsonl', [{**here, 'result': 'survived'}])
-    with pytest.raises(SystemExit, match=rf'^1 mutants have no earlier result \({lost["id"]} is the first\)'):
-        ran(shop, tmp_path, [here, lost], '--minutes', 0, '--only', only)
-    assert not (tmp_path / 'results.jsonl').exists()
+    only = write(tmp_path / '0.jsonl', [{**here, 'result': 'killed'}])
+    assert [each['id'] for each in ran(shop, tmp_path, [here, lost], '--minutes', 0, '--only', only)] == [lost['id']]
+
+
+def test_a_leg_with_nothing_to_run_passes(shop: Path, tmp_path: Path) -> None:
+    """Every mutant of its modules is killed already, or no test of its server covers one: the leg is green, whatever
+    the tests are that it would not run."""
+    root = shutil.copytree(shop, tmp_path / 'root')
+    (root / 'tests/test_history.py').write_text("open('.git/config')\n")
+    killed, uncovered = chosen(shop, "'many' -> 'manyx'", "'never run' -> 'never runx'")
+    only = write(tmp_path / '0.jsonl', [{**killed, 'result': 'killed'}, {**uncovered, 'result': 'uncovered'}])
+    told = ran(root, tmp_path, [killed, uncovered], '--only', only)
+    assert [(each['id'], each['result']) for each in told] == [(uncovered['id'], 'uncovered')]
+
+
+def test_a_run_repeated_into_the_same_results_passes_once_every_mutant_is_judged(shop: Path, tmp_path: Path) -> None:
+    """The results are appended to, so an earlier failed reset stays in the file beside the later kill."""
+    mutants, results = write(tmp_path / 'mutants.jsonl', chosen(shop, "'many' -> 'manyx'")), tmp_path / 'results.jsonl'
+    command = ('run', mutants, shop / '.coverage', results, '--work', tmp_path / 'work', '--reset')
+    with pytest.raises(SystemExit):
+        tool(shop, *command, 'false')
+    assert "'killed': 1" in tool(shop, *command, 'true')
 
 
 def test_a_test_file_that_is_not_there_stops_the_run(shop: Path, tmp_path: Path) -> None:
@@ -547,7 +565,7 @@ def test_the_report_fails_where_a_mutant_of_the_plan_has_no_result(tmp_path: Pat
     one = write(tmp_path / '1.jsonl', [{'id': 1, **mutant, 'result': 'killed'}])
     two = write(tmp_path / '2.jsonl', [{'id': 2, **mutant, 'result': 'survived'}])
     assert tool(tmp_path, 'report', one, two, '--plan', plan).startswith('2 mutants')
-    with pytest.raises(SystemExit, match=r'^1 mutants have no earlier result \(2 is the first\)'):
+    with pytest.raises(SystemExit, match=r'^1 mutants have no result \(2 is the first\)'):
         tool(tmp_path, 'report', one, '--plan', plan)
 
 
