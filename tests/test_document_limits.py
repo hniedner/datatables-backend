@@ -117,6 +117,8 @@ ONE_OF_NONE: list[Any] = [
     {'bool': {'should': [], 'must_not': [{'term': {'deleted': True}}]}},
     {'bool': {'should': [], 'mustNot': [{'term': {'deleted': True}}]}},
     {'bool': {'should': [], 'minimum_should_match': '100%', 'filter': [_OWNER]}},
+    {'bool': {'should': [], 'filter': [_OWNER]}},
+    {'bool': {'should': [], 'must': [_OWNER], 'must_not': []}},
     {'bool': {'must': [], 'should': [], 'filter': None, 'must_not': []}},
     {'bool': {'filter': [{'term': {'public': True}}, _NONE]}},
     {'bool': {'filter': [{'bool': {'must': {'bool': {'filter': [_NONE]}}}}]}},
@@ -186,12 +188,10 @@ async def test_a_query_that_only_reads_as_a_limit_is_refused(entry: str, limit: 
 @pytest.mark.parametrize(
     'limit',
     [
-        {'bool': {'must': [{'term': {'tenant': 1}}], 'should': [], 'filter': []}},
         {'bool': {'must_not': [{'term': {'tenant': 2}}], 'should': [{'term': {'tenant': 1}}]}},
         {'bool': {'filter': [{'term': {'tenant': 1}}], 'should': [{'term': {'team': 1}}], 'minimum_should_match': 1}},
         {'range': {'level': {'lte': 3}}},
         {'term': {'range': {'value': None}}},
-        {'bool': {'filter': [{'term': {'tenant': 1}}], 'should': []}},
         {'bool': {'must': [], 'filter': []}},
         {'bool': {}},
         {'term': {'bool': {'value': 'a field of that name'}}},

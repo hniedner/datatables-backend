@@ -115,7 +115,8 @@ users = SQLTable(users_table, columns, total_cache=cache)
   sends, and where that calls a function or an operator it does not know to answer everybody alike, names a variable of the session or a table of the database's own, or holds a comment or a backslash, the total and the
   option lists are read on every request, whatever the `cache_namespace`. The first time, it logs the WARNING `datatables_cache_unused` with the word that decided it. The same goes for the option list of a column whose
   type is a class of yours that changes a value as it is read. To keep the cache, write the limit with the user's value, `docs.c.tenant == user.tenant`.
-  **It cannot see** a view that asks, a temporary table of each session, or an Oracle function written without parentheses (`app_ctx.tenant`): give such a table no cache.
+  **It cannot see** a view that asks, a temporary table of each session, a function that is written as a column (Oracle's `app_ctx.tenant`, PostgreSQL's `docs.visible` for `visible(docs)`), or one of yours that has the name
+  of a standard one (`position`): give such a table no cache.
   Rows scoped by anything the key cannot see share a total, so give each such scope a cache of its own: a database
   session's state (row-level security, a role, a schema search path, the current database), an option a listener sets
   per statement (`do_orm_execute`) or per copy of an engine (an event that reads an option of `execution_options()`;

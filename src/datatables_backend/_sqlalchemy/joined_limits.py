@@ -101,10 +101,16 @@ def _unwrapped(element: object) -> object:
 
 
 def _is_unread(element: object) -> bool:
-    """Whether SQLAlchemy writes ``element`` as it is: SQL text, a construct of the app's, and what a label or a
-    ``type_coerce()`` hides from it."""
+    """Whether SQLAlchemy writes ``element`` as it is: SQL text, a construct or an operator of the app's, and what a
+    label or a ``type_coerce()`` hides from it."""
     held = _unwrapped(element)
-    return held is not element or _is_text(held) or not type(held).__module__.startswith('sqlalchemy.')
+    return held is not element or _is_text(held) or _is_of_the_app(held)
+
+
+def _is_of_the_app(element: object) -> bool:
+    """Whether ``element`` is a construct or an operator of the app's (``.op('OR', precedence=10)``)."""
+    own = isinstance(getattr(element, 'operator', None), operators.custom_op)
+    return own or not type(element).__module__.startswith('sqlalchemy.')
 
 
 def _is_text(element: object) -> bool:

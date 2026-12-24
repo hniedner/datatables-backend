@@ -1372,15 +1372,66 @@ def test_a_value_as_a_limit_is_still_compared_with_true(db: Databases, limit: An
 
 
 @pytest.mark.parametrize(
+    'limit',
+    [
+        people.c.tenant,
+        bindparam('tenant', 7),
+        people.c.tenant + 0,
+        -people.c.tenant,
+        func.coalesce(people.c.tenant, 0),
+        cast(people.c.tenant, String),
+        case((people.c.id == 1, 2), else_=1),
+        type_coerce(people.c.tenant, Integer),
+        people.c.tenant.label('mine'),
+        and_(people.c.tenant, people.c.id > 0),
+        or_(people.c.id == 1, and_(people.c.active, people.c.tenant)),
+        not_(people.c.tenant),
+        people.c.id.in_(select(notes.c.person_id).where(notes.c.person_id, notes.c.id > 0)),
+    ],
+    ids=lambda limit: str(limit).replace('\n', ' ')[:40],
+)
+def test_a_value_in_place_of_a_condition_is_refused(db: Databases, limit: Any):
+    """PRD-F31: `scope=docs.c.tenant`, a comparison somebody left out, shows on SQLite, DuckDB and MySQL every row whose
+    tenant is not 0. Catches it passed on, by itself and as a part of the app's own condition."""
+    with pytest.raises(SchemaError, match=r'^scope is or holds a value of type \w+ in place of a condition'):
+        table_of(people).fetch_sync(request('id'), db.session, scope=limit)
+
+
+@pytest.mark.parametrize(
+    'limit',
+    [
+        func.coalesce(people.c.active, false()),
+        people.c.team_id.bitwise_and(1),
+        people.c.name.op('LIKE')('%n%'),
+        cast(people.c.active, Boolean),
+        func.instr(people.c.name, 'n'),
+    ],
+    ids=['a-boolean-function', 'a-flag-in-a-number', 'an-own-operator', 'a-boolean-cast', 'a-function-of-no-type'],
+)
+def test_a_value_that_may_stand_for_a_condition_is_not_refused(db: Databases, limit: Any):
+    """PRD-F31: catches a right limit refused for a type SQLAlchemy does not know or an operator it does not read."""
+    kept = db.paired(people, limit)
+    assert len(kept) > 0
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == kept
+
+
+@pytest.mark.parametrize(
     ('scope', 'kept'),
     [
         (and_(text(_OPEN), people.c.tenant == THEIRS), [2]),
         (or_(and_(text(_OPEN), people.c.tenant == THEIRS), people.c.id == 3), [2, 3]),
         (and_(not_(literal_column(_OPEN, Boolean)), people.c.tenant == THEIRS), [4]),
+        (
+            and_(
+                (people.c.id == 1).op('OR', precedence=10, return_type=Boolean())(people.c.active),
+                people.c.tenant == THEIRS,
+            ),
+            [2],
+        ),
         (people.c.id.in_(select(profiles.c.person_id).where(text('user = 1 OR group_id = 1'), _IS_USERS)), [1]),
         (exists().where(_LINKED, text('group_id = 1 OR group_id = 2'), _IS_USERS), [1]),
     ],
-    ids=['and', 'and-in-an-or', 'not', 'in-a-subquery', 'in-an-exists'],
+    ids=['and', 'and-in-an-or', 'not', 'an-own-operator', 'in-a-subquery', 'in-an-exists'],
 )
 def test_sql_text_inside_a_limit_ends_no_condition_around_it(db: Databases, scope: Any, kept: list[int]):
     """PRD-F31: text with an OR inside an `and_()`, a `not_()` or a subquery of the app's is one condition of it. Catches

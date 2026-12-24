@@ -19,6 +19,8 @@ from typing import cast
 from sqlalchemy import BinaryExpression
 from sqlalchemy import BindParameter
 from sqlalchemy import Boolean
+from sqlalchemy import Case
+from sqlalchemy import Cast
 from sqlalchemy import ColumnClause
 from sqlalchemy import ColumnElement
 from sqlalchemy import FromClause
@@ -26,17 +28,18 @@ from sqlalchemy import Join
 from sqlalchemy import Label
 from sqlalchemy import Lateral
 from sqlalchemy import ScalarSelect
+from sqlalchemy import Select
 from sqlalchemy import SelectBase
 from sqlalchemy import SQLColumnExpression
 from sqlalchemy import TableValuedAlias
 from sqlalchemy import TextClause
+from sqlalchemy import TypeCoerce
 from sqlalchemy import UnaryExpression
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import BooleanClauseList
 from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import Grouping
 from sqlalchemy.sql.functions import FunctionElement
-from sqlalchemy.sql.functions import ReturnTypeFromArgs
 from sqlalchemy.sql.selectable import FromGrouping
 from sqlalchemy.sql.visitors import iterate
 from sqlalchemy.types import NullType
@@ -176,38 +179,56 @@ def _condition(limit: object, argument: str) -> ClauseElement:
 _COMPUTES = frozenset(
     (
         *(operators.add, operators.sub, operators.mul, operators.truediv, operators.floordiv, operators.mod),
-        *(operators.neg, operators.concat_op),
+        *(operators.neg, operators.concat_op, operators.collate),
     )
 )
+#: What takes a condition and gives another: ``not_()``, and SQLAlchemy's reading of a value as one
+_OF_A_CONDITION = frozenset((operators.inv, operators.is_true, operators.is_false))
 
 
 def _refuse_a_bare_value(limit: ClauseElement, argument: str) -> None:
-    """Raise ``SchemaError`` for a value that is no boolean as the limit or as a part of its ``and_()`` and ``or_()``: a
-    comparison somebody left out, for which SQLite, DuckDB and MySQL show every row whose value is not 0."""
-    for part in _conditions(limit):
-        kind = impl_of(cast('ColumnElement[object]', part).type) if _is_a_value(part) else None
-        if not isinstance(kind, Boolean | NullType | None):
-            raise SchemaError(
-                f'{argument} is or holds a value of type {type(kind).__name__} in place of a condition: a database may '
-                'show every row whose value is not 0. Compare it with what it must be, as in people.c.tenant == 7, '
-                'and a number that stands for true or false with 1.'
-            )
+    """Raise ``SchemaError`` for a value that is no boolean where a condition stands, in the limit or in a subquery of
+    it: a comparison somebody left out, for which SQLite, DuckDB and MySQL show every row whose value is not 0."""
+    kinds = (impl_of(cast('ColumnElement[object]', each).type) for each in filter(_is_a_value, _all_conditions(limit)))
+    wrong = next((kind for kind in kinds if not isinstance(kind, Boolean | NullType)), None)
+    if wrong is not None:
+        raise SchemaError(
+            f'{argument} is or holds a value of type {type(wrong).__name__} in place of a condition: a database may '
+            'show every row whose value is not 0. Compare it with what it must be, as in people.c.tenant == 7, '
+            'and a number that stands for true or false with 1.'
+        )
+
+
+def _all_conditions(limit: ClauseElement) -> Iterator[ClauseElement]:
+    read = (each._where_criteria for each in iterate(limit) if isinstance(each, Select))  # pyright: ignore[reportPrivateUsage]
+    return chain.from_iterable(map(_conditions, chain((limit,), *read)))
 
 
 def _conditions(limit: ClauseElement) -> Iterator[ClauseElement]:
-    """The parts that ``limit``, an ``and_()`` or an ``or_()``, joins at any depth, or ``limit`` itself."""
-    held = cast('ClauseElement', limit.element) if isinstance(limit, Grouping | Label) else limit
-    if isinstance(held, BooleanClauseList):
-        yield from chain.from_iterable(map(_conditions, cast('Iterable[ClauseElement]', held.clauses)))
+    """The conditions that ``limit`` is made of by any ``and_()``, ``or_()`` and ``not_()``, or ``limit`` itself."""
+    held = _joined_in(limit)
+    if held is None:
+        yield limit
     else:
-        yield held
+        yield from chain.from_iterable(map(_conditions, held))
+
+
+def _joined_in(limit: ClauseElement) -> Iterable[ClauseElement] | None:
+    if isinstance(limit, BooleanClauseList):
+        return cast('Iterable[ClauseElement]', limit.clauses)
+    if isinstance(limit, Grouping | Label) or (
+        isinstance(limit, UnaryExpression) and limit.operator in _OF_A_CONDITION
+    ):
+        return (cast('ClauseElement', limit.element),)
+    return None
 
 
 def _is_a_value(part: ClauseElement) -> bool:
-    """Whether ``part`` is a column, a bound value, a function of the type of what it is given, or a computation."""
+    """Whether ``part`` is a column, a bound value, a function, a ``case()``, a ``cast()`` or a computation, whose type
+    says what it is."""
     if isinstance(part, BinaryExpression | UnaryExpression):
         return part.operator in _COMPUTES
-    return isinstance(part, ColumnClause | BindParameter | ReturnTypeFromArgs)
+    return isinstance(part, ColumnClause | BindParameter | FunctionElement | Case | Cast | TypeCoerce)
 
 
 def _no_condition(given: object, argument: str) -> TypeError:

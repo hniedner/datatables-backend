@@ -11,7 +11,8 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 found. The advisory [GHSA-5gm9-f46w-397w](https://github.com/hniedner/datatables-backend/security/advisories/GHSA-5gm9-f46w-397w) lists each case with its first version; its fix in 2.8.0 was incomplete. There is no fixed
 0.x or 1.x. Write `datatables-backend>=2.8.2,<3`: an exact pin or a lock file keeps the version it names.
 
-**From 2.7.0 or older, read "When you upgrade" and "Upgrade impact" of 2.8.0 first:** what it refuses, this release refuses too, and an app may not start until a limit is corrected.
+**From 2.7.0 or older, read "When you upgrade", "Two more limits that showed everything are refused" and "Upgrade impact" of 2.8.0 too:** what it refuses, this release refuses, and an app may not start until a limit is
+corrected.
 
 ### Are you affected?
 
@@ -20,18 +21,22 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 | Your code has | With | What could happen |
 | --- | --- | --- |
 | any table on a route that strangers can reach | every backend | a small malformed request took gigabytes of memory |
-| `options=True` | every backend | one request got hundreds of option lists |
-| `text(`, `literal_column(`, `@compiles`, `.op('OR'` in a limit, with an `OR` | `SQLTable` | rows past the other limit, or past the user's search |
+| up to 2.7.0: a limit on another table than the source; `or_(*...)` or `should` of a list that may be empty; `scope=... and {` | all but `DjangoTable` | every row |
+| `text(`, `literal_column(`, `@compiles`, `.op('OR'` in a limit or in the condition of a `full_text_search`, with an `OR` | `SQLTable` | rows past the other limit, or past the user's search |
 | `:name` or `bindparam('name'` in two limits, or in a limit and the source | `SQLTable` | the value of one was used for both |
-| a limit that reads the table of `ChildVectors` or `ChildText` in `not_in(` or `~exists(` | `SQLTable` | hidden rows were counted |
+| a limit that reads the table of `ChildVectors` or `ChildText` and one more in a `not_in(` | `SQLTable` | hidden rows were counted |
 | a `unique_key` that two tenants' rows can share, with `distance_column` or a chunk's columns | `SQLTable` | the distance or chunk of the other tenant's row |
-| a limit without a comparison, as `scope=docs.c.tenant` | `SQLTable` | every row whose value is not 0 |
+| a limit without a comparison, as `scope=docs.c.tenant` | `SQLTable` on SQLite, DuckDB, MySQL | every row whose value is not 0 |
 | `extra(` or `RawSQL` that names a joined table | `DjangoTable` | rows of another owner |
-| `should`, `range`, `wrapper` in a limit | `SearchTable` | a limit that limits nothing |
+| `should`, `range`, `wrapper`, or `None` in place of clauses in a limit | `SearchTable` | a limit that limits nothing |
 | a list or mapping in a limit that your app changes later | `SearchTable`, `MongoTable` | the limit changed too |
 | `total_cache` or `options_cache` | `SQLTable`, `DjangoTable`, `MongoTable` | the total or option lists of another user, in the cases below |
+| `options=True` | every backend | one request got hundreds of option lists |
 
 Then try each table as two users with different rows: compare the rows, `recordsTotal`, `recordsFiltered` and the option lists, and do it twice where the table has a cache.
+
+**What the library cannot see, before and after this release:** a view, row-level security, a temporary table, a role or a search path that decides by user (use no cache on such a table); a limit in SQL text that compares
+nothing; an `exists()` that compares with no column of the source; a `unique_key` that two tenants share, by which a chunk table still finds the other tenant's chunks.
 
 ### Security
 
@@ -46,12 +51,13 @@ Then try each table as two users with different rows: compare the rows, `records
 
 - Each limit stands in parentheses. With `base_filter=docs.c.deleted == false()` and `scope=text("tenant = :t OR owner = :u")` a user saw deleted documents they own, in any tenant, as `AND` binds before `OR`. With one
   limit alone, an `OR` let rows of the limit past the user's search, and with a `full_text_search` whose condition has one `recordsFiltered` was too high.
-- SQL text with an `OR` is one condition inside your own `and_()`, `not_()` or `where()` too. `and_(text("pinned OR public"), docs.c.tenant == 1)` showed the pinned rows of every tenant.
+- SQL text, a construct or an operator of your own with an `OR` is one condition inside your own `and_()`, `not_()` or `where()` too. `and_(text("pinned OR public"), docs.c.tenant == 1)` showed the pinned rows of every tenant.
 - Each limit has its own named values. With `text('level <= :id')` and `text('owner = :id')` the last value was sent for both.
 - A subquery over the chunk table of `ChildVectors` or `ChildText` reads all of it beside a `query_vector` or a `query_text`. Before, a `not_in(select(...))` could hide too little and count too much.
-- The distance and the chunk's columns of a row are read under the limits.
-- A column, a bound value or a computation of a type that is no boolean is refused as a limit, or as a part of an `and_()` or `or_()`, with `SchemaError`: `docs.c.tenant`, `docs.c.tenant + 0`. In SQL text, `text('tenant')`, the
-  library cannot tell.
+- The distance of a row is read under the limits.
+- A value where a condition should stand is refused with `SchemaError`, in the limit, its `and_()`, `or_()` and `not_()` and the `where()` of its subqueries: a column, a bound value, a computation, a `cast()`, a `case()` or a
+  function whose type is known to be no boolean. Not refused, as they may be right: SQL text (`text('tenant')`), a function whose type SQLAlchemy does not know (`func.abs(...)`), `bitwise_and()` and an operator of your own.
+  So always compare.
 
 **`DjangoTable`**
 
@@ -60,13 +66,14 @@ Then try each table as two users with different rows: compare the rows, `records
 
 **`SearchTable` and `MongoTable`**
 
-- `SearchTable` refuses with `SchemaError` a limit that holds a `should` that limits nothing (empty with a `minimum_should_match` or without a `must` or `filter`, beside those without a `minimum_should_match`, or with one that
+- `SearchTable` refuses with `SchemaError` a limit that holds a `should` that limits nothing (an empty one, one beside a `must` or `filter` without `minimum_should_match`, or one whose `minimum_should_match`
   asks for none), a `range` without a bound or with `None` for one, `None` in place of clauses, and a `wrapper` query. It cannot judge every query: test a limit with two users.
 - A limit is copied when you pass it.
 
 **Caches** (PRD-C15, PRD-C19). With a `total_cache` or an `options_cache`, two users could share an entry where
 
-- the SQL asks the database who the user is (`current_user`, `current_setting('app.tenant')`, a function of your own). Nothing of such a statement is kept now, whatever its `cache_namespace`;
+- the SQL asks the database who the user is (`current_user`, `current_setting('app.tenant')`, a function of your own). Where the SQL shows it, nothing of the statement is kept now, whatever its
+  `cache_namespace`;
 - two limits give the same names their values the other way round, as "from me to them" and "from them to me" (SQLite, MySQL, MariaDB, SQL Server and asyncpg);
 - a session of yours chooses the database by the mapped class or the statement (`get_bind()`);
 - a type of your own changes a value by who asks: what it sends is in the key, and the option list of a column it reads is not kept;
@@ -76,13 +83,15 @@ Then try each table as two users with different rows: compare the rows, `records
 
 ### Upgrade impact
 
-- **When you see a refusal:** a `base_filter` is checked when the table is built, so your app may not start; a `scope` when it is passed. The message says what to write.
+- **When you see a refusal:** a `base_filter` is checked when the table is built, so your app may not start; a `scope` at the request that passes it, so try every route. The message says what to write.
 - **A cache that no longer works:** where the SQL calls a function or an operator the library does not know, names a table of the database's own, or holds a comment or a backslash, each request counts again. Look for the WARNING
-  `datatables_cache_unused` in your log, once for each statement; it names the word. The option list of a column whose type is a class of yours that changes a value as it is read is read each time too, without a log line.
+  `datatables_cache_unused` in your log, once for each statement and at most 100 times in a process; it names the word. To keep the cache write the limit with the user's value, `docs.c.tenant == user.tenant`. No setting brings it
+  back. The option list of a column whose type is a class of yours that changes a value as it is read is read each time too, without a log line.
 - A `text()` limit that ends in a `--` comment fails at the request with the database's syntax error: take the comment out.
 - A named value of the source is no longer filled by a scope that has a value of the same name.
+- A `case()` or `cast()` that gives 1 or 0 is refused as a limit: compare it, `== 1`. An empty `should` that a template always writes is refused: leave it out.
 - The SQL has more parentheses, which matters to a query plan you pinned by its text.
-- A total store that returns text or bytes raised `TypeError`; its total is now counted each time.
+- A total store that returns text or bytes, which raised `TypeError` or was shown as it is, has its totals counted each time.
 - On OpenSearch and Elasticsearch dates are sorted to the millisecond: `date_nanos` values within one come in the order of the `unique_key`.
 - Validation reports the first mistake of a list in a request, not all of them.
 
@@ -101,7 +110,8 @@ Then try each table as two users with different rows: compare the rows, `records
 - What a limit does not do: a column that `RowHooks(shape=...)` drops can still be searched, and so guessed; `scope=user.tenant and ...` is no limit for a user whose tenant is `None`; a `None` in a limit shows the rows without a
   tenant; `term` on analysed text matches single words, so `acme` shows `Acme Labs`; a limit chooses documents and not their chunks; the order by relevance can tell whether a word is in anybody's document; the time an answer
   takes can tell a little about hidden rows.
-- A `unique_key` must be unique among all tenants' rows, and a `cache_namespace` names a data source and no user.
+- A `unique_key` must be unique among all tenants' rows, and a `cache_namespace` names a data source; put the user in it only where the
+  search cluster itself hides documents by user (document-level security).
 - The Django guide's `SQLTable` example left out the `is_active` filter of the view it replaces.
 
 ## [2.8.1] - 2026-12-24

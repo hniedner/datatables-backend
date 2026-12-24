@@ -30,7 +30,7 @@ _DECIDE = (
 )
 _TERMS = (
     'For a list that may be empty use a terms query, {"terms": {"tenant": [...]}}: an empty list then matches no '
-    'document. None is the way to pass no limit.'
+    'document. A should that is always empty can go.'
 )
 #: What is wrong with a limit that would let more documents through than it reads
 _NONE_OF = f'a bool query that asks for one of an empty should, which the engine leaves out. {_TERMS}'
@@ -98,13 +98,13 @@ def _of_should(clauses: Query, *, asked: object) -> Iterator[str]:
     """What is wrong with the ``should``, of which ``asked`` is the ``minimum_should_match`` that is not 0."""
     must = any(map(clauses.get, _MUST))
     if not clauses.get('should'):
-        yield from _of_none(asks=asked is not None, alone='should' in clauses and not must)
+        yield from _of_none(empty='should' in clauses, asks=asked is not None)
     elif _needed(asked, _among(clauses['should']), default=int(not must and _AT_LEAST.isdisjoint(clauses))) <= 0:
         yield _SCORES_ONLY
 
 
-def _of_none(*, asks: bool, alone: bool) -> Iterator[str]:
-    if asks or alone:
+def _of_none(*, empty: bool, asks: bool) -> Iterator[str]:
+    if empty or asks:
         yield _NONE_OF
 
 
