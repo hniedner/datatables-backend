@@ -390,6 +390,33 @@ def test_the_cluster_reads_a_bool_of_an_empty_should_as_every_document(client: S
     assert (found(nobody), nobody.recordsTotal) == ([], 0)
 
 
+def test_a_page_sorted_by_a_date_nanos_field_ends_on_a_document_without_one(client: SearchClient):
+    """PRD-O2: OpenSearch never answers such a page when it compares nanoseconds, so one click on a header would hold a
+    request until the client's timeout. Catches a date sorted without `numeric_type`."""
+    index = 'dtb-test-docs-nanos'
+    if client.indices.exists(index=index):
+        client.indices.delete(index=index)
+    properties = {'id': {'type': 'keyword'}, 'at': {'type': 'date_nanos'}}
+    client.indices.create(index=index, body={'mappings': {'properties': properties}, 'settings': SETTINGS})
+    for key, body in {'a': {'at': '2020-01-01'}, 'b': {}, 'c': {'at': '2021-05-05T10:00:00.123Z'}}.items():
+        client.index(index=index, id=key, body={'id': key, **body})
+    client.indices.refresh(index=index)
+    by_date = SearchTable(index, [IndexColumn('id', text='keyword'), Column('at', type='date')], unique_key='id')
+    pages = {
+        (direction, length): [
+            row['id']
+            for row in by_date.fetch_sync(
+                request('id', 'at', length=length, order=[{'column': 1, 'dir': direction}]), client
+            ).data
+        ]
+        for direction in ('asc', 'desc')
+        for length in (1, 2, 3)
+    }
+    client.indices.delete(index=index)
+    whole = {'asc': ['b', 'a', 'c'], 'desc': ['c', 'a', 'b']}
+    assert pages == {(direction, length): whole[direction][:length] for direction, length in pages}
+
+
 def test_a_term_on_analysed_text_is_no_scope_of_one_value(client: SearchClient):
     """PRD-F31, as docs/usage.md warns: `term` compares one word of analysed text, so a tenant `apple` is shown the rows of
     `Apple pie` too; on the text's `keyword` field it shows the whole value's alone, and None is refused by the

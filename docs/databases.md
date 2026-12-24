@@ -1621,6 +1621,23 @@ values, and it sees nothing else.
   by `test_the_cluster_reads_a_bool_of_an_empty_should_as_every_document` (`tests/test_opensearch_live.py`).
 - **Requirement:** PRD-F31.
 
+### A page sorted by a `date_nanos` field is ordered to the millisecond
+
+- **What you see:** two documents within one millisecond come in the order of the `unique_key`. The library asks for every date column in milliseconds, since OpenSearch never answers a page sorted by a `date_nanos` field
+  that ends on a document without a value: the client's timeout ends it.
+- A filter on a day before 1970 or after 2262, which a `date_nanos` field cannot hold, raises the engine's 400.
+- **Example:** six documents, one with a date, `length` 3, sorted by the date.
+- **How it is known:** MEASURED 2026-12-24 on OpenSearch 3.10.0; Elasticsearch 9.5.7 answers either way. Run by
+  `test_a_page_sorted_by_a_date_nanos_field_ends_on_a_document_without_one` (`tests/test_opensearch_live.py`).
+- **Requirement:** PRD-O2.
+
+### A query text ranks by how rare its words are in the whole index
+
+- **What you see:** a user's rows can change places when other users' documents hold the same words, as both engines score a word by the documents of the whole index (shard), inside a `scope` too. No row and no count of
+  another user is shown. Where even that order must tell nothing, give each tenant an index.
+- **How it is known:** MEASURED 2026-12-24 on OpenSearch 3.10.0 and Elasticsearch 9.5.7.
+- **Requirement:** PRD-F50.
+
 ### A search by meaning counts its hits, and its filters go inside the `knn` clause
 
 - **What you see:** with a query vector (PRD-F49), `SearchTable` sends one search whose query is a query-level `knn`
@@ -2590,7 +2607,8 @@ in CI) unless an entry says otherwise.
   array matches its elements one by one,
   so a document can match `=` `x` and `=` `y` at once; a list leaves such a document out, also one reached through an
   array of sub-documents (`a.b` where `a` is an array); and an order puts an empty array before a missing value and a
-  non-empty one by its least element ascending.
+  non-empty one by its least element ascending. An order by two such fields that both hold an array in one document fails with
+  `cannot sort with keys that are parallel arrays`, which any client can ask for: declare all but one of them `orderable=False`.
 - **What to do:** declare a field of several values `Column(..., many=True)` (PRD-D24): any element then matches, a
   range holds on one element (through `$elemMatch`, beside the same bounds on a scalar, which `$elemMatch` does not
   match), "empty" is no element that is not empty, and the row value is a list. Such a column is not sorted by; its

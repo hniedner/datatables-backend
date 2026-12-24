@@ -358,7 +358,7 @@ people = MongoTable(
 response = await people.fetch(params, AsyncMongoClient('mongodb://localhost:27017')['app'])
 ```
 
-`scope` and `base_filter` are filter documents, as `find` takes them. A row shows each declared field, a dotted path
+`scope` and `base_filter` are filter documents, as `find` and a `$match` stage both take them (`$where`, which only `find` takes, fails). A row shows each declared field, a dotted path
 read through sub-documents, an `ObjectId` as its text and a Decimal128 as a `Decimal`, which is what a row hook
 receives. After the hooks, a value no response can be written from (a regular expression, a timestamp, MinKey,
 MaxKey, a date outside Python's, binary data of a subtype other than 0, such as a UUID PyMongo does not decode, or
@@ -993,7 +993,8 @@ documents = SearchTable(
 )
 ```
 
-The rows carry the fields as on SQL; a tie in distance goes to the chunk stored first, and no `unique_key` is
+The scope chooses documents here too: a scope on a field of the chunks, `nested` in form, shows a document one of whose chunks passes, with its nearest chunk whoever may read it. Where the chunks of one document have
+different readers, keep each reader's in an index or a document of its own. The rows carry the fields as on SQL; a tie in distance goes to the chunk stored first, and no `unique_key` is
 declared. They are read by one `script_score` search of the page's documents after the page's, which needs inline
 scripts on the cluster ([the entry](databases.md#the-row-fields-of-a-search-by-meaning-need-inline-scripts)). The
 distance comes back in single precision, from the stored vectors, so on an index that quantizes them it can differ

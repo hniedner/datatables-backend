@@ -1334,7 +1334,9 @@ def test_a_sort_names_the_type_an_index_without_the_field_assumes(column: Column
     client = Client()
     keyed = SearchTable('docs', [IndexColumn('id', text='keyword'), column], unique_key='id')
     keyed.fetch_sync(request('id', 'v', order=[{'column': 1, 'dir': 'asc'}]), client)
-    expected = {'order': 'asc', 'missing': '_first'} | ({'unmapped_type': unmapped} if unmapped else {})
+    # A date is compared in milliseconds: a `date_nanos` field hangs OpenSearch otherwise (tests/test_opensearch_live.py)
+    compared = {'numeric_type': 'date'} if unmapped == 'date' else {}
+    expected = {'order': 'asc', 'missing': '_first'} | ({'unmapped_type': unmapped} if unmapped else {}) | compared
     assert client.searches[0]['sort'] == [{'v': expected}, {'id': {'order': 'asc', 'missing': '_first'}}]
 
 
