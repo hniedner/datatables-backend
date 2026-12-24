@@ -100,6 +100,7 @@ from ._sqlalchemy.exact import server_unknown
 from ._sqlalchemy.exact import unanswered
 from ._sqlalchemy.inside import Probed
 from ._sqlalchemy.inside import seen_inside
+from ._sqlalchemy.limits import check_limits
 from ._sqlalchemy.lists import Counts
 from ._sqlalchemy.lists import Held
 from ._sqlalchemy.lists import Listed
@@ -447,6 +448,7 @@ class SQLTable:
         self._columns = tuple(columns)
         check_columns(self._columns)
         self._base_filter = check_base_filter(base_filter)
+        check_limits((self._source,), [self._base_filter], 'base_filter')
         self._row_hooks = check_row_hooks(row_hooks)
         self._total_cache = check_total_cache(total_cache)
         self._max_options: int = check_max_options(max_options)
@@ -466,6 +468,7 @@ class SQLTable:
         #: The most rows a query text ranks (PRD-F50), checked by ``full_text_query`` above
         self._text_top_k: int = text_top_k(cast('FullTextSearch[object] | None', full_text_search), self._vector_search)
         self._child_text: ChildText | None = _check_child_text(child_text, full_text_search, self._tie_breakers[0])
+        _check_text_limits(self._source, self._child_text, self._full_text)
         #: The row fields of a search by meaning, the distance and the nearest child's columns (#602), None for none
         self._shown: Shown | None = _shown_of(self._columns, self._vector_search, self._child)
 
@@ -557,6 +560,7 @@ class SQLTable:
         text = self._query_text(query_text, ranked, source)
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
+        check_limits((self._source,), [scope], 'scope')
         return await self._fetch(params, waits, scope, (keys, vector, text))
 
     def fetch_sync(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
@@ -586,6 +590,7 @@ class SQLTable:
         text = self._query_text(query_text, ranked, source)
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
+        check_limits((self._source,), [scope], 'scope')
         return drive(self._fetch(params, waits, scope, (keys, vector, text)))
 
     async def check_vector_search(self, source: AsyncSource) -> bool:
@@ -1597,6 +1602,12 @@ def _check_child_vectors(child_vectors: object, vector_search: object, key: Expr
         )
     _check_parent_key(child_vectors, key)
     return child_vectors
+
+
+def _check_text_limits(source: FromClause, child_text: ChildText | None, full_text: TextQuery | None) -> None:
+    """Refuse full-text conditions or scores on any table but the source and the child's (``check_limits``)."""
+    sources = (source,) if child_text is None else (source, child_text.source)
+    check_limits(sources, full_text or (), "full_text_search's query")
 
 
 def _check_child_text(child_text: object, full_text_search: object, key: Expr) -> ChildText | None:
