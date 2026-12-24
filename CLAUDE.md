@@ -50,7 +50,7 @@ requirements and milestones. Notes about the application this was derived from l
   `oracle+oracledb://dtb_test:...@127.0.0.1:1521/?service_name=FREEPDB1` and `oracle+oracledb_async://...`), and
   `tests/test_sql_vector_oracle.py` runs there too, owning `dtb_test_vec_items` (and, quoted in lowercase,
   `"dtb_test_vec_items"`), the view `dtb_test_vec_view`, `dtb_test_vec_keys`, `dtb_test_vec_chunks` and `dtb_test_vec_passages` and the indexes on
-  them, and the private synonyms `dtb_test_vec_items` and `dtb_test_vec_s1` to `dtb_test_vec_s8`; one test needs a second user, `dtb_test_other`, with the same
+  them, and the private synonyms `cat`, `dtb_test_vec_items` and `dtb_test_vec_s1` to `dtb_test_vec_s8`; one test needs a second user, `dtb_test_other`, with the same
   password and the grants to connect and create tables and views, created as the `oracle` job's step does, in whose
   schema it owns `dtb_test_vec_items` and `dtb_test_vec_view`;
   its HNSW case after `vector_memory_size` is set and the instance restarted, as the `oracle` job's step does, its
@@ -78,8 +78,9 @@ requirements and milestones. Notes about the application this was derived from l
   partitioned table with the partition `dtb_test_vec_items_part`), `dtb_test_vec_keys`, `dtb_test_vec_tags` and `dtb_test_vec_chunks` (and on
   a pgvector server the database `dtb_test_vec_ext`, which `tests/test_sql_vector.py` creates when it is missing, with
   pgvector in its schema `Ext-Vec`, so the user must be allowed to create both, and its `dtb_test_vec_items` in
-  `public` and in `Ext-Vec`; one test drops pgvector inside its own transaction and rolls it back, so the user must own
-  the extension, as CI's superuser does), `tests/test_django.py` owns the tables
+  `public` and in `Ext-Vec`; a few tests drop pgvector, give it another version in the
+  catalogue beside the contrib extension `xml2`, or create the role `dtb"test`, each inside its own transaction, which
+  is rolled back, so the user must be a superuser, as CI's is), `tests/test_django.py` owns the tables
   named `dtb_test_dj_...` and Django's `django_content_type` (on PostgreSQL also in the database
   `dtb_test_django_other`, which it creates when it is missing), and the live OpenSearch tests own the indices
   `dtb-test-docs`, `dtb-test-docs-phrases`, `dtb-test-docs-lines`, `dtb-test-docs-panes`, `dtb-test-docs-oracle`,

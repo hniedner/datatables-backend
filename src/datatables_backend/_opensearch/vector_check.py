@@ -45,8 +45,6 @@ log = logging.getLogger('datatables_backend')
 class Engine:
     """How one search engine maps a vector field, as ``check_vector_search`` reads it (PRD-D25)."""
 
-    #: The engine's name, as a message names it
-    name: str
     #: The field type a vector field is mapped as
     kind: str
     #: The mapping's key of the vector's length
@@ -129,7 +127,6 @@ def _dense_stored(index: str, field: str, mapping: Mapping[str, object]) -> str 
 
 #: OpenSearch's ``knn_vector`` (PRD-D25)
 OPENSEARCH = Engine(
-    'OpenSearch',
     'knn_vector',
     'dimension',
     'space',
@@ -142,7 +139,6 @@ OPENSEARCH = Engine(
 #: Elasticsearch's ``dense_vector`` (PRD-D25): ``dot_product`` ranks as the inner product of unit-length vectors, the
 #: only ones it takes, a rule Elasticsearch enforces itself (PRD-F49)
 ELASTICSEARCH = Engine(
-    'Elasticsearch',
     'dense_vector',
     'dims',
     'similarity',

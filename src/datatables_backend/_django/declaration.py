@@ -49,18 +49,10 @@ if TYPE_CHECKING:
     from sqlalchemy import ColumnElement
     from sqlalchemy import FromClause
 
-#: What to do about a QuerySet that repeats rows, by whether it filters on a window function: there ``distinct()`` does
-#: not help, as Django applies it inside the select that filters
-_REPEATS = {
-    False: (
-        'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter with '
-        'Exists() instead of across the relation.'
-    ),
-    True: (
-        'The QuerySet joins over a many-valued relation and filters on a window function, so it can repeat rows, also '
-        'with .distinct(): filter with Exists() instead of across the relation.'
-    ),
-}
+_REPEATS = (
+    'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter with '
+    'Exists() instead of across the relation.'
+)
 
 
 def check_full_text(full_text_search: object, vector_search: object) -> FullTextSearch[tuple[object, object]] | None:
@@ -494,26 +486,40 @@ def check_queryset(model: type[Model], queryset: object) -> None:
     if reshaped is not None:
         raise SchemaError(reshaped)
     if repeats_rows(query):
-        raise SchemaError(_REPEATS[query.where.contains_over_clause])
+        raise SchemaError(_REPEATS)
 
 
-def queryset_rows(queryset: QuerySet[Model], *, grouped: bool) -> QuerySet[Model]:
+def queryset_rows(queryset: QuerySet[Model], *, grouped: bool, windowed: bool) -> QuerySet[Model]:
     """The rows the table selects from: ``queryset`` without its order, or the model's rows whose keys it selects when
     its own SQL would change the table's answer: a join over a many-valued relation (or its own aggregate) would
-    multiply or narrow what a ``grouped`` table's aggregates count (#523), and ``DISTINCT ON`` keeps the row its order
-    picks, which the table's own order would replace (#524). No manager's filter is added to the keys it selects, and
-    neither path keeps the model's ``Meta.ordering``, a sort PostgreSQL would not flatten."""
+    multiply or narrow what a ``grouped`` table's aggregates count (#523), ``DISTINCT ON`` keeps the row its
+    order picks, which the table's own order would replace (#524), and ``distinct()`` leaves a row that a join
+    repeats at each value of a window function, the filter's or the table's. No manager's filter is added to the
+    keys it selects, and neither path keeps the model's ``Meta.ordering``, a sort PostgreSQL would not flatten."""
     query = cast('DjangoQuery', cast('object', queryset.query))
-    if query.distinct_fields or (grouped and _joins(query)):
+    if query.distinct_fields or (grouped and _joins(query)) or _repeats_distinct(query, windowed=windowed):
         unfiltered: QuerySet[Model] = QuerySet(model=queryset.model, using=queryset.db)  # on the QuerySet's database
         return unfiltered.filter(pk__in=queryset.values('pk')).order_by()
     return queryset.order_by()
 
 
+def _repeats_distinct(query: DjangoQuery, *, windowed: bool) -> bool:
+    """Whether ``query`` can repeat a row although it is distinct (``check_queryset`` refuses one that is not): it
+    joins over a many-valued relation beside a window function, its own filter's or, ``windowed``, the table's, which
+    gives each repeated row another value."""
+    windows = windowed or query.where.contains_over_clause
+    return windows and query.group_by is None and _repeating_join(query)
+
+
 def _joins(query: DjangoQuery) -> bool:
     """Whether ``query`` joins over a many-valued relation, or tables of its own (``extra()``), or groups by an
     aggregate of its own, any of which a ``GROUP BY`` of the table's would read."""
-    return query.group_by is not None or bool(query.extra_tables) or any(_repeats(j) for j in query.alias_map.values())
+    return query.group_by is not None or _repeating_join(query)
+
+
+def _repeating_join(query: DjangoQuery) -> bool:
+    """Whether ``query`` joins over a many-valued relation, or tables of its own (``extra()``)."""
+    return bool(query.extra_tables) or any(_repeats(join) for join in query.alias_map.values())
 
 
 def annotations_group(model: type[Model], annotations: Mapping[str, Expression]) -> bool:
@@ -522,6 +528,12 @@ def annotations_group(model: type[Model], annotations: Mapping[str, Expression])
         return False
     query = cast('DjangoQuery', cast('object', model._default_manager.annotate(**annotations).query))
     return query.group_by is not None
+
+
+def annotations_window(model: type[Model], annotations: Mapping[str, Expression]) -> bool:
+    """Whether one of ``annotations`` over the model's rows reads a window function."""
+    query = cast('DjangoQuery', cast('object', model._default_manager.annotate(**annotations).query))
+    return any(cast('Selected', query.annotations[name]).contains_over_clause for name in annotations)
 
 
 def _reshaped(queryset: object, query: DjangoQuery) -> str | None:
@@ -540,16 +552,8 @@ def repeats_rows(query: DjangoQuery) -> bool:
     """Whether ``query`` can give a row of its model more than once in the table's rows: it joins over a many-valued
     relation, or tables of its own (``extra()``), and is neither distinct nor grouped. A grouped one (by an aggregate
     annotation) is grouped by the model's fields and the columns the table selects, which ``annotated_fields`` checks,
-    not by a request QuerySet's own annotations: the table does not select those. Under a filter on a window function
-    ``distinct()`` leaves the repeated rows, whose places differ."""
-    if query.group_by is not None or _distinct(query):
-        return False
-    return bool(query.extra_tables) or any(_repeats(join) for join in query.alias_map.values())
-
-
-def _distinct(query: DjangoQuery) -> bool:
-    """Whether ``distinct()`` leaves each row of ``query`` once."""
-    return query.distinct and not query.where.contains_over_clause
+    not by a request QuerySet's own annotations: the table does not select those."""
+    return not query.distinct and query.group_by is None and _repeating_join(query)
 
 
 def reads_across(query: DjangoQuery, expression: object) -> bool:

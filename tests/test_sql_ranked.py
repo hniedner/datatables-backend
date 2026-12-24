@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 import hashlib
+import json
 from typing import Any
 import uuid
 
@@ -33,6 +34,8 @@ from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects import mysql
 from sqlalchemy.dialects import oracle
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects import registry
+from sqlalchemy.dialects.sqlite.pysqlite import SQLiteDialect_pysqlite
 from sqlalchemy.engine import Dialect
 from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -160,6 +163,12 @@ class Stringed(TypeDecorator[int]):
         return None if value is None else str(value)
 
 
+class Shouted(String):
+    """A type of an app's package whose name sorts before SQLAlchemy's and every dialect's."""
+
+    __module__ = 'app.models'
+
+
 #: PRD-F48's mistakes. A key not of the key column's kind names its own type and the kind, and the type a custom type
 #: converted it to; a key column of no key kind names the kinds (a decimal one also the fix: an integer type, or a
 #: scale of 0; a float one not); a decorator over a decorator names itself; a whole number outside the declared range
@@ -228,6 +237,17 @@ RANKED_MISTAKES = [
     pytest.param(wrong_kind(Date(), date(2024, 3, 5)), id='a Date key column, even with a date key'),
     pytest.param(wrong_kind(Numeric(10, 2), Decimal('1.50'), 'Integer'), id='a Numeric key column with a scale'),
     pytest.param(wrong_kind(Numeric(), 1, 'Integer'), id='a Numeric key column with no scale'),
+    pytest.param(wrong_kind(Numeric(5, -2), 100, 'Integer'), id='a Numeric key column that rounds to hundreds'),
+    pytest.param(
+        RankedMistake(['a'], labels_table(Shouted(20)), ('label',), TypeError, ('Shouted', 'app.models')),
+        id="a key column of a type of an app's package",
+    ),
+    pytest.param(
+        RankedMistake(
+            [1, -(2**63) - 1], labels_table(Numeric(38, 0)), ('label',), ValueError, ('ranked[1]', 'signed 64 bits')
+        ),
+        id='a key below 64 bits for a Numeric(38, 0) key column',
+    ),
     pytest.param(
         RankedMistake([1.5], labels_table(Float()), ('label',), TypeError, KINDS, ('Integer',)), id='a Float key column'
     ),
@@ -260,6 +280,14 @@ RANKED_MISTAKES = [
     pytest.param(
         RankedMistake([1, Decimal('1.5')], table, ALL, ValueError, ('whole number',)),
         id='a Decimal with a fraction for an integer key column',
+    ),
+    pytest.param(
+        RankedMistake([1, Decimal('1.25')], table, ALL, ValueError, ('whole number',)),
+        id='a Decimal that rounds down for an integer key column',
+    ),
+    pytest.param(
+        RankedMistake([1, Decimal('sNaN')], table, ALL, ValueError, ('whole number',)),
+        id='a signalling NaN for an integer key column',
     ),
     pytest.param(
         RankedMistake([1, Decimal('Infinity')], table, ALL, ValueError, ('whole number',)),
@@ -940,6 +968,91 @@ sqlite_decimal_keys = Table(
 )
 
 
+def test_an_unsigned_64_bit_key_column_is_ranked(session: Session):
+    """PRD-F48: MySQL's `BIGINT UNSIGNED`, the usual key there, holds numbers up to 2^64 - 1, which 64 bits hold, so a
+    list ranks its rows. Catches the column refused as wider than a key."""
+    listing = loaded(mysql.BIGINT(unsigned=True).with_variant(BigInteger(), 'oracle'), {1: 'a', 2**62: 'b'}, session)
+    assert ranked_labels(listing, [2**62, 1], session) == ['b', 'a']
+
+
+class AppsInteger(Integer):
+    """An integer type of the app's own."""
+
+
+def test_a_key_column_of_an_apps_integer_type_is_ranked_where_its_variant_is_a_library_type(session: Session):
+    """PRD-F48, PRD-D22: a key column is what its variant for the database says, so an app's own type, refused as a list
+    would bypass what it converts, is ranked where `with_variant` stores a plain `Integer`, of the same range too.
+    Catches a variant read only where its range is another, by which the app's fix for the refusal changes nothing."""
+    declared = AppsInteger().with_variant(Integer(), session.get_bind().dialect.name)
+    assert ranked_labels(loaded(declared, {1: 'a', 2: 'b'}, session), [2, 1], session) == ['b', 'a']
+
+
+class OwnDialect(SQLiteDialect_pysqlite):
+    """A dialect of a package outside SQLAlchemy, here this one, as DuckDB's is: SQLite under a driver of its own."""
+
+    driver = 'dtb_own'
+    supports_statement_cache = True
+
+
+registry.register('sqlite.dtb_own', __name__, 'OwnDialect')
+
+
+class OwnText(String):
+    """A text type of the package of `OwnDialect`."""
+
+
+class UHugeInteger(Integer):
+    """An integer type of the package of `OwnDialect` named as DuckDB's unsigned one of 128 bits."""
+
+
+def test_a_key_column_of_a_type_the_dialects_own_package_defines_is_ranked():
+    """PRD-F48: a dialect outside SQLAlchemy (duckdb_engine's) defines column types in its own package, which its tables
+    are reflected with, so such a type is no type of the app's and its rows are ranked; one that holds more than 64 bits
+    is refused, as no driver binds it alike. Catches every table of such a dialect refused."""
+    engine = create_engine('sqlite+dtb_own://')
+    with Session(engine) as own_session:
+        assert ranked_labels(loaded(OwnText(20), {'x': 'a', 'y': 'b'}, own_session), ['y', 'x'], own_session) == [
+            'b',
+            'a',
+        ]
+        with pytest.raises(TypeError, match='UHugeInteger'):
+            labels_table(UHugeInteger()).fetch_sync(request('label'), own_session, **ranking([1]))
+    engine.dispose()
+
+
+class Careful(TypeDecorator[str]):
+    """Text stored in lower case by a type that defines everything a list does not bypass: how a value is written into
+    SQL text, copied, compared in Python and sorted, beside its conversion."""
+
+    impl = String(20)
+    cache_ok = True
+    coerce_to_is_types = (type(None),)
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> Any:
+        return value.lower() if isinstance(value, str) else value
+
+    def process_literal_param(self, value: Any, dialect: Dialect) -> str:
+        return value.lower()
+
+    def copy(self, **kw: Any) -> Any:
+        return Careful()
+
+    def compare_values(self, x: Any, y: Any) -> bool:
+        return x == y
+
+    @property
+    def sort_key_function(self) -> Any:
+        return str.lower
+
+
+def test_a_key_type_may_define_what_a_list_does_not_bypass(session: Session):
+    """PRD-F48: a list is bound in the stored type, so a custom type is refused for the parts that would bypass; these do
+    not take part in a comparison in SQL. Catches a key column refused for one of them, which an app defines for its
+    migrations or its unit of work."""
+    listing = loaded(Careful(), {'x': 'a', 'y': 'b'}, session)
+    assert ranked_labels(listing, ['Y', 'x'], session) == ['b', 'a']
+
+
 def test_a_decimal_key_past_53_bits_ranks_its_row_as_the_database_holds_it():
     """PRD-F48, PRD-O9: on SQLite, a `Numeric(18, 0)` key holding 2**55 + 1 (written by SQLite itself, which keeps it
     an integer) ranks its row at the key's place, before the row of 7. Catches the key read back through SQLAlchemy's
@@ -1385,6 +1498,54 @@ def test_a_bounded_filtered_count_cuts_a_query_text_alones_rows_kept_on_every_di
     ]
 
 
+def test_a_query_text_reaches_postgresql_as_text(session: Session):
+    """PRD-F50: the app's query is given a parameter typed as text, so that a function of any type takes it (`concat`,
+    `to_jsonb`). Catches a parameter without a type, which PostgreSQL refuses there ("could not determine data type of
+    parameter")."""
+    if session.get_bind().dialect.name != 'postgresql':
+        pytest.skip('PostgreSQL alone types a parameter by what it is given to')
+    loaded_labels(session, WORDS)
+    whole_label = words_search(lambda text: (labelled.c.label == func.concat(text, ' tart'), labelled.c.weight))
+    table = SQLTable(labelled, LABELLED_COLUMNS, full_text_search=whole_label)
+    assert ids(table.fetch_sync(request(*LABELLED), session, query_text='kiwi')) == [2]
+
+
+def test_a_full_text_query_of_three_expressions_is_refused_when_the_table_is_built():
+    """PRD-F50: a query returns the condition and the score. Catches a third expression taken, which fails the first
+    request instead."""
+    with pytest.raises(TypeError, match='full_text_search'):
+        SQLTable(
+            labelled,
+            LABELLED_COLUMNS,
+            full_text_search=words_search(lambda text: (*by_words(text), labelled.c.weight)),
+        )
+
+
+def test_the_last_panes_counts_are_its_own_and_every_other_pane_reads_the_requests_rows(session: Session):
+    """PRD-R8, PRD-F50: with `kiwi tart` selected last in the pane `label` and the text `kiwi` alone (`top_k` 3), the page
+    is row 2; `label` is counted within the text's own 3 rows without its selection (7, 8, 9, each `kiwi`), and `team`,
+    a pane whose name sorts after it, within row 2. The names of the panes are texts of the request's own, as parsed
+    from its body. Catches another pane counted within the last pane's rows, and the last pane known only by the very
+    object that names it."""
+    loaded_labels(session, WORDS)
+    table = SQLTable(
+        labelled,
+        [Column('id'), Column('label', options=True), Column('team', options=True)],
+        full_text_search=words_search(by_words, 3),
+    )
+    names = json.loads('["label", "team"]')
+    body = json.loads('{"searchPanes": {"label": ["kiwi tart"]}, "searchPanesLast": "label"}')
+    response = table.fetch_sync(request('id', *names, **body, **CASCADE), session, query_text='kiwi')
+    assert ids(response) == [2]
+    assert {
+        name: {entry['value']: (entry['total'], entry['count']) for entry in entries}
+        for name, entries in listed(response).items()
+    } == {
+        'label': {'a kiwi': (1, 0), 'fig': (1, 0), 'kiwi': (6, 3), 'kiwi tart': (1, 0)},
+        'team': {'blue': (2, 1), 'red': (5, 0), 'tan': (1, 0), 'violet': (1, 0)},
+    }
+
+
 #: 1,200 rows, each weight once and in no order of the keys (37 is a unit modulo the prime 1201); every tenth row's
 #: label matches no `kiwi`, so 1,080 match, every match at the label's start
 MANY_WORDS = [
@@ -1393,7 +1554,7 @@ MANY_WORDS = [
 
 
 async def test_a_query_text_alone_reads_its_1000_kept_rows_back_in_its_order_and_under_a_client_order(
-    session: Session, async_session: AsyncSession
+    session: Session, async_session: AsyncSession, caplog: pytest.LogCaptureFixture
 ):
     """PRD-F50 (#603), PRD-O11: with `top_k` 1,000, the most a declaration takes, `kiwi` keeps 1,000 of its 1,080
     matches, the best weights first, and the page reads them all back in that order (`length` 1,000), through
@@ -1401,8 +1562,8 @@ async def test_a_query_text_alone_reads_its_1000_kept_rows_back_in_its_order_and
     window (from 5, 10 rows) from them; and a `FullTextSearch` that leaves `top_k` out on a table without
     `vector_search` keeps 100, the default `VectorSearch` keeps, not every match. Catches a page whose statement the
     dialect refuses for 1,000 keys (Oracle's 1,000 expressions in a list, SQL Server's 2,100 parameters) or bound to
-    `ranked`'s 256, the keys read back out of their order, a window cut from the whole table under an order, and a text
-    alone without a cap (1,080 rows)."""
+    `ranked`'s 256, the keys read back out of their order, a window cut from the whole table under an order, a text
+    alone without a cap (1,080 rows), and a WARNING that rows were lost where each page read every row it asked for."""
     loaded_labels(session, MANY_WORDS)
     weights = {key: weight for key, label, weight, _ in MANY_WORDS if label.startswith('kiwi')}
     kept = sorted(weights, key=lambda key: -weights[key])[:1000]
@@ -1419,3 +1580,4 @@ async def test_a_query_text_alone_reads_its_1000_kept_rows_back_in_its_order_and
     capped = SQLTable(labelled, LABELLED_COLUMNS, full_text_search=words_search(by_words))
     response = capped.fetch_sync(request(*LABELLED), session, query_text='kiwi')
     assert (ids(response), response.recordsFiltered) == (kept[:10], 100)
+    assert 'datatables_nearest_rows_lost' not in caplog.text

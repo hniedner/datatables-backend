@@ -93,6 +93,7 @@ from .test_sql_vector import child_text
 from .test_sql_vector import precondition
 from .test_sql_vector import raised
 from .test_sql_vector import raised_async
+from .test_sql_vector import stand_in
 from .test_sql_vector_sqlite import ALONE
 from .test_sql_vector_sqlite import ANOTHER
 from .test_sql_vector_sqlite import BOUND_CHILDREN
@@ -602,6 +603,95 @@ async def test_the_check_finds_the_vector_column_where_a_request_does(maria: Mar
     for response in await answered(table, maria, request(*NAMES), **nearest(QUERY)):
         precondition(ids(response) == [1], f'answered {ids(response)}')
     assert await checked(table, maria) == [True, True]
+
+
+def catalogued(folding: int, columns: Sequence[tuple[str, str, str]]) -> Engine:
+    """SQLite in memory as a MariaDB server's catalogue (`stand_in`): `information_schema.columns` holds the database,
+    the table and the type of each of ``columns``, all named `embedding`, and compares names in any case, as MariaDB's
+    does; the connection's database is `dtb`, and ``folding`` is `lower_case_table_names`, which SQLite cannot spell."""
+    engine = stand_in('mariadb')
+
+    def connected(connection: Any, _record: object) -> None:
+        connection.create_function('database', 0, lambda: 'dtb')
+        connection.create_function('binary', 1, str.encode)
+        connection.execute("ATTACH ':memory:' AS information_schema")
+        named = ', '.join(f'{name} TEXT COLLATE NOCASE' for name in ('table_schema', 'table_name', 'column_name'))
+        connection.execute(f'CREATE TABLE information_schema.columns ({named}, column_type TEXT)')
+        connection.executemany("INSERT INTO information_schema.columns VALUES (?, ?, 'embedding', ?)", columns)
+
+    def spelled(_conn: object, _cursor: object, statement: str, parameters: Any, *_: object) -> tuple[str, Any]:
+        return statement.replace('@@lower_case_table_names', str(folding)), parameters
+
+    event.listen(engine, 'connect', connected)
+    event.listen(engine, 'before_cursor_execute', spelled, retval=True)
+    return engine
+
+
+def named_as(name: str, schema: str | None) -> Table:
+    """`vectors` under another ``name`` and ``schema``."""
+    return vectors.to_metadata(MetaData(), name=name, schema=cast('Any', schema))
+
+
+#: A server that keeps names in their case, with the same names in two cases, and one that compares them in any case,
+#: with names that sort before and after the right ones; each other column of another length
+IN_THEIR_CASE = [
+    ('dtb', 'dtb_test_vec_items', 'vector(3)'),
+    ('dtb', 'DTB_TEST_VEC_ITEMS', 'vector(4)'),
+    ('DTB', 'dtb_test_vec_items', 'vector(5)'),
+    ('other', 'dtb_test_vec_items', 'vector(6)'),
+]
+IN_ANY_CASE = [
+    ('dtb', 'dtb_test_vec_items', 'vector(3)'),
+    ('dtb', 'dtb_test_vec_a', 'vector(4)'),
+    ('dtb', 'dtb_test_vec_z', 'vector(4)'),
+    ('a', 'dtb_test_vec_items', 'vector(5)'),
+    ('z', 'dtb_test_vec_items', 'vector(5)'),
+]
+
+
+@pytest.mark.parametrize(
+    ('folding', 'columns', 'name', 'schema', 'dimensions'),
+    [
+        pytest.param(0, IN_THEIR_CASE, 'dtb_test_vec_items', None, 3, id='0, lowercase'),
+        pytest.param(0, IN_THEIR_CASE, 'DTB_TEST_VEC_ITEMS', None, 4, id='0, capitals'),
+        pytest.param(0, IN_THEIR_CASE, 'dtb_test_vec_items', 'DTB', 5, id='0, a database in capitals'),
+        pytest.param(0, IN_THEIR_CASE, 'dtb_test_vec_items', 'other', 6, id='0, another database'),
+        *(
+            pytest.param(folding, IN_ANY_CASE, name, schema, 3, id=f'{folding}, {name} in {schema}')
+            for folding in (1, 2)
+            for name, schema in (
+                ('dtb_test_vec_items', None),
+                ('Dtb_Test_Vec_Items', None),
+                ('dtb_test_vec_items', 'DTB'),
+            )
+        ),
+    ],
+)
+def test_the_check_compares_names_as_lower_case_table_names_says(
+    folding: int, columns: Sequence[tuple[str, str, str]], name: str, schema: str | None, dimensions: int
+):
+    """PRD-D25 on MariaDB (#649): at `lower_case_table_names` 0 a table's and a database's name mean the one written
+    in that case alone, and at 1 and 2 (macOS and Windows servers, which no leg runs: `catalogued`) the one of that name
+    in any case. The check reads the type of that table's column, on a session that finds its engine by the table
+    (`binds`): True for its dimensions. Catches another table's or database's column read beside it or in its place, a
+    name in another case not found where the server finds it, and a catalogue statement sent without the table's
+    engine."""
+    source = named_as(name, schema)
+    table = SQLTable(source, COLUMNS, vector_search=VectorSearch('embedding', dimensions))
+    with Session(binds={source: catalogued(folding, columns)}) as session:
+        assert table.check_vector_search_sync(session) is True
+
+
+@pytest.mark.parametrize('stored_as', [2, 4, 1536])
+def test_the_check_names_the_dimensions_a_column_has_and_the_declaration_that_fits(stored_as: int):
+    """PRD-D25 on MariaDB (#649): a `VECTOR` shorter or longer than the declared 3 raises `SchemaError` with the
+    declaration that fits it as a user writes it, `dimensions=` and the number. Catches a shorter vector passed, whose
+    requests answer no row without an error, and a fix that is no number."""
+    columns = [('dtb', 'dtb_test_vec_items', f'vector({stored_as})')]
+    with Session(catalogued(0, columns)) as session:
+        outcome = raised(lambda: searching().check_vector_search_sync(session))
+    assert isinstance(outcome, SchemaError), repr(outcome)
+    assert named_in(str(outcome), f'{stored_as} dimensions', f'dimensions={stored_as}') == [], str(outcome)
 
 
 # -- the bound query vector, at every size (PRD-F49) ------------------------------------------------------------------
@@ -1328,6 +1418,43 @@ async def test_a_row_the_text_half_alone_finds_carries_its_own_distance_and_near
         params = request(*NAMES, column_search=column_search)
         for response in await answered(table, maria, params, **nearest(ORIGIN), query_text='kiwi'):
             assert [(each['id'], *(each[name] for name in shown)) for each in response.data] == expected
+
+
+def l2_of(vector: str, query: str) -> float:
+    """`VEC_DISTANCE_EUCLIDEAN` over the JSON text of two vectors."""
+    return math.dist(json.loads(vector), json.loads(query))
+
+
+@pytest.mark.parametrize('shape', ['own column', 'child vectors'])
+def test_a_table_that_shows_the_distance_alone_reads_each_rows_least_one(shape: str):
+    """#602, PRD-D26 on MariaDB (#649): a table that declares `distance_column` and no child column shows each row's
+    distance, under child vectors the least of its child rows' (1's two, of which the first stored is the farther). It
+    runs on every leg, over SQLite with MariaDB's two functions (`stand_in`), vectors stored as JSON text. Catches a
+    statement of the row fields that cannot be built, or gives another child row's distance."""
+    engine = stand_in('mariadb')
+
+    def connected(connection: Any, _record: object) -> None:
+        connection.create_function('vec_fromtext', 1, lambda text: text)
+        connection.create_function('vec_distance_euclidean', 2, l2_of)
+
+    event.listen(engine, 'connect', connected)
+    own = shape == 'own column'
+    rows = [(1, 'item 1', 'red', True), (2, 'item 2', 'red', True)]
+    with engine.begin() as connection:
+        if own:
+            connection.exec_driver_sql(CREATE.format(kind='TEXT'))
+            vectored = [(*rows[0], '[1, 0, 0]'), (*rows[1], '[0, 3, 0]')]
+            connection.exec_driver_sql('INSERT INTO dtb_test_vec_items VALUES (?, ?, ?, ?, ?)', vectored)
+        else:
+            connection.exec_driver_sql(CREATE_UNVECTORED)
+            connection.exec_driver_sql('INSERT INTO dtb_test_vec_items VALUES (?, ?, ?, ?)', rows)
+            connection.exec_driver_sql(CREATE_CHUNKS.format(kind='TEXT'))
+            children = [(11, 1, '[9, 0, 0]'), (12, 1, '[1, 0, 0]'), (21, 2, '[0, 3, 0]')]
+            connection.exec_driver_sql('INSERT INTO dtb_test_vec_chunks VALUES (?, ?, ?)', children)
+    table = (searching if own else by_children)(distance='l2', distance_column=DISTANCE)
+    with Session(engine) as session:
+        response = table.fetch_sync(request(*NAMES), session, **nearest([0, 0, 0]))
+    assert [(each['id'], each[DISTANCE]) for each in response.data] == [(1, 1.0), (2, 3.0)]
 
 
 #: A query vector and a row's vector at a cosine distance that is a number; `kiwi`'s are the zero vector and NULL

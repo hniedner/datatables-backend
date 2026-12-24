@@ -438,6 +438,7 @@ async def test_the_check_counts_every_stored_value_that_is_no_vector_over_the_wh
     [
         pytest.param(False, CREATE, ('sqlite-vec',), id='the extension not loaded on the connection'),
         pytest.param(True, CREATE_UNVECTORED, ('embedding',), id='no vector column'),
+        pytest.param(True, 'SELECT 1', ('embedding',), id='no table'),
     ],
 )
 async def test_the_check_reports_an_extension_that_is_not_loaded_and_a_missing_vector_column(
@@ -445,7 +446,7 @@ async def test_the_check_reports_an_extension_that_is_not_loaded_and_a_missing_v
 ):
     """PRD-D25 on SQLite (decision 030, point 6): `check_vector_search_sync` and `check_vector_search` raise
     `SchemaError` naming sqlite-vec on a connection that has not loaded it (`vec_version()` fails), and naming the
-    vector column where the table lacks it; each would fail every request with the database's own error. Catches a
+    vector column where the table lacks it or is not there; each would fail every request with the database's own error. Catches a
     check that reads only the table on SQLite and passes where every request fails (`no such function`)."""
     stored(sqlite_vec, [row(1, 'blue', [1, 0, 0])] if create == CREATE else [], create=create)
     engines = sqlite_vec
@@ -465,6 +466,17 @@ async def test_the_check_reports_an_extension_that_is_not_loaded_and_a_missing_v
     for outcome in outcomes:
         assert isinstance(outcome, SchemaError), repr(outcome)
         assert [name for name in named if name not in str(outcome)] == [], str(outcome)
+
+
+async def test_the_check_runs_on_the_tables_engine_where_a_session_binds_each_table(sqlite_vec: VecEngines):
+    """PRD-D25 on SQLite: on a session with no default bind, which finds its engine by the table (`binds`, as an app
+    with several databases has it), `check_vector_search_sync` and `check_vector_search` return True. Catches the
+    statement that asks for sqlite-vec, which names no table, run without the table: `UnboundExecutionError`."""
+    stored(sqlite_vec, [row(1, 'blue', [1, 0, 0])])
+    with Session(binds={vectors: sqlite_vec.engine}) as session:
+        assert searching().check_vector_search_sync(session) is True
+    async with AsyncSession(binds={vectors: sqlite_vec.async_engine}) as async_session:
+        assert await searching().check_vector_search(async_session) is True
 
 
 #: 1,200 rows whose vectors' l2 distances to the origin are 1 to 1,200, each once and in no order of the keys (37 is a
@@ -1643,7 +1655,8 @@ CHILD_SHAPES = [
 NOTED_PARENTS: list[Parent] = [(key, label_of(key), 'crimson', True) for key in range(1, 6)]
 #: Their children, in the order they are stored: 1's nearest has the higher key; 2's two tie (one vector), the lower
 #: key's text sorting last and stored last; 3's usable child beside one without a distance and one without a vector,
-#: each of a lower key; 4's nearest beside a far child at the position of 1's nearest; 5 with no usable child
+#: each of a lower key; 4's nearest beside a far child at the position of 1's nearest, and 1's farther child, stored
+#: last, at the position of 4's nearest; 5 with no usable child
 NOTED_CHILDREN: list[Noted] = [
     (3, 1, 'p1 far', '2024-01-03 10:30:00', [-4, -1, 0]),
     (7, 1, 'p1 nearest', '2024-01-07 10:30:00', [1, 0, 0]),
@@ -1656,6 +1669,7 @@ NOTED_CHILDREN: list[Noted] = [
     (4, 4, 'p4 nearest', '2024-04-04 10:30:00', [0, 1, 0]),
     (1, 5, 'p5 without a distance', '2024-05-01 10:30:00', UNDISTANCED),
     (2, 5, 'p5 without a vector', '2024-05-02 10:30:00', None),
+    (4, 1, "p1 far, at 4's position", '2024-01-04 10:30:00', [-4, -1, 0]),
 ]
 
 
@@ -1771,7 +1785,8 @@ async def test_each_row_carries_its_nearest_usable_childs_columns_and_distance_u
     client's order (by label), on a page from the second row; a parent with no usable child (5) takes no part; and a
     global search for a word only a child's text holds finds no row, as a child column is never searched. Catches a
     child picked by the order it was stored, by its text, by the highest key or by a NULL distance, the child's
-    position joined without its parent (4's far child at 1's nearest's position), a child's time sent as the text
+    position joined without its parent or with an earlier one (4's far child at 1's nearest's position, 1's at 4's), a
+    child's time sent as the text
     SQLite holds, the fields of another row of the page, and a child column searched."""
     noted_family(sqlite_vec, shape, NOTED_PARENTS, NOTED_CHILDREN, undistanced)
     best = nearest_noted(NOTED_CHILDREN, distance)
