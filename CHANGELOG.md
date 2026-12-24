@@ -13,8 +13,9 @@ likeliest cases: the table's own model where the source is an alias or a subquer
 where `rows.c.tenant` is right), and a shares or members table without its join. It raises `SchemaError` now: a scope before any statement is sent, a
 `base_filter` and the pair of a `FullTextSearch` when the table is built.
 
-Every release before this one is affected, on `SQLTable` alone. To see whether your app is, look for SQLAlchemy's warning `SELECT statement has a cartesian product between FROM element(s)` in its
-log.
+Every release before this one is affected, on `SQLTable` alone. To see whether your app is, run its tests with SQLAlchemy's warning turned into an error
+(`pytest -W error::sqlalchemy.exc.SAWarning`): it is `SELECT statement has a cartesian product between FROM element(s)`. It is a Python warning, so a log holds it only
+where the app captures warnings (`logging.captureWarnings(True)`), and an engine made with `enable_from_linting=False` gives none.
 
 **When you upgrade:** search your code for `scope=` and `base_filter=` on `SQLTable`, and correct any that reads another table without joining it: use the
 source's own columns, or `exists().where(...)` with a comparison of the two. If one is refused, check who could see the rows before.
@@ -109,7 +110,7 @@ table is built (#714). It ranked rows by other rows' texts or vectors. Declare t
 New is `max_exact_rows` for `SearchTable`; there is no new error code and no new log event. The event `datatables_nearest_rows_approximate` now comes from Elasticsearch
 tables too, with the `cause` `filtered` above `max_exact_rows` and the new `cause` `refused` where the documents could not be scored, then with the attribute `error` unless the cluster refuses scripts.
 
-**Security:** none; this release fixes no known vulnerability. `SECURITY.md` takes reports through GitHub's private
+**Security:** fixes GHSA-5gm9-f46w-397w (three limits of an app that were taken for no limit, above). `SECURITY.md` takes reports through GitHub's private
 vulnerability reporting only.
 
 ### Added
