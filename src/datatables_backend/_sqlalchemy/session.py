@@ -68,20 +68,34 @@ _UNREAD = re.compile(r'\\|\$\w*\$|\bn?q"|--|/\*|#(?!>)', re.IGNORECASE)
 #: The name before the columns of a table: an alias's, or the first of a ``WITH``
 _TABLE = re.compile(r'\b(?:as|with(?:\s+recursive)?)\s+(?!materialized\b)[\w$#"]+\s*(?=\()', re.IGNORECASE)
 #: A name before a parenthesis, and whether a schema is named before it, whose functions are the app's
-_CALLED = re.compile(r'(?:\.\s*)?(?:[\w$#]+|")\s*\(')
-#: What says who asks without a parenthesis: a value SQL has a word for, or a relation of the database's own, some of
-#: which it fills for each session or by what the user may see
+_CALLED = re.compile(r'(?:\.\s*)?(?:[\w$#]+|["\]])\s*\(')
+#: What says who asks without a parenthesis: a value SQL has a word for
 _WHO = re.compile(
+    r'(?<![\w.$#])(?:(?:current|session|system)_(?:user|role|schema|catalog|database)|ora_\w+|sessiontimezone)(?![\w$#])',
+    re.IGNORECASE,
+)
+#: A relation of the database's own, some of which it fills for each session or by what the user may see, and a
+#: temporary one, quoted or not
+_RELATION = re.compile(
     r"""(?<![\w$#])(?:
-    (?<!\.)(?:current|session|system)_(?:user|role|schema|catalog|database)|(?<!\.)ora_\w+
-    |pg_(?!typeof\b)\w+|(?:information|performance)_schema|duckdb_\w+|sys\s*\.\s*[\w"]+|g?v_?\$\w+
-    |session_(?:privs|roles|context|variables|status)|(?:user|role|all|dba)_\w*privs
+    pg_(?!typeof\b)\w+|(?:information|performance)_schema|duckdb_\w+|sqlite_temp_\w+|sys\s*\.\s*[\w$#]+|g?v_?\$\w+
+    |temp\s*\.\s*[\w$#]+|session_(?:privs|roles|context|variables|status)|(?:user|role|all|dba)_\w*privs
+    |nls_(?:session|database|instance)_parameters
     )(?![\w$#])""",
     re.IGNORECASE | re.VERBOSE,
 )
+#: Oracle's views of what the user owns or may see, whose names an app's table may have elsewhere
+_ORACLE = re.compile(
+    r"""(?<![\w$#])(?:user|all)_(?:users|objects|tables|tab_\w+|views|synonyms|sequences|constraints|cons_columns|indexes
+    |ind_\w+|policies|source|triggers|types|segments|catalog|dependencies|procedures|proxies|ts_quotas)(?![\w$#])""",
+    re.IGNORECASE | re.VERBOSE,
+)
+_TEXT = re.compile(r"'(?:[^']|'')*'")
+_QUOTED_NAME = re.compile(r'"((?:[^"]|"")*)"|`((?:[^`]|``)*)`|\[((?:[^\]]|\]\])*)\]')
 #: The words for the user that other databases take for a plain name, as of a table
 _USER = re.compile(r'(?<![\w.$#])(?:user|uid)(?![\w$#])', re.IGNORECASE)
 _WORDS: dict[str, tuple[re.Pattern[str], ...]] = dict.fromkeys(('mysql', 'mariadb', 'sqlite'), (_WHO,))
+_RELATIONS = {'oracle': (_RELATION, _ORACLE)}
 #: The place of a value, which is no operator: ``?``, ``%s``, ``%(name)s``, ``:name`` and ``$1``
 _PLACE = re.compile(r'%\([^)]*\)s|%s|(?<!:):\w+|\$\d+|(?<![\w"?@])\?(?![|&?])')
 #: The operators known to compare and compute for everybody alike. Another may be one the app made, or a variable of the
@@ -109,7 +123,14 @@ def asks_the_session(sql: str, dialect: str) -> str | None:
     said = (_BRACKETED if dialect == 'mssql' else _QUOTED).sub(_as_name, listed)
     if _UNREAD.search(said) is not None:
         return 'a comment, a backslash or a dollar quote, which the library does not read past'
-    return _named(said, dialect) or _unknown(said, dialect)
+    return _relation(listed, dialect) or _named(said, dialect) or _unknown(said, dialect)
+
+
+def _relation(listed: str, dialect: str) -> str | None:
+    """The first relation of the database's own, in quotes too, as Django writes every table."""
+    bare = _QUOTED_NAME.sub(lambda name: next(filter(None, name.groups()), ''), _TEXT.sub("''", listed))
+    found = next(filter(None, (each.search(bare) for each in _RELATIONS.get(dialect, (_RELATION,)))), None)
+    return None if found is None else f'the relation {found[0]}'
 
 
 def _as_list(marked: re.Match[str]) -> str:

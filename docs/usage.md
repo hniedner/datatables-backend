@@ -600,8 +600,8 @@ mapped by itself has the whole value in `owner.keyword`. `None` is the one way t
 - The check finds a table that nobody joined. It does not judge the join: `archive.c.tenant == docs.c.id * 0 + 7` passes
   and limits nothing. So test a scope with two users. Python's own `and` between
   two conditions keeps only one of them, unseen: write `and_()`. `text()` and the tables a subquery reads are not checked.
-- `DjangoTable` takes a QuerySet, which joins through the model's relations; a table named in `extra(tables=...)` is SQL
-  text, not checked either. A query on `SearchTable` or `MongoTable` reads the one index or collection.
+- `DjangoTable` takes a QuerySet, which joins through the model's relations. SQL text in it (`extra()`, `RawSQL`) is not checked: name only tables that the QuerySet itself joins, by a filter or `select_related()`, and tie a
+  table of `extra(tables=...)` to the model's own. A query on `SearchTable` or `MongoTable` reads the one index or collection.
 - For a list that may be empty, such as a user's teams, use what matches nothing then: `docs.c.team_id.in_(teams)`,
   `team__in=teams` on Django, `{'terms': {'team': teams}}`, `{'team': {'$in': teams}}`. One of no conditions, `or_(*[])`
   or a `bool` query of an empty `should`, shows every row, so it raises `SchemaError` where the library sees it.

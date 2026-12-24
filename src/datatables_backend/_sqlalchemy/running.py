@@ -309,7 +309,12 @@ def _sent(compiled: Compiled, values: Mapping[str, object]) -> dict[str, object]
     """What the database is sent for each value, by its name: what its type makes of it now, as the Python of a type of
     the app's may read who asks."""
     binds = cast('Mapping[BindParameter[object], str]', getattr(compiled, 'bind_names', {}))
-    return {name: _bound(bind, values[name], compiled.dialect) for bind, name in binds.items() if name in values}
+    return {
+        # the bind itself has no exact text, so nothing is kept
+        name: bind if _is_written_by_the_app(bind) else _bound(bind, values[name], compiled.dialect)
+        for bind, name in binds.items()
+        if name in values
+    }
 
 
 def _bound(bind: BindParameter[object], value: object, dialect: Dialect) -> object:
@@ -318,6 +323,11 @@ def _bound(bind: BindParameter[object], value: object, dialect: Dialect) -> obje
     listed = cast('Sequence[Sequence[object]]', value or ())
     kinds = cast('Sequence[TypeEngine[object]] | None', getattr(bind.type, 'types', None))
     return [_row(kinds, each, dialect) if kinds else _processed(bind.type, each, dialect) for each in listed]
+
+
+def _is_written_by_the_app(bind: BindParameter[object]) -> bool:
+    """Whether a type of the app's writes the value into the SQL itself, as its Python likes (``literal_execute``)."""
+    return bind.literal_execute and any(map(is_of_the_app, _within(bind.type)))
 
 
 def _row(kinds: Sequence[TypeEngine[object]], row: Sequence[object], dialect: Dialect) -> list[object]:

@@ -10,6 +10,7 @@ from typing import cast
 
 from django.core.exceptions import FieldDoesNotExist
 from django.core.exceptions import FieldError
+from django.db import connections
 from django.db.models import Aggregate
 from django.db.models import CompositePrimaryKey
 from django.db.models import Expression
@@ -42,6 +43,7 @@ from .source import TEXT_SCORE
 from .source import DjangoQuery
 from .source import Selected
 from .source import StoredVector
+from .sql_text import holds_sql_text
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -496,24 +498,46 @@ def queryset_rows(queryset: QuerySet[Model], *, grouped: bool, windowed: bool) -
     its own SQL would change the table's answer: a join over a many-valued relation (or its own aggregate) would
     multiply or narrow what a ``grouped`` table's aggregates count (#523), ``DISTINCT ON`` keeps the row its
     order picks, which the table's own order would replace (#524), and ``distinct()`` leaves a row that a join
-    repeats at each value of a window function, the filter's or the table's. No manager's filter is added to the
-    keys it selects, and neither path keeps the model's ``Meta.ordering``, a sort PostgreSQL would not flatten."""
+    repeats at each value of a window function, the filter's or the table's. SQL text of the app's names the joins of
+    ``queryset`` as it stands, those of ``select_related()`` and its order among them, which the table would leave
+    out: a join of a declared column's then takes the name, and a limit on the owner reads the creator. No manager's
+    filter is added to the keys it selects, and neither path keeps the model's ``Meta.ordering``, a sort PostgreSQL
+    would not flatten."""
     query = cast('DjangoQuery', cast('object', queryset.query))
-    if query.distinct_fields or (grouped and _joins(query)) or _repeats_distinct(query, windowed=windowed):
-        unfiltered: QuerySet[Model] = QuerySet(model=queryset.model, using=queryset.db)  # on the QuerySet's database
-        return unfiltered.filter(pk__in=_keys(queryset)).order_by()
-    return queryset.order_by()
+    if holds_sql_text(query):
+        return _of_keys(queryset, _keys_as_it_stands(queryset))
+    if query.distinct_fields:
+        return _of_keys(queryset, queryset.values('pk'))
+    rows = queryset.order_by()
+    return _of_keys(queryset, rows.values('pk')) if _changes(query, grouped=grouped, windowed=windowed) else rows
 
 
-def _keys(queryset: QuerySet[Model]) -> RawSQL:
-    """The keys ``queryset`` selects, as the SQL it has on its own. In a subquery of Django's its tables would be
-    renamed and SQL text of the app's (``extra(where=...)``, ``RawSQL``) would not, so that a table it names would be
-    the outer statement's: a condition on the owner could read the creator."""
-    ordered = queryset if cast('DjangoQuery', cast('object', queryset.query)).distinct_fields else queryset.order_by()
-    keys = ordered.values('pk')
-    query = cast('DjangoQuery', cast('object', keys.query))
-    sql, params = query.get_compiler(using=keys.db, elide_empty=False).as_sql()
-    return RawSQL(sql, params)  # noqa: S611  # Django's own SQL, its values apart
+def _changes(query: DjangoQuery, *, grouped: bool, windowed: bool) -> bool:
+    return (grouped and _joins(query)) or _repeats_distinct(query, windowed=windowed)
+
+
+def _of_keys(queryset: QuerySet[Model], keys: object) -> QuerySet[Model]:
+    """The rows of ``queryset``'s model, on its database, whose key is among ``keys``."""
+    unfiltered: QuerySet[Model] = QuerySet(model=queryset.model, using=queryset.db)
+    return unfiltered.filter(pk__in=keys).order_by()
+
+
+def _keys_as_it_stands(queryset: QuerySet[Model]) -> RawSQL:
+    """The keys of ``queryset``, out of the whole statement Django writes for it: in a subquery of Django's its tables
+    would be renamed, and those the app's SQL text names would not."""
+    query = cast('DjangoQuery', cast('object', queryset.query.chain()))
+    compiler = query.get_compiler(using=queryset.db, elide_empty=False)
+    sql, params = compiler.as_sql(with_col_aliases=True)
+    key = next(alias for column, _, alias in compiler.select if _is_the_key(column, query))
+    name = cast('str', connections[queryset.db].ops.quote_name(key))  # pyright: ignore[reportAny]  # untyped in the stubs
+    return RawSQL(f'SELECT dtb_rows.{name} FROM ({sql}) dtb_rows', params)  # noqa: S608, S611  # Django's own SQL
+
+
+def _is_the_key(column: object, query: DjangoQuery) -> bool:
+    if not isinstance(column, Col):
+        return False
+    field, table = (cast('object', getattr(column, name)) for name in ('target', 'alias'))
+    return field == query.model._meta.pk and table == query.base_table
 
 
 def _repeats_distinct(query: DjangoQuery, *, windowed: bool) -> bool:

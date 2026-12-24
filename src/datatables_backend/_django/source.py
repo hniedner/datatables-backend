@@ -101,7 +101,10 @@ REFUSED = (FieldError, ValidationError, TypeError, ValueError, AttributeError, O
 
 
 class _Compiler(Protocol):
-    def as_sql(self) -> tuple[str, Sequence[object]]: ...
+    #: What it selects, once it wrote its SQL: each expression, its SQL and its alias
+    select: Sequence[tuple[object, object, str]]
+
+    def as_sql(self, **_how: bool) -> tuple[str, Sequence[object]]: ...
 
 
 class _Apart(Func):

@@ -34,7 +34,9 @@ type RowsSelect = Select[*tuple[object, ...]]
 
 def impl_of(declared: TypeEngine[object]) -> TypeEngine[object]:
     """The type ``declared`` stores: a ``TypeDecorator``'s own, else itself."""
-    return cast('TypeEngine[object]', declared.impl_instance) if isinstance(declared, TypeDecorator) else declared
+    while isinstance(declared, TypeDecorator):  # one may decorate another
+        declared = cast('TypeEngine[object]', declared.impl_instance)
+    return declared
 
 
 def as_variant(column: Expr, dialect: Dialect) -> Expr:

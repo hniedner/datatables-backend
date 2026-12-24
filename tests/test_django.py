@@ -616,6 +616,70 @@ def test_sql_text_in_a_queryset_reads_the_tables_of_that_queryset(relations: Non
         assert [(row['title'], row['n']) for row in answer.data] == wanted
 
 
+@pytest.fixture
+def deeds(books: None) -> Iterator[Any]:
+    """Deeds of two authors, each created by the other or by its owner."""
+    from django.db import connection
+
+    model = app().Deed
+    with connection.schema_editor() as editor:
+        if model._meta.db_table in connection.introspection.table_names():
+            editor.delete_model(model)
+        editor.create_model(model)
+    first, second = app().Author.objects.order_by('id')[:2]
+    for owner, creator in ((first, second), (second, first), (first, first), (second, first)):
+        model.objects.create(owner=owner, creator=creator).readers.add(first, second)
+    yield model
+    with connection.schema_editor() as editor:
+        editor.delete_model(model)
+
+
+#: How a view joins the owner, whose table its SQL text then names
+JOINED = {
+    'select_related': lambda rows: rows.select_related('owner'),
+    'an order': lambda rows: rows.order_by('owner__name', 'id'),
+    'a filter': lambda rows: rows.filter(owner__name__isnull=False),
+    'a distinct': lambda rows: rows.select_related('owner').distinct(),
+    'a function of a template': lambda rows: rows.select_related('owner'),
+}
+
+
+@pytest.mark.parametrize('joined', JOINED)
+@pytest.mark.parametrize('counting', [False, True], ids=['plain', 'counting'])
+def test_sql_text_reads_the_joins_of_the_queryset_it_stands_in(deeds: Any, joined: str, counting: bool):
+    """PRD-J1: a view shows a user the deeds they own, by SQL text that names the owner's table, and the table has a
+    column of the creator, also an author. Catches the owner's join left out: the creator's then takes its name, and
+    the user sees the deeds they created and others own."""
+    from django.db.models import BooleanField
+    from django.db.models import Count
+    from django.db.models import Func
+    from django.db.models import Value
+
+    m = orm()
+    name = app().Author.objects.order_by('id')[0].name
+    said = 'dtb_test_dj_author.name = %s'
+    rows = JOINED[joined](deeds.objects.all())
+    if joined == 'a function of a template':
+        rows = rows.filter(Func(Value(name), template=f'({said[:-2]}%(expressions)s)', output_field=BooleanField()))
+        conditions = [rows]
+    else:
+        conditions = [
+            rows.extra(where=[said], params=[name]),  # noqa: S610  # the app's own SQL is the case
+            rows.filter(m.RawSQL(said, [name], output_field=BooleanField())),
+        ]
+    names, options = ['id', 'by'], {}
+    if counting:
+        names, options = [*names, 'n'], {'annotations': {'n': Count('readers')}}
+    columns = [Column('id'), Column('by', field='creator__name'), *map(Column, names[2:])]
+    table = django_table(deeds, columns, **options)
+    wanted = sorted(deeds.objects.filter(owner__name=name).values_list('pk', flat=True))
+    assert len(wanted) == 2
+    for limited in conditions:
+        answer = table.fetch_sync(every(*names), limited)
+        assert (sorted(row['id'] for row in answer.data), answer.recordsTotal) == (wanted, 2)
+        assert [row['n'] for row in answer.data if counting] == [2] * 2 * counting
+
+
 def test_what_the_advisory_says_to_write_for_sql_text_on_an_older_version_is_right(books: None):
     """The remedy of GHSA-5gm9-f46w-397w for such a QuerySet: the keys read first, which 2.8.1 answered rightly too
     (run there on 2026-12-24)."""

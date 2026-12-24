@@ -206,8 +206,13 @@ def _refuse_a_bare_value(limit: ClauseElement, argument: str) -> None:
 
 
 def _all_conditions(limit: ClauseElement) -> Iterator[ClauseElement]:
-    read = (each._where_criteria for each in iterate(limit) if isinstance(each, Select))  # pyright: ignore[reportPrivateUsage]
+    read = (conditions_read(cast('Select[tuple[object]]', each)) for each in iterate(limit) if isinstance(each, Select))
     return chain.from_iterable(map(_conditions, chain((limit,), *read)))
+
+
+def conditions_read(read: Select[tuple[object]]) -> Iterable[ClauseElement]:
+    """The conditions of a ``select()``'s ``where()`` and ``having()``."""
+    return (*read._where_criteria, *read._having_criteria)  # pyright: ignore[reportPrivateUsage]
 
 
 def _conditions(limit: ClauseElement) -> Iterator[ClauseElement]:

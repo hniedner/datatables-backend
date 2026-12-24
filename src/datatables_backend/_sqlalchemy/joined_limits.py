@@ -11,6 +11,7 @@ from typing import cast
 
 from sqlalchemy import BinaryExpression
 from sqlalchemy import BindParameter
+from sqlalchemy import Boolean
 from sqlalchemy import ColumnElement
 from sqlalchemy import FromClause
 from sqlalchemy import Label
@@ -29,6 +30,7 @@ from sqlalchemy.sql.visitors import iterate
 from sqlalchemy.sql.visitors import replacement_traverse
 from sqlalchemy.types import NullType
 
+from .limits import conditions_read
 from .limits import own_tables
 from .limits import plain_element
 from .session import has_or
@@ -68,7 +70,10 @@ def _with_grouped_texts(limit: ClauseElement) -> ClauseElement:
     whole = {id(part) for element in iterate(limit) for part in _written_as_they_are(element)}
 
     def with_parentheses(element: object, **_: object) -> ClauseElement | None:
-        return Grouping(cast('_Condition', _unwrapped(element))) if id(element) in whole else None
+        if id(element) not in whole:
+            return None
+        inside = _with_grouped_texts(cast('ClauseElement', _unwrapped(element)))  # which the traversal passes over
+        return Grouping(cast('_Condition', inside))
 
     return cast('ClauseElement', replacement_traverse(limit, {}, with_parentheses)) if whole else limit
 
@@ -83,13 +88,13 @@ def _written_as_they_are(element: object) -> Iterable[object]:
     of its syntax (``INTERVAL 7 DAY``, ``ANY(...)``, ``2 AND 5``), so it is one only where an ``OR`` ends the operator's
     own condition."""
     if isinstance(element, BinaryExpression | UnaryExpression) and element.operator not in _OF_A_CONDITION:
-        return filter(_is_text_with_or, cast('ClauseElement', element).get_children())
+        return filter(_ends_its_operator, cast('ClauseElement', element).get_children())
     return filter(_is_unread, _conditions_of(cast('object', element)))
 
 
 def _conditions_of(element: object) -> Iterable[object]:
     if isinstance(element, Select):
-        return (*element._where_criteria, *element._having_criteria)  # pyright: ignore[reportPrivateUsage]
+        return conditions_read(cast('_Read', element))
     return element.get_children() if isinstance(element, BooleanClauseList | UnaryExpression) else ()
 
 
@@ -109,16 +114,28 @@ def _is_unread(element: object) -> bool:
 
 def _is_of_the_app(element: object) -> bool:
     """Whether ``element`` is a construct or an operator of the app's (``.op('OR', precedence=10)``)."""
-    own = isinstance(getattr(element, 'operator', None), operators.custom_op)
-    return own or not type(element).__module__.startswith('sqlalchemy.')
+    return _own_operator(element) is not None or not type(element).__module__.startswith('sqlalchemy.')
+
+
+def _own_operator(element: object) -> str | None:
+    operator = cast('object', getattr(element, 'operator', None))
+    return operator.opstring if isinstance(operator, operators.custom_op) else None
 
 
 def _is_text(element: object) -> bool:
     return isinstance(element, TextClause) or getattr(element, 'is_literal', False) is True
 
 
-def _is_text_with_or(element: object) -> bool:
-    return _is_text(element) and has_or(str(element))
+def _ends_its_operator(element: object) -> bool:
+    """Whether ``element``, beside an operator, holds an ``OR`` that SQLAlchemy writes without parentheses, or is a
+    condition of a construct of the app's, which may."""
+    held = _unwrapped(element)
+    said = str(held) if _is_text(held) else _own_operator(held)
+    if said is not None:
+        return has_or(said)
+    if type(held).__module__.startswith('sqlalchemy.'):
+        return held is not element and isinstance(held, BooleanClauseList)
+    return isinstance(getattr(held, 'type', None), Boolean)
 
 
 # -- values ---

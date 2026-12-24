@@ -27,7 +27,7 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 | a limit that reads the table of `ChildVectors` or `ChildText` and one more in a `not_in(` | `SQLTable` | hidden rows were counted |
 | a `unique_key` that two tenants' rows can share, with `distance_column` or a chunk's columns | `SQLTable` | the distance or chunk of the other tenant's row |
 | a limit without a comparison, as `scope=docs.c.tenant` | `SQLTable` on SQLite, DuckDB, MySQL | every row whose value is not 0 |
-| `extra(` or `RawSQL` that names a joined table | `DjangoTable` | rows of another owner |
+| `extra(`, `RawSQL` or a `Func(template=...)` that names a joined table | `DjangoTable` | rows of another owner |
 | `should`, `range`, `wrapper`, or `None` in place of clauses in a limit | `SearchTable` | a limit that limits nothing |
 | a list or mapping in a limit that your app changes later | `SearchTable`, `MongoTable` | the limit changed too |
 | `total_cache` or `options_cache` | `SQLTable`, `DjangoTable`, `MongoTable` | the total or option lists of another user, in the cases below |
@@ -61,8 +61,8 @@ nothing; an `exists()` that compares with no column of the source; a `unique_key
 
 **`DjangoTable`**
 
-- SQL text in a QuerySet (`extra(where=...)`, `RawSQL`) beside a filter across a many-valued relation and an aggregate in the table's `annotations`, or `distinct('field')`, is run as Django writes the QuerySet. Before, it could
-  read a join of the table's own statement.
+- A QuerySet that holds SQL text (`extra()`, `RawSQL`, a `Func(template=...)`, an expression of your own) is run as Django writes it, with every join it has, and the table reads the rows by the keys it gives. Before, the table left
+  out the joins of `select_related()` and `order_by()`, so a text that names the owner's table could read the creator's, a column of the table, and show the rows of another owner. Name only tables that the QuerySet itself joins.
 
 **`SearchTable` and `MongoTable`**
 

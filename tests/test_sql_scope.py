@@ -20,6 +20,7 @@ import warnings
 import pytest
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
+from sqlalchemy import ColumnElement
 from sqlalchemy import Engine
 from sqlalchemy import ForeignKey
 from sqlalchemy import Integer
@@ -1402,6 +1403,16 @@ def test_a_value_in_place_of_a_condition_is_refused(db: Databases, limit: Any):
         table_of(people).fetch_sync(request('id'), db.session, scope=limit)
 
 
+class Flag(TypeDecorator[bool]):
+    impl = Boolean
+    cache_ok = True
+
+
+class Twice(TypeDecorator[bool]):
+    impl = Flag
+    cache_ok = True
+
+
 @pytest.mark.parametrize(
     'limit',
     [
@@ -1409,15 +1420,35 @@ def test_a_value_in_place_of_a_condition_is_refused(db: Databases, limit: Any):
         people.c.team_id.bitwise_and(1),
         people.c.name.op('LIKE')('%n%'),
         cast(people.c.active, Boolean),
+        type_coerce(people.c.active, Twice()),
         func.instr(people.c.name, 'n'),
     ],
-    ids=['a-boolean-function', 'a-flag-in-a-number', 'an-own-operator', 'a-boolean-cast', 'a-function-of-no-type'],
+    ids=[
+        'a-boolean-function',
+        'a-flag-in-a-number',
+        'an-own-operator',
+        'a-boolean-cast',
+        'a-type-over-a-type',
+        'a-function-of-no-type',
+    ],
 )
 def test_a_value_that_may_stand_for_a_condition_is_not_refused(db: Databases, limit: Any):
     """PRD-F31: catches a right limit refused for a type SQLAlchemy does not know or an operator it does not read."""
     kept = db.paired(people, limit)
     assert len(kept) > 0
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == kept
+
+
+class Either(ColumnElement[bool]):
+    """A condition of the app's own, which writes an `OR`."""
+
+    type = Boolean()
+    inherit_cache = True
+
+
+@compiles(Either)
+def _either(element: Either, compiler: Any, **_kw: Any) -> str:
+    return _OPEN
 
 
 @pytest.mark.parametrize(
@@ -1434,10 +1465,28 @@ def test_a_value_that_may_stand_for_a_condition_is_not_refused(db: Databases, li
             ),
             [2],
         ),
+        (and_(and_(text(_OPEN), people.c.tenant == THEIRS).label('theirs'), people.c.id > 0), [2]),
+        (and_(type_coerce(and_(text(_OPEN), people.c.tenant == THEIRS), Boolean), people.c.id > 0), [2]),
+        (and_(literal_column(_OPEN, Boolean).label('open').is_(true()), people.c.tenant == THEIRS), [2]),
+        (and_(Either().is_(true()), people.c.tenant == THEIRS), [2]),
+        (and_(Either(), people.c.tenant == THEIRS), [2]),
         (people.c.id.in_(select(profiles.c.person_id).where(text('user = 1 OR group_id = 1'), _IS_USERS)), [1]),
         (exists().where(_LINKED, text('group_id = 1 OR group_id = 2'), _IS_USERS), [1]),
     ],
-    ids=['and', 'and-in-an-or', 'not', 'not-of-an-and', 'an-own-operator', 'in-a-subquery', 'in-an-exists'],
+    ids=[
+        'and',
+        'and-in-an-or',
+        'not',
+        'not-of-an-and',
+        'an-own-operator',
+        'under-a-label',
+        'under-a-type',
+        'compared',
+        'a-construct-compared',
+        'a-construct',
+        'in-a-subquery',
+        'in-an-exists',
+    ],
 )
 def test_sql_text_inside_a_limit_ends_no_condition_around_it(db: Databases, scope: Any, kept: list[int]):
     """PRD-F31: text with an OR inside an `and_()`, a `not_()` or a subquery of the app's is one condition of it. Catches
@@ -1593,6 +1642,15 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('oracle', "'X' IN (SELECT privilege FROM user_role_privs)", True),
         ('sqlite', 'id IN (SELECT role_id FROM user_roles)', False),
         ('mysql', 'tenant = @tenant', True),
+        ('postgresql', 'tenant IN (SELECT "pg_settings"."setting" FROM "pg_settings")', True),
+        ('mysql', 'id IN (SELECT v FROM `performance_schema`.`user_variables_by_thread`)', True),
+        ('oracle', 'tenant IN (SELECT "VALUE" FROM "NLS_SESSION_PARAMETERS")', True),
+        ('oracle', 'id IN (SELECT user_id FROM user_users)', True),
+        ('postgresql', 'id IN (SELECT user_id FROM user_users)', False),
+        ('oracle', 'made > TO_DATE(SESSIONTIMEZONE)', True),
+        ('sqlite', 'tenant IN (SELECT t FROM temp.mine)', True),
+        ('sqlite', '[may_read](id)', True),
+        ('postgresql', "name = 'pg_settings' OR name = 'sys.x'", False),
         ('mysql', 'tenant = @`tenant`', True),
         ('mysql', 'tenant = @@session.tenant', True),
         ('mysql', "name = '' # '\n or name = current_user() # '", True),
@@ -1759,6 +1817,30 @@ class Asked(TypeDecorator[int]):
     @override
     def bind_processor(self, dialect: Any) -> Any:
         return lambda value: self.asking
+
+
+class Written(TypeDecorator[int]):
+    """A type of the app's that writes its value into the SQL."""
+
+    impl = Integer
+    cache_ok = True
+    asking = MINE
+
+    @override
+    def process_literal_param(self, value: int | None, dialect: Any) -> str:
+        return str(self.asking)
+
+
+def test_a_value_a_type_of_the_apps_writes_into_the_sql_is_kept_for_nobody(
+    db: Databases, monkeypatch: pytest.MonkeyPatch
+):
+    """PRD-C15: with `literal_execute` the value goes into the SQL as the statement runs. Catches one user's entry
+    shown to the next, whose statement and value are the same."""
+    table = _cached()
+    limit = people.c.tenant == bindparam('tenant', 0, Written(), literal_execute=True)
+    for tenant, names in ((MINE, ['Ann', 'Cy']), (THEIRS, ['Bob', 'Dee'])):
+        monkeypatch.setattr(Written, 'asking', tenant)
+        assert _shown(table, db.session, scope=limit) == (2, names)
 
 
 def test_a_processor_of_the_apps_own_is_asked_for_the_cache_key(db: Databases, monkeypatch: pytest.MonkeyPatch):
