@@ -1163,10 +1163,10 @@ def test_a_scope_that_reads_no_table_is_answered(db: Databases, scope: Any, kept
 
 
 def test_true_as_a_scope_is_not_written_as_a_value(db: Databases):
-    """PRD-F31: SQLAlchemy writes `true()` alone as `1 = 1`, and beside a condition not at all. Catches `(1)`, which SQL Server
-    and Oracle, with no value for true, refuse as a syntax error."""
+    """PRD-F31: SQLAlchemy writes `true()` alone as `1 = 1`, and beside a condition not at all. Catches `(1 = 1)`,
+    which is `(1)` on Oracle, a syntax error where it has no value for true."""
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=true())) == EVERY
-    assert not any('(1)' in sent for sent in db.sent)
+    assert not any('(1 = 1)' in sent for sent in db.sent)
 
 
 #: The conditions an app collected, none of them

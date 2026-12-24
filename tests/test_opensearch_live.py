@@ -390,6 +390,22 @@ def test_the_cluster_reads_a_bool_of_an_empty_should_as_every_document(client: S
     assert (found(nobody), nobody.recordsTotal) == ([], 0)
 
 
+def test_a_term_on_analysed_text_is_no_scope_of_one_value(client: SearchClient):
+    """PRD-F31, as docs/usage.md warns: `term` compares one word of analysed text, so a tenant `apple` is shown the rows of
+    `Apple pie` too; on the text's `keyword` field it shows the whole value's alone, and None is refused by the
+    cluster. Catches the guide's advice going wrong on an engine."""
+
+    def shown(scope: dict[str, Any]) -> tuple[list[str], int]:
+        answer = table.fetch_sync(request(*NAMES), client, scope=scope)
+        return sorted(found(answer)), answer.recordsTotal
+
+    assert shown({'term': {'title': 'apple'}}) == (['a1', 'd4'], 2)
+    assert shown({'term': {'title.keyword': 'Apple pie'}}) == (['a1'], 1)
+    assert shown({'term': {'title.keyword': 'apple'}}) == ([], 0)
+    with pytest.raises(Exception, match='400'):
+        shown({'term': {'title.keyword': None}})
+
+
 async def test_the_async_client_answers_like_the_sync_one(client: SearchClient, async_client: AsyncSearchClient):
     params = request(*NAMES, search={'value': 'apple'}, order=[{'column': 0, 'dir': 'desc'}])
     assert await table.fetch(params, async_client) == table.fetch_sync(params, client)

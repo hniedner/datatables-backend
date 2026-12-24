@@ -107,6 +107,14 @@ def test_an_exact_match_and_ends_do_not_find_a_value_before_a_final_newline(data
     assert ids(TEXT, db, **criterion('v', 'starts', 'ab')) == [1, 2]
 
 
+def test_none_in_a_scope_shows_the_documents_without_a_tenant(database: Any):
+    """PRD-F31, today's result: MongoDB reads `{'v': None}` as null or missing, so a user without a tenant sees what nobody
+    owns, as docs/usage.md warns. Catches the warning going wrong."""
+    db = holding(database, {'v': 'acme'}, {'v': None}, {})
+    answer = TEXT.fetch_sync(request('id'), db, scope={'v': None})
+    assert ([row['id'] for row in answer.data], answer.recordsTotal) == ([2, 3], 2)
+
+
 def test_a_search_folds_letters_by_simple_case_folding(database: Any):
     """SPEC-M1.16: the `i` option folds a letter outside ASCII (`É` finds `é`) and by simple case folding (`k` finds the
     Kelvin sign, `s` the long s), but not to several letters (`ss` does not find `ß`) nor a dotted capital `İ` from
