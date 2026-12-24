@@ -4,6 +4,83 @@ What a table takes beyond its columns, and how to use one in an app. The rules t
 [rules.md](rules.md); what each database does on its own is in [databases.md](databases.md). Each section names where
 its facts come from: a requirement of [PRD.md](PRD.md) or the docstring of the class.
 
+## A route that strangers can reach
+
+Set a time limit on the database first. The library bounds how large a request is, not how long the database works on it: one request of a few kilobytes can keep a table of 100,000 rows busy for a minute
+([measured](databases.md#the-largest-request-takes-seconds-to-minutes-on-a-large-table)), and the library cancels nothing. Then limit how many requests one user may send, in your proxy or app, and how large a body may be.
+
+The limits below are 5 seconds for each statement. `fetch` then raises SQLAlchemy's `DBAPIError`: [a failure that is not the user's](#a-failure-that-is-not-the-users). A request sends a few statements (the page, its counts,
+two for each option list), so it can take several times as long.
+
+PostgreSQL, through psycopg or psycopg2:
+
+```python
+engine = create_engine(url, connect_args={'options': '-c statement_timeout=5000'})  # ms
+```
+
+PostgreSQL, through asyncpg:
+
+```python
+engine = create_async_engine(url, connect_args={'server_settings': {'statement_timeout': '5000'}})  # ms
+```
+
+MySQL:
+
+```python
+engine = create_engine(url, connect_args={'init_command': 'SET SESSION max_execution_time = 5000'})  # ms
+```
+
+MariaDB:
+
+```python
+engine = create_engine(url, connect_args={'init_command': 'SET SESSION max_statement_time = 5'})  # seconds
+```
+
+SQL Server, through pyodbc:
+
+```python
+engine = create_engine(url)
+
+
+@event.listens_for(engine, 'connect')
+def limit(connection, _record):
+    connection.timeout = 5  # seconds
+```
+
+Oracle:
+
+```python
+engine = create_engine(url)
+
+
+@event.listens_for(engine, 'connect')
+def limit(connection, _record):
+    connection.call_timeout = 5000  # ms
+```
+
+SQLite:
+
+```python
+engine = create_engine(url)
+
+
+@event.listens_for(engine, 'before_cursor_execute')
+def limit(connection, cursor, *_statement):
+    end = time.monotonic() + 5  # seconds
+    cursor.connection.set_progress_handler(lambda: time.monotonic() > end, 10_000)
+```
+
+On an async engine write `create_async_engine` in the same place for PostgreSQL (psycopg), MySQL and MariaDB. For Oracle listen on `engine.sync_engine` and set `connection.driver_connection.call_timeout`. aioodbc (SQL Server) and
+aiosqlite offer no such setting: use a sync engine and `fetch_sync` for such a route. DuckDB has none either.
+
+- **Django** takes the same settings in `DATABASES`: `'OPTIONS': {'options': '-c statement_timeout=5000'}` on PostgreSQL, and `'OPTIONS': {'init_command': 'SET SESSION max_execution_time = 5000'}` on MySQL.
+- **MongoDB:** `MongoClient('mongodb://db.example.org/?timeoutMS=5000')`.
+- **OpenSearch:** `OpenSearch(hosts, timeout=5)` ends the wait and not the search. Set `search.cancel_after_time_interval` to `5s` in the cluster's settings too, which ends the search.
+- **Elasticsearch:** `Elasticsearch(hosts, request_timeout=5)`. The cluster ends a search when its client closes the connection.
+- On both, `search.default_search_timeout` is not enough: it did not end a search that spent its time on the search texts themselves.
+
+The tests run the blocks above on each server they run on; the other lines were tried on 2026-12-24. More about each is in [databases.md](databases.md#the-library-sets-no-timeout-each-engine-has-its-own).
+
 ## A shared total cache
 
 `recordsTotal` is a count of every row, the slowest part of a draw on a large table. A `TotalCache` keeps it for `ttl`
@@ -2409,7 +2486,7 @@ the function as written on SQLite, by meaning through sqlite-vec too.
 ## Slow queries and timeouts
 
 The library sets no timeout and cancels no query: a request runs until the database or OpenSearch answers. On a large
-table, set a limit where the query runs. Each engine's setting is listed in
+table, set a limit where the query runs, as [above](#a-route-that-strangers-can-reach). Each engine's setting is listed in
 [databases.md](databases.md#the-library-sets-no-timeout-each-engine-has-its-own):
 
 - **SQL:** a statement timeout on the database (PostgreSQL's `statement_timeout`, MySQL's `max_execution_time`,
@@ -2421,7 +2498,7 @@ table, set a limit where the query runs. Each engine's setting is listed in
   only part of the hits. `fetch` raises `PartialResultError` for it and logs `opensearch_answer_partial` (PRD-E9,
   PRD-E14), so a partial page is never shown as complete. A filtered search by meaning on Elasticsearch whose exact search or count is cut is answered by the engine's own search
   instead ([above](#on-opensearch-and-elasticsearch)), and raises when that is partial too.
-- **MongoDB:** `timeoutMS` in the client's address, such as `mongodb://.../?timeoutMS=5000`, ends a request that takes longer with PyMongo's `ExecutionTimeout` or `NetworkTimeout`. Set it wherever strangers reach the table: a search
+- **MongoDB:** `timeoutMS` in the client's address ends a request that takes longer with PyMongo's `ExecutionTimeout` or `NetworkTimeout`. A search
   over a number, date or `many=True` column makes text of every document's value, and one request of the largest size took up to 14 s over 30,000 documents (MEASURED on 8.0.40). [What the largest request costs](databases.md#the-largest-request-takes-seconds-to-minutes-on-a-large-table) on each engine is in databases.md.
 
 On SQL, the search box is the slow part on a large table. It searches its searchable columns for each word of the

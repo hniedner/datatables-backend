@@ -198,7 +198,7 @@ pass `scope` to `fetch` for one user ([usage][usage-scope]).
 - The library's own messages and log lines never quote a search value or a name the client sent. A SQL error passes
   its bound values on unless the engine sets `hide_parameters=True`, and a message the database or OpenSearch writes
   itself can still quote a value.
-- The library sets no timeout: bound a slow query on the database or the client ([timeouts][usage-timeouts]).
+- **Where strangers can reach the table, set a time limit on the database first** ([the line for each engine][usage-strangers]): the library sets none, and one small request can take a minute on a large table.
 
 ## Backends
 
@@ -310,7 +310,7 @@ Licence: MIT ([LICENSE](https://github.com/hniedner/datatables-backend/blob/main
 [usage-vector]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#rows-found-by-meaning-the-table-runs-the-search
 [usage-ranked]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#rows-found-by-meaning-pass-their-keys-to-fetch
 [usage-length]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#page-length
-[usage-timeouts]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#slow-queries-and-timeouts
+[usage-strangers]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#a-route-that-strangers-can-reach
 [usage-no-fastapi]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#a-route-without-fastapi
 [usage-untested]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#an-untested-database-or-driver
 [rules]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md

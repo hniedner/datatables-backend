@@ -83,6 +83,7 @@ from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.dialects.sqlite.pysqlite import SQLiteDialect_pysqlite
 from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import Engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import ProgrammingError
@@ -9523,3 +9524,84 @@ async def test_every_column_type_of_a_dialect_answers_an_async_page_that_seriali
             await async_session.rollback()
             failures.append((repr(sql_type), problem))
     assert failures == []
+
+
+#: Each block of the guide's section on a route strangers can reach, by the line above it
+TIME_LIMITS = dict(
+    re.findall(
+        r'\n([^\n]+):\n\n```python\n(.*?)```',
+        (Path(__file__).parents[1] / 'docs' / 'usage.md')
+        .read_text(encoding='utf-8')
+        .split('## A route that strangers can reach\n', 1)[1]
+        .split('\n## ', 1)[0],
+        re.DOTALL,
+    )
+)
+#: The block for each dialect and driver of the tests' legs, sync and async; none where the guide says there is none
+LIMITED_BY = {
+    **dict.fromkeys(('psycopg', 'psycopg2', 'psycopg_async'), 'PostgreSQL, through psycopg or psycopg2'),
+    'asyncpg': 'PostgreSQL, through asyncpg',
+    'mysql': 'MySQL',
+    'mariadb': 'MariaDB',
+    'pyodbc': 'SQL Server, through pyodbc',
+    'oracle': 'Oracle',
+    'pysqlite': 'SQLite',
+}
+
+
+def _endless() -> SQLTable:
+    """A table over every pairing of the people twelve times over, which no server counts in a minute."""
+    twins = [people.alias(f'p{number}') for number in range(12)]
+    paired: Any = twins[0]
+    for twin in twins[1:]:
+        paired = paired.join(twin, twin.c.id + twins[0].c.id > 0)
+    source = select(twins[0].c.id.label('id'), (twins[1].c.id + twins[2].c.id).label('n')).select_from(paired)
+    return SQLTable(source.subquery('endless'), [Column('id'), Column('n')], unique_key='id')
+
+
+def _limited(url: str, maker: Callable[[str], Any]) -> Any:
+    """The engine the guide's block for ``url`` makes, by ``maker`` where the block names `create_engine`."""
+    dialect = make_url(url).get_dialect()
+    # `mysql` and `mariadb` first: their drivers have the same names
+    block = LIMITED_BY.get(make_url(url).get_backend_name()) or LIMITED_BY.get(dialect.driver)
+    if block is None or (block == 'Oracle' and maker is create_async_engine):
+        pytest.skip(f'the guide gives no block for {dialect.name} through {dialect.driver}')
+    scope: dict[str, Any] = {
+        'url': url,
+        'create_engine': maker,
+        'create_async_engine': create_async_engine,
+        'event': event,
+        'time': time,
+    }
+    exec(compile(TIME_LIMITS[block], 'docs/usage.md', 'exec'), scope)  # noqa: S102  # the guide's own block
+    return scope['engine']
+
+
+def _ended_in_time(started: float, stopped: pytest.ExceptionInfo[DBAPIError]) -> bool:
+    return 4 < time.monotonic() - started < 20 and stopped.value.orig is not None
+
+
+def test_the_guides_time_limit_ends_a_request(session: Session, database: tuple[str, str]):
+    """PRD-C17: the budget bounds a request's size and not its time, so the guide tells a public route to limit the
+    time on the database, by a block for each. Catches a block that sets nothing, as one that names another engine's
+    setting or gives the wrong unit."""
+    engine = _limited(database[0], create_engine)
+    with Session(engine) as limited:
+        started = time.monotonic()
+        with pytest.raises(DBAPIError) as stopped:
+            _endless().fetch_sync(request('id', 'n', search={'value': '7'}), limited)
+        assert _ended_in_time(started, stopped)
+    engine.dispose()
+
+
+async def test_the_guides_time_limit_ends_an_async_request(session: Session, database: tuple[str, str]):
+    """As above, through the leg's async driver where the guide says its block serves one."""
+    if not database[1]:
+        pytest.skip(NO_ASYNC_DRIVER)
+    engine = _limited(database[1], create_async_engine)
+    async with AsyncSession(engine) as limited:
+        started = time.monotonic()
+        with pytest.raises(DBAPIError) as stopped:
+            await _endless().fetch(request('id', 'n', search={'value': '7'}), limited)
+        assert _ended_in_time(started, stopped)
+    await engine.dispose()
