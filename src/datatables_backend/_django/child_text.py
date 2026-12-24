@@ -26,6 +26,8 @@ from django.db.models import QuerySet
 
 from ..protocol import SchemaError
 from .declaration import check_child_key
+from .declaration import other_key
+from .declaration import shares_key
 from .source import KEY
 from .source import TEXT_MATCH
 from .source import TEXT_SCORE
@@ -116,13 +118,18 @@ def _relation(model: type[Model], name: str) -> tuple[type[Model], str]:
     """The model ``name`` reaches and the path from it back to ``model``.
 
     Raises:
-        SchemaError: ``name`` is a path, no field, no many-valued relation, or a GenericRelation.
+        SchemaError: ``name`` is a path, no field, no many-valued relation, a GenericRelation, or a relation of a parent
+            whose key ``model`` does not share.
     """
     field = _named(model, name)
     found = _not_a_child(field) if '__' not in name else 'a path of several hops'
     if found is not None:
         raise SchemaError(f'child_text names {name!r}, which is {found} of {model.__name__}: {_SHAPE}.')
     held = cast('Field[object, object] | ForeignObjectRel', field)
+    # an inherited relation holds the parent's key; the rows are joined to their related rows on ``model``'s own
+    owner = cast('type[Model]', held.model)
+    if not shares_key(model, owner):
+        raise SchemaError(f'child_text names {name!r}, which is {other_key(model, owner)}.')
     return cast('type[Model]', held.related_model), _back(held)
 
 

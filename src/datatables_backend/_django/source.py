@@ -12,8 +12,11 @@ from typing import TYPE_CHECKING
 from typing import Protocol
 from typing import cast
 from typing import final
+from typing import override
 
 from django.conf import settings
+from django.db.models import F
+from django.db.models import Func
 from django.db.models.expressions import Col
 from django.db.models.sql.constants import INNER
 from sqlalchemy import BigInteger
@@ -41,6 +44,7 @@ if TYPE_CHECKING:
     from django.db.models import Field
     from django.db.models import Model
     from django.db.models import QuerySet
+    from django.db.models.expressions import BaseExpression
     from sqlalchemy import BindParameter
     from sqlalchemy import ColumnClause
     from sqlalchemy import FromClause
@@ -65,12 +69,18 @@ _DJANGO_PLACEHOLDER = re.compile(r'%(%|s)')
 type StoredVector = tuple[str, KeyedColumnElement[object], KeyedColumnElement[object]]
 
 
+class _Where(Sized, Protocol):
+    """A query's conditions, and whether one reads a window function."""
+
+    contains_over_clause: bool
+
+
 class DjangoQuery(Protocol):
     """What the table reads of a QuerySet's ``query`` (Django's ``Query``, which its stubs leave thin)."""
 
     model: type[Model]
     base_table: str | None
-    where: Sized
+    where: _Where
     is_sliced: bool
     combinator: str | None
     distinct: bool
@@ -86,6 +96,27 @@ class DjangoQuery(Protocol):
 
 class _Compiler(Protocol):
     def as_sql(self) -> tuple[str, Sequence[object]]: ...
+
+
+class _Apart(Func):
+    """A path under ``alias``: its SQL is the path's own, and it equals no other alias's expression of that path."""
+
+    def __init__(self, path: str | F, alias: str) -> None:
+        super().__init__(path, template='%(expressions)s', alias=alias)
+
+    @override
+    def get_group_by_cols(self) -> list[BaseExpression]:
+        """The path's own: a window function is grouped by what it reads, not by itself."""
+        return cast('BaseExpression', self.get_source_expressions()[0]).get_group_by_cols()
+
+
+def selected(query: DjangoQuery, sources: Mapping[str, str]) -> Mapping[str, F | Func]:
+    """The expression by which each alias of ``sources`` selects its path. Under a filter on a window function Django
+    wraps the SQL in a select of its own that names each expression once, so of two aliases of one (the key, which a
+    column shows too) one would be missing: there each is an expression apart."""
+    if query.where.contains_over_clause:
+        return {alias: _Apart(path, alias) for alias, path in sources.items()}
+    return {alias: F(path) for alias, path in sources.items()}
 
 
 def selectable(

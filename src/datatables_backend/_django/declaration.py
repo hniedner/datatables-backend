@@ -49,10 +49,18 @@ if TYPE_CHECKING:
     from sqlalchemy import ColumnElement
     from sqlalchemy import FromClause
 
-_REPEATS = (
-    'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter with '
-    'Exists() instead of across the relation.'
-)
+#: What to do about a QuerySet that repeats rows, by whether it filters on a window function: there ``distinct()`` does
+#: not help, as Django applies it inside the select that filters
+_REPEATS = {
+    False: (
+        'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter with '
+        'Exists() instead of across the relation.'
+    ),
+    True: (
+        'The QuerySet joins over a many-valued relation and filters on a window function, so it can repeat rows, also '
+        'with .distinct(): filter with Exists() instead of across the relation.'
+    ),
+}
 
 
 def check_full_text(full_text_search: object, vector_search: object) -> FullTextSearch[tuple[object, object]] | None:
@@ -351,9 +359,11 @@ def _not_to_the_key(model: type[Model], relation: ManyToOneRel) -> str | None:
     """What the reverse foreign key ``relation`` is when it is not one to ``model``'s primary key from another model,
     else None."""
     target = relation.field.target_field
-    # under multi-table inheritance the model's key is its pointer to the parent, whose key holds the same values
+    # under multi-table inheritance the model's key is mostly its pointer to the parent, whose key holds the same values
     if not (target.primary_key and issubclass(model, target.model)):
         return f'a reverse foreign key to {target.name}, not to the primary key'
+    if not shares_key(model, target.model):
+        return other_key(model, target.model)
     if relation.related_model is model:
         return 'a reverse foreign key from the model to itself'
     return None
@@ -447,21 +457,30 @@ def _columns_of(field: Field[object, object]) -> StoredVector | None:
 def stored_under(queryset: QuerySet[Model], stored: StoredVector | None, name: str | None) -> StoredVector | None:
     """``stored``, of the vector field ``name``, where a probed row is a row of ``queryset`` by its primary key, and
     PostgreSQL can read that row without computing the others; None for a distinct or a grouped one, which every draw
-    computes in full, and for a model whose key is not its parent's (``_shares_key``)."""
+    computes in full, and for a model whose key is not its parent's (``shares_key``)."""
     query = cast('DjangoQuery', cast('object', queryset.query))
     if stored is None or query.distinct or query.group_by is not None:
         return None
     owner = queryset.model._meta.get_field(cast('str', name)).model
-    return stored if _shares_key(queryset.model, owner) else None
+    return stored if shares_key(queryset.model, owner) else None
 
 
-def _shares_key(model: type[Model], owner: type[Model]) -> bool:
+def other_key(model: type[Model], owner: type[Model]) -> str:
+    """What a relation of ``owner``, a parent whose key ``model`` does not share, is to ``model``, and the way out."""
+    return (
+        f'a relation of {owner.__name__}, whose primary key {model.__name__} does not share, so its rows would be '
+        f'joined to the wrong ones (declare the table over {owner.__name__} to read it)'
+    )
+
+
+def shares_key(model: type[Model], owner: type[Model]) -> bool:
     """Whether a row of ``model`` has the primary key of its row in ``owner``, itself or a parent under multi-table
     inheritance: not where the pointer to the parent is not the key (one declared beside it, a second parent)."""
-    link: OneToOneField[Model] | None = model._meta.get_ancestor_link(owner)
+    # a proxy is no ancestor of its own: its table's model is
+    link: OneToOneField[Model] | None = model._meta.get_ancestor_link(cast('type[Model]', owner._meta.concrete_model))
     if link is None:
         return True
-    return link.primary_key and _shares_key(cast('type[Model]', link.remote_field.model), owner)
+    return link.primary_key and shares_key(cast('type[Model]', link.remote_field.model), owner)
 
 
 def check_queryset(model: type[Model], queryset: object) -> None:
@@ -475,7 +494,7 @@ def check_queryset(model: type[Model], queryset: object) -> None:
     if reshaped is not None:
         raise SchemaError(reshaped)
     if repeats_rows(query):
-        raise SchemaError(_REPEATS)
+        raise SchemaError(_REPEATS[query.where.contains_over_clause])
 
 
 def queryset_rows(queryset: QuerySet[Model], *, grouped: bool) -> QuerySet[Model]:
@@ -521,10 +540,16 @@ def repeats_rows(query: DjangoQuery) -> bool:
     """Whether ``query`` can give a row of its model more than once in the table's rows: it joins over a many-valued
     relation, or tables of its own (``extra()``), and is neither distinct nor grouped. A grouped one (by an aggregate
     annotation) is grouped by the model's fields and the columns the table selects, which ``annotated_fields`` checks,
-    not by a request QuerySet's own annotations: the table does not select those."""
-    if query.distinct or query.group_by is not None:
+    not by a request QuerySet's own annotations: the table does not select those. Under a filter on a window function
+    ``distinct()`` leaves the repeated rows, whose places differ."""
+    if query.group_by is not None or _distinct(query):
         return False
     return bool(query.extra_tables) or any(_repeats(join) for join in query.alias_map.values())
+
+
+def _distinct(query: DjangoQuery) -> bool:
+    """Whether ``distinct()`` leaves each row of ``query`` once."""
+    return query.distinct and not query.where.contains_over_clause
 
 
 def reads_across(query: DjangoQuery, expression: object) -> bool:
@@ -551,9 +576,8 @@ def _column_across(query: DjangoQuery, expression: object) -> bool:
 
 
 def _repeats(join: object) -> bool:
-    """Whether a join of a query can give a row of the model more than once: one over a many-valued relation."""
+    """Whether a join of a query can give a row of the model more than once: one over the many side of a relation, whose
+    field, the relation's reverse, is ``multiple``. The way back over a ``GenericRelation`` is a join by the relation
+    itself, which gives each row once."""
     field = cast('object', getattr(join, 'join_field', None))
-    if field is None:
-        return False
-    many = bool(getattr(field, 'many_to_many', False) or getattr(field, 'one_to_many', False))
-    return many or (bool(getattr(field, 'multiple', False)) and not bool(getattr(field, 'concrete', True)))
+    return bool(getattr(field, 'multiple', False)) and not bool(getattr(field, 'concrete', True))

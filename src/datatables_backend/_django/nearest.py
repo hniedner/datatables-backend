@@ -13,7 +13,6 @@ from django.core.exceptions import FieldDoesNotExist
 from django.core.exceptions import FieldError
 from django.core.exceptions import ValidationError
 from django.db.models import CompositePrimaryKey
-from django.db.models import F
 from django.db.models import Field
 from django.db.models import ManyToOneRel
 from django.db.models import Model
@@ -29,6 +28,7 @@ from .source import VECTOR
 from .source import DjangoQuery
 from .source import StoredVector
 from .source import selectable
+from .source import selected
 from .source import unread_kind
 
 #: The aliases of the child rows' select: the column that holds the row's key, and the child's primary key, the tie
@@ -66,7 +66,8 @@ class NearestChild:
         # subquery that sorts, so the draw could not use the index
         every: QuerySet[Model] = QuerySet(model=self.related, using=alias)
         rows = self._kept(every.order_by())
-        expressions, shown = self._selected()
+        sources, shown = self._sources()
+        expressions = selected(cast('DjangoQuery', cast('object', rows.query)), sources)
         source = selectable(
             cast('QuerySet[Model]', rows.values(**expressions)),
             self.path,
@@ -97,14 +98,12 @@ class NearestChild:
             )
         return kept
 
-    def _selected(self) -> tuple[dict[str, object], list[Column]]:
-        """What the child rows' select reads, by alias: the foreign key, the vector and, beside columns, the primary
-        key and each column's field; and the columns as they read their alias."""
+    def _sources(self) -> tuple[dict[str, str], list[Column]]:
+        """The paths the child rows' select reads, by alias: the foreign key, the vector and, beside columns, the
+        primary key and each column's field; and the columns as they read their alias."""
         aliases = {f'dtb_n{at}': name for at, (_, name) in enumerate(self.columns)}
-        tie: dict[str, object] = {_TIE: F('pk')} if self.columns else {}
-        expressions = {_PARENT: F(self.foreign_key), VECTOR: F(self.vector), **tie}
-        expressions |= {alias: F(name) for alias, name in aliases.items()}
-        return expressions, [
+        tie = {_TIE: 'pk'} if self.columns else {}
+        return {_PARENT: self.foreign_key, VECTOR: self.vector, **tie, **aliases}, [
             replace(column, field=alias) for alias, (column, _) in zip(aliases, self.columns, strict=True)
         ]
 

@@ -15,7 +15,6 @@ from dataclasses import field
 from dataclasses import replace
 from functools import cached_property
 from functools import partial
-import logging
 from typing import TYPE_CHECKING
 from typing import SupportsFloat
 from typing import cast
@@ -193,7 +192,6 @@ if TYPE_CHECKING:
 
 __all__ = ['AsyncSource', 'ChildText', 'ChildVectors', 'SQLTable', 'SyncSource']
 
-log = logging.getLogger('datatables_backend')
 
 #: What ``fetch`` takes, for an app that types a wrapper or a test fake around it (``_sqlalchemy.running`` writes
 #: both aliases again, as a private module never imports its public one: change them together)
@@ -647,9 +645,11 @@ class SQLTable:
         """A query vector on MySQL's dialect before its first connection (``server_unknown``): the connection, which
         tells a MariaDB server from MySQL, and then what ``_query_vector`` left, what the database cannot answer, before
         any statement."""
-        if vector is None or not server_unknown(dialect_of(waits.source, self._source)):
+        if vector is None:
             return
-        _ = await waits.running(self._source)
+        if server_unknown(dialect_of(waits.source, self._source)):
+            _ = await waits.running(self._source)
+        # also where the server is known by now: another request may have connected since ``_query_vector`` looked
         _refuse(dialect_of(waits.source, self._source), vector)
 
     def _query_text(self, text: object, ranked: object, source: AsyncSource | SyncSource) -> str | None:
