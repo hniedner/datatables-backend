@@ -74,8 +74,8 @@ _ANOTHER = ' (another table object of that name than the source)'
 #: What it adds to a ``lateral()``. In an ``exists()`` SQLAlchemy writes one without its tie to the source, so it
 #: holds for every row or for none, and nothing refuses that
 _LATERAL = (
-    " (a lateral(): compare one of its columns with the source's, or read the tables inside it in an exists(), not the "
-    'lateral itself)'
+    " (a lateral(): compare one of its columns with the source's, or read the tables inside it in the subquery, not "
+    'the lateral itself)'
 )
 
 
@@ -115,25 +115,27 @@ def _told(apart: frozenset[FromClause], own: frozenset[FromClause], argument: st
         f'{argument} reads {names}, which is not the source of this table and which no comparison that this check can '
         'read joins to it. A table that nothing joins is paired with every row of the source, so rows the condition is '
         "to leave out are shown. Use the columns of the source itself (of a subquery, the subquery's: rows.c.tenant), "
-        'or read the other table in a subquery tied to the source: key.in_(select(...)), an exists() whose where() '
-        'compares its column with a column of the source itself, or a scalar_subquery() for one value.'
+        'or read the other table in a subquery: key.in_(select(...)) with a column of the source as the key, a '
+        'scalar_subquery() for one value, or an exists() whose own where(), not a join or a subquery inside it, '
+        'compares with a column of the source.'
     )
 
 
 def _hint(table: FromClause, own: frozenset[FromClause]) -> str:
     """What to do about ``table``, where its name alone would mislead."""
-    around = [_name(each) for each in own if _holds(each, table)]
-    if around:
-        return f' (inside the source: use the columns of {min(around)} in its place, in an exists() too)'
+    made = sorted(_name(each) for each in own if _shows(each, table))
+    if made:
+        return f" (which the source is made from: for the source's own rows use the columns of {' or '.join(made)})"
     if isinstance(table, Lateral):
         return _LATERAL
     return _ANOTHER * (_name(table) in map(_name, own))
 
 
-def _holds(source: FromClause, table: FromClause) -> bool:
-    """Whether ``source``, an alias or a subquery, is made from ``table``. A join only names its sides, each of them
-    here as well."""
-    return not isinstance(source, Join) and table in iterate(source)
+def _shows(source: FromClause, table: FromClause) -> bool:
+    """Whether a column of ``source`` is one of ``table``, through any number of aliases and subqueries. A
+    join shows only its sides' columns, and each side stands beside it."""
+    columns = chain.from_iterable(column.proxy_set for column in source.c)
+    return not isinstance(source, Join) and any(getattr(column, 'table', None) is table for column in columns)
 
 
 def _element(expression: object, argument: str) -> ClauseElement:

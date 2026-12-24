@@ -475,12 +475,14 @@ an `and_()` of nothing on SQL, add nothing either.
   `IndexColumn.text`) do not apply to it. On SQL it is a condition on the source's columns.
 - On SQL, use the columns of the very object the table was built on: of an alias the alias's, of
   `rows = select(...).subquery()` those of `rows.c`, not those of the table inside it. To limit by another table, read
-  it in a subquery that compares its column with the source's, such as
-  `exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == user.id)`.
-- **An `exists()` that compares nothing with the source holds for every row or for none, and nothing refuses it.** Where
-  the source is `rows`, the comparison inside is with `rows.c.id`: with `docs.c.id` the `exists()` reads `docs` a second
-  time, and a user with whom one row is shared sees every row. The same comes of a `lateral()` read inside an
-  `exists()`, which loses its tie to the source: read the tables of the lateral there instead.
+  its keys in a subquery: `docs.c.id.in_(select(shares.c.doc_id).where(shares.c.user_id == user.id))`. The `select()` takes
+  the key from the other table (`shares.c.doc_id`), and may join and nest what it needs.
+- An `exists()` does the same where its own `where()` compares with a column of the source:
+  `exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == user.id)`. **Without that it holds for every row or
+  for none, and nothing refuses it.** So a user with whom one row is shared sees every row where the `exists()` compares
+  with the table inside the source (`docs.c.id` where the source is `rows`), names the source in its `join()` or
+  `select_from()`, compares with it only in another subquery inside it, or reads a `lateral()`, whose tables it must read
+  instead.
 - A scope or `base_filter` on another table that nothing joins to the source raises `SchemaError`, since the database
   would pair each row with every row of that table. Another table is joined only by a condition that must hold and is
   one comparison (`==`, an order, `between()`, `is_()`, a pattern), each side of which reads exactly one table:

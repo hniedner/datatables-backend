@@ -44,6 +44,7 @@ from sqlalchemy import text
 from sqlalchemy import true
 from sqlalchemy import tuple_
 from sqlalchemy import type_coerce
+from sqlalchemy import values
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import SAWarning
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -440,35 +441,52 @@ def test_a_base_filter_over_a_table_the_source_is_not_joined_to_is_refused_when_
     checked_message(refused, 'base_filter', case.name)
 
 
-@pytest.mark.parametrize(
-    ('source', 'condition', 'around'),
-    [
-        pytest.param(person, people.c.tenant == MINE, 'person', id='an-alias'),
-        pytest.param(picked, people.c.tenant == MINE, 'picked', id='a-subquery'),
-        pytest.param(picked, Person.tenant == MINE, 'picked', id='a-mapped-class-in-a-subquery'),
-        pytest.param(recent, people.c.tenant == MINE, 'recent', id='a-cte'),
-        pytest.param(joined_picked, people.c.tenant == MINE, 'picked', id='a-subquery-in-a-join'),
-        pytest.param(
-            select(people).subquery(), people.c.tenant == MINE, 'an unnamed subquery or alias', id='an-unnamed-subquery'
-        ),
-    ],
-)
-def test_a_refusal_of_the_table_inside_the_source_names_the_source_to_use(source: Any, condition: Any, around: str):
-    """PRD-F31: `people.c.id` compared in an `exists()` limits nothing where the source is made of `people`, so the message says
-    whose columns to use, there too. Catches an app that repairs a refused scope with the same wrong column, which
-    nothing refuses."""
+#: Sources made in each way SQLAlchemy has, with the name of what has columns of `people` in each, or None
+_NAMES_ONLY = select(people.c.id, people.c.name)
+MADE: dict[str, tuple[Any, str | None]] = {
+    'an-alias': (person, 'person'),
+    'a-subquery': (picked, 'picked'),
+    'a-cte': (recent, 'recent'),
+    'a-subquery-of-some-columns': (_NAMES_ONLY.where(people.c.id > 1).subquery('some'), 'some'),
+    'a-subquery-in-a-join': (joined_picked, 'picked'),
+    'two-aliases-in-a-join': (
+        person.join(other_person := people.alias('boss'), other_person.c.team_id == person.c.id),
+        'boss or person',
+    ),
+    'an-unnamed-subquery': (select(people).subquery(), 'an unnamed subquery or alias'),
+    'a-subquery-of-a-join': (select(people.c.id).join(teams, teams.c.id == people.c.team_id).subquery('both'), 'both'),
+    'a-subquery-of-a-union': (_NAMES_ONLY.union(select(teams.c.id, teams.c.label)).subquery('all'), 'all'),
+    'a-subquery-of-a-function': (select(func.max(people.c.id).label('id')).subquery('last'), None),
+    'a-subquery-of-text': (text('SELECT id FROM people').columns(people.c.id).subquery('written'), 'written'),
+    'values': (values(SQLColumn('id', Integer), name='given').data([(1,)]), None),
+    'a-table-function': (func.json_each('[1]').table_valued('id', name='each_one'), None),
+    'another-table': (crews, None),
+    'a-table-whose-subquery-reads-it': (
+        select(teams.c.id).where(teams.c.id.in_(select(people.c.team_id))).subquery('used'),
+        None,
+    ),
+}
+
+
+@pytest.mark.parametrize(('source', 'through'), MADE.values(), ids=list(MADE))
+def test_a_refusal_names_the_columns_to_use_where_the_source_is_made_from_the_table(source: Any, through: str | None):
+    """PRD-F31: compared in an `exists()`, `people.c.id` limits nothing where the source is made from `people`, so the message
+    says whose columns are the source's. Catches an app that repairs a refused scope with the same wrong column, which
+    nothing refuses; the advice given where the source has no such columns; and a source over which the message cannot
+    be written, whatever it is made of."""
+    key = source.c.keys()[0]
+    table = SQLTable(source, [Column('id', field=key)], unique_key='id')
     with pytest.raises(SchemaError) as refused:
-        table_of(source, base_filter=condition)
+        table.fetch_sync(request('id'), Session(), scope=people.c.tenant == MINE)
     message = str(refused.value)
-    assert f'people (inside the source: use the columns of {around} in its place, in an exists() too)' in message
-
-
-@pytest.mark.parametrize('name', ['another-table', 'an-alias-of-the-source'])
-def test_a_refusal_of_a_table_outside_the_source_does_not_call_it_inside(name: str):
-    """PRD-F31: Catches the advice of the test above given for a table the source does not hold."""
+    checked_message(refused, 'scope', 'people')
+    told = f"people (which the source is made from: for the source's own rows use the columns of {through})"
+    assert (told in message) == (through is not None), message
+    assert ('made from' in message) == (through is not None), message
     with pytest.raises(SchemaError) as refused:
-        table_of(people, base_filter=REFUSED[name].condition)
-    assert 'inside the source' not in str(refused.value)
+        table.fetch_sync(request('id'), Session(), scope=archive.c.tenant == MINE)
+    checked_message(refused, 'scope', 'archive')
+    assert 'made from' not in str(refused.value)
 
 
 def test_a_table_joined_in_one_arm_of_an_or_is_refused_where_only_the_own_rows_repeat(db: Databases):
@@ -774,6 +792,22 @@ REMEDIES = {
         picked, picked.c.id.in_(select(profiles.c.person_id).where(profiles.c.group_id == 1)), [3]
     ),
     'an-exists-in-an-or': Limiting(people, or_(people.c.id == 4, exists().where(_LINKED, _IS_USERS)), [1, 4]),
+    'a-key-in-a-select-that-joins-the-source': Limiting(
+        people,
+        people.c.id.in_(
+            select(profiles.c.person_id).join(people, people.c.id == profiles.c.person_id).where(_IS_USERS)
+        ),
+        [1],
+    ),
+    'a-key-in-a-select-that-nests-another': Limiting(
+        picked,
+        picked.c.id.in_(
+            select(profiles.c.person_id).where(
+                profiles.c.group_id.in_(select(crews.c.id).where(crews.c.label == 'guests')),
+            )
+        ),
+        [2, 4],
+    ),
     'one-value-of-a-table-of-one-row': Limiting(
         people, people.c.tenant == select(archive.c.tenant).scalar_subquery(), OWN
     ),
@@ -807,11 +841,23 @@ async def test_every_way_out_that_is_advised_limits_the_rows(db: Databases, entr
     assert (ids(response), response.recordsTotal, response.recordsFiltered) == (case.kept, count, count)
 
 
-@pytest.mark.parametrize('source', [person, picked, recent], ids=['an-alias', 'a-subquery', 'a-cte'])
-def test_an_exists_that_names_the_table_inside_the_source_is_not_seen(db: Databases, source: Any):
-    """PRD-F31, today's result: what a subquery reads is not checked, so an `exists()` tied to `people` where the source is made
-    of it holds for every row, as docs/usage.md warns. "An admin sees all" has the same shape and is right."""
-    scope = exists().where(_LINKED, _IS_USERS)
+#: An `exists()` that names the source, or the table it is made from, and is tied to none of the source's rows
+UNTIED = {
+    'the-table-inside-an-alias': (person, exists().where(_LINKED, _IS_USERS)),
+    'the-table-inside-a-subquery': (picked, exists().where(_LINKED, _IS_USERS)),
+    'the-table-inside-a-cte': (recent, exists().where(_LINKED, _IS_USERS)),
+    'the-source-in-its-join': (people, exists().select_from(profiles.join(people, _LINKED)).where(_IS_USERS)),
+    'the-source-in-a-subquery-inside-it': (
+        people,
+        exists().where(crews.c.id == 1, exists().where(_LINKED, profiles.c.group_id == crews.c.id, _IS_USERS)),
+    ),
+}
+
+
+@pytest.mark.parametrize(('source', 'scope'), UNTIED.values(), ids=list(UNTIED))
+def test_an_exists_that_is_not_tied_to_the_source_is_not_seen(db: Databases, source: Any, scope: Any):
+    """PRD-F31, today's result: what a subquery reads is not checked, so each of these holds for every row, as docs/usage.md
+    warns. "An admin sees every row" can have each of these shapes and is right."""
     assert ids(table_of(source).fetch_sync(request('id'), db.session, scope=scope)) == db.paired(source)
 
 

@@ -1361,7 +1361,7 @@ naming a table outside the source is refused, an operator of the app's own among
 subquery reads is its own, and `text()` cannot be read, so both pass. The rule finds a table that nobody joined, the
 mistake an app makes by accident. It does not judge the join, which may still hold for every pair of rows. So an
 `exists()` tied to nothing of the source passes, and holds for every row or for none; the message of a refusal names the
-columns to use in place of those of a table inside the source.
+source's columns where the condition reads a table the source is made from.
 
 One of no conditions raises `SchemaError` too, wherever it stands in a scope or a base filter: on SQL an `or_()`, on
 OpenSearch a `bool` query that asks for one of an empty `should` and has no other clause. No row meets it, but the

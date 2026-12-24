@@ -8,22 +8,21 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 ## [2.8.1] - 2026-12-24
 
 **The notes of 2.8.0 gave wrong advice for a refused `scope` or `base_filter`, and following it can show every row to every user.** They said to put "the same words" into
-`exists().where(...)`. Where the table's source is a subquery or an alias, or the condition reads a `lateral()`, that `exists()` compares nothing with the source, so it holds for every row
-or for none, and the library does not refuse it.
+`exists().where(...)`. An `exists()` that is not tied to the table's source holds for every row or for none, and the library does not refuse it.
 
-**If you changed a filter for 2.8.0,** look at each `exists()` you wrote: the comparison inside it must use a column of the very object the table is built on.
+**If you changed a filter for 2.8.0, look at each `exists()` you wrote.** Its own `where()` must compare with a column of the very object the table is built on. It shows every row, to a user with whom one is
+shared, where
 
-```python
-rows = select(docs).where(docs.c.deleted == False).subquery()
-table = SQLTable(rows, columns, unique_key='id')
-exists().where(shares.c.doc_id == rows.c.id, shares.c.user_id == me)  # right
-exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == me)  # wrong: every row, once one is shared with me
-```
+- it compares with the table inside the source: with `rows = select(docs).subquery()`, or an alias, as the source it must be `rows.c.id`, not `docs.c.id`;
+- it names the source in its `join()` or `select_from()`: `exists().select_from(shares.join(docs, shares.c.doc_id == docs.c.id))`;
+- it compares with the source only in another subquery inside it;
+- it reads a `lateral()`, which loses its tie to the source there: read the lateral's tables instead.
 
-In place of a `lateral()`, read its tables in the `exists()`. Then test the filter with two users.
+**The safest way is `in_()`,** with a column of the source as the key: `rows.c.id.in_(select(shares.c.doc_id).where(shares.c.user_id == me))`. Its `select()` takes the key from the other table and may join and nest what it needs; a key of the table inside the source,
+`docs.c.id.in_(...)`, is refused. Then test the filter with two users.
 
-**The message of a refusal now names the columns to use** where the condition reads the table inside the source, and says how to replace a `lateral()`. What is refused is as in 2.8.0: an
-`exists()` tied to nothing of the source still passes, since a right filter such as "an admin sees every row" can look the same. Every way out that the message and the guide name now has a test that counts the rows.
+**The message of a refusal now says so,** and names the columns to use where the condition reads a table the source is made from. What is refused is as in 2.8.0: a right filter, such as "an admin sees
+every row", can look like an `exists()` that is not tied. Every way out that the message and the guide name now has a test that counts the rows.
 
 **Upgrade impact:** none. No name, answer or error code changes.
 
@@ -59,14 +58,16 @@ Every release before this one is affected, on `SQLTable` alone. To see whether y
 where the app captures warnings (`logging.captureWarnings(True)`), and an engine made with `enable_from_linting=False` gives none.
 
 **When you upgrade:** search your code for `scope=` and `base_filter=` on `SQLTable`, and correct any that reads another table without joining it: use the
-source's own columns, or an `exists()` tied to the source (next paragraph). If one is refused, check who could see the rows before.
+source's own columns, or a subquery (next paragraph). If one is refused, check who could see the rows before.
 
-**Corrected on 2026-12-24: an `exists()` limits the rows only if the comparison inside it uses a column of the table's own source; otherwise it holds for every row
-or for none, and nothing refuses it.** These notes first said to put "the same words" into `exists()`, which shows every row in two cases. Check these if you followed them:
+**Corrected on 2026-12-24: read the other table by `in_()`, with a column of the table's own source as the key:** `rows.c.id.in_(select(shares.c.doc_id).where(shares.c.user_id == me))`, where the table
+is built on `rows`. These notes first said to put "the same words" into `exists()`. An `exists()` limits the rows only if its own `where()` compares with a column of the source. Otherwise it holds for
+every row or for none, and nothing refuses it. If you followed them, check each `exists()`: it shows **every row**, to a user with whom one is shared, where
 
-- The source is a subquery or an alias. With `rows = select(docs).subquery()` write `exists().where(shares.c.doc_id == rows.c.id, shares.c.user_id == me)`. With `docs.c.id` in place of
-  `rows.c.id`, **every user is shown every row** as soon as one row of `shares` matches.
-- A `lateral()` read inside an `exists()` loses its tie to the source. Read its tables there instead: `exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == me)`.
+- it compares with the table inside the source: with `rows = select(docs).subquery()`, or an alias, as the source it must be `rows.c.id`, not `docs.c.id`;
+- it names the source in its `join()` or `select_from()`: `exists().select_from(shares.join(docs, shares.c.doc_id == docs.c.id))`;
+- it compares with the source only in another subquery inside it;
+- it reads a `lateral()`, which loses its tie to the source there: read the lateral's tables instead.
 
 Another table is joined only by a condition that must hold and is one comparison, each side of which reads exactly one table (`shares.c.doc_id == docs.c.id`);
 by an `or_()` each part of which does so; and a table function's rows by what its arguments read.
