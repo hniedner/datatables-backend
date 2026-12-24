@@ -114,6 +114,10 @@ containers = [
 mysqlclient = [
     "mysqlclient>=2.2",
 ]
+# scripts/mutation.py (#714) takes its mutants from cosmic-ray
+mutation = [
+    "cosmic-ray==8.9.0",
+]
 docs = [
     "zensical==0.1.6",
 ]
@@ -168,6 +172,7 @@ select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "C90", "B", "A", "SIM", "A
 "examples/test_*.py" = ["S101", "PLR2004", "ANN401"]
 "scripts/trace_check.py" = ["T201"]
 "scripts/duplicate_check.py" = ["T201"]
+"scripts/mutation.py" = ["ANN401", "S603", "S607", "T201"]
 # The dead-code hook's whitelist: bare names of the package, which vulture reads and nothing runs
 "scripts/vulture_whitelist.py" = ["F821", "B018"]
 "scripts/check_commits.py" = ["S603", "S607", "T201"]

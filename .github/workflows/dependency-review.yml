@@ -49,9 +49,11 @@ jobs:
           # decision of 2026-11-24).
           # sqlite-vec declares MIT and Apache-2.0 in its classifiers only, so the action detects no licence; it is
           # test-only too: the dev group, for the search by meaning on SQLite (#640), never a requirement of the wheel.
+          # yattag (LGPL-2.0-or-later AND LGPL-3.0-or-later) comes with cosmic-ray, the `mutation` dependency group
+          # (#714), which plans the mutants: never a requirement of the wheel, so the owner's rule of 2026-11-24 covers it.
           allow-dependencies-licenses: >-
             pkg:pypi/aiohappyeyeballs, pkg:pypi/protobuf, pkg:pypi/psycopg, pkg:pypi/psycopg-binary,
-            pkg:pypi/psycopg2-binary, pkg:pypi/mysqlclient, pkg:pypi/sqlite-vec
+            pkg:pypi/psycopg2-binary, pkg:pypi/mysqlclient, pkg:pypi/sqlite-vec, pkg:pypi/yattag
       # The action only lists a dependency whose licence it cannot detect; it fails on forbidden and unresolved
       # licences alone. Its invalid-license-changes output (empty when no dependency changed) holds them under
       # `unlicensed`, without the exempted packages above.
