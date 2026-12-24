@@ -11,7 +11,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 found. The advisory [GHSA-5gm9-f46w-397w](https://github.com/hniedner/datatables-backend/security/advisories/GHSA-5gm9-f46w-397w) lists each case with its first version; its fix in 2.8.0 was incomplete. There is no fixed
 0.x or 1.x. Write `datatables-backend>=2.8.2,<3`: an exact pin or a lock file keeps the version it names.
 
-**From 2.7.0 or older, read "Upgrade impact" of 2.8.0 first,** since it applies to you too.
+**From 2.7.0 or older, read "When you upgrade" and "Upgrade impact" of 2.8.0 first:** what it refuses, this release refuses too, and an app may not start until a limit is corrected.
 
 ### Are you affected?
 

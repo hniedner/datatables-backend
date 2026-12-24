@@ -13,8 +13,10 @@ from sqlalchemy import BinaryExpression
 from sqlalchemy import BindParameter
 from sqlalchemy import ColumnElement
 from sqlalchemy import FromClause
+from sqlalchemy import Label
 from sqlalchemy import Select
 from sqlalchemy import TextClause
+from sqlalchemy import TypeCoerce
 from sqlalchemy import UnaryExpression
 from sqlalchemy import bindparam
 from sqlalchemy.sql import operators
@@ -61,31 +63,48 @@ def _stands_alone(element: object) -> bool:
 
 
 def _with_grouped_texts(limit: ClauseElement) -> ClauseElement:
-    """``limit`` with parentheses around SQL text that is one of its conditions, which never means to end the condition
-    around it: ``and_(text('a OR b'), c)`` is no ``a OR (b AND c)``."""
-    texts = {id(text) for element in iterate(limit) for text in _texts(element)}
+    """``limit`` with parentheses around what is one of its conditions and SQLAlchemy writes as it is, which never means
+    to end the condition around it: ``and_(text('a OR b'), c)`` is no ``a OR (b AND c)``."""
+    whole = {id(part) for element in iterate(limit) for part in _written_as_they_are(element)}
 
     def with_parentheses(element: object, **_: object) -> ClauseElement | None:
-        return Grouping(cast('_Condition', element)) if id(element) in texts else None
+        return Grouping(cast('_Condition', _unwrapped(element))) if id(element) in whole else None
 
-    return cast('ClauseElement', replacement_traverse(limit, {}, with_parentheses)) if texts else limit
+    return cast('ClauseElement', replacement_traverse(limit, {}, with_parentheses)) if whole else limit
 
 
-def _texts(element: object) -> Iterable[object]:
-    """The SQL text that ``element`` holds as a condition: a part of an ``and_()``, an ``or_()`` or a ``where()``, or
-    what a ``not_()`` takes. A text beside another operator may be a piece of its syntax (``INTERVAL 7 DAY``,
-    ``ANY(...)``, ``2 AND 5``), so it is one only where an ``OR`` ends the operator's own condition."""
+#: The operators of one condition: ``not_()``, and a value that SQLAlchemy takes for a condition or its opposite
+_OF_A_CONDITION = (operators.inv, operators.is_true, operators.is_false)
+
+
+def _written_as_they_are(element: object) -> Iterable[object]:
+    """What ``element`` holds as a condition, a part of an ``and_()``, an ``or_()``, a ``where()`` or a ``having()`` or
+    what a ``not_()`` takes, and SQLAlchemy writes without parentheses. A text beside another operator may be a piece
+    of its syntax (``INTERVAL 7 DAY``, ``ANY(...)``, ``2 AND 5``), so it is one only where an ``OR`` ends the operator's
+    own condition."""
+    if isinstance(element, BinaryExpression | UnaryExpression) and element.operator not in _OF_A_CONDITION:
+        return filter(_is_text_with_or, cast('ClauseElement', element).get_children())
+    return filter(_is_unread, _conditions_of(cast('object', element)))
+
+
+def _conditions_of(element: object) -> Iterable[object]:
     if isinstance(element, Select):
-        where = cast('_Read', element).whereclause
-        return () if where is None else filter(_is_text, (where, *_texts(where)))
-    if isinstance(element, BooleanClauseList | UnaryExpression | BinaryExpression):
-        held = _is_text if _joins_conditions(cast('object', element)) else _is_text_with_or
-        return filter(held, cast('ClauseElement', element).get_children())
-    return ()
+        return (*element._where_criteria, *element._having_criteria)  # pyright: ignore[reportPrivateUsage]
+    return element.get_children() if isinstance(element, BooleanClauseList | UnaryExpression) else ()
 
 
-def _joins_conditions(element: object) -> bool:
-    return isinstance(element, BooleanClauseList) or getattr(element, 'operator', None) is operators.inv
+def _unwrapped(element: object) -> object:
+    """``element`` without a label or a ``type_coerce()``, neither of which writes anything around it."""
+    while isinstance(element, Label | TypeCoerce):
+        element = cast('object', element.element if isinstance(element, Label) else element.typed_expression)
+    return element
+
+
+def _is_unread(element: object) -> bool:
+    """Whether SQLAlchemy writes ``element`` as it is: SQL text, a construct of the app's, and what a label or a
+    ``type_coerce()`` hides from it."""
+    held = _unwrapped(element)
+    return held is not element or _is_text(held) or not type(held).__module__.startswith('sqlalchemy.')
 
 
 def _is_text(element: object) -> bool:

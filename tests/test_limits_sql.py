@@ -332,18 +332,16 @@ PORTABLE: Kinds = {
     ),
     'a function': LimitKind(lambda c: func.coalesce(c('tenant'), 1) == 1, lambda row: row['tenant'] != 2),
     'a label': LimitKind(lambda c: or_(c('tenant') == 2, c('owner') == 1).label('mine'), _TENANT_2_OR_OWNER_1),
-    # `alone` for the faults that `STILL_OPEN` below holds
-    'a type': LimitKind(lambda c: _truth(or_(c('tenant') == 2, c('owner') == 1)), _TENANT_2_OR_OWNER_1, alone=True),
+    'a type': LimitKind(lambda c: _truth(or_(c('tenant') == 2, c('owner') == 1)), _TENANT_2_OR_OWNER_1),
     # SQL text
     'text': LimitKind(lambda c: text('tenant = 1'), _TENANT_1),
     'text with an or': LimitKind(lambda c: text(_OPEN), _TENANT_2_OR_OWNER_1),
     'a literal column': LimitKind(lambda c: literal_column(_OPEN, Boolean), _TENANT_2_OR_OWNER_1),
     'a literal column of no type': LimitKind(lambda c: literal_column(f'({_OPEN})').is_(None), lambda row: (
         _TENANT_2_OR_OWNER_1(row) is None)),
-    # `alone` for the faults that `STILL_OPEN` below holds
     'a literal column with a label': LimitKind(
-        lambda c: literal_column(_OPEN, Boolean).label('open'), _TENANT_2_OR_OWNER_1, alone=True),
-    'a literal column with a type': LimitKind(lambda c: _truth(literal_column(_OPEN)), _TENANT_2_OR_OWNER_1, alone=True),
+        lambda c: literal_column(_OPEN, Boolean).label('open'), _TENANT_2_OR_OWNER_1),
+    'a literal column with a type': LimitKind(lambda c: _truth(literal_column(_OPEN)), _TENANT_2_OR_OWNER_1),
     'text in a subquery': LimitKind(
         lambda c: c('id').in_(_readers(shares.c.level > 1, text('reader = 1 OR reader = 2'))),
         lambda row: any(level > 1 and reader < 3 for reader, level in row['shares']),
@@ -364,7 +362,7 @@ PORTABLE: Kinds = {
         _TENANT_2_OR_OWNER_1, alone=True),
     'an own operator of booleans': LimitKind(
         lambda c: (c('tenant') == 2).bool_op('OR')(c('owner') == 1), _TENANT_2_OR_OWNER_1, alone=True),
-    'an own construct': LimitKind(lambda c: EitherOwner(c('owner')), lambda row: row['owner'] != 2, alone=True),
+    'an own construct': LimitKind(lambda c: EitherOwner(c('owner')), lambda row: row['owner'] != 2),
     # subqueries
     'in a select': LimitKind(lambda c: c('id').in_(_readers(shares.c.reader == 2)), lambda row: _reads(row, 2)),
     'not in a select': LimitKind(
@@ -461,10 +459,10 @@ def _not(condition: Any) -> Any:
 JOINS: dict[str, Callable[..., Any]] = {'and': and_, 'or': or_, 'not': _not}
 
 
-#: Conditions whose OR SQLAlchemy writes without parentheses inside the app's own limit, and the library too: a
+#: Conditions whose OR SQLAlchemy writes without parentheses inside the app's own limit, as 2.8.1 did: a
 #: `type_coerce()` in a `not_()`, a `literal_column()` that is one of two conditions of a subquery's `where()`, text
-#: that is one of two of its `having()`. Each shows rows the limit leaves out
-STILL_OPEN: Kinds = {
+#: that is one of two of its `having()`. Each showed rows the limit leaves out
+WRAPPED: Kinds = {
     'a type in a not': LimitKind(
         lambda c: not_(_truth(or_(c('tenant') == 2, c('owner') == 1))), lambda row: negated(_TENANT_2_OR_OWNER_1(row))),
     'a literal column with a type in a not': LimitKind(
@@ -908,7 +906,7 @@ def test_a_limited_search_by_meaning_answers_as_one_over_the_allowed_rows_alone(
     assert reached.lacks(['answered with rows left out'], least=100) == []
 
 
-# -- what does not hold yet ---
+# -- pinned cases ---
 
 
 def shown(leg: Leg, *scopes: Any) -> list[list[int]]:
@@ -918,17 +916,16 @@ def shown(leg: Leg, *scopes: Any) -> list[list[int]]:
         return [[int(row['id']) for row in table.fetch_sync(params, connection, scope=scope).data] for scope in scopes]
 
 
-@pytest.mark.xfail(raises=AssertionError, strict=True, reason='#282: an OR in a wrapped condition ends the limit')
-@pytest.mark.parametrize('name', STILL_OPEN)
+@pytest.mark.parametrize('name', WRAPPED)
 def test_a_wrapped_condition_with_an_or_ends_no_condition_around_it(leg: Leg, name: str):
     """PRD-F31: the condition means inside `not_()`, `where()` and `having()` what it reads as. Catches rows shown that
     the limit leaves out."""
     rows = store_of(UNFILTERED.rows, SEEDS)
     with leg.engine.begin() as connection:
         filled(connection, rows)
-    kept = [row['id'] for row in allowed(rows, (name,), STILL_OPEN)]
+    kept = [row['id'] for row in allowed(rows, (name,), WRAPPED)]
     precondition(0 < len(kept) < len(rows), 'the limit leaves out every row or none')
-    assert shown(leg, STILL_OPEN[name].write(lambda column: docs.c[column])) == [kept]
+    assert shown(leg, WRAPPED[name].write(lambda column: docs.c[column])) == [kept]
 
 
 def test_a_value_given_by_a_callable_is_read_after_a_plain_one(leg: Leg):
