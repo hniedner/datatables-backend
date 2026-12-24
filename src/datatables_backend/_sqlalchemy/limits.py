@@ -22,6 +22,7 @@ from sqlalchemy import ColumnClause
 from sqlalchemy import FromClause
 from sqlalchemy import Join
 from sqlalchemy import Label
+from sqlalchemy import Lateral
 from sqlalchemy import ScalarSelect
 from sqlalchemy import SelectBase
 from sqlalchemy import SQLColumnExpression
@@ -68,8 +69,16 @@ _JOINING = frozenset(
 )
 
 
-#: What a message adds to a table named as the source is: made from another ``MetaData``, or in the source's subquery
+#: What a message calls a table SQLAlchemy names only in the statement
+_UNNAMED = 'an unnamed subquery or alias'
+#: What a message adds to a table named as the source is, as one made from another ``MetaData``
 _ANOTHER = ' (another table object of that name than the source)'
+#: What it adds to a ``lateral()``. In an ``exists()`` SQLAlchemy writes one without its tie to the source, so it
+#: holds for every row or for none, and nothing refuses that
+_LATERAL = (
+    " (a lateral(): compare one of its columns with the source's, or read the tables inside it in the subquery, not "
+    'the lateral itself)'
+)
 
 
 def own_tables(source: FromClause) -> frozenset[FromClause]:
@@ -103,15 +112,32 @@ def check_limit(own: frozenset[FromClause], limit: object, argument: str, *besid
 
 def _told(apart: frozenset[FromClause], own: frozenset[FromClause], argument: str) -> str:
     """The message of a limit that reads tables ``apart``."""
-    namesakes = frozenset(map(_name, own))
-    names = ', '.join(sorted(name + _ANOTHER * (name in namesakes) for name in map(_name, apart)))
+    names = ', '.join(sorted(_name(table) + _hint(table, own) for table in apart))
     return (
         f'{argument} reads {names}, which is not the source of this table and which no comparison that this check can '
         'read joins to it. A table that nothing joins is paired with every row of the source, so rows the condition is '
         "to leave out are shown. Use the columns of the source itself (of a subquery, the subquery's: rows.c.tenant), "
-        'or read the other table in a subquery tied to the source: key.in_(select(...)), an exists() whose where() '
-        "compares its column with the source's, or a scalar_subquery() for one value."
+        'or read the other table in a subquery: key.in_(select(...)) with a column of the source as the key and a '
+        'select() that names the source nowhere, a scalar_subquery() for one value, or an exists() whose own where(), '
+        'not a join or a subquery inside it, compares with a column of the source.'
     )
+
+
+def _hint(table: FromClause, own: frozenset[FromClause]) -> str:
+    """What to do about ``table``, where its name alone would mislead."""
+    made = sorted(_name(each) for each in own if _shows(each, table))
+    if made:
+        return f" (which the source is made from: for the source's own rows use the columns of {' or '.join(made)})"
+    if isinstance(table, Lateral):
+        return _LATERAL
+    return _ANOTHER * (_name(table) in set(map(_name, own)) - {_UNNAMED})
+
+
+def _shows(source: FromClause, table: FromClause) -> bool:
+    """Whether a column of ``source`` is one of ``table``, through any number of aliases and subqueries. A
+    join shows only its sides' columns, and each side stands beside it."""
+    columns = chain.from_iterable(column.proxy_set for column in source.c)
+    return not isinstance(source, Join) and any(getattr(column, 'table', None) is table for column in columns)
 
 
 def _element(expression: object, argument: str) -> ClauseElement:
@@ -224,4 +250,4 @@ def _unwrapped(condition: ClauseElement) -> ClauseElement:
 def _name(table: FromClause) -> str:
     """The table's name, with its schema; one SQLAlchemy names only in the statement has none yet."""
     name = str(getattr(table, 'fullname', None) or getattr(table, 'name', '%('))
-    return 'an unnamed subquery or alias' if name.startswith('%(') else name
+    return _UNNAMED if name.startswith('%(') else name

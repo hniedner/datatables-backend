@@ -44,6 +44,7 @@ from sqlalchemy import text
 from sqlalchemy import true
 from sqlalchemy import tuple_
 from sqlalchemy import type_coerce
+from sqlalchemy import values
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import SAWarning
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -440,6 +441,54 @@ def test_a_base_filter_over_a_table_the_source_is_not_joined_to_is_refused_when_
     checked_message(refused, 'base_filter', case.name)
 
 
+#: Sources made in each way SQLAlchemy has, with the name of what has columns of `people` in each, or None
+_NAMES_ONLY = select(people.c.id, people.c.name)
+MADE: dict[str, tuple[Any, str | None]] = {
+    'an-alias': (person, 'person'),
+    'a-subquery': (picked, 'picked'),
+    'a-cte': (recent, 'recent'),
+    'a-subquery-of-some-columns': (_NAMES_ONLY.where(people.c.id > 1).subquery('some'), 'some'),
+    'a-subquery-in-a-join': (joined_picked, 'picked'),
+    'two-aliases-in-a-join': (
+        person.join(other_person := people.alias('boss'), other_person.c.team_id == person.c.id),
+        'boss or person',
+    ),
+    'an-unnamed-subquery': (select(people).subquery(), 'an unnamed subquery or alias'),
+    'a-subquery-of-a-join': (select(people.c.id).join(teams, teams.c.id == people.c.team_id).subquery('both'), 'both'),
+    'a-subquery-of-a-union': (_NAMES_ONLY.union(select(teams.c.id, teams.c.label)).subquery('all'), 'all'),
+    'a-subquery-of-a-function': (select(func.max(people.c.id).label('id')).subquery('last'), None),
+    'a-subquery-of-text': (text('SELECT id FROM people').columns(people.c.id).subquery('written'), 'written'),
+    'values': (values(SQLColumn('id', Integer), name='given').data([(1,)]), None),
+    'a-table-function': (func.json_each('[1]').table_valued('id', name='each_one'), None),
+    'another-table': (crews, None),
+    'a-table-whose-subquery-reads-it': (
+        select(teams.c.id).where(teams.c.id.in_(select(people.c.team_id))).subquery('used'),
+        None,
+    ),
+}
+
+
+@pytest.mark.parametrize(('source', 'through'), MADE.values(), ids=list(MADE))
+def test_a_refusal_names_the_columns_to_use_where_the_source_is_made_from_the_table(source: Any, through: str | None):
+    """PRD-F31: compared in an `exists()`, `people.c.id` limits nothing where the source is made from `people`, so the message
+    says whose columns are the source's. Catches an app that repairs a refused scope with the same wrong column, which
+    nothing refuses; the advice given where the source has no such columns; and a source over which the message cannot
+    be written, whatever it is made of."""
+    key = source.c.keys()[0]
+    table = SQLTable(source, [Column('id', field=key)], unique_key='id')
+    with pytest.raises(SchemaError) as refused:
+        table.fetch_sync(request('id'), Session(), scope=people.c.tenant == MINE)
+    message = str(refused.value)
+    checked_message(refused, 'scope', 'people')
+    told = f"people (which the source is made from: for the source's own rows use the columns of {through})"
+    assert (told in message) == (through is not None), message
+    assert ('made from' in message) == (through is not None), message
+    with pytest.raises(SchemaError) as refused:
+        table.fetch_sync(request('id'), Session(), scope=archive.c.tenant == MINE)
+    checked_message(refused, 'scope', 'archive')
+    assert 'made from' not in str(refused.value)
+
+
 def test_a_table_joined_in_one_arm_of_an_or_is_refused_where_only_the_own_rows_repeat(db: Databases):
     """PRD-F31: "my tenant's people, or those shared with me" written with a join in one arm shows Ann and Cy once for
     each of the 4 profiles that satisfies the other arm, so the counts and the pages are wrong though nobody
@@ -463,6 +512,10 @@ def test_an_unnamed_alias_is_refused_without_sqlalchemys_placeholder_for_its_nam
     with pytest.raises(SchemaError) as refused:
         table_of(people).fetch_sync(request('id'), db.session, scope=unnamed.c.tenant == MINE)
     checked_message(refused, 'scope', '')
+    assert 'another table object' not in str(refused.value)
+    with pytest.raises(SchemaError) as refused:
+        table_of(select(people).subquery(), base_filter=archive.alias().c.tenant == MINE)
+    assert 'another table object' not in str(refused.value)
 
 
 @pytest.mark.parametrize(
@@ -728,6 +781,122 @@ PASSING = {
 }
 
 
+#: Every way out that the message, docs/usage.md and the notes of 2.8.0 and 2.8.1 name for a refused limit
+_IS_USERS = profiles.c.user == USER
+REMEDIES = {
+    'an-exists': Limiting(people, exists().where(_LINKED, _IS_USERS), [1]),
+    'an-exists-tied-to-an-alias': Limiting(person, exists().where(profiles.c.person_id == person.c.id, _IS_USERS), [1]),
+    'an-exists-tied-to-a-subquery': Limiting(
+        picked, exists().where(profiles.c.person_id == picked.c.id, profiles.c.user == ANOTHER, picked.c.id < 4), [2, 3]
+    ),
+    'an-exists-tied-to-a-cte': Limiting(
+        recent, exists().where(profiles.c.person_id == recent.c.id, profiles.c.group_id == 1), [3]
+    ),
+    'a-key-in-a-select-over-a-subquery': Limiting(
+        picked, picked.c.id.in_(select(profiles.c.person_id).where(profiles.c.group_id == 1)), [3]
+    ),
+    'an-exists-in-an-or': Limiting(people, or_(people.c.id == 4, exists().where(_LINKED, _IS_USERS)), [1, 4]),
+    'a-key-of-two-columns': Limiting(
+        people,
+        tuple_(people.c.id, people.c.team_id).in_(select(profiles.c.person_id, profiles.c.group_id).where(_IS_USERS)),
+        [1],
+    ),
+    'a-key-in-a-select-that-nests-another': Limiting(
+        picked,
+        picked.c.id.in_(
+            select(profiles.c.person_id).where(
+                profiles.c.group_id.in_(select(crews.c.id).where(crews.c.label == 'guests')),
+            )
+        ),
+        [2, 4],
+    ),
+    'one-value-of-a-table-of-one-row': Limiting(
+        people, people.c.tenant == select(archive.c.tenant).scalar_subquery(), OWN
+    ),
+    **{
+        f'an-exists-with-{name}': Limiting(people, exists().where(tie, _IS_USERS), [1])
+        for name, tie in {
+            'a-function-of-both': func.abs(profiles.c.person_id - people.c.id) == 0,
+            'an-operator-of-the-apps-own': profiles.c.person_id.op('=')(people.c.id),
+            'a-difference': profiles.c.person_id - people.c.id == 0,
+            'a-list-of-the-others-columns': people.c.id.in_([profiles.c.person_id]),
+            'a-case': case((_LINKED, 1), else_=0) == 1,
+            'a-cast': cast(_LINKED, Integer) == 1,
+            'a-comparison-with-true': _LINKED.is_(True),
+            'text': text('profiles.person_id = people.id'),
+            'a-literal-column': literal_column('profiles.person_id = people.id', Boolean),
+            'a-not': not_(profiles.c.person_id != people.c.id),
+            'one-value-for-both': and_(people.c.id == 1, profiles.c.person_id == 1),
+        }.items()
+    },
+}
+
+
+@pytest.mark.parametrize('case', [pytest.param(each, id=name) for name, each in REMEDIES.items()])
+@pytest.mark.parametrize('entry', ['fetch_sync', 'fetch'])
+async def test_every_way_out_that_is_advised_limits_the_rows(db: Databases, entry: str, case: Limiting):
+    """PRD-F31: what the message and the documents tell an app to write in place of a refused limit shows the rows it
+    was written for and counts no other. Catches advice that is accepted and shows every row, as 2.8.0's was over a
+    subquery."""
+    response = await db.answer(entry, table_of(case.source), request('id'), scope=case.condition)
+    count = len(case.kept)
+    assert (ids(response), response.recordsTotal, response.recordsFiltered) == (case.kept, count, count)
+
+
+#: A subquery that names the source, or the table it is made from, and is tied to none of the source's rows
+UNTIED = {
+    'the-table-inside-an-alias': (person, exists().where(_LINKED, _IS_USERS)),
+    'the-table-inside-a-subquery': (picked, exists().where(_LINKED, _IS_USERS)),
+    'the-table-inside-a-cte': (recent, exists().where(_LINKED, _IS_USERS)),
+    'a-relationship-of-the-class-inside-a-subquery': (picked, Person.profile.has(_IS_USERS)),
+    'the-source-in-its-join': (people, exists().select_from(profiles.join(people, _LINKED)).where(_IS_USERS)),
+    'the-source-in-a-subquery-inside-it': (
+        people,
+        exists().where(crews.c.id == 1, exists().where(_LINKED, profiles.c.group_id == crews.c.id, _IS_USERS)),
+    ),
+    'the-source-in-a-subquery-inside-an-in': (
+        people,
+        people.c.tenant.in_(
+            select(person.c.tenant).where(exists().where(_LINKED, profiles.c.group_id == person.c.team_id, _IS_USERS))
+        ),
+    ),
+    'a-key-of-the-source-itself-in-an-in': (people, people.c.id.in_(select(people.c.id).where(_IS_USERS))),
+}
+
+
+@pytest.mark.parametrize(('source', 'scope'), UNTIED.values(), ids=list(UNTIED))
+def test_a_subquery_that_is_not_tied_to_the_source_is_not_seen(db: Databases, source: Any, scope: Any):
+    """PRD-F31, today's result: what a subquery reads is not checked, so each of these holds for every row, as docs/usage.md
+    warns. "An admin sees every row" can have each of these shapes and is right."""
+    assert ids(table_of(source).fetch_sync(request('id'), db.session, scope=scope)) == db.paired(source)
+
+
+@pytest.mark.filterwarnings('ignore:SELECT statement has a cartesian product')  # of the last scope
+def test_a_lateral_is_read_by_its_tables_in_an_exists():
+    """PRD-F31: the notes' two ways out for a `lateral()` show its one person, on DuckDB, as SQLite has no LATERAL. The
+    lateral itself read in an `exists()` shows every person, which the message and docs/usage.md warn of. Catches that
+    advised."""
+    _ = pytest.importorskip('duckdb_engine', reason='duckdb-engine is not installed: uv sync --group duckdb')
+    inside = select(profiles.c.person_id, profiles.c.user).where(_LINKED).lateral('its_profile')
+    engine = create_engine('duckdb:///:memory:', poolclass=StaticPool)
+    table = table_of(people)
+    with Session(engine) as session:
+        for each in (people, profiles):
+            columns = ', '.join(f'"{column.name}" {column.type.compile(engine.dialect)}' for column in each.columns)
+            _ = session.execute(text(f'CREATE TABLE {each.name} ({columns})'))
+            _ = session.execute(each.insert(), ROWS[each])
+        shown = [
+            ids(table.fetch_sync(request('id'), session, scope=scope))
+            for scope in (
+                exists().where(_LINKED, _IS_USERS),
+                and_(inside.c.person_id == people.c.id, inside.c.user == USER),
+                exists().where(inside.c.user == USER),
+            )
+        ]
+    engine.dispose()
+    assert shown == [[1], [1], EVERY]
+
+
 @pytest.mark.parametrize('case', [pytest.param(each, id=name) for name, each in PASSING.items()])
 def test_a_condition_that_limits_the_rows_is_answered_as_a_scope_and_as_a_base_filter(db: Databases, case: Limiting):
     """PRD-F31: the source's own columns, a subquery, a table joined by a condition that must hold and SQL text limit
@@ -781,12 +950,16 @@ def test_a_scope_reads_a_table_the_base_filter_joins(db: Databases):
 )
 def test_a_lateral_subquery_is_another_table(inside: Any):
     """PRD-F31: whether a `lateral()` is computed for each row or for all at once cannot be read, so it needs a comparison
-    with the source like any table; its words in an `exists()` need none. SQLite has no LATERAL, so the table is only
-    built. Catches one taken for joined by what it names inside."""
+    with the source like any table, and the message says that an `exists()` must read its tables and not itself. SQLite
+    has no LATERAL, so the table is only built. Catches one taken for joined by what it names inside."""
     lateral = inside.add_columns(profiles.c.person_id).lateral('its_profile')
     with pytest.raises(SchemaError) as refused:
         table_of(people, base_filter=lateral.c.user == USER)
     checked_message(refused, 'base_filter', 'its_profile')
+    assert (
+        "its_profile (a lateral(): compare one of its columns with the source's, or read the tables inside it"
+        in str(refused.value)
+    )
     joined = and_(lateral.c.person_id == people.c.id, lateral.c.user == USER)
     assert table_of(people, base_filter=joined) is not None
 

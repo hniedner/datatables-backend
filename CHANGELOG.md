@@ -5,6 +5,32 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [2.8.1] - 2026-12-24
+
+**The notes of 2.8.0 gave wrong advice for a refused `scope` or `base_filter`, and following it can show every row to every user.** They said to put "the same words" into
+`exists().where(...)`. An `exists()` that is not tied to the table's source holds for every row or for none, and the library does not refuse it.
+
+**If you changed a filter for 2.8.0, look at each `exists()` you wrote.** Its own `where()` must compare with a column of the very object the table is built on. It shows every row, to a user with whom one is
+shared, where
+
+- it compares with the table inside the source: with `rows = select(docs).subquery()`, or an alias, as the source it must be `rows.c.id`, not `docs.c.id`;
+- it is a relationship's `.any()` or `.has()` over such a source, as `Doc.shares.any(...)`: use `in_()` instead;
+- it names the source in its `join()` or `select_from()`: `exists().select_from(shares.join(docs, shares.c.doc_id == docs.c.id))`;
+- it compares with the source only in another subquery inside it;
+- it reads a `lateral()` and compares none of the lateral's columns with the source.
+
+**The safest way is `in_()`,** with a column of the source as the key: `rows.c.id.in_(select(shares.c.doc_id).where(shares.c.user_id == me))`.
+The `select()` must name the source nowhere, at any depth: run alone, it lists the keys that user may see. For a key of several columns use one
+`tuple_(...).in_(select(...))`, not an `in_()` for each column (SQL Server has no such form: use `exists()` there). A key of the table inside the source, `docs.c.id.in_(...)`, is refused. Then test the
+filter with two users.
+
+**The message of a refusal now says so,** and names the columns to use where the condition reads a table the source is made from. What is refused is as in 2.8.0: a right filter, such as "an admin sees
+every row", can look like an `exists()` that is not tied. Every way out that the message and the guide name now has a test that counts the rows.
+
+**Upgrade impact:** none. No name, answer or error code changes.
+
+**Security:** corrects the advice for GHSA-5gm9-f46w-397w, whose text is corrected too. The versions it affects are the same.
+
 ### Added
 
 - The guide's section "Graph data inside a SQL database" (#735): a table over the matches of a graph pattern on SQL Server, Oracle and PostgreSQL with Apache AGE,
@@ -14,6 +40,11 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Changed
 
+- `docs/versioning.md` says since 2.8.0 that a release may refuse a declaration, and not only a request, to close a security hole, which the notes of 2.8.0 left out. It now also says so of a declaration that
+  can only be answered wrongly, such as the `DjangoTable` that 2.8.0 refuses.
+- The notes of 2.8.0 below are corrected: on Elasticsearch a client's timeout, a 403, a 429 or a 5xx of the search that scores the documents raises, as one of the count does; and the event
+  `datatables_vector_search_candidates`, at `INFO`, comes from Elasticsearch tables too.
+- The guide sets `max_exact_rows` beside `candidates` on Elasticsearch, as `candidates` alone ends the exact answers to filtered requests (#727); the README names those answers.
 - `docs/comparison.md` is read again from each project's current release (#427): mongo-datatables is new on the page, SpryMedia's releases on GitHub are named, and
   "Which to choose" names more cases where another project fits better.
 
@@ -30,11 +61,26 @@ Every release before this one is affected, on `SQLTable` alone. To see whether y
 where the app captures warnings (`logging.captureWarnings(True)`), and an engine made with `enable_from_linting=False` gives none.
 
 **When you upgrade:** search your code for `scope=` and `base_filter=` on `SQLTable`, and correct any that reads another table without joining it: use the
-source's own columns, or `exists().where(...)` with a comparison of the two. If one is refused, check who could see the rows before.
+source's own columns, or a subquery (next paragraph). If one is refused, check who could see the rows before.
+
+**Corrected on 2026-12-24: read the other table by `in_()`, with a column of the table's own source as the key:** `rows.c.id.in_(select(shares.c.doc_id).where(shares.c.user_id == me))`, where the table
+is built on `rows`. The `select()` must name the source nowhere, at any depth: run alone, it lists the keys that user may see. For a key of several columns use one
+`tuple_(...).in_(select(...))`, not an `in_()` for each column (SQL Server has no such form: use `exists()` there).
+
+These notes first said to put "the same words" into `exists()`. An `exists()` limits the rows only if its own `where()` compares with a column of the source. Otherwise it holds for
+every row or for none, and nothing refuses it. If you followed them, check each `exists()`: it shows **every row**, to a user with whom one is shared, where
+
+- it compares with the table inside the source: with `rows = select(docs).subquery()`, or an alias, as the source it must be `rows.c.id`, not `docs.c.id`;
+- it is a relationship's `.any()` or `.has()` over such a source, as `Doc.shares.any(...)`: use `in_()` instead;
+- it names the source in its `join()` or `select_from()`: `exists().select_from(shares.join(docs, shares.c.doc_id == docs.c.id))`;
+- it compares with the source only in another subquery inside it;
+- it reads a `lateral()` and compares none of the lateral's columns with the source.
+
+Then test the filter with two users.
 
 Another table is joined only by a condition that must hold and is one comparison, each side of which reads exactly one table (`shares.c.doc_id == docs.c.id`);
 by an `or_()` each part of which does so; and a table function's rows by what its arguments read.
-**Some scopes that limited the rows rightly are refused too,** as their join is written another way. Put the same words into `exists().where(...)`:
+**Some scopes that limited the rows rightly are refused too,** as their join is written another way. Write the condition inside `exists().where(...)`, with the source's own columns:
 
 - a function over both tables (`func.ST_DWithin(zones.c.geom, places.c.geom, 5)`), an operator of your own (`.op('@>')`) or of PostgreSQL's arrays,
   JSONB and ranges (`.contains()`, `.contained_by()`, `.overlap()`, `.has_key()`), a difference of the two, `in_()` over the other's columns, a `case()`, or a condition in `cast()` or
@@ -42,7 +88,7 @@ by an `or_()` each part of which does so; and a table function's rows by what it
 - a join in `text()` or `literal_column()`, or inside a `not_()`, beside a condition on the other table's column;
 - a join in one part of an `or_()`: `or_(docs.c.owner == me, exists().where(shares.c.doc_id == docs.c.id, shares.c.user_id == me))`;
 - the same value for both tables (`and_(people.c.id == 1, profiles.c.person_id == 1)`);
-- a column of a `lateral()`.
+- a column of a `lateral()`: read the lateral's tables in the `exists()`, not the lateral.
 
 A condition on a table of one row, such as a table of settings, is read by `select(settings.c.year).scalar_subquery()`.
 
@@ -98,7 +144,8 @@ stored as 32 digits, and for a request with `ranked` over more matches than the 
 - Where Elasticsearch does not score the documents (it refuses scripts, the field holds bytes, or a shard fails), the request is answered as in 2.7.0, with a WARNING. A cluster that
   refuses scripts is told once for each client and not asked again until the application restarts: allow scripts, or set `candidates`. Anything else is tried again on every filtered request up to
   `max_exact_rows`, each with a count, a failed search and a WARNING; for a field that holds bytes, which no setting of the cluster helps, set `candidates`. A count answered in part or cut by a timeout is answered so too, with none; one
-  that fails by a client's timeout, a 429 or a 5xx raises, where 2.7.0 sent no count. `check_vector_search` then logs a WARNING and returns False, so a start-up check that insists on True fails; so it does for a user who may
+  that fails by a client's timeout, a 403, a 429 or a 5xx raises, and so does the search that scores, where 2.7.0 sent neither. Where scoring 10,000 documents nears the client's timeout, lower
+  `max_exact_rows`. `check_vector_search` then logs a WARNING and returns False, so a start-up check that insists on True fails; so it does for a user who may
   read mappings and not search (403).
 - The new WARNING comes on every filtered request above 10,000 matches. `max_exact_rows=10_000`, written out, keeps the answers and ends it.
 - A table that sets `candidates` answers as in 2.7.0. Remove it, or set `max_exact_rows` beside it, for the exact answers.
