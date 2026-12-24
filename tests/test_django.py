@@ -1541,6 +1541,26 @@ def test_a_nearest_childs_column_the_table_cannot_show_is_refused_when_it_is_bui
         )
 
 
+def test_child_vectors_beyond_other_relations_are_refused_by_the_last_of_them(django_configured: None):
+    """PRD-D26: from `Leaf` the path crosses `folder`, `summary` and `source`, each of one row, before the leaves of that
+    folder: the message names `source`, whose model the table is to be built on instead. Catches another part of the
+    path named."""
+    path = 'folder__summary__source__leaves__embedding'
+    with pytest.raises(SchemaError, match='reaches its vectors through source first'):
+        django_table(app().Leaf, [Column('id')], vector_search=VectorSearch(path, 3))
+
+
+@pytest.mark.parametrize('reader', ['vector_search', 'a column'])
+def test_an_unknown_path_is_told_of_child_vectors_only_where_it_names_vectors(django_configured: None, reader: str):
+    """PRD-D10, PRD-D26: `vector_search` on a path the model does not know says how a path to child vectors is written; a
+    column's `field` does not, as it takes none. Catches the advice lost, or given for the wrong argument."""
+    vectors = {'vector_search': VectorSearch('leavez__embedding', 3)} if reader == 'vector_search' else {}
+    columns = [Column('id')] if vectors else [Column('id'), Column('label', field='leavez__embedding')]
+    with pytest.raises(SchemaError, match=r"reads 'leavez__embedding', which is no field path of Folder") as refused:
+        django_table(app().Folder, columns, **vectors)
+    assert ('chunks__embedding' in str(refused.value)) is (reader == 'vector_search'), str(refused.value)
+
+
 @pytest.mark.parametrize('name', ['dtb_test_dj_a_leaf', 'dtb_test_dj_z_leaf'])
 def test_a_vector_field_of_a_parents_table_is_refused_whatever_the_tables_are_named(
     django_configured: None, monkeypatch: pytest.MonkeyPatch, name: str

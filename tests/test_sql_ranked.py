@@ -189,7 +189,7 @@ RANKED_MISTAKES = [
         id='an int key of a UUID key column',
     ),
     pytest.param(
-        RankedMistake(['no-uuid'], labels_table(Uuid()), ('label',), ValueError, ('UUID',)),
+        RankedMistake(['no-uuid'], labels_table(Uuid()), ('label',), ValueError, ('uuid.UUID or its text',)),
         id='text that is no UUID for a UUID key column',
     ),
     pytest.param(
@@ -216,7 +216,11 @@ RANKED_MISTAKES = [
     ),
     pytest.param(
         RankedMistake(
-            [1, 2**63], labels_table(Numeric(38, 0)), ('label',), ValueError, ('ranked[1]', 'signed 64 bits')
+            [1, 2**63],
+            labels_table(Numeric(38, 0)),
+            ('label',),
+            ValueError,
+            ('ranked[1]', 'signed 64 bits', '-9223372036854775808 to 9223372036854775807'),
         ),
         id='a key past 64 bits for a Numeric(38, 0) key column',
     ),
@@ -234,7 +238,12 @@ RANKED_MISTAKES = [
         RankedMistake([5], labels_table(Stringed()), ('label',), TypeError, ('Stringed', 'str', 'whole number')),
         id='a key a custom type converts to text for a whole-number key column',
     ),
-    pytest.param(wrong_kind(Date(), date(2024, 3, 5)), id='a Date key column, even with a date key'),
+    pytest.param(
+        RankedMistake(
+            [date(2024, 3, 5)], labels_table(Date()), ('label',), TypeError, (*KINDS, 'Date'), ('Numeric(p, 0)',)
+        ),
+        id='a Date key column, even with a date key',
+    ),
     pytest.param(wrong_kind(Numeric(10, 2), Decimal('1.50'), 'Integer'), id='a Numeric key column with a scale'),
     pytest.param(wrong_kind(Numeric(), 1, 'Integer'), id='a Numeric key column with no scale'),
     pytest.param(wrong_kind(Numeric(5, -2), 100, 'Integer'), id='a Numeric key column that rounds to hundreds'),
