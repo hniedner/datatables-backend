@@ -115,7 +115,7 @@ Don't use `uv run --with ... pytest`: the project's `pytest` script runs the pro
 
 ## Rules
 
-- The core (`protocol`, `_cells`, `columns`, `_plan`, `_meaning`, `_lists`, `rows`, `cache`, `tables`) imports only
+- The core (`protocol`, `_cells`, `columns`, `_plan`, `_meaning`, `_limits`, `_lists`, `rows`, `cache`, `tables`) imports only
   Pydantic and the standard library. Each backend imports only its own extra. `sqlalchemy.ext.asyncio` is imported only
   under `TYPE_CHECKING`, because it needs `greenlet`.
 - Every user mistake is found while parsing, planning (`_plan.plan()`) or building the query, before the page is

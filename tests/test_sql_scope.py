@@ -1,0 +1,977 @@
+"""What a table's limits may read on SQL (PRD-F31): a scope, a base filter or a full-text pair over a table that is
+neither the source nor joined to it pairs every row with every row of that table, so it is refused; everything that
+limits the rows is answered as before.
+
+It runs on SQLite in memory on every leg: what an expression reads is decided before a database is asked.
+"""
+
+from collections.abc import AsyncIterator
+from collections.abc import Callable
+from dataclasses import dataclass
+from dataclasses import field
+import re
+import struct
+from typing import Any
+from typing import cast as typing_cast
+from typing import override
+import warnings
+
+import pytest
+from sqlalchemy import Boolean
+from sqlalchemy import Column as SQLColumn
+from sqlalchemy import Engine
+from sqlalchemy import ForeignKey
+from sqlalchemy import Integer
+from sqlalchemy import LargeBinary
+from sqlalchemy import MetaData
+from sqlalchemy import String
+from sqlalchemy import Table
+from sqlalchemy import and_
+from sqlalchemy import case
+from sqlalchemy import cast
+from sqlalchemy import create_engine
+from sqlalchemy import event
+from sqlalchemy import exists
+from sqlalchemy import false
+from sqlalchemy import func
+from sqlalchemy import literal
+from sqlalchemy import literal_column
+from sqlalchemy import not_
+from sqlalchemy import or_
+from sqlalchemy import select
+from sqlalchemy import text
+from sqlalchemy import true
+from sqlalchemy import tuple_
+from sqlalchemy import type_coerce
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import SAWarning
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.orm import Mapped
+from sqlalchemy.orm import Session
+from sqlalchemy.orm import aliased
+from sqlalchemy.orm import mapped_column
+from sqlalchemy.orm import relationship
+from sqlalchemy.pool import StaticPool
+
+from datatables_backend import Column
+from datatables_backend import DTParams
+from datatables_backend import DTResponse
+from datatables_backend import SchemaError
+from datatables_backend import VectorSearch
+from datatables_backend.sqlalchemy import ChildText
+from datatables_backend.sqlalchemy import SQLTable
+
+from .conftest import AsyncStore
+from .conftest import Store
+from .conftest import VecEngines
+from .conftest import nearest
+from .conftest import ranking
+from .conftest import request
+from .conftest import words_search
+from .test_sql import ids
+
+# -- the tables: people of two tenants, and what an app keeps beside them ---
+
+#: The caller's tenant and user, and the others': numbers no message, name or position holds by chance
+MINE, THEIRS = 47110, 47220
+USER, ANOTHER = 81230, 81340
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Person(Base):
+    __tablename__ = 'people'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(20))
+    tenant: Mapped[int] = mapped_column()
+    active: Mapped[bool] = mapped_column()
+    team_id: Mapped[int] = mapped_column()
+    tags: Mapped[str] = mapped_column(String(20))
+    profile: Mapped['Profile'] = relationship()
+
+
+class Profile(Base):
+    """One row for each person: the user who may see them, and a group."""
+
+    __tablename__ = 'profiles'
+    person_id: Mapped[int] = mapped_column(ForeignKey('people.id'), primary_key=True)
+    user: Mapped[int] = mapped_column()
+    group_id: Mapped[int] = mapped_column()
+    word: Mapped[str] = mapped_column(String(20))
+
+
+class Archive(Base):
+    """One row, the caller's tenant's own, so a condition on it alone holds once for every person."""
+
+    __tablename__ = 'archive'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant: Mapped[int] = mapped_column()
+    active: Mapped[bool] = mapped_column()
+
+
+people = Base.metadata.tables['people']
+profiles = Base.metadata.tables['profiles']
+archive = Base.metadata.tables['archive']
+teams = Table('teams', Base.metadata, SQLColumn('id', Integer, primary_key=True), SQLColumn('label', String(20)))
+crews = Table('crews', Base.metadata, SQLColumn('id', Integer, primary_key=True), SQLColumn('label', String(20)))
+notes = Table(
+    'notes',
+    Base.metadata,
+    SQLColumn('id', Integer, primary_key=True),
+    SQLColumn('person_id', Integer),
+    SQLColumn('body', String(20)),
+    SQLColumn('public', Boolean),
+)
+
+#: A table of the source's own name in another schema, which the fixture attaches for `fetch_sync`: one row of the
+#: caller's tenant
+old_people = Table(
+    'people',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True),
+    SQLColumn('tenant', Integer),
+    schema='old',
+)
+
+#: The table of every kind of request: a vector column beside the names
+vectored = Table(
+    'vectored',
+    Base.metadata,
+    SQLColumn('id', Integer, primary_key=True),
+    SQLColumn('name', String(20)),
+    SQLColumn('embedding', LargeBinary),
+)
+
+ROWS: dict[Table, list[dict[str, Any]]] = {
+    people: [
+        {'id': 1, 'name': 'Ann', 'tenant': MINE, 'active': True, 'team_id': 1, 'tags': '["a", "b"]'},
+        {'id': 2, 'name': 'Bob', 'tenant': THEIRS, 'active': True, 'team_id': 2, 'tags': '["b"]'},
+        {'id': 3, 'name': 'Cy', 'tenant': MINE, 'active': False, 'team_id': 2, 'tags': '["b"]'},
+        {'id': 4, 'name': 'Dee', 'tenant': THEIRS, 'active': False, 'team_id': 1, 'tags': '[]'},
+    ],
+    profiles: [
+        {'person_id': 1, 'user': USER, 'group_id': 1, 'word': 'kiwi'},
+        {'person_id': 2, 'user': ANOTHER, 'group_id': 2, 'word': 'fig'},
+        {'person_id': 3, 'user': ANOTHER, 'group_id': 1, 'word': 'a kiwi'},
+        {'person_id': 4, 'user': ANOTHER, 'group_id': 2, 'word': 'fig'},
+    ],
+    vectored: [
+        {'id': key, 'name': name, 'embedding': struct.pack('<3f', key, 1, 0)}
+        for key, name in enumerate(('Ann', 'Bob', 'Cy', 'Dee'), start=1)
+    ],
+    archive: [{'id': 1, 'tenant': MINE, 'active': True}],
+    teams: [{'id': 1, 'label': 'maroon'}, {'id': 2, 'label': 'blue'}],
+    crews: [{'id': 1, 'label': 'sailing'}, {'id': 2, 'label': 'guests'}],
+    notes: [
+        {'id': 1, 'person_id': 3, 'body': 'kiwi', 'public': True},
+        {'id': 2, 'person_id': 1, 'body': 'a kiwi', 'public': True},
+        {'id': 3, 'person_id': 2, 'body': 'kiwi', 'public': False},
+    ],
+}
+#: The people of the caller's tenant, and every person there is
+OWN, EVERY = [1, 3], [1, 2, 3, 4]
+
+# -- the sources a table is built on ---
+
+person = people.alias('person')
+picked = select(people).where(people.c.id > 1).subquery('picked')
+recent = select(people).where(people.c.id > 1).cte('recent')
+teamed = people.join(teams, teams.c.id == people.c.team_id)
+crew_of_teamed = teamed.join(profiles, profiles.c.person_id == people.c.id)
+other_team = teams.alias('other_team')
+teamed_twice = people.join(other_team, other_team.c.id == people.c.team_id)
+joined_picked = teams.join(picked, picked.c.team_id == teams.c.id)
+#: The mapped class read from `picked`, as an ORM app writes its columns
+PickedPerson = aliased(Person, picked)
+
+
+def key_name(source: Any) -> str:
+    """The source's own name for the person's id: a join names a column by its table too."""
+    return next(
+        name for name in ('id', 'people_id', 'picked_id') if name in source.c and f'people_{name}' not in source.c
+    )
+
+
+def table_of(source: Any, **options: Any) -> SQLTable:
+    """A table over ``source`` that shows each person's id."""
+    return SQLTable(source, [Column('id', field=key_name(source))], unique_key='id', **options)
+
+
+@dataclass
+class Databases:
+    """Two databases in memory that hold ROWS, one for each entry point, and every statement sent since."""
+
+    session: Session
+    async_session: AsyncSession
+    sent: list[str] = field(default_factory=list)
+
+    async def answer(self, entry: str, table: SQLTable, params: DTParams, **options: Any) -> DTResponse:
+        """``params`` answered through ``entry``, `fetch_sync` or `fetch`."""
+        if entry == 'fetch_sync':
+            return table.fetch_sync(params, self.session, **options)
+        return await table.fetch(params, self.async_session, **options)
+
+    def paired(self, source: Any, *conditions: Any) -> list[int]:
+        """The ids SQLAlchemy itself selects from ``source`` under ``conditions``, without the library: what a table
+        that passes them on shows."""
+        key = source.c[key_name(source)]
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', SAWarning)  # its cartesian product: the pairing these tests are about
+            return list(self.session.scalars(select(key).select_from(source).where(*conditions).order_by(key)))
+
+
+@pytest.fixture
+async def db() -> AsyncIterator[Databases]:
+    engine = create_engine('sqlite://', poolclass=StaticPool)
+    async_engine = create_async_engine('sqlite+aiosqlite://', poolclass=StaticPool)
+    event.listen(engine, 'connect', lambda connection, _: connection.execute("ATTACH ':memory:' AS old"))
+    with engine.begin() as connection:
+        old_people.create(connection)
+        connection.execute(old_people.insert(), {'id': 1, 'tenant': MINE})
+        Base.metadata.create_all(connection)
+        for each, rows in ROWS.items():
+            connection.execute(each.insert(), rows)
+    async with async_engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+        for each, rows in ROWS.items():
+            await connection.execute(each.insert(), rows)
+    with Session(engine) as session:
+        async with AsyncSession(async_engine) as async_session:
+            databases = Databases(session, async_session)
+            for each in (engine, async_engine.sync_engine):
+                _recorded(each, databases.sent)
+            yield databases
+    engine.dispose()
+    await async_engine.dispose()
+
+
+def _recorded(engine: Engine, sent: list[str]) -> None:
+    """Every statement ``engine`` sends from now on, in ``sent``."""
+
+    def record(*arguments: Any) -> None:  # connection, cursor, statement, ...
+        sent.append(arguments[2])
+
+    event.listen(engine, 'before_cursor_execute', record)
+
+
+def checked_message(refused: pytest.ExceptionInfo[SchemaError], argument: str, name: str) -> None:
+    """The refusal names the argument, the other table, what would be shown and both ways out, and holds no value of
+    the condition nor SQLAlchemy's placeholder for an unnamed alias."""
+    message = str(refused.value)
+    assert re.match(rf"{argument}('s query)? reads ", message), message
+    for part in (argument, name, 'every row', 'source', 'exists()'):
+        assert part in message, f'{part!r} is not in {message!r}'
+    for unsaid in (MINE, THEIRS, USER, ANOTHER, 'maroon', 'sailing', 'kiwi', '%('):
+        assert str(unsaid) not in message, f'{unsaid!r} is in {message!r}'
+
+
+# -- what is refused, as a scope and as a base filter ---
+
+
+@dataclass
+class Unlimited:
+    """A condition that reads a table the source is not joined to: the other table's name, and the ids shown when the
+    condition is passed on, each as often as it is paired."""
+
+    source: Any
+    condition: Any
+    name: str
+    shown: list[int]
+
+
+def twice(shown: list[int]) -> list[int]:
+    return sorted(shown * 2)
+
+
+#: The rows of a function: a person's tags, and a person's id and the archive's tenant
+tag = func.json_each(people.c.tags).table_valued('value', joins_implicitly=True)
+mixed = func.json_each(func.json_array(people.c.id, archive.c.tenant)).table_valued('value', joins_implicitly=True)
+
+#: "My tenant's, or whatever the archive's row allows", which every person passes, inside what leaves it as it is or
+#: compares its answer
+_OWN_OR_ARCHIVED = or_(people.c.tenant == MINE, archive.c.tenant == MINE)
+WRAPPED: dict[str, Any] = {
+    'with-a-label': _OWN_OR_ARCHIVED.label('allowed'),
+    'with-a-type': type_coerce(_OWN_OR_ARCHIVED, Boolean),
+    'cast': cast(_OWN_OR_ARCHIVED, Boolean),
+    'cast-to-a-number': cast(_OWN_OR_ARCHIVED, Integer) == 1,
+    'that-is-true': _OWN_OR_ARCHIVED.is_(True),
+    'equal-to-true': true() == _OWN_OR_ARCHIVED,
+    'in-a-function': func.coalesce(_OWN_OR_ARCHIVED, False),
+}
+_LINKED = profiles.c.person_id == people.c.id
+UNEQUAL: dict[str, Any] = {
+    'not-in': not_(profiles.c.person_id.in_([people.c.id])),
+    'not-between': not_(people.c.id.between(profiles.c.person_id, profiles.c.person_id)),
+    'not-like': not_(cast(people.c.id, String).like(cast(profiles.c.person_id, String))),
+    'is-not': people.c.id.is_not(profiles.c.person_id),
+    'an-operator-of-the-apps-own': people.c.id.op('<>')(profiles.c.person_id),
+    'another-operator-of-the-apps-own': people.c.id.bool_op('!=')(profiles.c.person_id),
+    'is-distinct-from': people.c.id.is_distinct_from(profiles.c.person_id),
+    'is-false': _LINKED.is_(False),
+    'equal-to-false': false() == _LINKED,
+}
+
+REFUSED = {
+    'another-table': Unlimited(people, archive.c.tenant == MINE, 'archive', EVERY),
+    'another-table-beside-an-own-condition': Unlimited(
+        people, and_(people.c.id > 1, archive.c.tenant == MINE), 'archive', [2, 3, 4]
+    ),
+    'another-tables-column-as-the-condition': Unlimited(people, archive.c.active, 'archive', EVERY),
+    'another-tables-column-in-a-function': Unlimited(
+        people, func.coalesce(archive.c.tenant, 0) == MINE, 'archive', EVERY
+    ),
+    'another-mapped-class': Unlimited(Person.__table__, Archive.tenant == MINE, 'archive', EVERY),
+    'another-mapped-classs-attribute': Unlimited(Person.__table__, Archive.active, 'archive', EVERY),
+    'an-alias-of-the-source': Unlimited(people, person.c.tenant == MINE, 'person', twice(EVERY)),
+    'a-table-of-the-same-name-in-another-schema': Unlimited(people, old_people.c.tenant == MINE, 'old.people', EVERY),
+    'the-table-the-source-is-an-alias-of': Unlimited(person, people.c.tenant == MINE, 'people', twice(EVERY)),
+    'the-table-inside-a-subquery-source': Unlimited(picked, people.c.tenant == MINE, 'people', twice([2, 3, 4])),
+    'the-mapped-class-inside-a-subquery-source': Unlimited(picked, Person.tenant == MINE, 'people', twice([2, 3, 4])),
+    'the-table-inside-a-cte-source': Unlimited(recent, people.c.tenant == MINE, 'people', twice([2, 3, 4])),
+    'another-subquerys-column': Unlimited(people, picked.c.tenant == MINE, 'picked', EVERY),
+    'a-table-outside-a-join': Unlimited(teamed, archive.c.tenant == MINE, 'archive', EVERY),
+    'the-table-a-join-reads-by-an-alias': Unlimited(teamed_twice, teams.c.label == 'maroon', 'teams', EVERY),
+    'the-table-inside-a-joins-subquery': Unlimited(joined_picked, people.c.tenant == MINE, 'people', twice([2, 3, 4])),
+    'joined-to-another-table-only': Unlimited(
+        people, and_(profiles.c.group_id == crews.c.id, crews.c.label == 'sailing'), 'crews', twice(EVERY)
+    ),
+    'joined-to-the-table-the-source-is-an-alias-of': Unlimited(
+        person, and_(profiles.c.person_id == people.c.id, profiles.c.user == USER), 'people', EVERY
+    ),
+    'joined-in-one-arm-of-an-or': Unlimited(
+        people, or_(profiles.c.person_id == people.c.id, profiles.c.user == USER), 'profiles', [1, 2, 2, 3, 3, 4, 4]
+    ),
+    'read-in-one-arm-of-an-or': Unlimited(
+        people, or_(people.c.tenant == MINE, archive.c.tenant == MINE), 'archive', EVERY
+    ),
+    'joined-inside-a-not': Unlimited(
+        people,
+        not_(and_(profiles.c.person_id == people.c.id, profiles.c.user == USER)),
+        'profiles',
+        [1] * 3 + [2] * 4 + [3] * 4 + [4] * 4,
+    ),
+    'a-negated-join': Unlimited(people, not_(profiles.c.person_id == people.c.id), 'profiles', sorted(EVERY * 3)),
+    **{f'an-or-{name}': Unlimited(people, each, 'archive', EVERY) for name, each in WRAPPED.items()},
+    'a-case-that-another-table-decides': Unlimited(
+        people, case((people.c.tenant == MINE, True), else_=archive.c.tenant == MINE), 'archive', EVERY
+    ),
+    'a-value-chosen-from-two-tables': Unlimited(
+        people, func.coalesce(func.nullif(people.c.tenant, THEIRS), archive.c.tenant) == MINE, 'archive', EVERY
+    ),
+    'a-function-of-two-tables-that-is-null-for-most': Unlimited(
+        people, func.nullif(archive.c.tenant, people.c.id) == MINE, 'archive', EVERY
+    ),
+    'a-list-of-a-value-and-an-own-column': Unlimited(
+        people, archive.c.tenant.in_([MINE, people.c.tenant]), 'archive', EVERY
+    ),
+    'a-function-of-an-own-column-beside-another-table': Unlimited(
+        people, and_(tag.c.value != 'z', archive.c.tenant == MINE), 'archive', [1, 1, 2, 3]
+    ),
+    'a-table-a-function-reads-beside-the-source': Unlimited(
+        people, and_(archive.c.tenant == MINE, mixed.c.value == MINE), 'archive', EVERY
+    ),
+    'a-sum-of-two-tables': Unlimited(people, people.c.id + archive.c.tenant, 'archive', EVERY),
+    'a-condition-chosen-from-two-tables': Unlimited(
+        people, func.coalesce(func.nullif(people.c.active, False), archive.c.active), 'archive', EVERY
+    ),
+    'a-list-of-the-columns-of-two-tables': Unlimited(
+        people, literal(MINE).in_([people.c.tenant, archive.c.tenant]), 'archive', EVERY
+    ),
+    **{f'negated-by-{name}': Unlimited(people, each, 'profiles', sorted(EVERY * 3)) for name, each in UNEQUAL.items()},
+    'an-or-in-parentheses-beside-an-own-condition': Unlimited(
+        people, and_(people.c.id > 0, or_(people.c.tenant == MINE, archive.c.tenant == MINE)), 'archive', EVERY
+    ),
+    'a-function-of-a-subquery-over-another-table': Unlimited(
+        people,
+        func.json_each(select(func.json_array(archive.c.tenant)).scalar_subquery()).table_valued('value').c.value
+        == MINE,
+        'an unnamed',
+        EVERY,
+    ),
+    'beside-text-in-an-and': Unlimited(
+        people, and_(text('people.id > 1'), archive.c.tenant == MINE), 'archive', [2, 3, 4]
+    ),
+    'beside-a-subquery-in-an-and': Unlimited(
+        people,
+        and_(exists().where(profiles.c.person_id == people.c.id), archive.c.tenant == MINE),
+        'archive',
+        EVERY,
+    ),
+}
+
+
+@pytest.mark.parametrize('case', [pytest.param(each, id=name) for name, each in REFUSED.items()])
+def test_a_scope_over_a_table_the_source_is_not_joined_to_is_refused_before_any_statement(
+    db: Databases, case: Unlimited
+):
+    """PRD-F31: passed on, each condition shows people it was written to leave out (2 or 4), asserted first; `fetch_sync` raises
+    `SchemaError` naming `scope`, the other table and the way out, and sends nothing. Catches the check left out, one
+    that takes a table for the source's own by its name, its class or what the source is made of, one that takes any
+    condition over both tables for a join (`or_`, `not_`, `!=`), and one that stops at the first condition."""
+    assert db.paired(case.source, case.condition) == case.shown
+    db.sent.clear()
+    with pytest.raises(SchemaError) as refused:
+        table_of(case.source).fetch_sync(request('id'), db.session, scope=case.condition)
+    checked_message(refused, 'scope', case.name)
+    assert db.sent == []
+
+
+@pytest.mark.parametrize('case', [pytest.param(each, id=name) for name, each in REFUSED.items()])
+def test_a_base_filter_over_a_table_the_source_is_not_joined_to_is_refused_when_the_table_is_built(
+    db: Databases, case: Unlimited
+):
+    """PRD-F31: the same conditions as a base filter, found at start-up rather than by the first request, and named
+    `base_filter`. Catches the check left to `fetch`, or made for the scope alone."""
+    assert db.paired(case.source, case.condition) == case.shown
+    with pytest.raises(SchemaError) as refused:
+        table_of(case.source, base_filter=case.condition)
+    checked_message(refused, 'base_filter', case.name)
+
+
+def test_a_table_joined_in_one_arm_of_an_or_is_refused_where_only_the_own_rows_repeat(db: Databases):
+    """PRD-F31: "my tenant's people, or those shared with me" written with a join in one arm shows Ann and Cy once for
+    each of the 4 profiles that satisfies the other arm, so the counts and the pages are wrong though nobody
+    else is among them. The same words with `exists()` answer each person once."""
+    shared = and_(profiles.c.person_id == people.c.id, profiles.c.user == USER)
+    assert db.paired(people, or_(people.c.tenant == MINE, shared)) == [1, 1, 1, 1, 3, 3, 3, 3]
+    table = table_of(people)
+    with pytest.raises(SchemaError) as refused:
+        table.fetch_sync(request('id'), db.session, scope=or_(people.c.tenant == MINE, shared))
+    checked_message(refused, 'scope', 'profiles')
+    assert (
+        ids(table.fetch_sync(request('id'), db.session, scope=or_(people.c.tenant == MINE, exists().where(shared))))
+        == OWN
+    )
+
+
+def test_an_unnamed_alias_is_refused_without_sqlalchemys_placeholder_for_its_name(db: Databases):
+    """PRD-F31: `people.alias()` has no name until a statement is written; the message must be readable all the same."""
+    unnamed = people.alias()
+    assert db.paired(people, unnamed.c.tenant == MINE) == twice(EVERY)
+    with pytest.raises(SchemaError) as refused:
+        table_of(people).fetch_sync(request('id'), db.session, scope=unnamed.c.tenant == MINE)
+    checked_message(refused, 'scope', '')
+
+
+@pytest.mark.parametrize(
+    'name', ['coalesce', 'ifnull', 'isnull', 'nvl', 'nvl2', 'iif', 'if', 'decode', 'greatest', 'least', 'COALESCE']
+)
+def test_a_function_that_answers_one_of_its_arguments_joins_nothing(name: str):
+    """PRD-F31: each database names such functions its own way, and `f(own, other) == value` holds by either column
+    alone. The table is only built, as no database has them all. Catches one left out of the list."""
+    chosen = getattr(func, name)(people.c.tenant, archive.c.tenant) == MINE
+    with pytest.raises(SchemaError) as refused:
+        table_of(people, base_filter=chosen)
+    checked_message(refused, 'base_filter', 'archive')
+
+
+# -- a refused scope on every request, through both entry points ---
+
+
+class Held(Store):
+    """A total cache that already holds a total for whatever it is asked, as after an earlier request."""
+
+    @override
+    def get(self, key: str) -> int | None:
+        super().get(key)
+        return len(EVERY)
+
+
+class AsyncHeld(AsyncStore):
+    """`Held` for `fetch`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.inner = Held()
+
+
+def by_name(words: Any) -> tuple[Any, Any]:
+    """A full-text pair over the source: the name holds the words, nearer its start scoring higher."""
+    position = func.instr(people.c.name, words, type_=Integer)
+    return position > 0, -position
+
+
+#: A search no column takes: the table answers it as the user's mistake
+MISTAKEN: dict[str, Any] = {'search': {'value': 'a\x07'}}
+#: Each request: its body, and what `fetch` is given beside the scope
+REQUESTS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
+    'every-row': ({}, {}),
+    'a-search': ({'search': {'value': 'ann'}}, {}),
+    'a-page-past-the-end': ({'start': 100}, {}),
+    'a-search-nothing-matches': ({'search': {'value': 'zzz'}}, {}),
+    'a-request-the-table-refuses': (MISTAKEN, {}),
+    'a-query-text': ({}, {'query_text': 'n'}),
+    'a-ranked-list': ({}, ranking([2, 4])),
+    'an-empty-ranked-list': ({}, ranking([])),
+}
+
+
+def table_of_every_kind(**options: Any) -> SQLTable:
+    """A table over `vectored` with a base filter of its own, which ranks by a query text and by a query vector."""
+    return SQLTable(
+        vectored,
+        [Column('id'), Column('name')],
+        base_filter=vectored.c.id > 0,
+        full_text_search=words_search(lambda words: (vectored.c.name.contains(words), vectored.c.id)),
+        vector_search=VectorSearch('embedding', 3),
+        **options,
+    )
+
+
+@pytest.mark.parametrize('entry', ['fetch_sync', 'fetch'])
+@pytest.mark.parametrize(('body', 'beside'), REQUESTS.values(), ids=REQUESTS)
+async def test_a_scope_over_another_table_is_refused_on_every_request_before_a_statement_or_a_cache_read(
+    db: Databases, entry: str, body: dict[str, Any], beside: dict[str, Any]
+):
+    """PRD-F31: whatever the request asks, on a table with a base filter of its own and a total cache that holds a
+    total, the mistake in the app's scope raises: also where the page is empty and where the answer would be a user's
+    mistake (`a-request-the-table-refuses`). Catches a check made only where rows are read, one made after the cache,
+    and one of the two entry points left out."""
+    assert db.paired(vectored, archive.c.tenant == MINE) == EVERY
+    store = Held() if entry == 'fetch_sync' else AsyncHeld()
+    table = table_of_every_kind(total_cache=store)
+    db.sent.clear()
+    with pytest.raises(SchemaError) as refused:
+        await db.answer(entry, table, request('id', 'name', **body), scope=archive.c.tenant == MINE, **beside)
+    checked_message(refused, 'scope', 'archive')
+    assert (db.sent, store.keys) == ([], [])
+
+
+async def test_a_scope_over_another_table_is_refused_beside_a_query_vector_before_any_statement(sqlite_vec: VecEngines):
+    """PRD-F31, PRD-F49 on SQLite with sqlite-vec, through both entry points: the draw of the nearest rows is limited
+    by the scope too, so it is refused before the draw. An own scope beside the same vector is answered first."""
+    with sqlite_vec.engine.begin() as connection:
+        Base.metadata.create_all(connection, tables=[vectored, archive])
+        connection.execute(vectored.insert(), ROWS[vectored])
+        connection.execute(archive.insert(), ROWS[archive])
+    table, vector = table_of_every_kind(), nearest([1, 1, 0])
+    with Session(sqlite_vec.engine) as session:
+        async with AsyncSession(sqlite_vec.async_engine) as async_session:
+            db = Databases(session, async_session)
+            for entry in ('fetch_sync', 'fetch'):
+                own = await db.answer(entry, table, request('id', 'name'), scope=vectored.c.id < 3, **vector)
+                assert ids(own) == [1, 2]
+                sqlite_vec.sent.clear()
+                with pytest.raises(SchemaError) as refused:
+                    await db.answer(entry, table, request('id', 'name'), scope=archive.c.tenant == MINE, **vector)
+                checked_message(refused, 'scope', 'archive')
+                assert sqlite_vec.statements() == []
+
+
+# -- what passes, as a scope and as a base filter, with the answer it had before ---
+
+
+@dataclass
+class Limiting:
+    """A condition that limits the source's rows, and the ids it leaves."""
+
+    source: Any
+    condition: Any
+    kept: list[int]
+
+
+seen_by_user = and_(profiles.c.person_id == people.c.id, profiles.c.user == USER)
+of_mine = select(people.c.id).where(people.c.tenant == MINE)
+
+seen = func.json_each(func.json_array(profiles.c.user)).table_valued('value', joins_implicitly=True)
+
+_AS_TEXT = cast(people.c.id, String), cast(profiles.c.person_id, String)
+#: Each kind of comparison that joins a person to their profile
+LINKS: dict[str, Any] = {
+    'equality': _LINKED,
+    'is': people.c.id.is_(profiles.c.person_id),
+    'is-not-distinct-from': people.c.id.is_not_distinct_from(profiles.c.person_id),
+    'between': people.c.id.between(profiles.c.person_id, profiles.c.person_id),
+    'like': _AS_TEXT[0].like(_AS_TEXT[1]),
+    'ilike': _AS_TEXT[0].ilike(_AS_TEXT[1]),
+    'contains': _AS_TEXT[0].contains(_AS_TEXT[1]),
+    'icontains': _AS_TEXT[0].icontains(_AS_TEXT[1]),
+    'startswith': _AS_TEXT[0].startswith(_AS_TEXT[1]),
+    'istartswith': _AS_TEXT[0].istartswith(_AS_TEXT[1]),
+    'a-regular-expression': _AS_TEXT[0].regexp_match(_AS_TEXT[1]),
+    'a-label': _LINKED.label('own'),
+    'an-operator-of-the-apps-own': people.c.id.op('=')(profiles.c.person_id),
+    'a-tuple': tuple_(people.c.id, people.c.id) == tuple_(profiles.c.person_id, profiles.c.person_id),
+    'a-case-over-one-table': profiles.c.person_id == case((people.c.id > 0, people.c.id), else_=0),
+    'a-default-for-one-table': func.coalesce(profiles.c.person_id, 0) == people.c.id,
+}
+
+PASSING = {
+    # the source's own columns
+    'a-tables-column': Limiting(people, people.c.tenant == MINE, OWN),
+    'own-conditions-joined-by-or-and-not': Limiting(
+        people, or_(people.c.id == 4, not_(people.c.tenant == THEIRS)), [1, 3, 4]
+    ),
+    'own-columns-in-functions': Limiting(
+        people, case((func.lower(people.c.name) == 'cy', 1), else_=0) + people.c.id.between(1, 1) == 1, OWN
+    ),
+    'no-column': Limiting(people, true(), EVERY),
+    'a-mapped-classs-attributes': Limiting(Person.__table__, Person.tenant == MINE, OWN),
+    'a-mapped-boolean-attribute': Limiting(Person.__table__, Person.active, [1, 2]),
+    'a-tables-column-over-the-mapped-class': Limiting(people, and_(Person.tenant == MINE, people.c.id > 1), [3]),
+    'an-aliass-column': Limiting(person, person.c.tenant == MINE, OWN),
+    'a-subquerys-column': Limiting(picked, picked.c.tenant == MINE, [3]),
+    'a-mapped-class-read-from-the-subquery': Limiting(picked, PickedPerson.tenant == MINE, [3]),
+    'a-ctes-column': Limiting(recent, recent.c.tenant == MINE, [3]),
+    'the-first-table-of-a-join': Limiting(teamed, people.c.tenant == MINE, OWN),
+    'the-second-table-of-a-join': Limiting(teamed, teams.c.label == 'maroon', [1, 4]),
+    'a-joins-own-name-for-a-column': Limiting(teamed, teamed.c.teams_label == 'maroon', [1, 4]),
+    'a-table-of-a-join-of-a-join': Limiting(
+        crew_of_teamed, and_(teams.c.label == 'maroon', profiles.c.user == USER), [1]
+    ),
+    'an-outer-joins-second-table': Limiting(
+        people.outerjoin(notes, notes.c.person_id == people.c.id), notes.c.id.is_(None), [4]
+    ),
+    'an-alias-inside-a-join': Limiting(teamed_twice, other_team.c.label == 'maroon', [1, 4]),
+    'a-subquery-inside-a-join': Limiting(joined_picked, picked.c.tenant == MINE, [3]),
+    # subqueries, whatever they read
+    'a-correlated-exists': Limiting(people, exists().where(seen_by_user), [1]),
+    'a-negated-exists': Limiting(people, ~exists().where(seen_by_user), [2, 3, 4]),
+    'an-exists-in-an-or': Limiting(people, or_(people.c.id == 4, exists().where(seen_by_user)), [1, 4]),
+    'an-uncorrelated-exists': Limiting(people, exists().where(archive.c.tenant == MINE), EVERY),
+    'a-relationships-has': Limiting(Person.__table__, Person.profile.has(Profile.user == USER), [1]),
+    'an-in-over-another-table': Limiting(
+        people, people.c.id.in_(select(profiles.c.person_id).where(profiles.c.user == USER)), [1]
+    ),
+    'an-in-over-the-sources-own-table': Limiting(people, people.c.id.in_(of_mine), OWN),
+    'an-in-over-the-table-of-an-alias': Limiting(person, person.c.id.in_(of_mine), OWN),
+    'an-in-over-the-table-inside-a-subquery': Limiting(picked, picked.c.id.in_(of_mine), [3]),
+    'an-in-over-a-cte': Limiting(people, people.c.id.in_(select(recent.c.id)), [2, 3, 4]),
+    'a-scalar-subquery': Limiting(
+        people, people.c.tenant == select(archive.c.tenant).where(archive.c.id == 1).scalar_subquery(), OWN
+    ),
+    'a-correlated-scalar-subquery': Limiting(
+        people,
+        select(profiles.c.user).where(profiles.c.person_id == people.c.id).scalar_subquery() == USER,
+        [1],
+    ),
+    # another table, joined by a condition that must hold
+    'a-joined-table': Limiting(people, seen_by_user, [1]),
+    'a-joined-mapped-class': Limiting(
+        Person.__table__, and_(Profile.person_id == Person.id, Profile.user == USER), [1]
+    ),
+    'joined-with-the-condition-on-it-first': Limiting(
+        people, and_(profiles.c.user == USER, people.c.id == profiles.c.person_id), [1]
+    ),
+    'joined-through-a-third-table': Limiting(
+        people,
+        and_(crews.c.label == 'sailing', crews.c.id == profiles.c.group_id, profiles.c.person_id == people.c.id),
+        OWN,
+    ),
+    'a-joined-table-with-an-or-on-it': Limiting(
+        people, and_(profiles.c.person_id == people.c.id, or_(profiles.c.user == USER, people.c.id == 4)), [1, 4]
+    ),
+    'joined-in-every-arm-of-an-or': Limiting(
+        people,
+        and_(
+            or_(profiles.c.person_id == people.c.id, and_(people.c.id == profiles.c.person_id, people.c.id > 1)),
+            profiles.c.user == USER,
+        ),
+        [1],
+    ),
+    'a-joined-alias-of-the-source': Limiting(people, and_(person.c.id == people.c.id, person.c.tenant == MINE), OWN),
+    'joined-to-a-table-inside-a-join': Limiting(teamed, seen_by_user, [1]),
+    'joined-by-a-function-of-each-side': Limiting(
+        people, and_(func.abs(profiles.c.person_id) == func.abs(people.c.id), profiles.c.user == USER), [1]
+    ),
+    'joined-by-a-range': Limiting(people, people.c.id.between(archive.c.id, archive.c.id + 1), [1, 2]),
+    'joined-by-a-labelled-condition': Limiting(people, and_(_LINKED.label('own'), profiles.c.user == USER), [1]),
+    'joined-by-an-operator-of-the-apps-own': Limiting(
+        people, and_(profiles.c.person_id.op('IS NOT DISTINCT FROM')(people.c.id), profiles.c.user == USER), [1]
+    ),
+    'joined-by-a-case-over-one-table': Limiting(
+        people,
+        and_(profiles.c.person_id == case((people.c.id > 0, people.c.id), else_=0), profiles.c.user == USER),
+        [1],
+    ),
+    'joined-by-a-default-for-one-table': Limiting(
+        people, and_(func.coalesce(profiles.c.person_id, 0) == people.c.id, profiles.c.user == USER), [1]
+    ),
+    'a-table-of-a-join-inside-a-join': Limiting(
+        people.join(teams.join(crews, crews.c.id == teams.c.id), teams.c.id == people.c.team_id),
+        teams.c.label == 'maroon',
+        [1, 4],
+    ),
+    'an-admin-sees-all': Limiting(
+        people, or_(people.c.tenant == MINE, exists().where(profiles.c.user == USER, profiles.c.group_id == 1)), EVERY
+    ),
+    **{f'joined-by-{name}': Limiting(people, and_(link, profiles.c.user == USER), [1]) for name, link in LINKS.items()},
+    'a-renamed-table-valued-function-of-an-own-column': Limiting(people, tag.alias('z').c.value == 'a', [1]),
+    'a-table-valued-function-of-a-joined-column': Limiting(
+        people, and_(profiles.c.person_id == people.c.id, seen.c.value == USER), [1]
+    ),
+    'an-or-of-two-joins-of-one-table': Limiting(
+        people,
+        and_(or_(_LINKED, and_(people.c.id == profiles.c.person_id, people.c.id > 1)), profiles.c.user == USER),
+        [1],
+    ),
+    'a-table-valued-function-of-an-own-column': Limiting(people, tag.c.value == 'a', [1]),
+    # what cannot be read
+    'text': Limiting(people, text('people.tenant = :tenant').bindparams(tenant=MINE), OWN),
+    'text-that-names-another-table': Limiting(
+        people, text('id IN (SELECT person_id FROM profiles WHERE group_id = 1)'), OWN
+    ),
+    'text-beside-an-own-condition': Limiting(people, and_(text('people.id > 1'), people.c.tenant == MINE), [3]),
+    'text-beside-a-joined-table': Limiting(people, and_(text('people.id < 4'), seen_by_user), [1]),
+    'a-literal-column': Limiting(people, literal_column('people.tenant') == MINE, OWN),
+}
+
+
+@pytest.mark.parametrize('case', [pytest.param(each, id=name) for name, each in PASSING.items()])
+def test_a_condition_that_limits_the_rows_is_answered_as_a_scope_and_as_a_base_filter(db: Databases, case: Limiting):
+    """PRD-F31: the source's own columns, a subquery, a table joined by a condition that must hold and SQL text limit
+    the total, the filtered count and the page alike, given to `fetch_sync` or to the table. Catches a refusal of an
+    app that works: a column known only by its table object (an attribute, an alias, a join's side), a subquery read as
+    if its tables were the statement's, a join seen only as `=` between two columns or only in the order it is
+    written, and SQL text refused because it cannot be read."""
+    answers = [
+        table_of(case.source).fetch_sync(request('id'), db.session, scope=case.condition),
+        table_of(case.source, base_filter=case.condition).fetch_sync(request('id'), db.session),
+    ]
+    count = len(case.kept)
+    assert [(ids(each), each.recordsTotal, each.recordsFiltered) for each in answers] == [(case.kept, count, count)] * 2
+
+
+@pytest.mark.parametrize('entry', ['fetch_sync', 'fetch'])
+async def test_a_table_that_refused_a_scope_answers_the_next_one_that_limits_the_rows(db: Databases, entry: str):
+    """PRD-F31 through both entry points: after the refusal the same table on the same session answers a scope that
+    reads another table by a subquery, then by a join, counts it and keeps its total, and a user's mistake is still
+    answered as one. Catches a refusal that leaves its mark on the table or is wider in one entry point."""
+    store = Store() if entry == 'fetch_sync' else AsyncStore()
+    table = table_of(people, total_cache=store)
+    with pytest.raises(SchemaError):
+        await db.answer(entry, table, request('id'), scope=profiles.c.user == USER)
+    for scope in (exists().where(seen_by_user), seen_by_user):
+        db.sent.clear()
+        store.keys.clear()
+        response = await db.answer(entry, table, request('id'), scope=scope)
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([1], 1, 1)
+        assert db.sent
+        assert store.keys
+    mistaken = await db.answer(entry, table, request('id', **MISTAKEN), scope=seen_by_user)
+    assert mistaken.errorCode == 'invalid_character'
+
+
+def test_a_scope_reads_a_table_the_base_filter_joins(db: Databases):
+    """PRD-F31: the two apply together, so the base filter's join holds for the scope's condition on the same table.
+    Catches a scope checked as if it stood alone."""
+    table = table_of(people, base_filter=profiles.c.person_id == people.c.id)
+    response = table.fetch_sync(request('id'), db.session, scope=profiles.c.user == USER)
+    assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([1], 1, 1)
+
+
+@pytest.mark.parametrize(
+    'inside',
+    [
+        pytest.param(select(profiles.c.user).where(profiles.c.person_id == people.c.id), id='correlated'),
+        pytest.param(select(profiles.c.user), id='over-another-table'),
+        pytest.param(select(profiles.c.user).join(people, people.c.id == profiles.c.person_id), id='over-the-source'),
+    ],
+)
+def test_a_lateral_subquery_is_another_table(inside: Any):
+    """PRD-F31: whether a `lateral()` is computed for each row or for all at once cannot be read, so it needs a comparison
+    with the source like any table; its words in an `exists()` need none. SQLite has no LATERAL, so the table is only
+    built. Catches one taken for joined by what it names inside."""
+    lateral = inside.add_columns(profiles.c.person_id).lateral('its_profile')
+    with pytest.raises(SchemaError) as refused:
+        table_of(people, base_filter=lateral.c.user == USER)
+    checked_message(refused, 'base_filter', 'its_profile')
+    joined = and_(lateral.c.person_id == people.c.id, lateral.c.user == USER)
+    assert table_of(people, base_filter=joined) is not None
+
+
+#: Conditions that do limit the rows, by a join the check does not read
+UNREAD: dict[str, Any] = {
+    'a-function-of-both': and_(func.abs(profiles.c.person_id - people.c.id) == 0, profiles.c.user == USER),
+    'a-list-of-one-column': and_(people.c.id.in_([profiles.c.person_id]), profiles.c.user == USER),
+    'a-cast-condition': and_(cast(_LINKED, Boolean), profiles.c.user == USER),
+    'a-condition-that-is-true': and_(_LINKED.is_(True), profiles.c.user == USER),
+    'a-double-negation': not_(or_(profiles.c.person_id != people.c.id, profiles.c.user != USER)),
+    'text': and_(text('profiles.person_id = people.id'), profiles.c.user == USER),
+    'the-same-value': and_(people.c.id == 1, profiles.c.person_id == 1),
+}
+
+
+@pytest.mark.parametrize('limit', [pytest.param(each, id=name) for name, each in UNREAD.items()])
+def test_a_join_that_is_no_comparison_of_two_tables_is_refused_and_exists_is_the_way_out(db: Databases, limit: Any):
+    """PRD-F31: each keeps Ann alone, but by a join written another way than one comparison, which the check refuses
+    rather than guess at; the same words inside `exists()` pass and keep the same row. Catches a shape let through on a
+    guess, and a way out that does not work."""
+    assert db.paired(people, limit) == [1]
+    table = table_of(people)
+    with pytest.raises(SchemaError) as refused:
+        table.fetch_sync(request('id'), db.session, scope=limit)
+    checked_message(refused, 'scope', 'profiles')
+    inside = select(profiles.c.user).where(limit).correlate(people).exists()
+    assert ids(table.fetch_sync(request('id'), db.session, scope=inside)) == [1]
+
+
+@pytest.mark.parametrize(
+    ('scope', 'kept'),
+    [
+        pytest.param(True, EVERY, id='True'),
+        pytest.param(False, [], id='False'),
+        pytest.param(and_(true(), *[]), EVERY, id='an-and-of-nothing'),
+    ],
+)
+def test_a_scope_that_reads_no_table_is_answered(db: Databases, scope: Any, kept: list[int]):
+    """PRD-F31: an app that collects its conditions may pass none or a bool, as SQLAlchemy takes them. Catches the check
+    failing on what holds no column."""
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=scope)) == kept
+
+
+#: The conditions an app collected, none of them
+NOTHING: list[Any] = []
+
+
+@pytest.mark.filterwarnings('ignore:Invoking and_')
+def test_an_empty_and_still_limits_nothing(db: Databases):
+    """PRD-F31: `and_(*filters)` of an empty list, which SQLAlchemy deprecates and drops, answers every row as a scope
+    and as a base filter: no condition is asked for, as by an admin's list. Catches the check failing on it."""
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=and_(*NOTHING))) == EVERY
+    assert ids(table_of(people, base_filter=and_(*NOTHING)).fetch_sync(request('id'), db.session)) == EVERY
+
+
+@pytest.mark.filterwarnings('ignore:Invoking or_')
+@pytest.mark.parametrize(
+    'limit',
+    [
+        pytest.param(lambda: or_(*NOTHING), id='alone'),
+        pytest.param(lambda: and_(people.c.active, or_(*NOTHING)), id='in-an-and'),
+        pytest.param(lambda: and_(people.c.id > 0, and_(people.c.id > 0, or_(*NOTHING).label('x'))), id='deep-in-ands'),
+        pytest.param(
+            lambda: or_(people.c.tenant == MINE, and_(people.c.active, or_(*NOTHING))), id='in-one-arm-of-an-or'
+        ),
+        pytest.param(
+            lambda: people.c.id.in_(select(notes.c.person_id).where(notes.c.id > 0, or_(*NOTHING))), id='in-a-subquery'
+        ),
+    ],
+)
+def test_an_or_of_nothing_is_refused(db: Databases, limit: Callable[[], Any]):
+    """PRD-F31: `or_(*(people.c.team_id == team for team in teams))` for a user of no team asks for one of no
+    conditions, which no row meets, but SQLAlchemy leaves it out and shows every row the rest allows, asserted first.
+    The message names `in_()`, whose empty list matches no row. Catches it taken for no limit, wherever it stands."""
+    shown = db.paired(people, limit())
+    assert set(shown) - set(OWN), shown
+    for refused in (
+        lambda: table_of(people).fetch_sync(request('id'), db.session, scope=limit()),
+        lambda: table_of(people, base_filter=limit()),
+    ):
+        with pytest.raises(SchemaError, match=r'or_\(\) of no conditions.*in_\(values\)'):
+            refused()
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=people.c.team_id.in_([]))) == []
+
+
+class Unfolding:
+    """An app's object whose `__clause_element__()` gives a mapped attribute, which has one of its own."""
+
+    def __clause_element__(self) -> Any:
+        return Archive.active
+
+
+@pytest.mark.parametrize(
+    'scope', ['tenant = 1', lambda: archive.c.tenant == MINE, 1], ids=['plain text', 'a function', 'a number']
+)
+def test_a_scope_that_is_no_expression_is_refused(db: Databases, scope: Any):
+    """PRD-F31: `TypeError` as for a base filter, before any statement; SQLAlchemy would call a function, whose condition
+    nobody had checked. Catches it passed on."""
+    db.sent.clear()
+    with pytest.raises(TypeError, match=r'^scope must be a SQL expression, not (str|function|int)'):
+        table_of(people).fetch_sync(request('id'), db.session, scope=scope)
+    assert db.sent == []
+
+
+def test_an_object_that_stands_for_an_expression_is_read_to_its_end(db: Databases):
+    """PRD-F31: `__clause_element__()` may give another object with one. Catches the check of the first alone."""
+    with pytest.raises(SchemaError) as refused:
+        table_of(people).fetch_sync(request('id'), db.session, scope=typing_cast('Any', Unfolding()))
+    checked_message(refused, 'scope', 'archive')
+
+
+# -- the full-text pair ---
+
+
+def test_a_match_condition_over_another_table_is_refused_when_the_table_is_built(db: Databases):
+    """PRD-F31, PRD-F50: one word of the archive's or of a note's would match every person; the likeliest form is a
+    child table's text without `child_text`. The rows a pair over the other table keeps are asserted first."""
+    matched = notes.c.body == 'a kiwi'
+    assert db.paired(people, matched) == EVERY
+    with pytest.raises(SchemaError) as refused:
+        table_of(people, full_text_search=words_search(lambda words: (notes.c.body.contains(words), notes.c.id)))
+    checked_message(refused, 'full_text_search', 'notes')
+
+
+def test_a_score_over_another_table_is_refused_when_the_table_is_built(db: Databases):
+    """PRD-F31, PRD-F50: with the match over the source and the score alone over another table, the database refuses the
+    first request with a query text (an `ORDER BY` brings no table in), asserted first; found at start-up instead.
+    Catches a check of the match condition only."""
+    with pytest.raises(OperationalError, match='no such column'):
+        db.session.execute(select(people.c.id).where(people.c.name == 'Ann').order_by(profiles.c.group_id))
+    with pytest.raises(SchemaError) as refused:
+        table_of(people, full_text_search=words_search(lambda words: (by_name(words)[0], profiles.c.group_id)))
+    checked_message(refused, 'full_text_search', 'profiles')
+
+
+def test_a_pair_over_a_third_table_is_refused_beside_child_text(db: Databases):
+    """PRD-F31, PRD-F50: beside `child_text` the child is the table's own, and no other table is. Catches a pair that
+    is not checked at all once `child_text` is declared."""
+    child = people.join(notes, notes.c.person_id == people.c.id)
+    assert sorted(db.session.scalars(select(people.c.id).select_from(child))) == [1, 2, 3]
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', SAWarning)
+        paired = select(people.c.id).select_from(child).where(profiles.c.word == 'a kiwi')
+        assert sorted(db.session.scalars(paired)) == [1, 2, 3]
+    with pytest.raises(SchemaError) as refused:
+        table_of(
+            people,
+            full_text_search=words_search(lambda words: (profiles.c.word.contains(words), notes.c.id)),
+            child_text=ChildText(notes, 'person_id'),
+        )
+    checked_message(refused, 'full_text_search', 'profiles')
+
+
+def _by_profile(words: Any) -> tuple[Any, Any]:
+    joined = and_(profiles.c.person_id == people.c.id, profiles.c.word.contains(words))
+    return joined, -func.instr(profiles.c.word, words)
+
+
+def _by_note(words: Any) -> tuple[Any, Any]:
+    return notes.c.body.contains(words), -func.instr(notes.c.body, words)
+
+
+def _by_public_note_or_name(words: Any) -> tuple[Any, Any]:
+    return and_(notes.c.public, or_(notes.c.body.contains(words), people.c.name == words)), people.c.id
+
+
+def _by_subquery(words: Any) -> tuple[Any, Any]:
+    found = select(profiles.c.word).where(profiles.c.person_id == people.c.id).scalar_subquery()
+    return found.contains(words), -func.instr(found, words)
+
+
+@pytest.mark.parametrize(
+    ('query', 'child', 'expected'),
+    [
+        pytest.param(by_name, False, ('n', [1]), id='the-sources-columns'),
+        pytest.param(_by_profile, False, ('kiwi', [1, 3]), id='a-joined-table'),
+        pytest.param(_by_subquery, False, ('kiwi', [1, 3]), id='a-subquery'),
+        pytest.param(_by_note, True, ('kiwi', [2, 3, 1]), id='the-childs-columns'),
+        pytest.param(_by_public_note_or_name, True, ('kiwi', [3, 1]), id='the-childs-and-the-sources-columns'),
+    ],
+)
+async def test_a_pair_over_the_source_a_joined_table_or_the_child_ranks_its_rows(
+    db: Databases, query: Callable[[Any], tuple[Any, Any]], child: bool, expected: tuple[str, list[int]]
+):
+    """PRD-F31, PRD-F50: the pairs that keep ranking, best first, through both entry points. Catches a refusal of a
+    full-text index kept in a table of its own and joined by its key (its score is over that table too), and of the
+    child's columns beside `child_text`."""
+    words, ranked = expected
+    options: dict[str, Any] = {'child_text': ChildText(notes, 'person_id')} if child else {}
+    table = table_of(people, full_text_search=words_search(query), **options)
+    for entry in ('fetch_sync', 'fetch'):
+        response = await db.answer(entry, table, request('id'), query_text=words)
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == (ranked, 4, len(ranked))

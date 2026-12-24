@@ -365,6 +365,31 @@ def test_an_empty_scope_is_no_scope_on_the_cluster_too(client: SearchClient):
     assert table.fetch_sync(params, client, scope=None) == table.fetch_sync(params, client)
 
 
+@pytest.mark.parametrize(
+    'query',
+    [
+        {'bool': {'should': []}},
+        {'bool': {'should': [], 'minimum_should_match': 1}},
+        {'bool': {'filter': [{'bool': {'should': []}}]}},
+    ],
+    ids=['alone', 'at-least-one', 'in-a-filter'],
+)
+def test_the_cluster_reads_a_bool_of_an_empty_should_as_every_document(client: SearchClient, query: dict[str, Any]):
+    """PRD-F31: why the table refuses one as a scope: the cluster itself counts all 5 documents for it, `minimum_should_match`
+    or not, where a `terms` query of an empty list, which the refusal names, counts none. Catches an engine that changes
+    either, on which the refusal or its advice would be wrong."""
+
+    def counted(asked: dict[str, Any]) -> int:
+        return cast('Any', client).count(index=INDEX, body={'query': asked})['count']
+
+    assert counted(query) == counted({'match_all': {}}) > 0
+    assert counted({'terms': {'id': []}}) == 0
+    with pytest.raises(SchemaError, match='empty should'):
+        table.fetch_sync(request(*NAMES), client, scope=query)
+    nobody = table.fetch_sync(request(*NAMES), client, scope={'terms': {'id': []}})
+    assert (found(nobody), nobody.recordsTotal) == ([], 0)
+
+
 async def test_the_async_client_answers_like_the_sync_one(client: SearchClient, async_client: AsyncSearchClient):
     params = request(*NAMES, search={'value': 'apple'}, order=[{'column': 0, 'dir': 'desc'}])
     assert await table.fetch(params, async_client) == table.fetch_sync(params, client)
