@@ -1512,13 +1512,27 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('mssql', "[user].[current_user] = ? AND lower([user].[a (b)]) LIKE ? ESCAPE '\\'", False),
         ('mssql', "[a'b] = CURRENT_USER AND [a'b] = ?", True),
         ('sqlite', '"user".id IN (SELECT id FROM "user") AND \'user()\' <> ?', False),
+        ('sqlite', 'SELECT user.id AS uid FROM user', False),
+        ('mysql', 'SELECT user.id AS uid FROM user', False),
+        ('mysql', 'owner = user()', True),
+        ('postgresql', 'owner = user', True),
+        ('oracle', 'owner_id = uid', True),
+        ('sqlite', 'WITH RECURSIVE tree(id, parent) AS (SELECT id, parent FROM nodes) SELECT * FROM tree', False),
+        ('postgresql', 'SELECT v.id FROM (VALUES ($1), ($2)) AS v (id)', False),
+        ('postgresql', 'SELECT 1 WITH ORDINALITY WHERE may_read(id)', True),
+        ('sqlite', "django_date_extract('month', made) = ?", False),
+        ('postgresql', 'contains(tenant)', True),
+        ('sqlite', 'total(tenant)', False),
+        ('mysql', 'total(tenant)', True),
+        ('oracle', 'role IN (SELECT role FROM session_roles)', True),
+        ('postgresql', "tenant IN (SELECT setting FROM pg_settings WHERE name = 'app.tenant')", True),
     ],
 )
 def test_sql_that_asks_who_the_user_is_is_told_from_sql_that_does_not(dialect: str, sql: str, asks: bool):
     """PRD-C15: the ways the databases CI has no two users on write a value of the session, read as the library reads
     the SQL it sends. Not through the public API: each needs a server and its own session. Catches one read as an
     ordinary name, whose total is shown to the next user, and an ordinary statement that would never be cached."""
-    assert may_read_the_session(sql, brackets=dialect == 'mssql') is asks
+    assert may_read_the_session(sql, dialect) is asks
 
 
 def _cached(source: Any = people, *columns: Column, **options: Any) -> SQLTable:
@@ -1552,6 +1566,78 @@ def test_a_limit_whose_value_is_read_when_it_is_sent_is_read_for_every_request(d
             assert _shown(table, db.session, **scope) == (2, names)
 
 
+class Place(TypeDecorator[tuple[int, int]]):
+    """A type of the app's whose one value is a tuple."""
+
+    impl = String
+    cache_ok = True
+
+    @override
+    def process_bind_param(self, value: tuple[int, int] | None, dialect: Any) -> str | None:
+        return None if value is None else f'{value[0]}:{value[1]}'
+
+
+class Mine(TypeDecorator[int]):
+    """A type of the app's that sends whoever asks for -1."""
+
+    impl = Integer
+    cache_ok = True
+    asking = MINE
+
+    @override
+    def process_bind_param(self, value: int | None, dialect: Any) -> int | None:
+        return self.asking if value == -1 else value
+
+
+@pytest.mark.parametrize(
+    'limit',
+    [
+        lambda: type_coerce(people.c.tenant, Mine()) == -1,
+        lambda: type_coerce(people.c.tenant, Mine()).in_([-1]),
+        lambda: tuple_(type_coerce(people.c.tenant, Mine()), people.c.active).in_([(-1, True), (-1, False)]),
+    ],
+    ids=['a-value', 'a-list', 'a-list-of-tuples'],
+)
+def test_a_value_a_type_of_the_apps_changes_is_in_the_cache_key(
+    db: Databases, monkeypatch: pytest.MonkeyPatch, limit: Callable[[], Any]
+):
+    """PRD-C15: a type whose Python asks who the user is, as with a context variable. Catches one user's total and
+    list shown to the next, whose statement and value are the same."""
+    table = _cached()
+    for tenant, names in ((MINE, ['Ann', 'Cy']), (THEIRS, ['Bob', 'Dee']), (MINE, ['Ann', 'Cy'])):
+        monkeypatch.setattr(Mine, 'asking', tenant)
+        assert _shown(table, db.session, scope=limit()) == (2, names)
+
+
+def test_a_value_that_is_a_tuple_keeps_its_cache(db: Databases):
+    """PRD-C15: a tuple as one value of the app's type, as a point or a vector is. Catches each of its parts handed to
+    the type, which raises, and the entry lost."""
+    table = _cached(base_filter=type_coerce(func.lower('1:2'), Place()) == (1, 2))
+    assert _shown(table, db.session) == _shown(_cached(), db.session)
+    db.sent.clear()
+    first = _shown(table, db.session)
+    assert (first[0], sum('count(' in each for each in db.sent)) == (len(EVERY), 1)  # the filtered count alone
+
+
+#: Each a limit in which SQL text is a piece of an operator's own syntax or arithmetic
+PIECES = {
+    'is-not-null': lambda: people.c.tenant.is_(text('NOT NULL')),
+    'minus-a-difference': lambda: people.c.id - literal_column('3 - 1') > 0,
+    'times-a-sum': lambda: people.c.id * text('1 + 1') <= 5,
+    'between': lambda: people.c.id.op('BETWEEN')(text('2 AND 3')),
+    'collate': lambda: people.c.name.op('COLLATE')(literal_column('NOCASE')) == 'ann',
+    'in-a-list': lambda: people.c.id.op('IN')(text('(1, 2)')),
+}
+
+
+@pytest.mark.parametrize('piece', PIECES)
+def test_sql_text_that_is_a_piece_of_an_operator_stays_as_it_is(db: Databases, piece: str):
+    """PRD-F31: SQLAlchemy writes `id - 3 - 1` and `IS NOT NULL` as the app wrote them. Catches parentheses around the
+    text, which change what a right limit shows or are no SQL."""
+    limit = PIECES[piece]
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit())) == db.paired(people, limit())
+
+
 class Masked(TypeDecorator[str]):
     """A type of the app's that shows a name only to whom it was made for."""
 
@@ -1579,7 +1665,7 @@ def test_a_list_read_through_a_type_of_the_apps_is_shared_only_under_that_type(d
     assert found == [['Ann', 'Bob', 'Cy', 'Dee'], ['***'] * 4]
 
 
-@pytest.mark.parametrize('stored', [-3, True, 2.0, '5', b'5'], ids=repr)
+@pytest.mark.parametrize('stored', [-3, True, 2.5, -2.0, '5', b'5'], ids=repr)
 def test_a_stored_total_that_is_no_count_is_counted_again(db: Databases, stored: Any):
     """PRD-C15: a store of the app's own (Redis gives text) hands back what it holds. Catches it shown as the total."""
 

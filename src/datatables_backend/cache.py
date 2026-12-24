@@ -478,8 +478,10 @@ class TotalWaits(Protocol):
 
 
 def _as_total(stored: object) -> int | None:
-    """``stored``, which a store of the app's gave, where it is a total: a whole number that is not negative."""
-    return stored if type(stored) is int and stored >= 0 else None
+    """``stored``, which a store of the app's gave, where it is a total: a whole number that is not negative, also as
+    the float a store of JSON or of scores gives."""
+    whole = int(stored) if isinstance(stored, float) and stored.is_integer() else stored
+    return whole if type(whole) is int and whole >= 0 else None
 
 
 async def stored_total(

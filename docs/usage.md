@@ -113,7 +113,8 @@ users = SQLTable(users_table, columns, total_cache=cache)
   as neither a session nor a connection reads and keeps nothing in a cache.
   On SQL and on Django the statement may ask the database who the user is: `current_user`, `current_setting('app.tenant')`, or a function of your own, also one given a column. The library reads the SQL it sends, and where that
   holds a function it does not know to answer everybody alike, a variable of the session or a text it cannot read, the request is counted each time and its option lists are read each time, unless you pass a
-  `cache_namespace`: put what the function answers in it. A view that asks does not show, so give such a table no shared cache.
+  `cache_namespace`: put what the function answers in it. What does not show is a view that asks, a temporary table of each session and an
+  Oracle function written without parentheses (`app_ctx.tenant`): give such a table no shared cache, or a `cache_namespace` for each user.
   Rows scoped by anything the key cannot see share a total, so give each such scope a cache of its own: a database
   session's state (row-level security, a role, a schema search path, the current database), an option a listener sets
   per statement (`do_orm_execute`) or per copy of an engine (an event that reads an option of `execution_options()`;

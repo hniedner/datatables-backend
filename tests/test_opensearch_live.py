@@ -417,6 +417,23 @@ def test_a_page_sorted_by_a_date_nanos_field_ends_on_a_document_without_one(clie
     assert pages == {(direction, length): whole[direction][:length] for direction, length in pages}
 
 
+def test_dates_in_a_keyword_field_are_sorted_as_text(client: SearchClient):
+    """PRD-O2: a date column over a `keyword` field of ISO dates sorts by their text. Both engines refuse the
+    `numeric_type` that a `date_nanos` field needs there. Catches that 400 raised, for a table 2.8.1 answered."""
+    index = 'dtb-test-docs-nanos'
+    if client.indices.exists(index=index):
+        client.indices.delete(index=index)
+    properties = {'id': {'type': 'keyword'}, 'at': {'type': 'keyword'}}
+    client.indices.create(index=index, body={'mappings': {'properties': properties}, 'settings': SETTINGS})
+    for key, body in {'a': {'at': '2020-01-01'}, 'b': {}, 'c': {'at': '2021-05-05'}}.items():
+        client.index(index=index, id=key, body={'id': key, **body})
+    client.indices.refresh(index=index)
+    by_date = SearchTable(index, [IndexColumn('id', text='keyword'), Column('at', type='date')], unique_key='id')
+    rows = by_date.fetch_sync(request('id', 'at', order=[{'column': 1, 'dir': 'desc'}]), client).data
+    client.indices.delete(index=index)
+    assert [row['id'] for row in rows] == ['c', 'a', 'b']
+
+
 def test_a_term_on_analysed_text_is_no_scope_of_one_value(client: SearchClient):
     """PRD-F31, as docs/usage.md warns: `term` compares one word of analysed text, so a tenant `apple` is shown the rows of
     `Apple pie` too; on the text's `keyword` field it shows the whole value's alone, and None is refused by the

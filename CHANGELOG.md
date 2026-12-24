@@ -25,7 +25,7 @@ If you cannot upgrade at once, put the text in parentheses: `text("(tenant = :t 
 
 - A named value, `:id` in `text()` or `bindparam('id', ...)`, that both the `base_filter` and the `scope` give (or the source) had the last one's value in both. `text('level <= :id')` with 1 and
   `text('owner = :id')` with 100 let every level through. Each limit now has its own.
-- SQL text with an `OR` inside an `and_()`, a `not_()`, a comparison or a subquery of your own limit was written without parentheses too: `and_(text("pinned OR public"), docs.c.tenant == 1)` showed
+- SQL text with an `OR` inside an `and_()`, a `not_()`, a `where()` or beside an operator such as `==` in your own limit was written without parentheses too: `and_(text("pinned OR public"), docs.c.tenant == 1)` showed
   the pinned rows of every tenant. It now stands as the one condition it looks like. Outside this library SQLAlchemy still writes it as it is.
 - With a `total_cache` or an `options_cache`, a limit, a source or a column that asks the database who the user is shared one entry between users: the second saw the first one's total and option lists. That is
   `func.current_setting('app.tenant')`, `current_user` in SQL text or a `literal_column()`, or a function of your own, on `SQLTable` and in a QuerySet of `DjangoTable`. Such a request now reads and keeps nothing in a
@@ -55,7 +55,9 @@ QuerySet's own SQL now finds the keys, unchanged.
 
 **Upgrade impact:** a table with one such limit, as in the second case above, answers a search with fewer rows, the right ones. Every limit now stands in parentheses in the SQL that is
 sent, which matters to a plan you pinned by the text of a statement. A `text()` that ends in a `--` comment is a syntax error now; take the comment out. A table whose SQL calls a function the library does not know, names a variable of the
-session, or holds a comment or a backslash counts each time where it read a cache before: pass a `cache_namespace` that names what the answer depends on. SQL text of plain conditions is cached as before.
+session, or holds a comment or a backslash counts each time where it read a cache before: pass a `cache_namespace` that names what the answer depends on. SQL text of plain conditions is cached as before. A named value of the source
+that a scope of the same name used to fill keeps the source's own. A total store that gives text or bytes instead of a number raised `TypeError`; its total is now counted each time. In a limit on `SearchTable`, a `should` whose
+`minimum_should_match` asks for none of its clauses is refused. On OpenSearch and Elasticsearch a date column is sorted to the millisecond, so documents within one come in the order of the `unique_key`.
 
 ### Security
 

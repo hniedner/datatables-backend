@@ -157,6 +157,12 @@ NO_LIMIT: list[tuple[dict[str, Any], str]] = [
     ),
     ({'range': {'level': {'lte': None}}}, 'None for a bound'),
     ({'range': {'level': {}}}, 'no bound at all'),
+    (
+        {'bool': {'filter': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': 0}},
+        'limits nothing',
+    ),
+    ({'bool': {'should': [{'term': {'b': 1}}], 'minimum_should_match': '-100%'}}, 'limits nothing'),
+    ({'bool': {'should': [{'term': {'b': 1}}], 'minimum_should_match': -1}}, 'limits nothing'),
     ({'range': {'level': {'format': 'yyyy'}}}, 'no bound at all'),
     ({'bool': {'filter': [{'range': {'level': {'gte': 1, 'lt': None}}}]}}, 'None for a bound'),
     ({'wrapper': {'query': 'eyJtYXRjaF9hbGwiOnt9fQ=='}}, 'wrapper'),
@@ -194,6 +200,13 @@ async def test_a_query_that_only_reads_as_a_limit_is_refused(entry: str, limit: 
         {'bool': {'should': [{'term': {'tenant': 1}}]}},
         {'bool': {'should': {'term': {'tenant': 1}}}},
         {'terms': {'tenant': []}},
+        # a field, or a rule of another query, named as a query is
+        {'match': {'wrapper': {'query': 'x'}}},
+        {'intervals': {'range': {'match': {'query': 'x'}}}},
+        {'geo_shape': {'range': {'shape': {'type': 'point', 'coordinates': [1, 2]}}}},
+        {'percolate': {'field': 'q', 'document': {'range': {'min': 1}}}},
+        {'bool': {'filter': [{'term': {'a': 1}}], 'minimum_should_match': 0}},
+        {'bool': {'filter': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': '1<75%'}},
         # read from the app's settings, so each key is a text of its own
         json.loads('{"script": {"script": {"source": "1", "params": {"bool": {"should": []}}}}}'),
     ],

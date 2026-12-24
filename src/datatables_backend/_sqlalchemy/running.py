@@ -8,6 +8,7 @@ from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import MutableMapping
+from collections.abc import Sequence
 from collections.abc import Sized
 import logging
 import threading
@@ -21,6 +22,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
+from sqlalchemy.types import TypeDecorator
 
 from .._backends import supported
 from ..cache import AsyncWaits
@@ -292,7 +294,7 @@ def _key_text(statement: _Counted, dialect: Dialect, *, named: bool) -> str | No
 
 def _written(compiled: Compiled, values: Mapping[str, object], *, named: bool) -> str | None:
     """The SQL and the bound values of a key's statement, the values in name order and exact; None for one without."""
-    if not named and may_read_the_session(str(compiled), brackets=compiled.dialect.name == 'mssql'):
+    if not named and may_read_the_session(str(compiled), compiled.dialect.name):
         return None
     held = {**values, **_sent(compiled, values)}
     exact = exact_json([(name, held[name]) for name in sorted(held)])
@@ -302,17 +304,46 @@ def _written(compiled: Compiled, values: Mapping[str, object], *, named: bool) -
 def _sent(compiled: Compiled, values: Mapping[str, object]) -> dict[str, object]:
     """What the database is sent for the values of the app's own types, whose Python may read who asks."""
     binds = cast('Mapping[BindParameter[object], str]', getattr(compiled, 'bind_names', {}))
-    own = {name: bind.type for bind, name in binds.items() if is_of_the_app(bind.type) and name in values}
-    return {f'{name} sent': _processed(kind, values[name], compiled.dialect) for name, kind in own.items()}
+    return {
+        f'{name} sent': _written_by_the_app(bind, values[name], compiled.dialect)
+        for bind, name in binds.items()
+        if name in values and any(map(is_of_the_app, _types_of(bind)))
+    }
+
+
+def _types_of(bind: BindParameter[object]) -> Sequence[TypeEngine[object]]:
+    """The type of ``bind``'s value, or of each part of a ``tuple_()``'s."""
+    return cast('Sequence[TypeEngine[object]]', getattr(bind.type, 'types', None) or (bind.type,))
+
+
+def _written_by_the_app(bind: BindParameter[object], value: object, dialect: Dialect) -> object:
+    kinds = _types_of(bind)
+    if not bind.expanding:
+        return _processed(kinds[0], value, dialect)
+    if kinds[0] is bind.type:
+        return [_processed(kinds[0], each, dialect) for each in cast('Sequence[object]', value)]
+    return [_row(kinds, each, dialect) for each in cast('Sequence[Sequence[object]]', value)]
+
+
+def _row(kinds: Sequence[TypeEngine[object]], row: Sequence[object], dialect: Dialect) -> list[object]:
+    return [_processed(kind, part, dialect) for kind, part in zip(kinds, row, strict=False)]
 
 
 def _processed(kind: TypeEngine[object], value: object, dialect: Dialect) -> object:
-    process = cast('Callable[[object], object] | None', kind.dialect_impl(dialect).bind_processor(dialect))
-    if process is None:
+    """``value`` as a type of the app's changes it. What SQLAlchemy's or a driver's own type then makes of that is the
+    same for everybody, and may have no exact text (psycopg's ``Jsonb``)."""
+    if not is_of_the_app(kind):
         return value
-    return (
-        [process(each) for each in cast('list[object]', value)] if isinstance(value, list | tuple) else process(value)
-    )
+    if isinstance(kind, TypeDecorator) and type(kind).bind_processor is TypeDecorator.bind_processor:  # pyright: ignore[reportUnknownMemberType]
+        return _decorated(kind, value, dialect)
+    process = cast('Callable[[object], object] | None', kind.dialect_impl(dialect).bind_processor(dialect))
+    return value if process is None else process(value)
+
+
+def _decorated(kind: TypeDecorator[object], value: object, dialect: Dialect) -> object:
+    own = kind._has_bind_processor  # pyright: ignore[reportPrivateUsage]  # whether it writes `process_bind_param`
+    held = cast('object', kind.process_bind_param(value, dialect)) if own else value
+    return _processed(kind.load_dialect_impl(dialect), held, dialect)
 
 
 def shown_by(column: Expr) -> str | None:

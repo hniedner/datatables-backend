@@ -27,6 +27,7 @@ from sqlalchemy.sql.visitors import replacement_traverse
 
 from .limits import own_tables
 from .limits import plain_element
+from .session import has_or
 
 type _Read = Select[tuple[object]]
 type _Condition = ColumnElement[bool]
@@ -70,17 +71,27 @@ def _with_grouped_texts(limit: ClauseElement) -> ClauseElement:
 
 def _texts(element: object) -> Iterable[object]:
     """The SQL text that ``element`` holds as a condition: a part of an ``and_()``, an ``or_()`` or a ``where()``, or
-    what a ``not_()`` or a comparison takes for a value."""
+    what a ``not_()`` takes. A text beside another operator may be a piece of its syntax (``INTERVAL 7 DAY``,
+    ``ANY(...)``, ``2 AND 5``), so it is one only where an ``OR`` ends the operator's own condition."""
     if isinstance(element, Select):
         where = cast('_Read', element).whereclause
         return () if where is None else filter(_is_text, (where, *_texts(where)))
     if isinstance(element, BooleanClauseList | UnaryExpression | BinaryExpression):
-        return filter(_is_text, cast('ClauseElement', element).get_children())
+        held = _is_text if _joins_conditions(cast('object', element)) else _is_text_with_or
+        return filter(held, cast('ClauseElement', element).get_children())
     return ()
+
+
+def _joins_conditions(element: object) -> bool:
+    return isinstance(element, BooleanClauseList) or getattr(element, 'operator', None) is operators.inv
 
 
 def _is_text(element: object) -> bool:
     return isinstance(element, TextClause) or getattr(element, 'is_literal', False) is True
+
+
+def _is_text_with_or(element: object) -> bool:
+    return _is_text(element) and has_or(str(element))
 
 
 # -- values ---

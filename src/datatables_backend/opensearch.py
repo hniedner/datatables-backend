@@ -63,6 +63,8 @@ from ._opensearch.clients import is_elastic
 from ._opensearch.clients import is_partial
 from ._opensearch.clients import lower_bound
 from ._opensearch.clients import shard_counts
+from ._opensearch.clients import sorted_as_text
+from ._opensearch.clients import sorts_dates_as_text
 from ._opensearch.clients import too_many_clauses
 from ._opensearch.clients import unread_parts
 from ._opensearch.clients import whole
@@ -255,7 +257,12 @@ class _SyncOS(SyncWaits):
         return cache_identity(self.namespace, self.client)
 
     async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
-        answer = self.client.search(index=index, body=cast('dict[str, object]', body))
+        try:
+            answer = self.client.search(index=index, body=cast('dict[str, object]', body))
+        except Exception as error:
+            if not sorts_dates_as_text(error):
+                raise
+            answer = self.client.search(index=index, body=sorted_as_text(body))
         return cast('Mapping[str, object]', answer_body(answer))
 
     async def count(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
@@ -276,7 +283,12 @@ class _AsyncOS(AsyncWaits):
         return cache_identity(self.namespace, self.client)
 
     async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
-        answer = await self.client.search(index=index, body=cast('dict[str, object]', body))
+        try:
+            answer = await self.client.search(index=index, body=cast('dict[str, object]', body))
+        except Exception as error:
+            if not sorts_dates_as_text(error):
+                raise
+            answer = await self.client.search(index=index, body=sorted_as_text(body))
         return cast('Mapping[str, object]', answer_body(answer))
 
     async def count(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
