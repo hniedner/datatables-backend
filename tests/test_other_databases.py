@@ -120,8 +120,75 @@ def test_the_check_reports_a_statement_the_database_refuses_and_goes_on(tmp_path
         return statement.replace('ESCAPE', 'ESCAPE ESCAPE'), parameters
 
     found = run(CHECK)['differences'](engine)
-    assert len(found) == 7
+    assert len(found) == 9
     assert all(answer.startswith('OperationalError: ') and '\n' not in answer for answer in found.values())
+    engine.dispose()
+
+
+def test_the_check_names_a_database_that_takes_no_escaped_bracket(tmp_path: Path):
+    """A `[` is sent escaped, which a database that allows an escape before `%`, `_` and the escape alone refuses: only a
+    search that holds one fails there. Catches a script that never sends a `[`, and so finds nothing wrong."""
+    engine = sa.create_engine(f'sqlite:///{tmp_path / "check.db"}')
+
+    @event.listens_for(engine, 'before_cursor_execute')
+    def strict(_connection: Any, _cursor: Any, _statement: str, parameters: Any, *_: Any) -> None:
+        if '\\[' in str(parameters):
+            raise ValueError('an escape before another character')
+
+    found = run(CHECK)['differences'](engine)
+    assert found['a [ is searched as itself'] == 'ValueError: an escape before another character'
+    assert len(found) == 3  # and SQLite's own two
+    engine.dispose()
+
+
+def test_the_check_still_reports_where_its_table_cannot_be_dropped(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    """A dialect that fails on `DROP TABLE` loses nothing of the report, and the user is told to drop the table."""
+    engine = sa.create_engine(f'sqlite:///{tmp_path / "check.db"}')
+
+    @event.listens_for(engine, 'before_cursor_execute')
+    def undroppable(_connection: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        if 'DROP TABLE' in statement:
+            raise ValueError('no DROP here')
+
+    assert set(run(CHECK)['differences'](engine)) == {
+        'a search ignores case beyond ASCII',
+        'a decimal is found with its last zero',
+    }
+    assert 'drop dtb_check yourself' in capsys.readouterr().out
+    engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ('zone', 'expected'),
+    [
+        ('UTC', {}),
+        ('America/Los_Angeles', {'a day is the UTC day': [1]}),
+        ('Asia/Tokyo', {'a day is the UTC day': [2]}),
+    ],
+)
+def test_the_check_finds_a_day_read_in_the_sessions_time_zone(
+    tmp_path: Path, zone: str, expected: dict[str, list[int]]
+):
+    """PRD-F42 is not kept on an unlisted dialect: DuckDB under another name reads a time-zone-aware column's day in the
+    session's zone, west and east of UTC. Catches a script that is silent about it. It needs the `duckdb` group."""
+    duckdb_engine = pytest.importorskip(
+        'duckdb_engine', reason='an unlisted database with time zones: the duckdb group'
+    )
+
+    class UnlistedDuckDB(duckdb_engine.Dialect):
+        name = 'dtb_unlisted_zoned'
+        supports_statement_cache = True
+
+    registry.impls['dtb_unlisted_zoned'] = lambda: UnlistedDuckDB
+    engine = sa.create_engine(f'dtb_unlisted_zoned:///{tmp_path / "check.duckdb"}')
+
+    @event.listens_for(engine, 'connect')
+    def set_zone(connection: Any, _record: Any) -> None:
+        connection.execute(f"SET TimeZone = '{zone}'")
+
+    found = run(CHECK)['differences'](engine)
+    # the time of day is found too, as DuckDB does not enforce a text's length
+    assert found == {'a time of day is not searched': [1], **expected}
     engine.dispose()
 
 
@@ -145,6 +212,12 @@ def test_the_check_leaves_a_table_of_its_name_alone(tmp_path: Path):
         {'order': [{'column': 2, 'dir': 'asc'}], 'length': 2},
         {'order': [{'column': 2, 'dir': 'desc'}], 'start': 2, 'length': 2},
         {'order': [{'column': 1, 'dir': 'asc'}, {'column': 0, 'dir': 'desc'}], 'start': 1, 'length': -1},
+        # a display name, which is no declared column's: the `data` names the column
+        {'columns': [{'data': 'name', 'name': 'City'}], 'search': {'value': 'osl'}, 'order': [{'column': 0}]},
+        # DataTables' default order on a first column that only renders
+        {'columns': [{'data': None, 'orderable': False}, *COLUMNS], 'order': [{'column': 0, 'dir': 'asc'}]},
+        {'columns': [{'data': 'buttons', 'orderable': False}, *COLUMNS], 'order': [{'column': 0}]},
+        {'columns': [{'data': None}, *COLUMNS], 'order': [{'column': 0}, {'column': 2, 'dir': 'desc'}]},
     ],
 )
 def test_the_answer_from_a_list_is_the_tables_answer_over_the_same_rows(body: dict[str, Any]):
@@ -169,10 +242,13 @@ def test_the_answer_from_a_list_is_the_tables_answer_over_the_same_rows(body: di
         {'search': {'value': 'O.*', 'regex': True}},
         {'search': {'fixed': [{'name': 'mine', 'term': 'Oslo'}]}},
         {'columns': [{'data': 'secret'}], 'order': [{'column': 0, 'dir': 'asc'}]},
+        {'columns': [{'data': 'secret'}], 'search': {'value': 'osl'}},
+        {'columns': [{'data': 'name', 'searchable': False}], 'search': {'value': 'osl'}},
     ],
 )
 def test_the_answer_from_a_list_refuses_what_it_does_not_read(body: dict[str, Any]):
-    """A filter the list does not read, or an order by a name it does not have, is refused and shows no row. Catches an
+    """A filter the list does not read, an order by a name it does not have, or a search with no column to search, is
+    refused and shows no row. Catches an
     example that leaves a filter out and shows rows the user filtered away."""
     answer = run(LIST)['cities_answer'](request(**body))
     assert (answer['draw'], answer['errorCode'], answer['data']) == (3, 'invalid_filter', [])

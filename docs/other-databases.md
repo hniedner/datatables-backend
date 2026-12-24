@@ -12,7 +12,8 @@ There is no adapter interface for a database of your own. One is being discussed
 
 ## It has a SQLAlchemy dialect
 
-Install the dialect and declare the table as on any other database. `SQLTable` has no list of permitted dialects:
+Install the dialect and declare the table as on any other database (`cities_table` is your own SQLAlchemy `Table`).
+`SQLTable` has no list of permitted dialects:
 
 ```python
 from sqlalchemy import create_engine
@@ -43,10 +44,11 @@ A search by meaning (`query_vector`) is not available: it raises `SchemaError` o
 | Rule | What the library sends to a dialect it does not list | What can go wrong |
 |---|---|---|
 | NULL is the lowest value | `NULLS FIRST` or `NULLS LAST` in the order of every column that can hold NULL | A database without these words refuses the order |
-| Text matches in any case | `lower()` on both sides | Letters beyond ASCII match only if the database's `lower()` changes them; SQLite's does not |
-| `%` and `_` are ordinary characters | `LIKE ... ESCAPE '\'` | A database that reads `\` as an escape inside a text constant refuses the statement, unless its dialect doubles it |
+| Text matches in any case | An exact match: `lower()` on both sides. A search: what the dialect writes for SQLAlchemy's `ilike()`, by default `lower()` on both sides of a `LIKE` | Letters beyond ASCII match only if the database changes their case; SQLite does not |
+| `%`, `_` and `[` are ordinary characters | Each with a `\` before it, and `ESCAPE '\'` | A database that reads `\` as an escape inside a text constant refuses every search, unless its dialect doubles it. One that allows no escape before `[` refuses only a search that holds a `[` |
 | A number is found as the table shows it | `CAST(... AS VARCHAR)`, as the dialect writes it | The database's own spelling: `12.50` can be `12.5`, `17` can be `17.0` |
 | A date is found as `YYYY-MM-DD` | `CAST(... AS VARCHAR(10))` | Another spelling of a date finds nothing. If the length is not enforced, a search also matches the time of day |
+| A time with a time zone belongs to its UTC day | The column as it is | A search reads the day in the session's time zone, so near midnight it finds the day before or after. Set the session to UTC |
 
 These are not only possibilities. With chDB 4.6.0 (ClickHouse inside the Python process) and its dialect chdb-sqlalchemy
 0.2.1, tried by hand on 2026-12-23, the order, the pages, the exact matches and the comparisons of numbers and dates
@@ -57,12 +59,13 @@ were right, and every text search raised a syntax error at `ESCAPE '\'`, the sea
 
 This script asks for each rule once, on a small table of its own, and prints what your database answers otherwise. It
 creates the table `dtb_check` and drops it again; it stops if a table of that name exists. It needs a driver that is
-not async.
+not async. Run it with the session settings of your app, its time zone above all. If your dialect fails on the column
+`zoned`, as chdb-sqlalchemy does, delete it from `rows` and from `NAMES`, and ignore the last check.
 
 ```python
 """python check_database.py URL"""
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 import sys
 
@@ -79,13 +82,15 @@ rows = sa.Table(
     sa.Column('amount', sa.Numeric(10, 2)),
     sa.Column('day', sa.Date),
     sa.Column('seen', sa.DateTime),
+    sa.Column('zoned', sa.DateTime(timezone=True)),
 )
-NAMES = ['id', 'name', 'amount', 'day', 'seen']
+NAMES = ['id', 'name', 'amount', 'day', 'seen', 'zoned']
+LATE, EARLY = datetime(2022, 6, 15, 23, 30, tzinfo=UTC), datetime(2022, 6, 15, 0, 30, tzinfo=UTC)
 ROWS = [
-    (1, 'Ann', Decimal('12.50'), date(2024, 3, 5), datetime(2024, 3, 5, 23, 59)),
-    (2, 'Äpfel', Decimal('7.25'), date(2024, 3, 6), datetime(2024, 3, 6, 0, 0)),
-    (3, None, None, None, None),
-    (4, '50%', Decimal('-1.75'), date(2023, 1, 1), datetime(2023, 1, 1, 8, 0)),
+    (1, 'Ann', Decimal('12.50'), date(2024, 3, 5), datetime(2024, 3, 5, 23, 59), LATE),
+    (2, 'Äpfel', Decimal('7.25'), date(2024, 3, 6), datetime(2024, 3, 6, 0, 0), EARLY),
+    (3, None, None, None, None, None),
+    (4, '50% [a]', Decimal('-1.75'), date(2023, 1, 1), datetime(2023, 1, 1, 8, 0), None),
 ]
 
 
@@ -109,11 +114,13 @@ CHECKS = {  # the rule: the request, and the ids that answer it
     'a search ignores case beyond ASCII': (search('äpfel'), [2]),
     'an exact match ignores case': (condition('name', '=', 'ANN'), [1]),
     'a % is searched as itself': (search('%'), [4]),
+    'a [ is searched as itself': (search('['), [4]),
     'a decimal is found by its digits': (search('7.25'), [2]),
     'a decimal is found with its last zero': (search('12.50'), [1]),
     'a day is found by its text': (search('2024-03'), [1, 2]),
     'a time of day is not searched': (search('23:59'), []),
     'a time belongs to its day': (condition('seen', '=', '2024-03-05'), [1]),
+    'a day is the UTC day': (search('2022-06-15'), [1, 2]),
 }
 
 
@@ -137,7 +144,10 @@ def differences(engine):
             if ids != expected:
                 found[rule] = ids
     finally:
-        rows.drop(engine)
+        try:
+            rows.drop(engine)
+        except Exception as error:  # the report is still worth having
+            print(f'drop dtb_check yourself: {type(error).__name__}')
     return found
 
 
@@ -199,16 +209,20 @@ COLUMNS = ('id', 'name', 'people')
 
 def cities_answer(request: Any) -> dict[str, Any]:
     params = parse_request(request)  # raises MalformedRequestError: answer it with a 422
-    names = [column.key for column in params.columns]
-    if asks_for_more(params) or any(names[entry.column] not in COLUMNS for entry in params.order):
+    names = [column.name if column.name in COLUMNS else column.data for column in params.columns]
+    order = [
+        (names[entry.column], entry.dir == 'desc')
+        for entry in params.order
+        if names[entry.column] in COLUMNS or not only_shown(params.columns[entry.column])
+    ]
+    searched = [name for name, column in zip(names, params.columns) if column.searchable and name in COLUMNS]
+    text = params.search.value.strip().casefold()
+    if asks_for_more(params) or any(name not in COLUMNS for name, _ in order) or (text and not searched):
         refusal = 'This table answers the search box, the order and the pages only.'
         return DTResponse(draw=params.draw, error=refusal, errorCode='invalid_filter').to_dict()
-    text = params.search.value.strip().casefold()
-    searched = [column.key for column in params.columns if column.searchable and column.key in COLUMNS]
     found = [row for row in CITIES if not text or any(text in shown(row[name]) for name in searched)]
-    for entry in reversed(params.order):  # the first entry decides, so it sorts last; None is the lowest value
-        name = names[entry.column]
-        found.sort(key=lambda row: (row[name] is not None, row[name]), reverse=entry.dir == 'desc')
+    for name, descending in reversed(order):  # the first entry decides, so it sorts last; None is the lowest value
+        found.sort(key=lambda row: (row[name] is not None, row[name]), reverse=descending)
     end = None if params.length == -1 else params.start + params.length  # -1: all rows
     return DTResponse(
         draw=params.draw, recordsTotal=len(CITIES), recordsFiltered=len(found), data=found[params.start : end]
@@ -217,6 +231,11 @@ def cities_answer(request: Any) -> dict[str, Any]:
 
 def shown(value: Any) -> str:
     return '' if value is None else str(value).casefold()
+
+
+def only_shown(column: DTColumn) -> bool:
+    """A column of buttons, say: DataTables sends its default order on the first column, whatever that column is."""
+    return not column.orderable or column.key in ('', 'function')
 
 
 def asks_for_more(params: DTParams) -> bool:
@@ -231,8 +250,8 @@ def asks_for_more(params: DTParams) -> bool:
 ```
 
 Keep `asks_for_more`, or something like it. A filter that is read and not applied shows the user wrong rows with no
-error. It refuses more than it must: a page with SearchBuilder or ColumnControl is refused even while the user has set
-no filter there.
+error. It refuses more than it must: a page with SearchBuilder, SearchPanes or ColumnControl can be refused even while
+the user has set no filter there.
 
 To use a real database, replace the three steps on `CITIES` by its queries: the rows of one page, the number of rows
 that match, and the number of all rows. Pass values as parameters, never as part of the query's text, and take names
