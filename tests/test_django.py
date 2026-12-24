@@ -596,6 +596,17 @@ SINGLE_ROW_QUERYSETS: list[Any] = [
 ]
 
 
+def test_a_path_two_columns_show_is_selected_for_each_under_a_window_filter(relations: None):
+    """SPEC-J1.1: Django wraps a filter on a window function in a select that names each expression once. Breaks when two
+    columns of one path are one expression to it: the second is missing, which the database refuses."""
+    book = app().Book
+    rows = book.objects.annotate(place=place_of_each_author()).filter(place=1)
+    table = django_table(book, [Column('id'), Column('title'), Column('again', field='title')])
+    answer = table.fetch_sync(every('id', 'title', 'again'), rows)
+    expected = [(row.pk, row.title, row.title) for row in rows.order_by('pk')]
+    assert [(row['id'], row['title'], row['again']) for row in answer.data] == expected
+
+
 @pytest.mark.parametrize('queryset', SINGLE_ROW_QUERYSETS)
 def test_a_queryset_across_a_relation_that_gives_each_row_once_is_answered_as_django_evaluates_it(
     relations: None, queryset: Callable[[Any], Any]
