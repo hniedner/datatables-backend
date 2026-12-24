@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 from typing import assert_never
+from typing import cast
 
 from .. import _plan as plan
 from .nodes import And
@@ -48,6 +49,14 @@ def joined(nodes: Iterable[FilterNode]) -> FilterNode | None:
 def no_row(field: SourceField) -> FilterNode:
     """A filter no row matches, of kinds every adapter compiles."""
     return And(nodes=(Missing(field=field), Not(node=Missing(field=field))))
+
+
+def exactly(field: SourceField, values: tuple[object, ...]) -> FilterNode:
+    """Whether ``field`` holds one of ``values``, each of its type, at least one. A day is a range here too."""
+    if field.type != 'date':
+        return InList(field=field, values=values, fold=False)
+    days = tuple(_days(field, *plan.day_bounds(cast('date', day))) for day in values)
+    return days[0] if len(days) == 1 else Or(nodes=days)
 
 
 def _wrapper(node: plan.Not | plan.Empty) -> FilterNode:

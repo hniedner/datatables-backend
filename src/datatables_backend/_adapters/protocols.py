@@ -72,7 +72,8 @@ class SyncOptionsAdapter[Handle, Clause](SyncAdapter[Handle, Clause], Protocol):
     """A ``SyncAdapter`` that lists a field's values too, for columns declared ``options=True``."""
 
     def values(self, handle: Handle, clause: Clause | None, *, field: SourceField, limit: int) -> ValueCounts:
-        """The distinct values of ``field``, ``limit`` of them at most; ``truncated`` where there are more."""
+        """The distinct values of ``field``, ``limit`` of them at most; ``truncated`` where there are more.
+        The missing ones are counted beside them and take no place of the ``limit``."""
         ...
 
 

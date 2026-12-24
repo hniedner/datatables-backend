@@ -16,10 +16,10 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from ..protocol import SchemaError
+from .lowering import exactly
 from .lowering import joined
 from .lowering import no_row
 from .nodes import FilterNode
-from .nodes import InList
 from .nodes import Or
 from .nodes import SourceField
 
@@ -153,7 +153,7 @@ def _values(scope: _OneOf, fields: Mapping[str, SourceField], key: SourceField) 
         )
     for value in scope.values:
         _check(field, value)
-    return InList(field=field, values=scope.values, fold=False) if scope.values else no_row(key)
+    return exactly(field, scope.values) if scope.values else no_row(key)
 
 
 #: The Python types of a value of each declared type

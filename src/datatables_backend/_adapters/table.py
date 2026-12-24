@@ -33,6 +33,7 @@ from .._plan import check_declaration
 from .._plan import check_max_filtered_count
 from .._plan import declared_key
 from .._plan import mistake
+from .._plan import one_backend
 from .._plan import plan
 from .._plan import refused
 from .._plan import too_many_rows
@@ -225,7 +226,8 @@ class AdapterTable[Handle, Clause]:
         self._columns: tuple[Column, ...] = _declared(columns)
         check_options(self._columns, _describe, self._unlistable)
         self._key: tuple[SourceField, ...] = tuple(map(field_of, declared_key(self._columns, unique_key)))
-        self._limited_by: dict[str, SourceField] = _fields(limited_by)
+        self._limited_by: dict[str, SourceField] = _fields(_declared(limited_by) if limited_by else ())
+        _check_names(self._limited_by, _fields(self._columns))
         self._base: FilterNode | None = self._based(base_filter)
 
     async def fetch(
@@ -347,7 +349,7 @@ class AdapterTable[Handle, Clause]:
         nodes = [(node, lowered(node)) for node in request.filters]
         for _, node in nodes:
             with mistakes.part():
-                self._try(node)
+                _ = self._asked(node)
         mistakes.raise_first()
         return _Request(
             limits=limits,
@@ -357,20 +359,20 @@ class AdapterTable[Handle, Clause]:
             last_pane=self._last_pane(request, limits, nodes),
         )
 
-    def _try(self, node: FilterNode) -> None:
-        """Have the adapter compile one filter of the request, so that a value it refuses is the user's mistake."""
+    def _asked(self, node: FilterNode) -> _Under[Clause]:
+        """``node``, with a filter of the request in it, compiled: a value the adapter refuses is the user's mistake."""
         try:
-            _ = self._adapter.compile(node)
+            return self._under(node)
         except RefusedValueError as found:
-            column = next(column for column in self._columns if column.name == found.field.name)
+            column = next((column for column in self._columns if column.name == found.field.name), None)
             event = _REFUSED.get(found.field.type, 'datatables_search_refused')
             raise mistake(event, str(found), column) from None
 
     def _within(self, limits: _Limits[Clause], nodes: Sequence[FilterNode]) -> _Under[Clause]:
-        """The limits and ``nodes`` as one filter."""
-        if not nodes:
-            return limits
-        return self._under(joined([*([] if limits.node is None else [limits.node]), *nodes]))
+        """The limits and ``nodes`` as one filter. The adapter took the limits alone, so what it refuses here, as
+        too many values for one statement, is the request's."""
+        whole = joined([*([] if limits.node is None else [limits.node]), *nodes])
+        return limits if whole is None or not nodes else self._asked(whole)
 
     def _last_pane(
         self, request: Plan, limits: _Limits[Clause], nodes: Sequence[tuple[Filter | Group, FilterNode]]
@@ -530,12 +532,28 @@ def _declared(columns: Sequence[Column]) -> tuple[Column, ...]:
     """The table's columns, of which an adapter reads one value per row."""
     check_declaration(columns, _describe)
     for column in columns:
+        if (described := one_backend(column)) is not None:
+            raise SchemaError(
+                f'The column "{column.name}" is {described}, and a table over an adapter ignores what it adds. Declare '
+                f'it as Column("{column.name}", ...) instead.'
+            )
         if column.many:
             raise SchemaError(
                 f'The column "{column.name}" declares many=True, which a table over an adapter does not answer: '
                 'declare a column of one value per row.'
             )
     return tuple(columns)
+
+
+def _check_names(limits: Mapping[str, SourceField], columns: Mapping[str, SourceField]) -> None:
+    """Raise ``SchemaError`` for a name that means one field in ``limited_by`` and another in the columns: a
+    ``base_filter`` that names it could mean either."""
+    for name, field in limits.items():
+        if columns.get(name, field) != field:
+            raise SchemaError(
+                f'limited_by and the columns declare "{name}" as different fields: give both the same field and type, '
+                'or one of them another name.'
+            )
 
 
 def _fields(columns: Sequence[Column]) -> dict[str, SourceField]:
