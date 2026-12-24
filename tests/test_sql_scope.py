@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import field
+import operator
 import re
 import struct
 from typing import Any
@@ -650,6 +651,9 @@ PASSING = {
     'a-scalar-subquery': Limiting(
         people, people.c.tenant == select(archive.c.tenant).where(archive.c.id == 1).scalar_subquery(), OWN
     ),
+    'a-scalar-subquery-that-is-a-condition': Limiting(
+        people, select(archive.c.active).where(archive.c.id == 1).scalar_subquery(), EVERY
+    ),
     'a-correlated-scalar-subquery': Limiting(
         people,
         select(profiles.c.user).where(profiles.c.person_id == people.c.id).scalar_subquery() == USER,
@@ -796,6 +800,26 @@ def test_a_table_function_over_a_subquery_is_another_table():
     checked_message(refused, 'base_filter', 'each_tenant')
 
 
+@pytest.mark.parametrize(
+    'compares',
+    [
+        operator.lt,
+        operator.le,
+        operator.gt,
+        operator.ge,
+        _AS_TEXT[0].endswith,
+        _AS_TEXT[0].iendswith,
+        _AS_TEXT[0].match,
+    ],
+    ids=['<', '<=', '>', '>=', 'endswith', 'iendswith', 'match'],
+)
+def test_an_order_and_a_pattern_join_too(compares: Callable[..., Any]):
+    """PRD-F31: a period that starts before the row's day, a name by its ending. What they keep is the app's affair, so the
+    table is only built. Catches a comparison left out of the list, which refuses an app that works."""
+    of_two = (people.c.id, profiles.c.person_id) if compares.__name__ in ('lt', 'le', 'gt', 'ge') else (_AS_TEXT[1],)
+    assert table_of(people, base_filter=and_(compares(*of_two), profiles.c.user == USER)) is not None
+
+
 #: Conditions that do limit the rows, by a join the check does not read
 UNREAD: dict[str, Any] = {
     'a-function-of-both': and_(func.abs(profiles.c.person_id - people.c.id) == 0, profiles.c.user == USER),
@@ -896,15 +920,17 @@ class Unfolding:
 
 @pytest.mark.parametrize(
     'scope',
-    ['tenant = 1', lambda: archive.c.tenant == MINE, 1, of_mine, people],
-    ids=['plain text', 'a function', 'a number', 'a select() that no in_() holds', 'a table'],
+    ['tenant = 1', lambda: archive.c.tenant == MINE, 1, of_mine, of_mine.scalar_subquery(), people],
+    ids=['plain text', 'a function', 'a number', 'a select() that no in_() holds', 'its scalar_subquery()', 'a table'],
 )
 def test_a_scope_that_is_no_expression_is_refused(db: Databases, scope: Any):
     """PRD-F31: `TypeError` as for a base filter, before any statement; SQLAlchemy would call a function, whose condition
     nobody had checked, and read a `select()` of the caller's keys as a value that is true for every row. Catches it
     passed on."""
     db.sent.clear()
-    with pytest.raises(TypeError, match=r'^scope must be a SQL expression, not (str|function|int|Select|Table)'):
+    with pytest.raises(
+        TypeError, match=r'^scope must be a SQL expression, not (str|function|int|Select|ScalarSelect|Table)'
+    ):
         table_of(people).fetch_sync(request('id'), db.session, scope=scope)
     assert db.sent == []
 
@@ -931,6 +957,14 @@ async def test_a_table_a_scope_joins_in_fetch_is_joined_for_that_request_alone(d
     assert ids(await table.fetch(request('id'), db.async_session, scope=seen_by_user)) == [1]
     with pytest.raises(SchemaError):
         await table.fetch(request('id'), db.async_session, scope=profiles.c.user == USER)
+
+
+@pytest.mark.filterwarnings('ignore:Invoking or_')
+def test_a_source_that_holds_an_empty_or_is_not_blamed_on_the_scope(db: Databases):
+    """PRD-F31: the source is the app's to write, and a scope of its own column answers as before. Catches a scope refused
+    for an `or_()` that is not its own."""
+    source = select(people).where(or_(*NOTHING)).subquery('everyone')
+    assert ids(table_of(source).fetch_sync(request('id'), db.session, scope=source.c.tenant == MINE)) == OWN
 
 
 # -- the full-text pair ---
@@ -1005,12 +1039,18 @@ def _by_subquery(words: Any) -> tuple[Any, Any]:
     return found.contains(words), -func.instr(found, words)
 
 
+def _by_score_of_a_subquery(words: Any) -> tuple[Any, Any]:
+    score = select(-func.instr(profiles.c.word, words)).where(profiles.c.person_id == people.c.id).scalar_subquery()
+    return _by_subquery(words)[0], score
+
+
 @pytest.mark.parametrize(
     ('query', 'child', 'expected'),
     [
         pytest.param(by_name, False, ('n', [1]), id='the-sources-columns'),
         pytest.param(_by_profile, False, ('kiwi', [1, 3]), id='a-joined-table'),
         pytest.param(_by_subquery, False, ('kiwi', [1, 3]), id='a-subquery'),
+        pytest.param(_by_score_of_a_subquery, False, ('kiwi', [1, 3]), id='a-score-that-is-a-subquery'),
         pytest.param(_by_note, True, ('kiwi', [2, 3, 1]), id='the-childs-columns'),
         pytest.param(_by_public_note_or_name, True, ('kiwi', [3, 1]), id='the-childs-and-the-sources-columns'),
     ],

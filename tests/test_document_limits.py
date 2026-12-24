@@ -89,6 +89,7 @@ ONE_OF_NONE: list[Any] = [
     _NONE,
     {'bool': {'should': (), 'minimum_should_match': 1}},
     {'bool': {'should': None}},
+    {'bool': {'should': [], 'boost': 2, '_name': 'teams', 'adjust_pure_negative': True}},
     {'bool': {'minimum_should_match': 1}},
     {'bool': {'must': [], 'should': [], 'filter': None, 'must_not': []}},
     {'bool': {'filter': [{'term': {'public': True}}, _NONE]}},
@@ -98,6 +99,7 @@ ONE_OF_NONE: list[Any] = [
     {'constant_score': {'filter': _NONE}},
     {'nested': {'path': 'teams', 'query': _NONE}},
     {'dis_max': {'queries': (_OWNER, _NONE)}},
+    {'bool': MappingProxyType({'should': []})},
     MappingProxyType({'bool': MappingProxyType({'filter': [MappingProxyType(_NONE)]})}),
 ]
 
