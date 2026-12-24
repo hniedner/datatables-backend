@@ -82,6 +82,9 @@ from datatables_backend import parse_request
 if TYPE_CHECKING:
     from types import CoroutineType
 
+# tests/graph_recipe.py asserts for the engines' tests, so its failures show their values as a test module's do
+pytest.register_assert_rewrite('tests.graph_recipe')
+
 # The property tests (tests/test_parse_properties.py and tests/test_reference_properties.py). `ci` is the default and
 # runs the same examples on every run, so a red run is the code's and never luck's; `explore` is for a developer who
 # wants more, and different, examples: HYPOTHESIS_PROFILE=explore uv run pytest tests/test_reference_properties.py

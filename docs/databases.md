@@ -377,7 +377,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   | date | `(v::text)::date` | `v::date` is refused |
 
 - **What each connection needs:** nothing, to read the view, on a server with or without AGE in
-  `shared_preload_libraries`; a role with `SELECT` on the view alone reads it. A `cypher()` in the app's own select needs
+  `shared_preload_libraries`; a role with `SELECT` on the view alone reads it, with the owner's rights (the next entry). A `cypher()` in the app's own select needs
   `LOAD 'age'` and `ag_catalog` in the `search_path` on every connection of the pool (that a server which preloads AGE
   needs only the path is INFERRED). Without the path a pattern with an edge fails with `operator does not exist: ag_catalog.graphid = ag_catalog.graphid`, even when
   every name is qualified; without the library with `unhandled cypher(cstring) function call`. A role that is no
@@ -389,6 +389,23 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   (`apache/age:release_PG18_1.8.0`), the recipe as printed through psycopg, psycopg2, psycopg's async form and asyncpg. CI runs
   no server with AGE, so no test pins it.
 - **Requirement:** PRD-A7, PRD-D11.
+
+### A view over an AGE graph applies its owner's row-level security
+
+- **What you see:** a view reads its tables with the rights of the view's owner, and row-level security policies are the
+  owner's too. A policy on a graph's tables (`"Person"`, `"KNOWS"`) that names the asking role then filters nothing in a
+  view such as [the recipe's](usage.md#on-postgresql-with-apache-age): the role sees every row, with no error.
+- **What to do:** create the view `WITH (security_invoker = true)`. The policies on the nodes and on the edges are then
+  those of the asking role, which also needs `SELECT` on the graph's tables, or the view fails with `permission denied
+  for table Person`. An app whose users share one database role gets nothing from policies by role: pass a `scope`.
+- **Example:** with a policy that shows a role the people of team `red` alone, the plain view gave it all six edges, the
+  one with `security_invoker` the two whose both ends are `red`.
+- **How it is known:** MEASURED 2026-12-23 by hand on PostgreSQL 18.6 with AGE 1.8.0, both views created by a superuser
+  and read by a role with `USAGE` on the graph's schema and `SELECT` on its tables, one policy for each table on the text of
+  `properties`. Documented: https://www.postgresql.org/docs/18/sql-createview.html; AGE applies such policies since 1.7.0
+  (https://github.com/apache/age/releases). Not tested: a policy that reads a session's setting, `FORCE ROW LEVEL
+  SECURITY`, a path of several edges, and AGE before 1.8.0. No test pins it, as CI runs no server with AGE.
+- **Requirement:** PRD-F31.
 
 ### PostgreSQL has no graph queries of its own
 
@@ -792,7 +809,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   reads the declared columns only, so a reflected node table works; a `select()` of the whole reflected table fails.
 - **`$node_id` and `$edge_id`:** they are not columns, so a `Column('$edge_id')` of a SQLAlchemy table fails (error 207,
   as SQLAlchemy quotes the name). Select one under a name of your own in the SQL text, `$edge_id AS edge`; it is a JSON
-  text and serves as the `unique_key` of a table of matches. Microsoft advises against taking a dependency on its form
+  text and serves as the `unique_key` of a table of matches, but shows the page the schema's and the table's names, so
+  the recipe gives the edge table a key of its own. Microsoft advises against taking a dependency on its form
   and against comparing these identifiers in a condition, for which `MATCH` is there (READ in
   https://learn.microsoft.com/en-us/sql/relational-databases/graphs/sql-graph-architecture, opened 2026-12-23).
 - **`MATCH` in a SQLAlchemy `select()`:** `.where(text('MATCH(p-(k)->f)'))` over three aliases answers the same, but
