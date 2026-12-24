@@ -512,6 +512,7 @@ def test_an_unnamed_alias_is_refused_without_sqlalchemys_placeholder_for_its_nam
     with pytest.raises(SchemaError) as refused:
         table_of(people).fetch_sync(request('id'), db.session, scope=unnamed.c.tenant == MINE)
     checked_message(refused, 'scope', '')
+    assert 'another table object' not in str(refused.value)
     with pytest.raises(SchemaError) as refused:
         table_of(select(people).subquery(), base_filter=archive.alias().c.tenant == MINE)
     assert 'another table object' not in str(refused.value)
