@@ -12,6 +12,11 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - `docs/other-databases.md`: what works today on a database the library does not list (#741). With a SQLAlchemy dialect, `SQLTable` answers; the page says what can
   go wrong there and has a script that checks your database. Without one, it answers a request from a Python list with the public names, and lists what your app then writes itself.
 
+### Changed
+
+- `docs/comparison.md` is read again from each project's current release (#427): mongo-datatables is new on the page, SpryMedia's releases on GitHub are named, and
+  "Which to choose" names more cases where another project fits better.
+
 ## [2.8.0] - 2026-12-24
 
 **A scope or a `base_filter` on another table, which nothing joins to the table's source, is refused on SQL.** The database paired every row with every row
