@@ -98,7 +98,7 @@ ONE_OF_NONE: list[Any] = [
     {'constant_score': {'filter': _NONE}},
     {'nested': {'path': 'teams', 'query': _NONE}},
     {'dis_max': {'queries': (_OWNER, _NONE)}},
-    MappingProxyType(_NONE),
+    MappingProxyType({'bool': MappingProxyType({'filter': [MappingProxyType(_NONE)]})}),
 ]
 
 
@@ -127,6 +127,8 @@ async def test_a_bool_query_of_an_empty_should_is_refused_before_anything_is_sen
         {'bool': {'must': [], 'filter': []}},
         {'bool': {}},
         {'term': {'bool': {'value': 'a field of that name'}}},
+        {'match': {'bool': {'query': 'a field of that name', 'minimum_should_match': 2}}},
+        {'script_score': {'query': {'match_all': {}}, 'script': {'source': '1', 'params': {'bool': {'should': []}}}}},
         {'bool': {'should': [{'term': {'tenant': 1}}]}},
         {'bool': {'should': {'term': {'tenant': 1}}}},
         {'terms': {'tenant': []}},

@@ -1344,11 +1344,12 @@ since SQLAlchemy would refuse it only when a request runs it.
 On SQL a scope, a base filter or a full-text pair (PRD-F50) that reads a table which is not the table's source, and
 which nothing joins to it, raises `SchemaError`: a base filter and a pair when the table is built, a scope before any
 statement or cache read. The table inside a subquery source is such a table too. Another table is joined only by a
-condition that must hold and is one comparison, each side of which reads exactly one table, a different one on each
-side: the source or one already joined, and the other. `!=`, a negation and `in_()` are no join, and every other way of
-naming a table outside the source is refused; a subquery is always the way out. What a subquery reads is its own, and
-`text()` cannot be read, so both pass. The rule finds a table that nobody joined. It does not judge the join, which may
-still hold for every pair of rows.
+condition that must hold and is one comparison (`=`, an order, `BETWEEN`, `IS`, a pattern), each side of which reads
+exactly one table, a different one on each side: the source or one already joined, and the other. An `or_()` joins what
+each of its parts does, and the rows of a table function are joined to what its arguments read. Every other way of
+naming a table outside the source is refused, an operator of the app's own among them; a subquery is the way out. What a
+subquery reads is its own, and `text()` cannot be read, so both pass. The rule finds a table that nobody joined, the
+mistake an app makes by accident. It does not judge the join, which may still hold for every pair of rows.
 
 One of no conditions raises `SchemaError` too, wherever it stands in a scope or a base filter: on SQL an `or_()`, on
 OpenSearch a `bool` query that asks for one of an empty `should` and has no other clause. No row meets it, but the
