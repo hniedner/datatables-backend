@@ -82,8 +82,8 @@ def _compiled(statement: ClauseElement, dialect: Dialect, own: frozenset[str]) -
 
 
 def _is_of_names(error: CompileError) -> bool:
-    said = str(error).lower()
-    return not isinstance(error, UnsupportedCompilationError) and ('cte' in said or 'bind' in said)
+    told = not isinstance(error, UnsupportedCompilationError)
+    return told and any(word in str(error).lower() for word in ('cte', 'bindparam', 'parameter'))
 
 
 def _unwritable(error: CompileError) -> SchemaError:
