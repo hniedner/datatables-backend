@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 import inspect
+from itertools import chain
 from typing import TYPE_CHECKING
 from typing import Protocol
 from typing import cast
@@ -60,6 +61,10 @@ from ..protocol import InvalidFilterError
 from ..protocol import SchemaError
 from ..rows import RowHooks
 from ..rows import check_row_hooks
+from .answers import checked_count
+from .answers import checked_rows
+from .answers import checked_values
+from .answers import fields_of
 from .lowering import field_of
 from .lowering import joined
 from .lowering import lowered
@@ -227,15 +232,16 @@ class AdapterTable[Handle, Clause]:
         self._max_options: int = check_max_options(max_options)
         self._adapter: SyncAdapter[Handle, Clause] | AsyncAdapter[Handle, Clause] = adapter
         _check_supports(adapter.supports)
+        _check_source(adapter.source)
         self._columns: tuple[Column, ...] = _declared(columns, 'columns')
         check_declaration(self._columns, _describe)
-        _check_sources(self._columns)
         check_options(self._columns, _describe, self._unlistable)
         self._key: tuple[SourceField, ...] = tuple(map(field_of, declared_key(self._columns, unique_key)))
         limits = _declared(limited_by, 'limited_by')
         if limits:
             check_declaration(limits, _describe)
         self._limited_by: dict[str, SourceField] = _fields(limits)
+        _check_sources([*self._columns, *limits])
         _check_names(self._limited_by, _fields(self._columns))
         self._base: FilterNode | None = self._based(base_filter)
 
@@ -345,7 +351,21 @@ class AdapterTable[Handle, Clause]:
         return identity
 
     def _under(self, node: FilterNode | None) -> _Under[Clause]:
-        return _Under(node, None if node is None else self._adapter.compile(node))
+        if node is None:
+            return _Under(None, None)
+        clause = self._adapter.compile(node)
+        if clause is None:
+            raise TypeError(
+                f"The adapter's compile() gave None for a filter ({type(node).__name__}), which would ask for every "
+                'row: return the clause.'
+            )
+        return _Under(node, clause)
+
+    @property
+    def _source(self) -> str:
+        """What the adapter reads, for the caches (PRD-X7): its class too, as another may show other rows of a table."""
+        kind = type(self._adapter)
+        return repr((kind.__module__, kind.__qualname__, self._adapter.source))
 
     def _request(self, params: DTParams, limits: _Limits[Clause]) -> _Request[Clause]:
         """What the request sends, with every mistake found before one is answered.
@@ -457,8 +477,11 @@ class AdapterTable[Handle, Clause]:
     async def _rows(
         self, request: _Request[Clause], start: int, length: int, waits: _Waits[Clause]
     ) -> Sequence[Mapping[str, object]]:
-        fields = tuple({column.source: field_of(column) for column in self._columns}.values())
-        return await waits.page(request.whole.clause, _Page(request.order, fields, start, length))
+        """A page's rows, with the fields of the limits beside the columns, by which each is checked."""
+        limit = request.limits.node
+        fields = {field.source: field for field in chain(map(field_of, self._columns), fields_of(limit))}
+        asked = _Page(request.order, tuple(fields.values()), start, length)
+        return checked_rows(await waits.page(request.whole.clause, asked), limit, length)
 
     def _response(
         self,
@@ -479,13 +502,14 @@ class AdapterTable[Handle, Clause]:
         limits = request.limits
 
         async def count() -> int:
-            return await waits.count(limits.clause, None)
+            return checked_count(await waits.count(limits.clause, None))
 
-        key = None if self._total_cache is None else limits.key(self._adapter.source, 'total')
+        key = None if self._total_cache is None else limits.key(self._source, 'total')
         if not request.filtered:
             total = await stored_total(waits, self._total_cache, key, count, fresh=True)
             return total, total
-        filtered = await waits.count(request.whole.clause, None if self._bound is None else self._bound + 1)
+        bound = None if self._bound is None else self._bound + 1
+        filtered = checked_count(await waits.count(request.whole.clause, bound))
         return filtered, await stored_total(waits, self._total_cache, key, count)
 
     # -- option lists (PRD-R8)
@@ -494,12 +518,23 @@ class AdapterTable[Handle, Clause]:
         self, request: _Request[Clause], lists: Listing, kept: Mapping[str, KeptList], waits: _Waits[Clause]
     ) -> dict[str, KeptList]:
         """The counts of each pane that has a list, under the whole request; the pane ``searchPanesLast`` names
-        without its own selection. They are never cached."""
+        without its own selection. They are never cached. What several keys show of one column is read once."""
+        limits, cached = request.limits, self._options_cache is not None
+        read = {} if cached else {(name, id(limits)): found for name, found in kept.items()}
         return {
-            key: await self._listed(column, request.last_pane.get(key, request.whole), waits)
+            key: await self._once(read, column, request.last_pane.get(key, request.whole), waits)
             for key, column in lists.panes.items()
             if kept[column.name].entries is not None
         }
+
+    async def _once(
+        self, read: dict[tuple[str, int], KeptList], column: Column, under: _Under[Clause], waits: _Waits[Clause]
+    ) -> KeptList:
+        """A column's list, from ``read`` where this request read it under the same clause."""
+        asked = column.name, id(under)
+        if asked not in read:
+            read[asked] = await self._listed(column, under, waits)
+        return read[asked]
 
     async def _read(
         self, columns: Sequence[Column], limits: _Limits[Clause], waits: _Waits[Clause]
@@ -510,7 +545,7 @@ class AdapterTable[Handle, Clause]:
     async def _kept(self, column: Column, limits: _Limits[Clause], waits: _Waits[Clause]) -> KeptList:
         """A column's list from the options cache, else read and then kept there (PRD-C19)."""
         cache = self._options_cache
-        key = limits.key(self._adapter.source, 'list', repr(field_of(column)), str(self._max_options))
+        key = limits.key(self._source, 'list', repr(field_of(column)), str(self._max_options))
         if cache is None or key is None:
             return await self._listed(column, limits, waits)
         found = lists_of(cache).get(key)
@@ -520,7 +555,8 @@ class AdapterTable[Handle, Clause]:
         return found
 
     async def _listed(self, column: Column, under: _Under[Clause], waits: _Waits[Clause]) -> KeptList:
-        found = await waits.values(under.clause, field_of(column), self._max_options)
+        asked = await waits.values(under.clause, field_of(column), self._max_options)
+        found = checked_values(asked, self._max_options)
         return kept_list(column, Counted(found.counts, found.missing, over=found.truncated), self._max_options)
 
 
@@ -533,6 +569,15 @@ def _check_supports(supports: frozenset[str]) -> None:
         raise SchemaError(
             f'The adapter supports {", ".join(unknown)}, which this version of datatables-backend does not know: '
             'upgrade datatables-backend, or take the name out of supports.'
+        )
+
+
+def _check_source(source: str) -> None:
+    """Raise ``SchemaError`` for an adapter whose ``source`` says nothing (PRD-X7)."""
+    if not source.strip():
+        raise SchemaError(
+            "The adapter's source is blank, and two adapters of one class that read different rows would share their "
+            'totals and lists in a cache: name the database and the table it reads.'
         )
 
 

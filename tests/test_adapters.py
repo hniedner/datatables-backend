@@ -471,6 +471,37 @@ async def test_a_refused_answer_carries_column_controls_lists_alone(mode: str):
     assert [kind for kind, _ in kept.calls] == ['values']
 
 
+#: The column `name` under three keys of the page's own
+THREE_KEYS = {'flags': {key: {'name': 'name'} for key in ('first', 'second', 'third')}}
+READ_ONCE: dict[str, tuple[dict[str, Any], int]] = {
+    'no filter': ({}, 1),
+    # The totals under the limits and the counts under the whole request
+    'a filter': ({'search': {'value': 'a'}}, 2),
+    # The last pane's own counts are read without its selection, which leaves the limits: the totals over again
+    'the last pane alone': ({'searchPanes': {'first': ['Ann']}, 'searchPanesLast': 'first'}, 2),
+    'the last pane beside a filter': (
+        {'search': {'value': 'a'}, 'searchPanes': {'first': ['Ann']}, 'searchPanesLast': 'first'}, 3),
+    'a refused request': ({'searchPanes': {'nope': ['x']}}, 1),
+}  # fmt: skip
+
+
+@MODES
+@pytest.mark.parametrize(('body', 'reads'), READ_ONCE.values(), ids=READ_ONCE)
+async def test_a_columns_values_are_read_once_for_one_clause(mode: str, body: dict[str, Any], reads: int):
+    """PRD-X1, PRD-X2: however many keys and panes show a column, its values are read once under each clause, and each
+    key still has its list. Catches a small request that costs one query for every key."""
+    kept = Recording()
+    modes = {'searchPanes_options': {'viewCount': True, 'viewTotal': True}}
+    params = request('id', 'first', 'second', 'third', **THREE_KEYS, **modes, **body)
+    answer = await fetch(table_of(kept, mode, LISTED, searchbuilder_options=True), params, mode)
+    assert len(kept.called('values')) == reads
+    if answer.errorCode is None:
+        assert answer.searchPanes is not None
+        assert {key: [entry.count for entry in entries] for key, entries in answer.searchPanes.options.items()} == (
+            {key: [2] for key in ('first', 'second', 'third')}
+        )
+
+
 # -- PRD-X3: the kinds of filter ---
 
 
@@ -702,6 +733,64 @@ async def test_a_drivers_error_is_raised_as_it_came(people: sqlite3.Connection, 
         await fetch(table, request('id', search={'value': 'a'}), mode, people)
 
 
+# -- an answer that cannot be right ---
+
+
+@MODES
+@pytest.mark.parametrize('length', [2, -1], ids=['a page', 'all rows'])
+async def test_more_rows_than_were_asked_for_raise(mode: str, length: int):
+    """PRD-X4: a page of more rows than its length raises, and one of as many is answered. Catches an adapter that drops
+    the limit: it reads, and sends the browser, the whole table."""
+    params = parse_request({'draw': 1, 'start': 0, 'length': length, 'columns': [{'data': 'id'}]}, max_length=10)
+    row = dict.fromkeys(field.source for field in FIELDS)
+    exact = Recording(rows=[row] * 2, total=2)
+    assert len((await fetch(table_of(exact, mode), params, mode)).data) == 2
+    with pytest.raises(Exception, match=r'[Aa]dapter'):
+        await fetch(table_of(Recording(rows=[row] * 3, total=2), mode), params, mode)
+
+
+class Miscounting(Recording):
+    """An adapter whose count is `answer`, of the rows a filter leaves or of all."""
+
+    def __init__(self, answer: Any, *, filtered: bool) -> None:
+        super().__init__()
+        self.answer, self.filtered = answer, filtered
+
+    def count(self, handle: object, clause: FilterNode | None, *, limit: int | None) -> int:
+        right = super().count(handle, clause, limit=limit)
+        return self.answer if (clause is not None) == self.filtered else right
+
+
+@MODES
+@pytest.mark.parametrize('answer', [-1, None, 2.5, '3'], ids=repr)
+@pytest.mark.parametrize('filtered', [True, False], ids=['recordsFiltered', 'recordsTotal'])
+async def test_a_count_that_is_no_number_of_rows_raises_and_is_not_kept(mode: str, answer: Any, filtered: bool):
+    """PRD-X1: a count below 0, or that is no whole number, raises as either count, and no cache keeps it. Catches the
+    -1 or None by which a driver says that it does not know, shown as a number of rows, or as an error of the response
+    that names no adapter."""
+    kept, store = Miscounting(answer, filtered=filtered), Store()
+    table = table_of(kept, mode, total_cache=store)
+    with pytest.raises(Exception, match=r'[Aa]dapter'):
+        await fetch(table, request('id', search={'value': 'a'}), mode)
+    assert [total for total in store.totals.values() if total != 3] == []
+
+
+@MODES
+async def test_a_count_of_no_rows_is_answered(mode: str):
+    """PRD-X1: 0 is a count. Catches a check by the count's truth."""
+    answer = await fetch(table_of(Recording(total=0), mode), request('id', search={'value': 'a'}), mode)
+    assert (answer.recordsTotal, answer.recordsFiltered) == (0, 0)
+
+
+@MODES
+async def test_more_values_than_the_limit_raise(mode: str):
+    """PRD-X1: `values` with more entries than its `limit` raises; as many are listed (`CUT` above). Catches an adapter
+    that reads every value of a field to list a few, which its author is never told."""
+    kept = Recording(listed=ValueCounts(counts=[('a', 1), ('b', 1), ('c', 1)], truncated=True))
+    with pytest.raises(Exception, match=r'[Aa]dapter'):
+        await fetch(table_of(kept, mode, LISTED, max_options=2), request('id', 'name', **PANES), mode)
+
+
 # -- PRD-X5: what an adapter does not know ---
 
 
@@ -758,6 +847,59 @@ def before_1900(node: FilterNode) -> bool:
 
 def with_secret(node: FilterNode) -> bool:
     return UNSAID in repr(node)
+
+
+class Forgetful(Recording):
+    """An adapter whose `compile` ends without a `return` for one kind of node."""
+
+    def __init__(self, kind: type) -> None:
+        super().__init__()
+        self.kind = kind
+
+    def compile(self, node: FilterNode) -> Any:
+        return None if isinstance(node, self.kind) else super().compile(node)
+
+
+FORGOTTEN: dict[str, tuple[type, dict[str, Any]]] = {
+    'the scope': (InList, {}),
+    'a filter of the request': (TextMatch, criterion('name', 'starts', UNSAID)),
+    'both together': (And, criterion('name', 'starts', UNSAID)),
+}
+
+
+@MODES
+@pytest.mark.parametrize(('kind', 'body'), FORGOTTEN.values(), ids=FORGOTTEN)
+async def test_a_clause_that_is_none_raises_before_anything_is_sent(mode: str, kind: type, body: dict[str, Any]):
+    """PRD-X8, PRD-X1: `compile` that returns None for a filter raises, with no value in the message, and nothing is
+    sent. Catches a forgotten `return`: None says "every row" to `page`, so each user is shown all of them."""
+    kept = Forgetful(kind)
+    table = table_of(kept, mode, limited_by=[Column('tenant')])
+    with pytest.raises(Exception, match='None') as found:
+        await fetch(table, request('id', 'name', **body), mode, scope=equals('tenant', 'Qwv-acme'))
+    assert not any(value in str(found.value) for value in (UNSAID, 'Qwv-acme'))
+    assert kept.calls == []
+
+
+def test_a_clause_that_is_none_for_a_base_filter_raises_when_the_table_is_built():
+    """PRD-X8: a base filter is compiled when the table is built, and None raises there. Catches a table that shows the
+    rows its author left out."""
+    with pytest.raises(Exception, match='None'):
+        table_of(Forgetful(InList), base_filter=equals('name', 'Ann'))
+
+
+class EmptyClause(Recording):
+    """An adapter whose clause for a filter is an empty mapping, as a query with no condition is written in some."""
+
+    def compile(self, node: FilterNode) -> Any:
+        return {}
+
+
+@MODES
+async def test_a_clause_that_is_empty_and_not_none_is_sent_as_it_is(mode: str):
+    """PRD-X1: only None is no clause. Catches a check by a clause's truth, which refuses a clause its adapter wrote."""
+    kept = EmptyClause()
+    await fetch(table_of(kept, mode), request('id', **criterion('name', 'starts', 'A')), mode)
+    assert [given['clause'] for given in kept.called('page')] == [{}]
 
 
 type RefusedCase = tuple[dict[str, Any], Callable[[FilterNode], bool], tuple[str, str], str]
@@ -999,6 +1141,40 @@ async def test_two_sources_never_share_a_total_or_a_list(mode: str):
     for source in ('a.db people', 'b.db people', 'a.db'):
         assert await reads(handle, source=source, namespace='x') == (1, 1), source
     assert await reads(handle, source='a.db people', namespace='x') == (0, 0)
+
+
+@MODES
+@pytest.mark.parametrize('source', ['', ' ', '\t\n'], ids=repr)
+def test_a_source_that_says_nothing_is_refused_when_the_table_is_built(mode: str, source: str):
+    """PRD-X7: a blank `source` raises when the table is built, with a cache or without. Catches two adapters over
+    different tables that both left it empty and are told each other's totals."""
+    with pytest.raises(Exception, match='source'):
+        table_of(Recording(source), mode)
+
+
+def adapter_class(module: str) -> type[Recording]:
+    """A class `Own` of ``module``, made anew by each call, as each process of a server makes it."""
+    return type('Own', (Recording,), {'__module__': module, '__qualname__': 'Own'})
+
+
+async def test_two_classes_of_adapters_never_share_a_total_or_a_list():
+    """PRD-X7: with one `source`, cache and namespace, adapters of two classes each read their own total and list, also
+    where the classes have one name in two modules; and the same class in another process shares them. Catches an adapter
+    that shows other rows of the same table, and a key made of the class's identity, under which no process finds what
+    another kept."""
+    caches = {'total_cache': TotalCache(60), 'options_cache': OptionsCache(60)}
+
+    async def reads(made: type[Recording]) -> tuple[int, int]:
+        kept = made('people')
+        await fetch(
+            table_of(kept, columns=LISTED, **caches), request('id', 'name', **SEARCHED), 'sync', cache_namespace='x'
+        )
+        return sum(given['clause'] is None for given in kept.called('count')), len(kept.called('values'))
+
+    assert await reads(Recording) == (1, 1)
+    assert await reads(adapter_class('one')) == (1, 1)
+    assert await reads(adapter_class('two')) == (1, 1)
+    assert await reads(adapter_class('one')) == (0, 0)
 
 
 OTHER_LIST: dict[str, dict[str, Any]] = {

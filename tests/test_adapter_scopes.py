@@ -17,6 +17,7 @@ from datetime import datetime
 from decimal import Decimal
 from enum import IntEnum
 from itertools import product
+import sqlite3
 from typing import Any
 from typing import cast
 
@@ -44,6 +45,7 @@ from datatables_backend._adapters import RangeEnd
 from datatables_backend._adapters import RefusedValueError
 from datatables_backend._adapters import SourceField
 from datatables_backend._adapters import TextMatch
+from datatables_backend._adapters._memory import MemoryAdapter
 from datatables_backend._adapters.scopes import Scope
 from datatables_backend._adapters.scopes import all_of
 from datatables_backend._adapters.scopes import any_of
@@ -64,6 +66,7 @@ from .reference_evaluator import Kind
 from .reference_evaluator import evaluate
 from .reference_evaluator import matched
 from .reference_evaluator import option_list
+from .test_adapters import COLUMNS
 from .test_adapters import MODES
 from .test_adapters import Handle
 from .test_adapters import Recording
@@ -76,6 +79,7 @@ from .test_reference_adapters import TABLE
 from .test_reference_adapters import Case
 from .test_reference_adapters import Rows
 from .test_reference_adapters import columns_of
+from .test_reference_adapters import is_of_no_float
 from .test_reference_properties import DECLARED
 from .test_reference_properties import KINDS
 from .test_reference_properties import answer_of
@@ -224,7 +228,8 @@ def test_any_request_is_answered_over_the_rows_of_its_scope(stored: Rows, drawn:
         event('the scope changes nothing' if same else 'the scope changes the answer')
     table = AdapterTable(ADAPTER, columns_of(decl), unique_key='id', limited_by=LIMITED_BY, base_filter=base)
     stored.load(rows)
-    assert answer_of(table.fetch_sync(params, stored.connection, scope=scope)) == expected
+    answer = table.fetch_sync(params, stored.connection, scope=scope)
+    assert is_of_no_float(answer) or answer_of(answer) == expected
 
 
 # -- option lists and their counts ---
@@ -441,8 +446,8 @@ def test_two_limits_of_one_name_never_share_a_total():
 
 
 def test_the_fields_of_a_limit_are_in_no_row_and_no_search(stored: Rows):
-    """PRD-X8: a field of `limited_by` is in no row, is not read for the page, and a client that names it is refused;
-    declared as a column too it is shown. Catches a page that tells a user the owner of each row, and a search box or a
+    """PRD-X8: a field of `limited_by` is in no row and a client that names it is refused; declared as a column too it is
+    shown. Catches a page that tells a user the owner of each row, and a search box or a
     ColumnControl list by which a client reads or chooses another tenant."""
     stored.load(OWNED)
     names = [Column('id', type='number'), Column('s')]
@@ -485,6 +490,248 @@ def test_a_base_filter_over_the_columns_asks_for_no_scope(stored: Rows):
     answer = table.fetch_sync(request('id', length=100), stored.connection)
     assert [row['id'] for row in answer.data] == [row['id'] for row in OWNED if row['s'] == 'red']
     assert answer.recordsTotal == len(answer.data)
+
+
+# -- the table's own check of each row, behind the adapter's filter ---
+
+MINE, OTHER = 'Zyx-mine', 'Qwv-other'
+FIRST_DAY, SECOND_DAY = date(2024, 3, 5), date(2024, 3, 6)
+#: What the tables below may be limited by: names that are not the database's, and none a column of the page
+GUARDED = [
+    Column('team', field='tenant'), Column('holder', field='owner', type='number'),
+    Column('share', field='m', type='number'), Column('since', field='d', type='date'),
+    Column('shared', field='b', type='boolean')]  # fmt: skip
+PAGE_COLUMNS = [Column('id', type='number'), Column('s')]
+
+
+class Leaky(SqliteAdapter):
+    """Counts under the filter, and reads the pages that start at `since` or later without it."""
+
+    since = 0
+
+    def page(self, handle: Any, clause: Any, *, start: int, **rest: Any) -> Any:  # pyright: ignore[reportIncompatibleMethodOverride]
+        return super().page(handle, clause if start < self.since else None, start=start, **rest)
+
+
+class LeakyLater(Leaky):
+    since = 2
+
+
+class ByKeyAlone(SqliteAdapter):
+    """Reads the keys of a page under the filter, then the rows that have one of them."""
+
+    def page(self, handle: Any, clause: Any, *, order: Any, fields: Any, **rest: Any) -> Any:  # pyright: ignore[reportIncompatibleMethodOverride]
+        key = order[-1].field
+        keys = [row[key.source] for row in super().page(handle, clause, order=order, fields=[key], **rest)]
+        found = self.compile(InList(field=key, values=tuple(keys), fold=False))
+        return super().page(handle, found, order=order, fields=fields, start=0, length=None)
+
+
+def guarded(
+    adapter: SqliteAdapter, mode: str, base: Scope | None = None, columns: Sequence[Column] = PAGE_COLUMNS
+) -> AdapterTable[Any, Any]:
+    given = adapter if mode == 'sync' else AsyncSqliteAdapter(adapter)
+    return AdapterTable(given, columns, unique_key='id', limited_by=GUARDED, base_filter=base)
+
+
+type Cells = dict[str, Any]
+#: A scope, a base filter, a row inside both, what another row holds instead, and the limit's name the error says. Each
+#: other value is one a loose comparison takes for the right one, or the limit is one that is easily left out
+OUTSIDE: dict[str, tuple[Scope, Scope | None, Cells, Cells, str]] = {
+    'another tenant': (equals('team', MINE), None, {'tenant': MINE}, {'tenant': OTHER}, 'team'),
+    'another case': (equals('team', MINE), None, {'tenant': MINE}, {'tenant': MINE.upper()}, 'team'),
+    'a blank at the end': (equals('team', MINE), None, {'tenant': MINE}, {'tenant': f'{MINE} '}, 'team'),
+    'nobody': (equals('team', MINE), None, {'tenant': MINE}, {'tenant': None}, 'team'),
+    'the number before, equal as a float': (
+        equals('holder', 2**53 + 1), None, {'owner': 2**53 + 1}, {'owner': 2**53}, 'holder'),
+    'a decimal beside one': (
+        equals('share', Decimal('0.3')), None, {'m': Decimal('0.3')}, {'m': 0.30000000000000004}, 'share'),
+    'the day after': (equals('since', FIRST_DAY), None, {'d': FIRST_DAY}, {'d': SECOND_DAY}, 'since'),
+    'no day': (equals('since', FIRST_DAY), None, {'d': FIRST_DAY}, {'d': None}, 'since'),
+    'true for false': (equals('shared', False), None, {'b': False}, {'b': True}, 'shared'),
+    'no value for false': (equals('shared', False), None, {'b': False}, {'b': None}, 'shared'),
+    'none of a list': (one_of('holder', [31415, 27182]), None, {'owner': 27182}, {'owner': 16180}, 'holder'),
+    'the base filter alone': (everything(), equals('holder', 31415), {'owner': 31415}, {'owner': 16180}, 'holder'),
+    'a base filter over a column': (everything(), equals('s', 'crimson'), {'s': 'crimson'}, {'s': 'Crimson'}, '"s"'),
+    'the scope beside a base filter': (
+        equals('team', MINE), equals('holder', 31415), {'tenant': MINE, 'owner': 31415}, {'tenant': OTHER}, 'team'),
+    'the base filter beside a scope': (
+        equals('team', MINE), equals('holder', 31415), {'tenant': MINE, 'owner': 31415}, {'owner': 16180}, 'holder'),
+    'one of two that must both hold': (
+        all_of(equals('team', MINE), equals('holder', 31415)), None,
+        {'tenant': MINE, 'owner': 31415}, {'owner': 16180}, 'holder'),
+    'neither of two': (
+        any_of(equals('team', MINE), equals('team', 'Zyx-too')), None, {'tenant': MINE}, {'tenant': OTHER}, 'team'),
+}  # fmt: skip
+
+
+def texts_of(*rows: Cells) -> set[str]:
+    """What no message may hold of ``rows``: each cell's text, a day's year for it, as a day has several spellings."""
+    cells = [value for row in rows for value in row.values() if value is not None and not isinstance(value, bool)]
+    return {str(value.year) if isinstance(value, date) else str(value).strip() for value in cells}
+
+
+@MODES
+@pytest.mark.parametrize('case', OUTSIDE.values(), ids=OUTSIDE)
+async def test_a_row_outside_the_limits_raises_and_is_not_shown(
+    stored: Rows, mode: str, case: tuple[Scope, Scope | None, Cells, Cells, str]
+):
+    """PRD-X8: an adapter that reads its page without the filter raises, with the limit's name and no value of a row or
+    of the scope, though the limit is no column of the page; over the right adapter the same request shows the user's
+    row, without the limit's field. Catches a foreign row shown because an adapter lost the filter, a check that
+    compares in any case, as floats or by truth, one that knows the scope or the base filter alone, and one that reads a
+    row by the limit's name and not by the database's."""
+    scope, base, mine, instead, field = case
+    stored.load([{'id': 1, 's': 'x', **mine}, {'id': 2, 's': 'x', **mine, **instead}])
+    leaky = guarded(Leaky('memory', TABLE, integers=INTEGERS), mode, base)
+    with pytest.raises(Exception, match='outside') as found:
+        await fetch(leaky, request('id', 's'), mode, stored.connection, scope=scope)
+    message = str(found.value)
+    assert field in message
+    assert [text for text in texts_of(mine, instead) if text in message] == []
+    right = await fetch(guarded(ADAPTER, mode, base), request('id', 's'), mode, stored.connection, scope=scope)
+    assert right.data == [{'id': 1, 's': mine.get('s', 'x')}]
+
+
+@MODES
+async def test_a_row_shown_to_a_user_without_any_right_raises(stored: Rows, mode: str):
+    """PRD-X8: under `any_of()`, which no row is inside, each row an adapter shows raises. Catches a check that has no
+    field to look at and so lets every row through."""
+    stored.load([{'id': 1, 'tenant': MINE}])
+    leaky = guarded(Leaky('memory', TABLE), mode)
+    with pytest.raises(Exception, match='outside'):
+        await fetch(leaky, request('id'), mode, stored.connection, scope=any_of())
+
+
+@MODES
+@pytest.mark.parametrize('length', [2, -1], ids=['a page', 'all rows'])
+async def test_every_page_is_checked_and_not_the_first_alone(stored: Rows, mode: str, length: int):
+    """PRD-X8: an adapter that is right on the first page and loses the filter after it answers the first and raises on
+    the second, read as a page and as all that is left. Catches a check that is made once for a table, or for one of the
+    two ways rows are read."""
+    stored.load(
+        [{'id': 1, 'tenant': MINE}, {'id': 2, 'tenant': MINE}, {'id': 3, 'tenant': OTHER}, {'id': 4, 'tenant': MINE}]
+    )
+    table, mine = guarded(LeakyLater('memory', TABLE), mode), equals('team', MINE)
+    first = await fetch(table, request('id', length=2), mode, stored.connection, scope=mine)
+    assert [row['id'] for row in first.data] == [1, 2]
+    second = parse_request(request_of({'data': 'id'}, start=2, length=length), max_length=100)
+    with pytest.raises(Exception, match='outside'):
+        await fetch(table, second, mode, stored.connection, scope=mine)
+
+
+def test_a_key_that_two_tenants_share_shows_no_row_of_the_other():
+    """PRD-X8, PRD-X4: an adapter that reads the keys under the filter and then the rows by key alone raises where the
+    `unique_key` is not unique. Catches the one mistake the contract tests cannot find, as their table's key is."""
+    connection = sqlite3.connect(':memory:')
+    connection.execute('CREATE TABLE things (id INTEGER, tenant TEXT)')
+    connection.executemany('INSERT INTO things VALUES (?, ?)', [(1, MINE), (1, OTHER)])
+    columns, limits = [Column('id', type='number')], [Column('tenant')]
+    table = AdapterTable(ByKeyAlone('memory', 'things'), columns, unique_key='id', limited_by=limits)
+    with pytest.raises(Exception, match='outside'):
+        table.fetch_sync(request('id'), connection, scope=equals('tenant', MINE))
+    connection.close()
+
+
+#: A scope, a base filter, rows, and the ids inside: what a check that is too strict takes for a row outside
+INSIDE: dict[str, tuple[Scope, Scope | None, list[Cells], list[int]]] = {
+    'a float is its shortest decimal': (equals('share', Decimal('0.1')), None, [{'m': 0.1}, {'m': 0.2}], [1]),
+    'a zero at the end': (equals('share', Decimal('7.50')), None, [{'m': 7.5}, {'m': 7}], [1]),
+    'a whole number as a decimal': (equals('holder', Decimal(7)), None, [{'owner': 7}, {'owner': 8}], [1]),
+    'a number past the whole floats': (equals('holder', 2**53 + 1), None, [{'owner': 2**53 + 1}], [1]),
+    'a float past the whole floats': (equals('share', Decimal('1e22')), None, [{'m': 1e22}], [1]),
+    'zero and a negative number': (one_of('holder', [0, -7]), None, [{'owner': 0}, {'owner': -7}, {'owner': 7}], [1, 2]),
+    'days': (
+        one_of('since', [FIRST_DAY, date.max]), None, [{'d': FIRST_DAY}, {'d': SECOND_DAY}, {'d': date.max}], [1, 3]),
+    'false': (equals('shared', False), None, [{'b': False}, {'b': True}, {}], [1]),
+    'no value in the field that does not decide': (
+        any_of(equals('since', FIRST_DAY), equals('team', MINE), equals('share', 7), equals('holder', 1)), None,
+        [{'d': FIRST_DAY}, {'tenant': MINE}, {'m': 7}, {'owner': 1}, {}], [1, 2, 3, 4]),
+    'a base filter and a scope': (
+        equals('team', MINE), one_of('holder', [1, 2]),
+        [{'tenant': MINE, 'owner': 1}, {'tenant': OTHER, 'owner': 1}, {'tenant': MINE, 'owner': 3}], [1]),
+    'a base filter over a column': (
+        equals('team', MINE), equals('s', 'red'), [{'tenant': MINE, 's': 'red'}, {'tenant': MINE, 's': 'Red'}], [1]),
+    'everything': (everything(), None, [{'tenant': MINE}, {'tenant': OTHER}, {}], [1, 2, 3]),
+    'everything under a base filter': (
+        everything(), equals('holder', 1), [{'tenant': MINE, 'owner': 1}, {'owner': 1}, {'owner': 2}], [1, 2]),
+}  # fmt: skip
+
+
+@MODES
+@pytest.mark.parametrize('case', INSIDE.values(), ids=INSIDE)
+async def test_no_row_of_a_right_adapter_raises(
+    stored: Rows, mode: str, case: tuple[Scope, Scope | None, list[Cells], list[int]]
+):
+    """PRD-X8: over the right adapter each row inside the limits is shown, whatever number type the driver gives and
+    whatever field has no value, also where a limit is a column too. Catches a check that compares a float with a
+    decimal by its binary value, fails on a missing value, or takes `everything()` for a limit."""
+    scope, base, rows, ids = case
+    stored.load([{'id': at, **row} for at, row in enumerate(rows, 1)])
+    for columns in (PAGE_COLUMNS, [*PAGE_COLUMNS, GUARDED[0], GUARDED[2]]):
+        answer = await fetch(
+            guarded(ADAPTER, mode, base, columns), request('id', 's'), mode, stored.connection, scope=scope
+        )
+        assert [row['id'] for row in answer.data] == ids
+        assert {frozenset(row) for row in answer.data} == {frozenset(column.name for column in columns)}
+
+
+@pytest.mark.parametrize('held', [7, 7.0, Decimal(7), Decimal('7.00')], ids=repr)
+@pytest.mark.parametrize('asked', [7, Decimal(7), Decimal('7.0')], ids=repr)
+def test_a_number_is_inside_whatever_type_a_driver_gives_it(held: Any, asked: Any):
+    """PRD-X8, PRD-X4: a row whose number the driver reads as a whole number, a float or a decimal is inside a scope of
+    that number in either type. Catches a check that compares the types or the texts."""
+    table = AdapterTable(MemoryAdapter(), PAGE_COLUMNS, unique_key='id', limited_by=[Column('holder', type='number')])
+    rows = [{'id': 1, 's': 'x', 'holder': held}]
+    assert table.fetch_sync(request('id'), rows, scope=equals('holder', asked)).data == [{'id': 1, 's': 'x'}]
+
+
+READ: dict[str, tuple[Scope, Scope | None, set[str]]] = {
+    'a scope': (equals('tenant', 'acme'), None, {'org'}),
+    'a base filter': (everything(), equals('owner', 1), {'owner'}),
+    'both, one a column': (equals('tenant', 'acme'), all_of(equals('age', 7), equals('owner', 1)), {'org', 'owner'}),
+    'everything': (everything(), None, set()),
+}
+
+
+@MODES
+@pytest.mark.parametrize(('scope', 'base', 'more'), READ.values(), ids=READ)
+async def test_a_page_reads_the_fields_of_its_limits_once(mode: str, scope: Scope, base: Scope | None, more: set[str]):
+    """PRD-X8: beside the columns a page is asked for each field the base filter and the scope name, once, and for no
+    other limit. Catches a check without the field it needs, a field asked for twice, which some databases refuse, and
+    every declared limit read with every page."""
+    kept = Recording()
+    await fetch(table_of(kept, mode, limited_by=LIMITS, base_filter=base), request('id'), mode, scope=scope)
+    read = [field.source for field in kept.called('page')[0]['fields']]
+    assert sorted(read) == sorted({*(column.source for column in COLUMNS), *more})
+
+
+# -- the numbers of a scope on the example adapter ---
+
+
+def test_a_whole_decimal_finds_its_own_rows(stored: Rows):
+    """PRD-X8, PRD-X6: a scope of 2^53 + 1 as a `Decimal`, as a driver gives a user's number, finds the rows of that
+    owner alone, on a field of whole numbers and on one of any. Catches it bound as a float, which is the number before
+    it: one user is shown another's rows."""
+    owner = 2**53 + 1
+    stored.load([{'id': 1, 'owner': owner, 'm': owner}, {'id': 2, 'owner': owner - 1, 'm': owner - 1}])
+    for limit in ('holder', 'share'):
+        found = guarded(ADAPTER, 'sync').fetch_sync(
+            request('id'), stored.connection, scope=equals(limit, Decimal(owner))
+        )
+        assert ([row['id'] for row in found.data], found.recordsTotal) == ([1], 1), limit
+
+
+@pytest.mark.parametrize('number', [Decimal('0.1234567890123456789'), Decimal(2**64 + 1), 2**64 + 1], ids=str)
+def test_a_number_a_float_does_not_hold_is_refused(stored: Rows, number: Any):
+    """PRD-X6: a number SQLite can take as a float alone, and that no float is, raises in a scope, with the field's name
+    and no value, and nothing is sent. Catches it rounded to the number of another row."""
+    stored.load([])
+    with pytest.raises(RefusedValueError) as found:
+        guarded(ADAPTER, 'sync').fetch_sync(request('id'), stored.connection, scope=equals('share', number))
+    assert 'share' in str(found.value)
+    assert str(number) not in str(found.value)
+    assert stored.sent == []
 
 
 # -- the mistakes of an app ---

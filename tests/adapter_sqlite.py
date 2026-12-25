@@ -120,12 +120,16 @@ class SqliteAdapter:
         within = -(2**63) <= value < 2**63
         if field.source in self._integers and not within:
             raise RefusedValueError(field, 'a number between -9223372036854775808 and 9223372036854775807')
-        return value if within and isinstance(value, int) else float(value)
+        if within and value == int(value):
+            return int(value)  # a whole Decimal too: as a float, 2 ** 53 + 1 is the number before it
+        if Decimal(repr(float(value))) != value:
+            raise RefusedValueError(field, 'a number of at most 15 digits')
+        return float(value)
 
     # -- queries
 
     def _from_where(self, clause: Clause | None) -> Clause:
-        sql, values = clause or ('1', ())
+        sql, values = ('1', ()) if clause is None else clause  # by None alone: an empty clause is not every row
         return f'FROM {quoted(self._table)} WHERE {sql}', values
 
     def page(  # noqa: PLR0913  # the interface's own signature

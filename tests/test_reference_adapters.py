@@ -229,6 +229,12 @@ DIRECTED = {
 }
 
 
+def is_of_no_float(answer: DTResponse) -> bool:
+    """Whether the adapter refused a number that SQLite takes as a float and that no float is (PRD-X6), as a scope of it
+    would find the number beside it. `SQLTable` sends the float, and the evaluator reads that."""
+    return answer.errorCode == 'invalid_number' and 'at most 15 digits' in (answer.error or '')
+
+
 @server_examples(300)
 @given(cases())
 @pinned([*EXAMPLES.values(), *DIRECTED.values()])
@@ -246,6 +252,9 @@ def test_an_adapter_table_answers_as_the_reference_evaluator(stored: Rows, case:
     )
     stored.load(rows)
     answer = both_answers(table, awaited, params, stored)
+    if is_of_no_float(answer):
+        assert stored.sent == []
+        return
     assert answer_of(answer) == expected
     in_a_list = AdapterTable(MemoryAdapter(), columns, unique_key='id', limited_by=()).fetch_sync(params, rows)
     assert answer_of(in_a_list) == evaluate(decl, rows, params, engine=IN_A_LIST)
