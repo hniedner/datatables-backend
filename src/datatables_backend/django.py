@@ -70,6 +70,7 @@ from ._meaning import refused_query_text
 from ._meaning import text_top_k
 from ._sqlalchemy.running import UNKEPT
 from .cache import check_cache_namespace
+from .cache import has_a_method_replaced
 from .columns import Column
 from .columns import FullTextSearch
 from .columns import VectorSearch
@@ -90,6 +91,15 @@ if TYPE_CHECKING:
     from .cache import TotalStore
 
 __all__ = ['DjangoTable']
+
+
+def _unkept(alias: str) -> dict[str, str]:
+    """The execution option that keeps this request out of the caches, where something of the app's may add the user's
+    tenant to each statement of Django's connection (PRD-C15)."""
+    connection = connections[alias]
+    if connection.execute_wrappers:
+        return {UNKEPT: 'an execute_wrapper of the connection, as a tracing tool may set too'}
+    return {UNKEPT: "a method replaced on Django's connection"} if has_a_method_replaced(connection) else {}
 
 
 class DjangoTable:
@@ -258,11 +268,9 @@ class DjangoTable:
             _ = checked_query_vector(query_vector, self._vector_search, ranked=ranked is not None)
             _check_vector_database(queryset.db)
         with django_engine(queryset.db).connect() as opened:
-            wrapped = connections[queryset.db].execute_wrappers  # which may add the user's tenant to a statement
-            unkept = {UNKEPT: 'an execute_wrapper of the connection, as a tracing tool may set too'} if wrapped else {}
             return table.fetch_sync(
                 params,
-                opened.execution_options(**unkept),
+                opened.execution_options(**_unkept(queryset.db)),
                 cache_namespace=namespace and f'{namespace} of {queryset.db}',  # two aliases may be two databases
                 ranked=ranked,
                 query_vector=query_vector,

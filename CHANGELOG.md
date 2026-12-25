@@ -163,7 +163,7 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 - a `do_orm_execute` listener of your session, a `before_execute` one of your engine, an `execute_wrapper` of a Django connection, or a class of your own around a session, a connection, PyMongo's `Database`, a search client or its transport adds the user's tenant to each statement (`with_loader_criteria()`);
 - a type of your own changes a value by who asks: what it sends is in the key, and the option list of a column it reads is not kept;
 - a `TypeDecoder` or a `document_class` of your own reads a value by who asks: such option lists are not kept;
-- under one `cache_namespace` two engines or two Django aliases are two databases, or a MongoDB limit names `$$USER_ROLES`. On SQL the engine's host, port and database are in the key now, on Django the alias.
+- under one `cache_namespace` two engines or two Django aliases are two databases, or a MongoDB limit names `$$USER_ROLES`. On SQL the engine's host, port and database, with the rest of its URL, are in the key now, on Django the alias.
 
 **What an error tells:** an error of a `shape` hook's result no longer holds the row's values, and one of Django about a value in a `full_text_search` no longer shows it.
 

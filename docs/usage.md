@@ -113,7 +113,7 @@ users = SQLTable(users_table, columns, total_cache=cache)
   as neither a session nor a connection reads and keeps nothing in a cache.
 - **What is counted on each request, whatever the `cache_namespace`.** The library keeps nothing where two users' statements may be the same and their answers not, and logs the WARNING `datatables_cache_unused` once, with the table and what decided it:
   - a session, a connection, an engine, a PyMongo database or a search client (or its transport) of any class of your own, around the driver's object or made from it, whatever it does. Pass the driver's own object to keep the cache. SQLAlchemy's sessions, also of a `sessionmaker()` or a `scoped_session()`, those of SQLModel and Flask-SQLAlchemy, and an engine that OpenTelemetry or Sentry traces keep it;
-  - a session with a `do_orm_execute` listener, an engine with a `before_execute` one, a Django connection with an `execute_wrapper`;
+  - a session with a `do_orm_execute` listener, an engine with a `before_execute` one, a Django connection with an `execute_wrapper` or a method replaced on it;
   - in a limit: SQL text, a construct of your own, a `bindparam(callable_=...)`, a function or an operator that the library does not know to answer everybody alike. Write the limit with the user's value to keep the cache, `docs.c.tenant == user.tenant`;
   - SQL that calls such a function or operator anywhere, names a variable of the session (`current_user`, `current_setting('app.tenant')`) or a table of the database's own, or holds a comment or a backslash. In a QuerySet, SQL text without these keeps its cache;
   - a MongoDB limit that names `$$USER_ROLES`, under a `cache_namespace`;
@@ -124,7 +124,7 @@ users = SQLTable(users_table, columns, total_cache=cache)
   - what is added below the statement: a `before_cursor_execute` or `do_execute` listener, an option that a listener sets for a copy of an engine, a dialect, a Django database backend or a search client's `connection_class`, `node_class` or serializer of your own, or a method replaced on a driver's class itself;
   - one pool that reaches several databases: a `creator` that picks one for each request, or `sqlite://`, one in-memory database for each thread;
   - OpenSearch's document-level security under one client or one `cache_namespace`.
-- **A `cache_namespace` names one data source.** On SQL the engine's host, port and database are in the key beside it, and on Django the alias, so two of them share nothing. On MongoDB and the search engines two clients under one namespace share: give each cluster a name of its own.
+- **A `cache_namespace` names one data source.** On SQL the engine's host, port and database, and what its URL adds behind a `?`, are in the key beside it, and on Django the alias, so two of them share nothing. On MongoDB and the search engines two clients under one namespace share: give each cluster a name of its own.
 - A bound value enters the key by an exact text: JSON, with a `Decimal`, a date or time, a `UUID`, bytes and an
   `Enum` member written with their type (MongoDB: the query's BSON). A value with no exact text (a set, a numpy array,
   any other object) keeps that request out of the cache: it is counted each time. A store is handed only a SHA-256

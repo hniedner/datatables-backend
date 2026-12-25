@@ -942,6 +942,22 @@ def test_a_wrapper_of_djangos_connection_shares_no_cache_entry(books: None):
     assert totals == [1, 3]
 
 
+def test_a_method_replaced_on_djangos_connection_keeps_the_caches_out(books: None, monkeypatch: pytest.MonkeyPatch):
+    """PRD-C15: as an app may do to add the user's rows to each statement. Catches a total kept under it, which the next
+    user is shown; without it the total is kept."""
+    from django.db import connection
+
+    store = Store()
+    table = django_table(app().Book, [Column('id')], total_cache=store)
+    searched = every('id', column_search={'id': {'value': '1'}})
+    with monkeypatch.context() as patched:
+        patched.setattr(connection, 'cursor', connection.cursor)
+        table.fetch_sync(searched, orm().Book.objects.all())
+    assert store.puts == 0
+    table.fetch_sync(searched, orm().Book.objects.all())
+    assert store.puts == 1
+
+
 def test_a_value_django_refuses_in_a_full_text_query_shows_no_text(books: None):
     """PRD-F50, PRD-E8: `isdigit()` holds for `4²`, which no number field takes. Catches Django's own error, whose message
     shows what the user typed."""

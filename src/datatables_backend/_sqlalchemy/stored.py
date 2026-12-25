@@ -64,7 +64,7 @@ def _listed(held: object) -> Iterable[object]:
 def defines(kind: TypeEngine[object], methods: frozenset[str]) -> bool:
     """Whether a class of the app's in ``kind``, at any depth, defines one of ``methods``."""
     classes = chain.from_iterable(type(each).__mro__ for each in types_within(kind))
-    written = (each for each in classes if not each.__module__.startswith('sqlalchemy.'))
+    written = (each for each in classes if not each.__module__.startswith(('sqlalchemy.', 'sqlmodel.')))
     return any(not methods.isdisjoint(vars(each)) for each in written)
 
 

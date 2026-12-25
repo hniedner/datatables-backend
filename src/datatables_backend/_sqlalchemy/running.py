@@ -188,7 +188,7 @@ def _address(bind: Engine | Connection | AsyncConnection) -> str:
     """Which database ``bind`` reaches, as its URL names it, without a user: two binds of one session are two databases
     also under one ``cache_namespace``, which stands for the same database in several processes."""
     url = synced_bind(bind).engine.url
-    return repr((url.host, url.port, url.database))
+    return repr((url.host, url.port, url.database, sorted(url.query.items())))  # `?dbname=`, `?service_name=`
 
 
 def translated_schema(schema: str | None, running: Engine | Connection | AsyncConnection | None) -> str | None:

@@ -387,7 +387,12 @@ def sends_as_written(handle: object, packages: frozenset[str]) -> bool:
     it does is not asked: whatever is not known is answered without a cache, which is slower and never wrong."""
     made_of = {each.__module__.partition('.')[0] for each in type(handle).__mro__}
     known = made_of <= packages | _PLAIN and not made_of.isdisjoint(packages)
-    return known and not any(map(partial(_is_a_method, type(handle)), _own_names(handle)))
+    return known and not has_a_method_replaced(handle)
+
+
+def has_a_method_replaced(handle: object) -> bool:
+    """Whether a method of ``handle``'s class was set on the object itself, as a patch does."""
+    return any(map(partial(_is_a_method, type(handle)), _own_names(handle)))
 
 
 def _own_names(handle: object) -> Iterable[str]:

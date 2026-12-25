@@ -1098,7 +1098,7 @@ class SearchTable:
             if not sends_as_written(sending, _PACKAGES):
                 return note_uncached(self._index, f'the class {type(sending).__name__} of your own')
         identity = waits.identity
-        return None if identity is None else cache_key('opensearch', identity, self._index, facts, sent)
+        return None if identity is None else cache_key('search', identity, self._index, facts, sent)
 
     def _count(self, answer: Mapping[str, object]) -> int:
         if partial_answer(answer, index=self._index):

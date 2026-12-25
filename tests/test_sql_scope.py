@@ -2881,8 +2881,8 @@ def test_two_databases_under_one_namespace_share_no_total(tmp_path: Path):
     Catches the total of one database shown for the other; two engines of one URL, as two processes have, share."""
     table = SQLTable(numbered, [Column('id')], total_cache=TotalCache(60))
     totals = []
-    for name, rows in (('one', 1), ('two', 2), ('one', 3)):
-        engine = create_engine(f'sqlite:///{tmp_path / name}.db')
+    for name, rows in (('one.db', 1), ('two.db', 2), ('one.db', 3), ('one.db?timeout=9', 4)):  # a query names some
+        engine = create_engine(f'sqlite:///{tmp_path / name}')
         numbered.metadata.create_all(engine, [numbered], checkfirst=True)
         with Session(engine) as session:
             session.execute(numbered.delete())
@@ -2891,7 +2891,7 @@ def test_two_databases_under_one_namespace_share_no_total(tmp_path: Path):
             searched = request('id', column_search={'id': {'value': '0'}})
             totals.append(table.fetch_sync(searched, session, cache_namespace='crm').recordsTotal)
         engine.dispose()
-    assert totals == [1, 2, 1]
+    assert totals == [1, 2, 1, 4]
 
 
 @pytest.mark.parametrize(
