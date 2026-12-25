@@ -19,6 +19,7 @@ FOR_ALL = frozenset(
             'group_concat listagg string_agg array_agg json_agg jsonb_agg bool_and bool_or every json_arrayagg',
             'json_group_array max_by min_by arg_min arg_max any_value row_number rank dense_rank',
             'percent_rank cume_dist ntile lag lead first_value last_value nth_value now getdate sysutcdatetime',
+            'current_date current_time current_timestamp localtime localtimestamp sysdate',
             'sysdatetime curdate curtime utc_timestamp julianday unixepoch strftime date_trunc date_part extract',
             'to_char to_date to_timestamp to_number make_interval make_date age datediff dateadd date_add',
             'date_sub timestampdiff trunc year month day hour minute second dayofweek last_day lower upper trim',
@@ -99,6 +100,8 @@ _SQL_SERVER = re.compile(
 )
 _TEXT = re.compile(r"'(?:[^']|'')*'")
 _QUOTED_NAME = re.compile(r'"((?:[^"]|"")*)"|`((?:[^`]|``)*)`|\[((?:[^\]]|\]\])*)\]')
+#: A name given to a value, which asks nothing
+_CALLED_SO = re.compile(r'\bas\s+[\w$#]+', re.IGNORECASE)
 #: The words for the user that other databases take for a plain name, as of a table
 _USER = re.compile(r'(?<![\w.$#])(?:user|uid)(?![\w$#])', re.IGNORECASE)
 _WORDS: dict[str, tuple[re.Pattern[str], ...]] = dict.fromkeys(('mysql', 'mariadb', 'sqlite'), (_WHO,))
@@ -152,7 +155,8 @@ def _named(said: str, dialect: str) -> str | None:
     """The first word of ``said`` for a value of the session or a relation of the database's own."""
     if '@' in said and dialect in _AT_IS_A_VARIABLE:
         return 'a variable'
-    who = next(filter(None, (each.search(said) for each in _WORDS.get(dialect, (_WHO, _USER)))), None)
+    values = _CALLED_SO.sub('as', said)
+    who = next(filter(None, (each.search(values) for each in _WORDS.get(dialect, (_WHO, _USER)))), None)
     return None if who is None else f'the word {who[0]}'
 
 

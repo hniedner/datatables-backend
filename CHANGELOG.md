@@ -24,10 +24,11 @@ one that is refused does not start; what depends on the database is checked at t
 | two limits, or a limit and the source or a child table, with one name for two values: `text("owner = :id")` beside `bindparam("id", 7)` ("Two values of the limits and the source are named "id"") | SQLAlchemy sends one value for a name, the last | a name for each, or the value itself: `docs.c.owner == user.id` |
 | SQL text, a construct or an operator of your own with an `OR` beside another condition: `and_(text("a OR b"), c)`, a `not_()` of it, two conditions in a `where()` ("holds SQL text with an OR beside another condition") | `AND` binds first: it is `a OR (b AND c)` | parentheses: `text("(a OR b)")` |
 | a named value that is given none: `text("owner = :u")` ("names the value "u" and gives none") | after a request that had it, `NULL` was sent | `.bindparams(u=user.id)` |
-| `True`, `literal(True)`, also in an `or_()`: `or_(literal(user.is_admin), docs.c.tenant == 1)` for an admin, `and_()` of nothing ("is True, so every row would be shown", "is or holds a bound True", "is an and_() of no conditions") | every row | `None` for a user who may see all |
+| `True`, `literal(True)`, also in an `or_()`: `or_(literal(user.is_admin), docs.c.tenant == 1)` for an admin, `and_()` of nothing, `text("")` ("is True, so every row would be shown", "is or holds a bound True", "is an and_() of no conditions", "is SQL text without a condition"). Without `literal()`, `or_(user.is_admin, ...)` passes, and shows an admin every row, as it says | every row | `None` for a user who may see all |
 | `{}`, `{"bool": {}}`, a `$comment` alone, also inside a `dis_max` or a `function_score`; `{"$expr": {"$and": []}}` ("holds no condition") | every document | `None` |
 | a value in place of a condition: `scope=docs.c.tenant`, a `case()` or a `cast()` of 1 and 0, a JSON value ("a value of type Integer in place of a condition") | SQLite, DuckDB and MySQL show every row whose value is not 0 | a comparison: `docs.c.tenant == user.tenant`, `.as_boolean()`; for a flag that a reflected MySQL table holds as a `TINYINT`, `docs.c.active == 1` |
-| a `should` that limits nothing, an empty one a template always writes, a `range` with `None` for a bound, `None` for clauses, a `wrapper` query | the engine leaves it out | `"minimum_should_match": 1`, `terms`, or leave it out |
+| a `should` that limits nothing, an empty one a template always writes, a `range` with `None` for a bound, `None` for clauses | the engine leaves it out, so it limits nothing | `"minimum_should_match": 1`, or `terms`; take out only a clause that is always empty |
+| a `wrapper` query | it limits, but the library cannot read what it holds | **the query it holds, as a mapping**: `{"term": {"tenant": 1}}`. Do not leave it out |
 | in a `DjangoTable`, SQL text that names a table its QuerySet does not join (an error of the database) | it read another relation's table | join it: `select_related("owner")` |
 | in a `DjangoTable`, a column of your own named `col1`, `col2` and so on beside SQL text | Django uses these names | another name |
 | from 2.7.0 or older: a limit on another table than the source ("which is not the source of this table") | the database pairs each row with every row of it | `docs.c.id.in_(select(shares.c.doc_id).where(...))` |
@@ -37,7 +38,7 @@ one that is refused does not start; what depends on the database is checked at t
 | in a `DjangoTable`, SQL text with a column that two of its tables have, without its table, beside `select_related()` or an order by a relation: `extra(where=["tenant = 1"])` (an error of the database: ambiguous) | the join was left out before; now the QuerySet is run as Django writes it, which has it | name the table: `app_order.tenant = 1` |
 | two `cte()` of one name in two limits | SQLAlchemy cannot write them | no name: `.cte()` |
 
-**What gets slower:** a total and an option list are read on each request, and kept in no cache, where a limit holds SQL text, a construct of your own, a type of your own that writes SQL, or a function or an operator the library does not know. It cannot tell whether that
+**What gets slower:** a total and an option list are read on each request, and kept in no cache, where a limit holds SQL text, a construct of your own, a type of your own that writes SQL, a `bindparam(callable_=...)`, or a function or an operator the library does not know. (`text("1 = 1")` for an admin is SQL text too: pass `None`.) It cannot tell whether that
 asks the database who the user is. In a `DjangoTable` SQL text keeps its cache, unless it calls a function or an operator that is not known. Your log has the WARNING `datatables_cache_unused` once for each table and cause, and names both. To get the cache back, write the limit with columns and the user's value: `docs.c.tenant == user.tenant`.
 
 **Known limits.** What a limit made of your own SQL means, the library cannot judge, before or after this release: `text("tenant = tenant")` limits nothing, and nobody is told. Inside your own `and_()`, `not_()` or `where()`, SQL text means what SQLAlchemy writes:
@@ -65,7 +66,7 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 | a `unique_key` that two tenants' rows can share, with `distance_column` or a chunk's columns | `SQLTable` | the distance or chunk of the other tenant's row |
 | a limit without a comparison, as `scope=docs.c.tenant` | `SQLTable` on SQLite, DuckDB, MySQL | every row whose value is not 0 |
 | `extra(`, `RawSQL` or a `Func(template=...)` that names a joined table or orders a `distinct('field')` | `DjangoTable` | rows of another owner |
-| `should`, `range`, `wrapper`, or `None` in place of clauses in a limit | `SearchTable` | a limit that limits nothing |
+| `should`, `range` or `None` in place of clauses in a limit | `SearchTable` | a limit that limits nothing |
 | a list or mapping in a limit that your app changes later | `SearchTable`, `MongoTable` | the limit changed too |
 | `total_cache` or `options_cache` | `SQLTable`, `DjangoTable`, `MongoTable` | the total or option lists of another user, in the cases below |
 | `options=True` | every backend | one request got hundreds of option lists |
@@ -104,7 +105,7 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 **`SearchTable` and `MongoTable`**
 
 - `SearchTable` refuses with `SchemaError` these forms of a limit that limits nothing: a `should` that does not (an empty one, one beside a `must` or `filter` without `minimum_should_match`, or one whose `minimum_should_match`
-  asks for none), a `range` without a bound or with `None` for one, `None` in place of clauses, and a `wrapper` query. It checks these known mistakes only: a `function_score`, a
+  asks for none), a `range` without a bound or with `None` for one, `None` in place of clauses. It also refuses a `wrapper` query, whose text it cannot read: pass what it holds. It checks these known mistakes only: a `function_score`, a
   `boosting` or a `should` with a `match_all` scores or admits everything and passes. Test a limit with two users.
 - A limit is copied when a table is built with it, a `base_filter` for each request too, so that a hook of your client that changes a body changes no later one, and a `scope` when the request starts to run. Give each request a mapping of its own: `asyncio.gather` starts its coroutines later, when a mapping you reuse in a loop holds the
   last user's value.

@@ -33,6 +33,7 @@ from sqlalchemy import MetaData
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import and_
+from sqlalchemy import any_
 from sqlalchemy import bindparam
 from sqlalchemy import case
 from sqlalchemy import cast
@@ -83,6 +84,7 @@ from datatables_backend import VectorSearch
 from datatables_backend._sqlalchemy import running
 from datatables_backend._sqlalchemy.compiled import COMPILED
 from datatables_backend._sqlalchemy.joined_limits import grouped
+from datatables_backend._sqlalchemy.known import unknown_part
 from datatables_backend._sqlalchemy.session import asks_the_session
 from datatables_backend.sqlalchemy import ChildText
 from datatables_backend.sqlalchemy import ChildVectors
@@ -1425,6 +1427,8 @@ def test_a_bound_true_is_no_limit_and_refused(db: Databases):
     for limit in (literal(True), or_(people.c.id == 1, literal(True)), and_(literal(True), literal(True))):
         with pytest.raises(SchemaError, match='bound True'):
             table_of(people).fetch_sync(request('id'), db.session, scope=limit)
+    with pytest.raises(SchemaError, match=r'SQL text without a condition.*None for a user who may see'):
+        table_of(people).fetch_sync(request('id'), db.session, scope=text(' AND '.join([])))
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=literal(False))) == []
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=not_(literal(True)))) == []
     for held in (and_(literal(True), people.c.id == 2), or_(literal(False), people.c.id == 2)):
@@ -2248,6 +2252,8 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('mssql', "tenant = SESSION_CONTEXT(N'tenant')", True),
         ('mssql', 'owner = SUSER_SNAME()', True),
         ('mssql', 'id IN (SELECT id FROM sysobjects)', True),
+        ('postgresql', 'SELECT a.uid FROM (SELECT people.user_id AS uid FROM people) AS a', False),
+        ('postgresql', 'SELECT a.x FROM (SELECT uid AS x FROM people) AS a', True),
         ('mssql', 'id IN (SELECT memberuid FROM [sysmembers])', True),
         ('postgresql', 'id IN (SELECT id FROM sysusers)', False),
         ('mssql', "[user].[current_user] = ? AND lower([user].[a (b)]) LIKE ? ESCAPE '\\'", False),
@@ -2563,6 +2569,39 @@ def test_a_stored_total_that_is_no_count_is_counted_again(db: Databases, stored:
 
     table = table_of(people, total_cache=Wrong())
     assert table.fetch_sync(request('id', column={'id': '1'}), db.session).recordsTotal == len(EVERY)
+
+
+@pytest.mark.parametrize(
+    'limit',
+    [
+        func.to_tsvector('simple', people.c.name).bool_op('@@')(func.to_tsquery('ann')),
+        people.c.tenant == any_(postgresql.array([1, 2])),
+        func.current_date() > people.c.tenant,
+    ],
+    ids=['full text', 'an array', 'the day'],
+)
+def test_a_common_limit_that_answers_everybody_alike_keeps_its_cache(limit: Any):
+    """PRD-C15: catches a total counted again on each request without a reason, where 2.7.0 kept it. Not through the
+    public API: PostgreSQL alone runs them."""
+    assert unknown_part((limit,)) is None
+
+
+@pytest.mark.parametrize(
+    ('source', 'named'),
+    [
+        (people, 'people'),
+        (select(people).subquery(), 'a subquery of people'),
+        (select(people).subquery('mine'), 'mine'),
+    ],
+)
+def test_the_log_of_an_unused_cache_names_a_table_the_app_knows(
+    db: Databases, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, source: Any, named: str
+):
+    """PRD-C15: catches one line for every table without a name of its own, so that the second is never told."""
+    monkeypatch.setattr(running, '_uncached_logged', set[tuple[str, str]]())
+    table = SQLTable(source, [Column('id')], unique_key='id', total_cache=TotalCache(60))
+    table.fetch_sync(request('id'), db.session, scope=text('1 = 1'))
+    assert [record.__dict__['table'] for record in caplog.records if 'asked' in record.__dict__] == [named]
 
 
 def test_a_cache_that_keeps_nothing_is_told_once(

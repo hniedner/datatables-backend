@@ -153,7 +153,8 @@ def selectable(
     sql, params = query.get_compiler(using=values.db, elide_empty=False).as_sql()
     bound = [bindparam(f'{binds}{index}', value, type_=NullType()) for index, value in enumerate(params)]
     typed = [_typed(alias, query.annotations[alias], vector) for alias in query.annotations if alias.startswith('dtb_')]
-    return _DjangoSQL(sql, bound, Origin(_leaves_out(query), stored)).columns(*typed).subquery(name)
+    origin = Origin(_leaves_out(query), stored, query.model._meta.db_table)
+    return _DjangoSQL(sql, bound, origin).columns(*typed).subquery(name)
 
 
 def _leaves_out(query: DjangoQuery) -> bool:

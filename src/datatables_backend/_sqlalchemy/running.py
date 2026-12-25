@@ -27,7 +27,7 @@ from ..cache import cache_key
 from ..cache import exact_json
 from .compiled import COMPILED
 from .compiled import compiled_once
-from .limits import name_of
+from .inside import called
 from .session import asks_the_session
 from .shared_names import LIBRARY_NAMES
 from .shared_names import refuse_shared_names
@@ -245,7 +245,7 @@ async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, f
     bound value that has no exact text, and for a statement that may read the session's state (``asks_the_session``),
     whatever the ``cache_namespace``, which says whose data it is: the request reads and keeps nothing in a cache."""
     if waits.unknown is not None:  # what a limit holds may ask who the user is (``unknown_part``)
-        note_uncached(name_of(waits.table), waits.unknown)
+        note_uncached(called(waits.table), waits.unknown)
         return None
     running = await waits.running(statement)
     if running is None:
@@ -257,7 +257,7 @@ def _statements_key(
     waits: Waits, running: Engine | Connection | AsyncConnection, statements: tuple[_Counted, ...], facts: str
 ) -> str | None:
     dialect = synced_bind(running).dialect
-    written = [_key_text(each, dialect, name_of(waits.table)) for each in statements]
+    written = [_key_text(each, dialect, called(waits.table)) for each in statements]
     identity = cache_identity(waits.namespace, pool_of(running))
     if identity is None or None in written:
         return None
@@ -378,7 +378,7 @@ def note_uncached(table: str, asked: str) -> None:
     _uncached_logged.add(key)
     log.warning(
         'datatables_cache_unused: a total or an option list of %s is read on every request and kept in no cache, since '
-        'its SQL may ask the database who the user is, by %s',
+        'its SQL may answer two users differently, by %s',
         table,
         asked,
         extra={'table': table, 'asked': asked},

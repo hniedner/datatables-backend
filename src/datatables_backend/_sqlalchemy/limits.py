@@ -43,7 +43,9 @@ from sqlalchemy.types import TypeEngine
 
 from ..protocol import SchemaError
 from .open_text import conditions_read
+from .open_text import is_text
 from .open_text import refuse_open_text
+from .open_text import text_of
 from .stored import impl_of
 
 #: A table, after those that join it once they are joined themselves: the other side of a comparison, or the tables a
@@ -78,7 +80,7 @@ _JOINING = frozenset(
 
 
 #: What a message calls a table SQLAlchemy names only in the statement
-_UNNAMED = 'an unnamed subquery or alias'
+UNNAMED = 'an unnamed subquery or alias'
 #: What a message adds to a table named as the source is, as one made from another ``MetaData``
 _ANOTHER = ' (another table object of that name than the source)'
 #: What it adds to a ``lateral()``. In an ``exists()`` SQLAlchemy writes one without its tie to the source, so it
@@ -151,7 +153,7 @@ def _hint(table: FromClause, own: frozenset[FromClause]) -> str:
         return f" (which the source is made from: for the source's own rows use the columns of {' or '.join(made)})"
     if isinstance(table, Lateral):
         return _LATERAL
-    return _ANOTHER * (name_of(table) in set(map(name_of, own)) - {_UNNAMED})
+    return _ANOTHER * (name_of(table) in set(map(name_of, own)) - {UNNAMED})
 
 
 def _shows(source: FromClause, table: FromClause) -> bool:
@@ -197,8 +199,7 @@ def _refuse_a_bare_value(limit: ClauseElement, argument: str) -> None:
     """Raise ``SchemaError`` for a value where a condition stands, in the limit or in a subquery of it: one of a type
     known to be no boolean, a comparison somebody left out, for which SQLite, DuckDB and MySQL show every row whose
     value is not 0; or a limit that a bound ``True`` makes hold for every row."""
-    if _always_holds(limit):
-        raise _shows_all(argument, 'is or holds a bound True')
+    _refuse_every_row(limit, argument)
     for part in filterfalse(_may_be_a_flag, _all_conditions(limit)):
         kind = impl_of(cast('TypeEngine[object]', getattr(part, 'type', _UNKNOWN)))
         if not isinstance(kind, Boolean | NullType):
@@ -207,6 +208,13 @@ def _refuse_a_bare_value(limit: ClauseElement, argument: str) -> None:
                 'show every row whose value is not 0. Compare it with what it must be, as in people.c.tenant == 7, '
                 'and a number that stands for true or false with 1.'
             )
+
+
+def _refuse_every_row(limit: ClauseElement, argument: str) -> None:
+    if is_text(limit) and not text_of(limit).strip():
+        raise _shows_all(argument, 'is SQL text without a condition')
+    if _always_holds(limit):
+        raise _shows_all(argument, 'is or holds a bound True')
 
 
 def _always_holds(limit: ClauseElement) -> bool:
@@ -368,4 +376,4 @@ def _unwrapped(condition: ClauseElement) -> ClauseElement:
 def name_of(table: FromClause) -> str:
     """The table's name, with its schema; one SQLAlchemy names only in the statement has none yet."""
     name = str(getattr(table, 'fullname', None) or getattr(table, 'name', '%('))
-    return _UNNAMED if name.startswith('%(') else name
+    return UNNAMED if name.startswith('%(') else name

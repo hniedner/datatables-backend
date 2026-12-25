@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from collections.abc import Iterator
 from typing import cast
 
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.sql import elements
 from sqlalchemy.sql import functions
 from sqlalchemy.sql import schema
@@ -19,6 +20,7 @@ from sqlalchemy.types import TypeEngine
 
 from .limits import plain_element
 from .open_text import class_of
+from .open_text import is_of_the_app
 from .open_text import is_text
 from .open_text import own_operator
 from .open_text import text_of
@@ -31,6 +33,7 @@ _CLASSES = frozenset(
     kind
     for module, names in (
         (schema, 'Column Table'),
+        (postgresql, 'array'),
         (
             elements,
             'ColumnClause BindParameter BinaryExpression UnaryExpression BooleanClauseList ExpressionClauseList '
@@ -101,7 +104,6 @@ def _is_known(operator: str) -> bool:
 
 
 def _unknown_function(called: object) -> str | None:
-    kind = class_of(called)
-    name = str(getattr(called, 'name', kind.__name__)).lower()
-    plain = kind.__module__ == functions.__name__ and not getattr(called, 'packagenames', ())
+    name = str(getattr(called, 'name', class_of(called).__name__)).lower()
+    plain = not is_of_the_app(called) and not getattr(called, 'packagenames', ())
     return None if plain and name in FOR_ALL else f'the function {name}'

@@ -2457,6 +2457,16 @@ def test_an_alias_whose_database_changes_is_answered_and_cached_as_the_database_
     assert answer.recordsTotal == book.objects.count()
 
 
+def test_the_log_of_an_unused_cache_names_the_models_table(books: None, caplog: pytest.LogCaptureFixture):
+    """PRD-C15: catches one name for every model, so that only the first of an app's tables is ever told of."""
+    book = app().Book
+    table = django_table(book, [Column('id')], total_cache=TotalCache(ttl=60))
+    where = ['of_nobody_known(1) = 1']
+    with pytest.raises(Exception, match='of_nobody_known'):  # the database has no such function: told before it runs
+        table.fetch_sync(every('id'), book.objects.extra(where=where))  # noqa: S610  # the app's own SQL
+    assert [each.__dict__['table'] for each in caplog.records if 'asked' in each.__dict__] == [book._meta.db_table]
+
+
 def test_shared_caches_keep_the_totals_and_lists_of_two_databases_apart(other_books: None):
     """SPEC-J1.8: One table, its `TotalCache` and its `OptionsCache` serve the QuerySets of two database aliases whose tables
     hold other rows. Breaks when the caches' keys do not tell the databases apart (the statements are the same), so

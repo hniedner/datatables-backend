@@ -1347,7 +1347,7 @@ together.
 
 A scope is written in the terms of the stored fields, as the base filter is, so column hooks do not apply to it. A scope
 of `None` adds nothing, and nothing else means so: on OpenSearch and MongoDB a mapping that asks for nothing (empty, a
-`bool` query without a clause, a `$comment` alone), and on SQL `True` and an `and_()` of no conditions, raise
+`bool` query without a clause, a `$comment` alone), and on SQL `True`, blank SQL text and an `and_()` of no conditions, raise
 `SchemaError`; a value that is no mapping, `''` and `False` too, raises `TypeError` there. On SQL either may be SQL text in `text()`; a base filter
 that is not a SQL expression, such as plain text, a table or a `select()`, raises `TypeError` when the table is built,
 since SQLAlchemy would refuse it only when a request runs it.
