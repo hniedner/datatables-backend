@@ -238,11 +238,17 @@ async def connected(waits: Waits) -> Dialect:
 
 def _is_listened_to(source: object) -> bool:
     """Whether a session of the app's hands its statements to a listener, as one that adds the user's tenant to each, or
-    may: a class of the app's around a session, whose listeners nobody shows."""
-    scoped = getattr(source, 'registry', None) if _is_of_sqlalchemy(source) else None
-    session = scoped() if callable(scoped) else source
-    held = cast('object', getattr(session, 'sync_session', session))
-    return not _is_of_sqlalchemy(held) or bool(getattr(getattr(held, 'dispatch', None), 'do_orm_execute', False))
+    may: a class of the app's around a session, whose listeners nobody shows and whose own ``execute()`` may do it too.
+    So each object from ``source`` to the session it stands for has to be SQLAlchemy's."""
+    if not _is_of_sqlalchemy(source):
+        return True
+    scoped = getattr(source, 'registry', None)
+    held = cast('object', scoped() if callable(scoped) else getattr(source, 'sync_session', source))
+    return _listens(source) if held is source else _is_listened_to(held)
+
+
+def _listens(session: object) -> bool:
+    return bool(getattr(getattr(session, 'dispatch', None), 'do_orm_execute', False))
 
 
 def _is_of_sqlalchemy(source: object) -> bool:

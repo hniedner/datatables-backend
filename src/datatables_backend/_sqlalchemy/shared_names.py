@@ -55,6 +55,9 @@ _PARAMS = '_params'
 _NUMBERED = re.compile(r'(.+)_\d+', re.DOTALL)
 
 
+type _Written = tuple[Compiled, CacheKey | None]
+
+
 def named_apart[Condition: ClauseElement](condition: Condition) -> Condition:
     """``condition``, one the library wrote for a request, with a name for each of its values that no column and no
     value of the app's has. SQLAlchemy names a value after its column, and one before 2.0.56 or 2.1.6 gives those of a
@@ -79,9 +82,7 @@ def named_apart[Condition: ClauseElement](condition: Condition) -> Condition:
     return cast('Condition', replacement_traverse(condition, {}, renamed))
 
 
-def refuse_shared_names(
-    statement: ClauseElement, dialect: Dialect, own: frozenset[str] = _NOBODY
-) -> tuple[Compiled, CacheKey | None]:
+def refuse_shared_names(statement: ClauseElement, dialect: Dialect, own: frozenset[str] = _NOBODY) -> _Written:
     """``statement`` as ``compiled_once`` gives it. What a name means is read in every place there is: in the statement
     as SQLAlchemy shows it, with what ``.params()`` gave around each place; in what is written, to which an
     ``aliased()`` class or a construct of the app's may add; and in the statement's cache key, from which SQLAlchemy
@@ -92,21 +93,27 @@ def refuse_shared_names(
             or for one value that two types send in two ways, as a day and a time; or two names are written alike for
             the driver.
     """
-    compiled, key = _compiled(statement, dialect, own)
+    compiled, key = _compiled(statement, dialect, own, compiled_once)
     _refuse_names_sent_alike(compiled)
     _refuse_a_list_over_a_value(statement, compiled)
     if all(bind.unique for bind in _written(compiled)):
         return compiled, key  # no name but SQLAlchemy's own
-    fresh = statement.compile(dialect=dialect)  # with this request's values
+    fresh, _ = _compiled(statement, dialect, own, _compiled_anew)  # with this request's values
     listed = cast('Iterable[_Named]', getattr(key, 'bindparams', ()))
     meant = _all_meant(statement, chain(_written(fresh), listed), own)
     _refuse_two_meanings(meant, dialect)
     return compiled, key
 
 
-def _compiled(statement: ClauseElement, dialect: Dialect, own: frozenset[str]) -> tuple[Compiled, CacheKey | None]:
+def _compiled_anew(statement: ClauseElement, dialect: Dialect) -> _Written:
+    return statement.compile(dialect=dialect), None
+
+
+def _compiled(
+    statement: ClauseElement, dialect: Dialect, own: frozenset[str], write: Callable[[ClauseElement, Dialect], _Written]
+) -> _Written:
     try:
-        return compiled_once(statement, dialect)
+        return write(statement, dialect)
     except AssertionError as error:  # SQLAlchemy 2.0's own, which says nothing
         raise _sent_as_one('one name') from error
     except CompileError as error:
@@ -244,7 +251,7 @@ def _sent_as_one(name: str) -> SchemaError:
         'for a sign that the driver reads itself, as the point of "org.id". Declare one of the columns with a key of '
         "its own, Column('org.id', key='organisation'), and use that key; give one of two bindparam() another name. "
         'SQLAlchemy before 2.0.56, and 2.1 before 2.1.6, also gives a list of values of "team" the name of a value of '
-        '"team_1": update it.'
+        '"team_1". SQLAlchemy 2.1.6 or later mixes up none of these.'
     )
 
 

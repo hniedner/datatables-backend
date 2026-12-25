@@ -2813,6 +2813,27 @@ def test_a_session_inside_a_class_of_the_apps_shares_no_cache_entry(db: Database
     assert totals == [1, 3]
 
 
+async def test_an_async_session_inside_a_class_of_the_apps_shares_no_cache_entry(db: Databases):
+    """PRD-C15: a class that hands on whatever it lacks shows the `sync_session` of the session in it, and has an
+    `execute()` of its own that adds the user's rows. Catches that session asked in its place, and one user's total
+    shown to the next."""
+    asking = [1]
+
+    class Around:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(db.async_session, name)
+
+        async def execute(self, statement: Any, *args: Any, **given: Any) -> Any:
+            mine = with_loader_criteria(Person, Person.id <= asking[0])
+            return await db.async_session.execute(statement.options(mine), *args, **given)
+
+    table = SQLTable(select(Person).subquery(), [Column('id')], total_cache=TotalCache(60))
+    totals = []
+    for asking[0] in (1, 3):
+        totals.append((await table.fetch(request('id'), typing_cast('Any', Around()))).recordsTotal)
+    assert totals == [1, 3]
+
+
 def test_an_engine_whose_listener_changes_statements_shares_no_cache_entry(
     db: Databases, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ):

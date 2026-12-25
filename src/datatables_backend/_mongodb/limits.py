@@ -21,6 +21,13 @@ if TYPE_CHECKING:
 _JOINING: dict[str, Callable[[Iterable[bool]], bool]] = {'$and': all, '$or': any}
 
 
+#: The operators of an expression that give a list, which is true whatever is in it
+_GIVING_LISTS = frozenset({
+    '$concatArrays', '$filter', '$map', '$objectToArray', '$range', '$reverseArray', '$setDifference',
+    '$setIntersection', '$setUnion', '$slice', '$sortArray', '$split', '$zip',
+})  # fmt: skip
+
+
 def filter_limit(limit: object, argument: str) -> Query | None:
     """``limit`` as ``document_limit`` gives it.
 
@@ -31,7 +38,11 @@ def filter_limit(limit: object, argument: str) -> Query | None:
     """
     query = document_limit(limit, argument)
     if _joins_no_list(query):
-        raise SchemaError(f'{argument} holds an $and or an $or of something else than a list of filters.')
+        raise SchemaError(
+            f'{argument} holds an $and or an $or of something else than a list of filters, or an $or of an empty one, '
+            'as for a user of no team. MongoDB takes neither. For "one of" a list that may be empty write '
+            "{'team': {'$in': teams}}."
+        )
     if _admits_all(query):
         raise asks_for_nothing(argument)
     if _holds_an_open_or(query):
@@ -45,12 +56,15 @@ def filter_limit(limit: object, argument: str) -> Query | None:
 def _joins_no_list(query: object) -> bool:
     joined = cast('Query', query).items() if isinstance(query, dict) else ()
     return any(
-        _is_no_list(asked) if name in _JOINING else any(map(_joins_no_list, _parts_of(asked))) for name, asked in joined
+        _is_no_list(name, asked) if name in _JOINING else any(map(_joins_no_list, _parts_of(asked)))
+        for name, asked in joined
     )
 
 
-def _is_no_list(asked: object) -> bool:
-    return not isinstance(asked, list) or any(map(_joins_no_list, cast('list[object]', asked)))
+def _is_no_list(operator: str, asked: object) -> bool:
+    if not isinstance(asked, list) or (operator == '$or' and not asked):
+        return True
+    return any(map(_joins_no_list, cast('list[object]', asked)))
 
 
 def _holds_an_open_or(query: object) -> bool:
@@ -100,31 +114,21 @@ def _is_of_any_part(asked: object) -> bool:
 
 def _is_true(expression: object) -> bool:
     """Whether ``expression`` is true for every document: one of nothing (``{}``, an ``$and`` of no conditions, as an
-    empty list gives), a value that is not false and no field (``$tenant``), what these make of others, and what an
-    operator makes of values alone, which is not worked out here."""
+    empty list gives), a value that is not false and no field (``$tenant``), what these make of others, and a list,
+    also an empty one, as ``$setIntersection`` gives. What else an operator makes is not worked out here."""
     if isinstance(expression, dict):
         return _is_object(cast('Query', expression)) or _is_true_by(*next(iter(cast('Query', expression).items())))
     return isinstance(expression, list) or _is_a_true_value(expression)  # a list is true, whatever is in it
 
 
 def _is_a_true_value(value: object) -> bool:
-    return value in ('$$ROOT', '$$CURRENT') or not (_is_false(value) or _is_read(value))
+    return value in ('$$ROOT', '$$CURRENT') or not (_is_false(value) or str(value).startswith('$'))
 
 
 def _is_object(expression: Query) -> bool:
     """Whether MongoDB reads ``expression`` as an object and not as an operator: ``{'owner': 7}``, a filter in the place
     of an expression, is true."""
-    return len(expression) != 1 or not next(iter(expression)).startswith('$')
-
-
-def _is_read(expression: object) -> bool:
-    """Whether a document, or a variable, is read by ``expression``."""
-    if isinstance(expression, dict):
-        read = (asked for name, asked in cast('Query', expression).items() if name != '$literal')
-        return any(map(_is_read, read))
-    if isinstance(expression, list):
-        return any(map(_is_read, cast('list[object]', expression)))
-    return str(expression).startswith('$')
+    return len(expression) != 1 or not str(next(iter(expression))).startswith('$')
 
 
 def _is_false(value: object) -> bool:
@@ -134,7 +138,7 @@ def _is_false(value: object) -> bool:
 def _is_true_by(operator: str, asked: object) -> bool:
     if operator in _JOINING:
         return _JOINING[operator](map(_is_true, _each(asked)))
-    return not (_is_false(asked) if operator == '$literal' else _is_read(asked))
+    return operator in _GIVING_LISTS or (operator == '$literal' and not _is_false(asked))
 
 
 def _each(asked: object) -> list[object]:

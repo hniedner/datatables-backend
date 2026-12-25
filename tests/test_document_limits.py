@@ -101,8 +101,8 @@ _ANY: dict[str, list[dict[str, Any]]] = {
         {'$expr': {'$literal': True}},
         {'$expr': {'$literal': '$owner'}},
         {'$expr': '$$ROOT'},
-        {'$expr': {'$not': [{'$or': []}]}},
-        {'$expr': {'$cond': [{'$and': []}, 1, 0]}},
+        {'$expr': {'$setIntersection': ['$teams', [1, 2]]}},
+        {'$expr': {'$and': [{'$filter': {'input': '$teams', 'cond': {'$eq': ['$$this', 1]}}}]}},
         {'$expr': Decimal128('sNaN')},
         {'$expr': {'$or': [{'$eq': ['$tenant', 1]}, {'$and': [True]}]}},
         {'$or': [{'tenant': 1}, {}]},
@@ -153,7 +153,14 @@ async def test_a_limit_that_asks_for_nothing_is_refused_before_anything_is_sent(
 
 @pytest.mark.parametrize(
     'limit',
-    [{'$or': None}, {'$and': None}, {'$or': [{'$and': {'tenant': 1}}]}, {'readers': {'$elemMatch': {'$or': None}}}],
+    [
+        {'$or': None},
+        {'$or': []},
+        {'tenant': 1, '$or': []},
+        {'$and': None},
+        {'$or': [{'$and': {'tenant': 1}}]},
+        {'readers': {'$elemMatch': {'$or': None}}},
+    ],
     ids=repr,
 )
 async def test_an_or_of_no_list_is_refused_with_the_argument_named(limit: dict[str, Any]):
@@ -201,6 +208,9 @@ async def test_an_or_with_a_part_that_asks_for_nothing_is_refused_beside_another
         {'tenant': 1, '$and': [{}]},
         {'$expr': {'$or': []}},
         {'$expr': {'$literal': False}},
+        {'$expr': {'$or': [{'$eq': ['staff', 'admin']}, {'$eq': ['$owner', 7]}]}},
+        {'$expr': {'$eq': [{'$getField': 'a.b'}, 1]}},
+        {'$expr': {'$gt': [{'$size': {'$setIntersection': ['$teams', [1, 2]]}}, 0]}},
         {'$expr': {'$in': ['admin', '$$USER_ROLES.role']}},
         {'$expr': {'$cond': [{'$eq': ['$tenant', 1]}, True, {'$literal': 0}]}},
         {'levels': {'$all': [{'$elemMatch': {'$gt': 1}}, {'$elemMatch': {'$lt': 5}}]}},
