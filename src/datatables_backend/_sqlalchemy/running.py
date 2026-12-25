@@ -244,6 +244,15 @@ def _is_listened_to(source: object) -> bool:
     return bool(getattr(dispatch, 'do_orm_execute', False))
 
 
+def _is_changed_by(running: Engine | Connection | AsyncConnection, table: str) -> bool:
+    """Whether a ``before_execute`` listener of the engine may do the same. One of ``before_cursor_execute``, by which
+    every tool that traces statements works, is not asked."""
+    listens = bool(getattr(synced_bind(running).dispatch, 'before_execute', False))
+    if listens:
+        note_uncached(table, 'a before_execute listener of the engine')
+    return listens
+
+
 async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, facts: str = '') -> str | None:
     """Whose data (the app's ``cache_namespace``, else the engine's pool) and the statements as this database runs
     them, under the schema map they run under, with every bound value of the table's source, the base filter and the
@@ -257,7 +266,7 @@ async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, f
         note_uncached(called(waits.table), unknown)
         return None
     running = await waits.running(statement)
-    if running is None:
+    if running is None or _is_changed_by(running, called(waits.table)):
         return None
     return _statements_key(waits, running, (statement, *others), facts)
 

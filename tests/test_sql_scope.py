@@ -37,6 +37,7 @@ from sqlalchemy import ForeignKey
 from sqlalchemy import Integer
 from sqlalchemy import LargeBinary
 from sqlalchemy import MetaData
+from sqlalchemy import Select
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import and_
@@ -2343,6 +2344,34 @@ def test_a_table_that_one_limit_joins_is_not_read_in_a_subquery_of_the_other(db:
     assert ids(table_of(people, base_filter=and_(joins, apart)).fetch_sync(request('id'), db.session)) == sorted(both)
 
 
+class Wrapped(ColumnElement[bool]):
+    """A construct of the app's that shows SQLAlchemy nothing of what it holds."""
+
+    type = Boolean()
+    inherit_cache = False
+
+    def __init__(self, held: Any) -> None:
+        self.held = held
+
+
+@compiles(Wrapped)
+def _wrapped(element: Wrapped, compiler: Any, **kw: Any) -> str:
+    return f'({compiler.process(element.held, **kw)})'
+
+
+def test_a_subquery_in_a_construct_of_the_apps_is_refused_beside_a_limit_that_joins(db: Databases):
+    """PRD-F31: SQLAlchemy ties a subquery inside it to the joined row as well. Catches a blocked person shown, and a
+    construct without a subquery refused."""
+    joins = and_(profiles.c.person_id == people.c.id, profiles.c.user == USER)
+    group = exists().where(profiles.c.person_id == people.c.id, profiles.c.group_id == teams.c.id, teams.c.id > 0)
+    for base, scope in ((Wrapped(~group), joins), (joins, Wrapped(~group))):
+        with pytest.raises(SchemaError, match='joins profiles to the source, and a subquery of'):
+            table_of(people, base_filter=base).fetch_sync(request('id'), db.session, scope=scope)
+    simple = Wrapped(people.c.id > 0)
+    shown = table_of(people, base_filter=joins).fetch_sync(request('id'), db.session, scope=simple)
+    assert ids(shown) == db.paired(people, joins)
+
+
 def test_a_list_of_two_types_over_one_column_is_kept_apart(db: Databases):
     """PRD-C19: two tables of one app declare a flag as a number and as a boolean, over one cache. Catches the list of
     the first shown by the second."""
@@ -2550,6 +2579,23 @@ def test_a_session_whose_listener_changes_statements_shares_no_cache_entry(db: D
         assert (answer.recordsTotal, len(lists['name'])) == (len(held), len(set(held)))
         shown.append(answer.recordsTotal)
     assert shown[0] != shown[1]
+
+
+def test_an_engine_whose_listener_changes_statements_shares_no_cache_entry(db: Databases):
+    """PRD-C15: the same by `before_execute` of an engine. Catches one user's total shown to the next."""
+    asking, engine = [1], db.session.connection().engine
+
+    def limited(_connection: Any, statement: Any, values: Any, given: Any, _options: Any) -> Any:
+        of_people = isinstance(statement, Select) and people in statement.get_final_froms()
+        return statement.where(people.c.id <= asking[0]) if of_people else statement, values, given
+
+    event.listen(engine, 'before_execute', limited, retval=True)
+    table = SQLTable(people, [Column('id')], total_cache=TotalCache(60))
+    totals = []
+    for asking[0] in (1, 3):
+        totals.append(table.fetch_sync(request('id'), db.session).recordsTotal)
+    event.remove(engine, 'before_execute', limited)
+    assert totals == [1, 3]
 
 
 @pytest.mark.parametrize(

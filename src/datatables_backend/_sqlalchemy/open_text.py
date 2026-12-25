@@ -163,11 +163,11 @@ def _said(element: object, dialect: Dialect | None) -> str:
     if is_text(element):
         return text_of(element)
     if is_of_the_app(element):
-        return '' if dialect is None else _written_alone(cast('ClauseElement', element), dialect)
+        return '' if dialect is None else written_alone(cast('ClauseElement', element), dialect)
     return own_operator(element) or ''
 
 
-def _written_alone(element: ClauseElement, dialect: Dialect) -> str:
+def written_alone(element: ClauseElement, dialect: Dialect) -> str:
     """The SQL of a construct of the app's; nothing for one that can only be written inside a statement."""
     try:
         return str(element.compile(dialect=dialect))

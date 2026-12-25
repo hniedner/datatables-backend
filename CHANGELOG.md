@@ -35,7 +35,7 @@ one that is refused may not start. What the names of values and constructs of yo
 | a `should` that limits nothing, an empty one a template always writes, a `range` with `None` for a bound, `None` for clauses | the engine leaves it out, so it limits nothing | for a `should`: `"minimum_should_match": 1`, or `terms`. For a `None`: take out that bound or clause alone, and keep the rest of the limit; or, for a user without the value, `{"terms": {"tenant": []}}`, which shows none |
 | an `$or`, or a `should`, beside another condition, one part of which asks for nothing: `{"tenant": 1, "$or": [{"owner": 7}, {}]}` ("one part") | the whole tenant | leave the empty part out |
 | a `wrapper` query | it limits, but the library cannot read what it holds | **the query it holds, as a mapping**: `{"term": {"tenant": 1}}`. Do not leave it out |
-| a limit that joins a table to the source, as `shares.c.doc_id == docs.c.id`, beside a subquery of the other limit that reads the same table, as `~exists().where(shares.c.doc_id == docs.c.id, ...)` ("reads the same table") | SQLAlchemy ties the subquery to the one joined row, so it hides less | an alias in the subquery: `other = shares.alias()` |
+| a limit that joins a table to the source, as `shares.c.doc_id == docs.c.id`, beside a subquery of the other limit that reads the same table, as `~exists().where(shares.c.doc_id == docs.c.id, ...)` ("reads the same table"); so is any subquery in a construct of your own beside such a join | SQLAlchemy ties the subquery to the one joined row, so it hides less | an alias in the subquery: `other = shares.alias()` |
 | in a `DjangoTable`, SQL text that names a table its QuerySet does not join (an error of the database) | it read another relation's table | join it: `select_related("owner")` |
 | in a `DjangoTable`, a QuerySet with SQL text whose own `annotate()` or `extra(select=...)` gives a column the name `col1`, `col2` and so on | Django uses these names | another name |
 | from 2.7.0 or older: a limit on another table than the source ("which is not the source of this table") | the database pairs each row with every row of it | `docs.c.id.in_(select(shares.c.doc_id).where(...))` |
@@ -47,14 +47,14 @@ one that is refused may not start. What the names of values and constructs of yo
 | a value of your own named `dtb_request`, `dtb_nearest_keys`, `dtb_query_text` or `dtb_query_vector` ("a name of the library") | the library's own values have these names | another name |
 | two `cte()` of one name in two limits | SQLAlchemy cannot write them | no name: `.cte()` |
 
-**What gets slower:** a total and an option list are read on each request, and kept in no cache, where your session has a `do_orm_execute` listener (it may add each user's tenant, which the key of a cache did not show), or where a limit holds SQL text, a construct of your own, a type of your own that writes SQL, a `bindparam(callable_=...)` (SQLAlchemy writes one for `Doc.owner == user`, `Doc.readers.contains(user)` and `with_parent()`: compare the keys, `Doc.owner_id == user.id`), or a function or an operator the library does not know. (`text("1 = 1")` for an admin is SQL text too: pass `None`.) It cannot tell whether that
+**What gets slower:** a total and an option list are read on each request, and kept in no cache, where your session has a `do_orm_execute` listener or your engine a `before_execute` one (it may add each user's tenant, which the key of a cache did not show), or where a limit holds SQL text, a construct of your own, a type of your own that writes SQL, a `bindparam(callable_=...)` (SQLAlchemy writes one for `Doc.owner == user`, `Doc.readers.contains(user)` and `with_parent()`: compare the keys, `Doc.owner_id == user.id`), or a function or an operator the library does not know. (`text("1 = 1")` for an admin is SQL text too: pass `None`.) It cannot tell whether that
 asks the database who the user is. In a `DjangoTable` SQL text keeps its cache, unless it calls a function or an operator that is not known. **The option list of a column whose type is a class of yours that changes a value as it is read** (`process_result_value`) is read on each request too, whatever the limit: the value may depend on who asks. Your log has the WARNING `datatables_cache_unused` once for each table and cause, and names both. Every request also takes the library longer, as it reads the limits and writes each statement out for the key of a cache: with a short limit about a millisecond more for a `SQLTable` and two to three for a `DjangoTable` on a laptop, beside the time of the database. A long limit costs more: with a cache, 5,000 values in one `in_()` took 28 ms for 6 in 2.7.0, and an `or_()` of 400 pairs 110 ms for 17. So write many values as one `in_()`, or as a subquery, `in_(select(...))`. To get the cache back, write the limit with columns and the user's value: `docs.c.tenant == user.tenant`.
 
 **Known limits.** What a limit made of your own SQL means, the library cannot judge, before or after this release: `text("tenant = tenant")` limits nothing, and nobody is told. Inside your own `and_()`, `not_()` or `where()`, SQL text means what SQLAlchemy writes:
 the library refuses an `OR` there that it can see, and does not find the others: behind a quote that only your database reads as one (`$$it's$$`), in a construct of your own that can only be written inside a statement, or added by a listener of your session. It also cannot see
 
 - `scope=user.tenant and {...}`, which is `None` for a user whose tenant is `None`, and shows every row;
-- a view, row-level security, a temporary table, a role or a search path that decides by user: use no cache on such a table;
+- a view, row-level security, a temporary table, a role, a search path or a time zone that differs by user, a function written without parentheses (Oracle's `app_ctx.tenant`, PostgreSQL's `docs.visible`), or a condition that a `before_cursor_execute` listener or an `execute()` of your own `Session` class adds: use no cache on such a table;
 - an `exists()` that compares with no column of the source: it holds for every row or for none;
 - two limits that join the same table, as `shares.c.doc_id == docs.c.id` in both: they look at one row of it, and leave out a document that two rows of it let through. Use `docs.c.id.in_(select(...))` in one. The same holds for a limit and the condition of a `full_text_search`: a search then finds less;
 - a `unique_key` that two tenants share, by which a chunk table finds the other tenant's chunks;
@@ -68,7 +68,7 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 
 | Your code has | With | What could happen |
 | --- | --- | --- |
-| any table on a route that strangers can reach | every backend | a small malformed request took gigabytes of memory |
+| any table on a route that strangers can reach | every backend | a malformed request of 68 KB took 3.7 GB of memory |
 | up to 2.7.0: a limit on another table than the source; `or_(*...)` or `should` of a list that may be empty; `scope=... and {` | all but `DjangoTable` | every row |
 | `text(`, `literal_column(`, `@compiles`, `.op('OR'` in a limit or in the condition of a `full_text_search`, with an `OR` | `SQLTable` | rows past the other limit, or past the user's search |
 | `:name` or `bindparam('name'` in two limits, or in a limit and the source, or without a value | `SQLTable` | the value of one was used for both |
@@ -88,7 +88,7 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 
 **Any request**
 
-- A malformed request is refused at its first mistake. Before, a small one could take gigabytes of memory.
+- A malformed request is refused at its first mistake. Before, one of 68 KB took 3.7 GB of memory.
 - The option list of a column goes under at most four keys of an answer (PRD-R8). Before, a request that named the column many times got a list for each name.
 - A word that a request repeats is asked of the database once. The largest request can still keep a large table busy for a minute, so the guide now starts with
   [a route that strangers can reach](docs/usage.md#a-route-that-strangers-can-reach): the line that sets a time limit, for each database.
@@ -136,7 +136,7 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
   `cache_namespace`;
 - two limits give the same names their values the other way round, as "from me to them" and "from them to me" (SQLite, MySQL, MariaDB, SQL Server and asyncpg);
 - a session of yours chooses the database by the mapped class or the statement (`get_bind()`);
-- a `do_orm_execute` listener of your session adds the user's tenant to each statement (`with_loader_criteria()`);
+- a `do_orm_execute` listener of your session or a `before_execute` one of your engine adds the user's tenant to each statement (`with_loader_criteria()`);
 - a type of your own changes a value by who asks: what it sends is in the key, and the option list of a column it reads is not kept;
 - two PyMongo databases of one client read values differently, by a `TypeDecoder`.
 

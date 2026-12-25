@@ -733,6 +733,17 @@ def test_sql_text_reads_the_joins_of_the_queryset_it_stands_in(deeds: Any, joine
         assert {row.get('n', 2) for row in answer.data} == {2}
 
 
+def test_the_keys_of_the_rows_themselves_are_those_that_the_text_lets_through(deeds: Any):
+    """What the advisory tells an app that cannot upgrade: read the rows, not `values_list()`, which leaves the owner's
+    join out. Catches advice that shows another owner's rows."""
+    owner = deeds.objects.order_by('pk').first().owner
+    rows = deeds.objects.select_related('owner').order_by('creator__name')
+    rows = rows.extra(where=[f'{_OWNER} = %s'], params=[owner.name])  # noqa: S610  # the app's own SQL
+    kept = deeds.objects.filter(pk__in=[row.pk for row in rows])
+    right = set(deeds.objects.filter(owner=owner).values_list('pk', flat=True))
+    assert set(kept.values_list('pk', flat=True)) == right
+
+
 def test_sql_text_that_names_a_table_the_queryset_does_not_join_is_an_error_as_in_django(deeds: Any):
     """PRD-J1: Django alone fails on it. Catches the text answered by a join of the table's own column."""
     from django.db import DatabaseError

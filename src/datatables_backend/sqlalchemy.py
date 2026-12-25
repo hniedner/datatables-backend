@@ -490,7 +490,6 @@ class SQLTable:
         self._text_top_k: int = text_top_k(cast('FullTextSearch[object] | None', full_text_search), self._vector_search)
         self._child_text: ChildText | None = _check_child_text(child_text, full_text_search, self._tie_breakers[0])
         _check_text_limits(self._joined, self._child_text, self._full_text)
-        #: The tables a draw joins, which the app's limits are kept apart from
         #: The row fields of a search by meaning, the distance and the nearest child's columns (#602), None for none
         self._shown: Shown | None = _shown_of(self._columns, self._vector_search, self._child)
 
@@ -1212,7 +1211,7 @@ class SQLTable:
         given = {'base_filter': self._base_filter, 'scope': scope}
         own = own_tables(self._source)
         limits = [_beside_others(limit, name, own, dialect) for name, limit in given.items() if limit is not None]
-        refuse_a_table_tied(given, self._source)
+        refuse_a_table_tied(given, self._source, dialect)
         children = [exists(select(literal(1)).select_from(each).correlate(None)) for each in self._child_sources]
         _ = refuse_shared_names(select(literal(1)).select_from(self._source).where(*limits, *children), dialect)
         return limits

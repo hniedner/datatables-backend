@@ -1371,15 +1371,17 @@ limits before any: SQL text, an operator or a construct of the app's with an `OR
 condition of a limit or under a `not_()`; a name that stands for two values in one statement, whatever place of a table
 the app wrote it in, for which SQLAlchemy sends one; a named value that is given none; a value of a type known to be no
 boolean in place of a condition; SQL text that closes a parenthesis it does not open; a subquery of one limit over a
-table that the other joins to the source; beside a joined child table or a full-text pair that joins a table no limit
-joins, a table that a limit joins to the source where any limit holds a subquery, SQL text or a construct of the app's.
-A type or a construct of the app's is asked for its SQL for the request's own database alone, once it is connected.
-What the app's own SQL means besides, the
-library does not judge.
+table that the other joins to the source, or any subquery in a construct of the app's beside such a join; beside a
+joined child table or a full-text pair that joins a table no limit joins, a table that a limit joins to the source
+where any limit holds a subquery, SQL text or a construct of the app's. A type or a construct of the app's is asked for
+its SQL for the request's own database alone, once it is connected. What the app's own SQL means besides, the library
+does not judge.
 
 One of no conditions raises `SchemaError` too, wherever it stands in a scope or a base filter: on SQL an `or_()`, on
-OpenSearch a `bool` query that asks for one of an empty `should` and has no other clause. No row meets it, but the
-database reads it as no condition.
+OpenSearch a `bool` query that asks for one of an empty `should`. No row meets it, but the database reads it as no
+condition. On OpenSearch so do a `should` that only scores (beside a `must` or a `filter` without
+`minimum_should_match`) or one part of which asks for nothing, a `range` without a bound or with `None` for one, `None`
+in place of clauses, and a `wrapper` query, which cannot be read; on MongoDB an `$or` one part of which asks for nothing.
 
 - **Reason:** A rewritten limit was found to mean something else than what the app wrote, in six ways, one of which showed
   a user another's rows. The database pairs every row with every row of a table that nothing joins, so where that table has one

@@ -17,6 +17,7 @@ from collections.abc import Mapping
 from itertools import chain
 from itertools import filterfalse
 from itertools import permutations
+from typing import TYPE_CHECKING
 from typing import cast
 
 from sqlalchemy import BinaryExpression
@@ -45,11 +46,16 @@ from sqlalchemy.types import TypeEngine
 
 from ..protocol import SchemaError
 from .open_text import conditions_read
+from .open_text import is_of_the_app
 from .open_text import is_text
 from .open_text import parts_of
 from .open_text import refuse_open_text
 from .open_text import text_of
+from .open_text import written_alone
 from .stored import impl_of
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Dialect
 
 #: A table, after those that join it once they are joined themselves: the other side of a comparison, or the tables a
 #: function's arguments read, for each of whose rows it is called
@@ -133,19 +139,28 @@ def joined_by(limits: Iterable[ClauseElement], source: FromClause) -> frozenset[
     return frozenset(chain.from_iterable(map(_tables, limits))) - own_tables(source)
 
 
-def refuse_a_table_tied(given: Mapping[str, object], source: FromClause) -> None:
+def refuse_a_table_tied(given: Mapping[str, object], source: FromClause, dialect: Dialect) -> None:
     """Raise ``SchemaError`` where one of the limits ``given`` joins a table to ``source`` and a subquery of another
     reads that table: SQLAlchemy ties the subquery to the joined row, so a ``not_in()`` or a ``~exists()`` there looks
-    at that row alone and hides less than it does without the first."""
+    at that row alone and hides less than it does without the first. What a construct of the app's reads is not seen, so
+    any subquery in one is taken for one of that table."""
     for (joins, one), (reads, other) in permutations(given.items(), 2):
-        if tied := _tied(plain_element(one), plain_element(other), source):
+        if tied := _tied(plain_element(one), plain_element(other), source, dialect):
             raise SchemaError(_told_tied(joins, reads, ', '.join(sorted(map(name_of, tied)))))
 
 
-def _tied(joins: object, reads: object, source: FromClause) -> frozenset[FromClause]:
+def _tied(joins: object, reads: object, source: FromClause, dialect: Dialect) -> frozenset[FromClause]:
     if not isinstance(joins, ClauseElement) or not isinstance(reads, ClauseElement):  # None or a bool
         return frozenset()
-    return joined_by((joins,), source).intersection(_read_inside(reads)) - joined_by((reads,), source)
+    joined = joined_by((joins,), source) - joined_by((reads,), source)
+    return joined if joined and _hides_a_subquery(reads, dialect) else joined.intersection(_read_inside(reads))
+
+
+def _hides_a_subquery(limit: ClauseElement, dialect: Dialect) -> bool:
+    """Whether a construct of the app's in ``limit`` writes one, or may: some are written only inside a statement."""
+    own = filter(is_of_the_app, cast('Iterable[ClauseElement]', iterate(limit)))
+    written = (written_alone(each, dialect).lower() for each in own)
+    return any(not said or 'select' in said for said in written)
 
 
 def _read_inside(limit: ClauseElement) -> Iterator[FromClause]:
@@ -158,7 +173,8 @@ def _told_tied(joins: str, reads: str, named: str) -> str:
     return (
         f'{joins} joins {named} to the source, and a subquery of {reads} reads the same table, which SQLAlchemy then '
         f'ties to the one joined row: rows that {reads} is to leave out would be shown. Read an alias of the table in '
-        'the subquery, as in other = shares.alias(), or join none: key.in_(select(...)).'
+        'the subquery, as in other = shares.alias(), or join none: key.in_(select(...)). The '
+        'library cannot see what a subquery in a construct of your own reads, so join none beside one.'
     )
 
 
