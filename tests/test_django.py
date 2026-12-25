@@ -659,15 +659,15 @@ def _written(rows: Any, name: str, how: str) -> Any:
         """A field class of the app's, which writes SQL around its value."""
 
         def get_placeholder_sql(self, value: object, compiler: object, connection: object) -> tuple[str, tuple[object]]:
-            return f"(%s = 1 AND {_OWNER} = '{name}')", (value,)
+            return f"(%s AND {_OWNER} = '{name}')", (value,)
 
         if VERSION < (6, 1):
 
             def get_placeholder(self, value: object, compiler: object, connection: object) -> str:
-                return f"(%s = 1 AND {_OWNER} = '{name}')"
+                return f"(%s AND {_OWNER} = '{name}')"
 
     m, flag = orm(), BooleanField()
-    alone: Any = Value(1, output_field=flag)
+    alone: Any = Value(True, output_field=flag)
     alone.as_sql = lambda *_, **__: (f"({_OWNER} = '{name}')", ())
     names = app().Author.objects.filter(name=name)
     # each as `rows` came, never evaluated: an evaluated QuerySet knows its joins, one a view passes does not
@@ -682,8 +682,8 @@ def _written(rows: Any, name: str, how: str) -> Any:
         'connector': lambda: rows.filter(
             CombinedExpression(Value(1), f'= 1 AND {_OWNER} =', Value(name), output_field=flag)
         ),
-        'a field': lambda: rows.filter(Coalesce(Value(1, output_field=Ours()), Value(0), output_field=flag)),
-        'one instance': lambda: rows.filter(Coalesce(alone, Value(0), output_field=flag)),
+        'a field': lambda: rows.filter(Coalesce(Value(True, output_field=Ours()), Value(False), output_field=flag)),
+        'one instance': lambda: rows.filter(Coalesce(alone, Value(False), output_field=flag)),
         'exists': lambda: rows.filter(
             Exists(names, template=f"({_OWNER} = '{name}' AND EXISTS(%(subquery)s))")  # no quote in a name
         ),
