@@ -1112,6 +1112,13 @@ unless an entry says otherwise.
   `test_a_reflected_boolean_column_is_typed_by_what_the_database_reports` on both legs of the `oracle` job.
 - **Requirement:** PRD-D8.
 
+### `(a OR b) IS NULL` leaves out rows on Oracle
+
+- **What you see:** where `a` is unknown and `b` false, the whole is unknown, but Oracle does not say so: of the row
+  with `t` NULL and `o` 5, `WHERE (t = 2 OR o = 1) IS NULL` shows nothing. The library writes no such condition. In a
+  limit or a condition of your own write `CASE WHEN (t = 2 OR o = 1) THEN 1 ELSE 0 END = 0`, which holds for false too.
+- **How it is known:** MEASURED 2026-12-24 on Oracle AI Database 26ai Free 23.26.4, in plain SQL without the library.
+
 ### A number an Oracle `NUMBER` cannot hold is refused
 
 - **What you see:** a `NUMBER`, which Oracle's `FLOAT` is too, holds no size of 1e126 or more, none nearer to zero than

@@ -389,8 +389,10 @@ PORTABLE: Kinds = {
     'text': LimitKind(lambda c: text('tenant = 1'), _TENANT_1),
     'text with an or': LimitKind(lambda c: text(_OPEN), _TENANT_2_OR_OWNER_1),
     'a literal column': LimitKind(lambda c: literal_column(_OPEN, Boolean), _TENANT_2_OR_OWNER_1),
-    'a literal column of no type': LimitKind(lambda c: literal_column(f'({_OPEN})').is_(None), lambda row: (
-        _TENANT_2_OR_OWNER_1(row) is None)),
+    # no `(a OR b) IS NULL`: Oracle 23.26 leaves out rows of it (docs/databases.md)
+    'a literal column of no type': LimitKind(
+        lambda c: literal_column(f'(CASE WHEN ({_OPEN}) THEN 1 ELSE 0 END)') == 0,
+        lambda row: _TENANT_2_OR_OWNER_1(row) is not True),
     'a literal column with a label': LimitKind(
         lambda c: literal_column(_OPEN, Boolean).label('open'), _TENANT_2_OR_OWNER_1),
     'a literal column with a type': LimitKind(lambda c: _truth(literal_column(_OPEN)), _TENANT_2_OR_OWNER_1),
