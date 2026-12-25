@@ -197,7 +197,7 @@ mistake in its declaration, and when a request is answered for one in the QueryS
   primary key is not unique in its rows (an unmanaged model over a view) is not supported: declare a `unique_key`
   whose values are.
 - **The caches.** A `cache_namespace` names one database for each alias, so two aliases share nothing. While an `execute_wrapper` is on the connection nothing is kept in a cache, as it may add a condition to each statement. A shared `TotalCache` or `OptionsCache` tells two databases apart by the alias's settings (its
-  engine, host, port, name, user and options). Where the same settings see other rows from one request to the next (a
+  engine, host, port, name, user and options; never its password). Processes share under a `cache_namespace` while its `OPTIONS` hold plain settings, as `sslmode`, `charset` or `isolation_level`; with another, as an `init_command`, which may hold a secret, each process keeps its own. Where the same settings see other rows from one request to the next (a
   schema search path or row-level-security variables set per request), give each such scope a cache of its own, as
   [the usage guide](usage.md) says for `SQLTable`.
 

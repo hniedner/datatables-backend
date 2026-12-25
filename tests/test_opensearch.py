@@ -7007,6 +7007,17 @@ def test_two_ranked_lists_share_the_cached_option_lists():
     assert pane_lists(first)
 
 
+@pytest.mark.parametrize('package', ['opensearchpy', 'elasticsearch', 'elastic_transport'])
+def test_the_clients_of_each_package_keep_their_cache(package: str):
+    """PRD-C15: catches the cache of a table unused for one of the two clients, as if its class were the app's."""
+    store = Store()
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
+    client: Any = type('Of', (Client,), {'__module__': f'{package}.stand_in'})(total=3)
+    for _ in range(2):
+        cached.fetch_sync(request('title', search={'value': 'ann'}), client)
+    assert store.puts == 1
+
+
 # The stand-ins count as the clients' own classes, since a cache serves no other (`sends_as_written`)
 for stands_in in [each for each in globals().values() if isinstance(each, type) and each.__module__ == __name__]:
     stands_in.__module__ = 'opensearchpy.stand_in'

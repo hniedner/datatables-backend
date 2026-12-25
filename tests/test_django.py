@@ -2537,6 +2537,29 @@ def test_an_alias_whose_database_changes_is_answered_and_cached_as_the_database_
     assert answer.recordsTotal == book.objects.count()
 
 
+@pytest.mark.parametrize(
+    ('options', 'shared'), [({}, True), ({'timeout': 9}, True), ({'init_command': "SET @pin = 'hunter2'"}, False)]
+)
+def test_the_options_of_an_alias_stand_in_a_shared_key_only_where_they_are_plain(
+    books: None, monkeypatch: pytest.MonkeyPatch, options: dict[str, Any], shared: bool
+):
+    """PRD-C15: catches a digest of a secret in a key that a store shares, by which a guess at it can be tried: two
+    processes then make one key of it. Those with plain options share."""
+    from django.db import connections
+
+    from datatables_backend._django import connection
+
+    store, book = Store(), app().Book
+    table = django_table(book, [Column('id')], total_cache=store)
+    searched = every('id', column_search={'id': {'value': '1'}})
+    monkeypatch.setitem(connections['default'].settings_dict, 'OPTIONS', options)
+    for process in ('one', 'two'):
+        monkeypatch.setattr(connection, '_ENGINES', {})
+        monkeypatch.setattr(connection, '_PROCESS', process, raising=False)
+        table.fetch_sync(searched, book.objects.all(), cache_namespace='books')
+    assert store.puts == (1 if shared else 2)
+
+
 def test_two_aliases_under_one_namespace_share_no_total(other_books: None):
     """PRD-C15: an app with a database for each tenant, chosen by a router or `using()`, that names one `cache_namespace`.
     Catches one tenant's total shown to the next."""

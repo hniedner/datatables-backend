@@ -2969,9 +2969,10 @@ def test_two_engines_without_a_database_in_their_url_share_nothing_under_one_nam
         lambda engine: sessionmaker(engine)(),
         lambda engine: scoped_session(sessionmaker(engine)),
         type('Session', (Session,), {'__module__': 'sqlmodel.orm.session', 'execute': Session.execute}),
+        type('Session', (Session,), {'__module__': 'flask_sqlalchemy.session', 'execute': Session.execute}),
         lambda engine: engine.connect(),
     ],
-    ids=['of-a-sessionmaker', 'of-a-scoped-session', 'of-sqlmodel', 'a-connection'],
+    ids=['of-a-sessionmaker', 'of-a-scoped-session', 'of-sqlmodel', 'of-flask-sqlalchemy', 'a-connection'],
 )
 def test_a_handle_whose_classes_are_known_keeps_its_cache(db: Databases, handle: Callable[[Engine], Any]):
     """PRD-C15: catches the cache unused for the handles that apps have, as SQLAlchemy makes a class for each maker."""
@@ -2982,6 +2983,15 @@ def test_a_handle_whose_classes_are_known_keeps_its_cache(db: Databases, handle:
         table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), opened)
         opened.close()
     assert store.puts == 1
+
+
+def test_a_session_with_a_method_of_the_apps_on_it_shares_no_total(db: Databases, monkeypatch: pytest.MonkeyPatch):
+    """PRD-C15: catches a statement changed by a function put in place of the session's `execute()`, and the cache kept."""
+    store = Store()
+    table = SQLTable(people, [Column('id')], total_cache=store)
+    monkeypatch.setattr(db.session, 'execute', db.session.execute)
+    table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session)
+    assert store.puts == 0
 
 
 async def test_an_async_session_inside_a_class_of_the_apps_shares_no_cache_entry(db: Databases):

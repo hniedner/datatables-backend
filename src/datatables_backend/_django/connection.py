@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from typing import Protocol
 from typing import cast
 from typing import override
+import uuid
 
 from django.db import connections
 from sqlalchemy import Engine
@@ -42,6 +43,14 @@ _LOCK = threading.Lock()
 
 #: The settings of a Django database that decide which rows its connections see; never its password
 _IDENTITY = ('ENGINE', 'HOST', 'PORT', 'NAME', 'USER', 'OPTIONS')
+#: The ``OPTIONS`` that hold no secret. With any other, ``_PROCESS`` is in the digest too: a shared store then gives
+#: nobody a digest by which to try a guess at the secret, and processes share nothing
+_PLAIN = frozenset({
+    'timeout', 'transaction_mode', 'isolation_level', 'charset', 'collation', 'sql_mode', 'use_unicode', 'sslmode',
+    'ssl_mode', 'connect_timeout', 'client_encoding', 'application_name', 'server_side_binding', 'pool', 'service',
+    'passfile', 'assume_role',
+})  # fmt: skip
+_PROCESS = uuid.uuid4().hex
 
 
 def django_engine(alias: str) -> Engine:
@@ -74,7 +83,9 @@ def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[URL, dict[str, object]]:
     """
     settings_dict = cast('Mapping[str, object]', wrapper.settings_dict)
     # The alias too: two aliases of equal settings can be two databases (SQLite's `:memory:`, one per connection)
-    identity = repr([wrapper.alias, *(settings_dict.get(name) for name in _IDENTITY)])
+    plain = _PLAIN.issuperset(cast('Mapping[str, object]', settings_dict.get('OPTIONS') or {}))
+    of_process = '' if plain else _PROCESS
+    identity = repr([wrapper.alias, of_process, *(settings_dict.get(name) for name in _IDENTITY)])
     database = hashlib.sha256(identity.encode()).hexdigest()
     vendor = _VENDORS.get(wrapper.vendor)
     if vendor is None:
