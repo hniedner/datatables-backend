@@ -1228,6 +1228,22 @@ def test_what_ends_a_condition_in_another_way_is_refused(leg: Leg):
             shown(leg, and_(limit, docs.c.tenant == 1))
 
 
+def test_a_construct_that_a_later_sqlalchemy_brings_is_read_by_the_sql_it_gives(leg: Leg):
+    """PRD-F31: a class of SQLAlchemy's that the library does not know may hold SQL text of the app's, as `tstring()`
+    did when it came. Catches it taken for one that writes none, and shown beside another condition."""
+
+    class Later(ColumnElement[bool]):
+        __module__ = 'sqlalchemy.sql.later'
+        inherit_cache = True
+
+    @compiles(Later)
+    def _later(_element: Later, _compiler: Any, **_kw: Any) -> str:  # pyright: ignore[reportUnusedFunction]
+        return 'owner = 1 OR owner = 2'
+
+    with pytest.raises(SchemaError, match=r'^scope holds SQL text'):
+        shown(leg, and_(Later(), docs.c.tenant == 1))
+
+
 def test_a_value_given_by_a_callable_is_read_after_a_plain_one(leg: Leg):
     """PRD-F31: `bindparam('id', callable_=...)` limits as the value it gives, also where the same condition with a plain
     value was sent before. Catches SQLAlchemy's kept statement used for it: NULL is sent, and `is_distinct_from` shows

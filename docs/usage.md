@@ -124,7 +124,7 @@ users = SQLTable(users_table, columns, total_cache=cache)
   - what is added below the statement: a `before_cursor_execute` or `do_execute` listener, an option that a listener sets for a copy of an engine, a dialect, a Django database backend or a search client's `connection_class`, `node_class` or serializer of your own, or a method replaced on a driver's class itself;
   - one pool that reaches several databases: a `creator` that picks one for each request, or `sqlite://`, one in-memory database for each thread;
   - OpenSearch's document-level security under one client or one `cache_namespace`.
-- **A `cache_namespace` names one data source.** On SQL the engine's host, port and database, and what its URL adds behind a `?`, are in the key beside it, and on Django the alias, so two of them share nothing. On MongoDB and the search engines two clients under one namespace share: give each cluster a name of its own.
+- **A `cache_namespace` names one data source.** On SQL the engine's user, host, port and database, and what its URL adds behind a `?`, are in the key beside it (no password or token is, and a key is a digest), and on Django the alias, so two of them share nothing. On MongoDB and the search engines two clients under one namespace share: give each cluster a name of its own.
 - A bound value enters the key by an exact text: JSON, with a `Decimal`, a date or time, a `UUID`, bytes and an
   `Enum` member written with their type (MongoDB: the query's BSON). A value with no exact text (a set, a numpy array,
   any other object) keeps that request out of the cache: it is counted each time. A store is handed only a SHA-256

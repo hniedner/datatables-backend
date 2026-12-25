@@ -119,7 +119,7 @@ def _is_true(expression: object) -> bool:
     also an empty one, as ``$setIntersection`` gives. What else an operator makes is not worked out here."""
     if isinstance(expression, dict):
         return _is_object(cast('Query', expression)) or _is_true_by(*next(iter(cast('Query', expression).items())))
-    return isinstance(expression, list) or _is_a_true_value(expression)  # a list is true, whatever is in it
+    return _is_a_true_value(expression)  # a list too, whatever is in it
 
 
 def _is_a_true_value(value: object) -> bool:

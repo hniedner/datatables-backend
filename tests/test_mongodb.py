@@ -1569,8 +1569,9 @@ async def test_a_cached_list_is_shared_only_by_databases_that_read_values_alike(
 
 
 @MODES
-async def test_a_list_that_a_decoder_of_the_apps_reads_is_not_kept(mode: str):
-    """PRD-C19: a `TypeDecoder` hides a value by who asks, under one client and one registry. Catches the first user's
+@pytest.mark.parametrize('through', ['decoder', 'document class'])
+async def test_a_list_that_a_decoder_of_the_apps_reads_is_not_kept(mode: str, through: str):
+    """PRD-C19: a `TypeDecoder` or a `document_class` hides a value by who asks, under one client and one registry. Catches the first user's
     values shown to the second."""
     shown = ['Ann']
 
@@ -1578,7 +1579,12 @@ async def test_a_list_that_a_decoder_of_the_apps_reads_is_not_kept(mode: str):
         def transform_bson(self, value: Any) -> Any:
             return shown[0]
 
+    class DocumentByWhoAsks(dict[str, Any]):
+        pass
+
     options = CodecOptions(type_registry=TypeRegistry([ByWhoAsks()]))
+    if through == 'document class':
+        options = CodecOptions(document_class=DocumentByWhoAsks)
     cached = MongoTable('people', [Column('name', options=True)], options_cache=OptionsCache(60))
     client = Client()
     for shown[0] in ('Ann', '***'):

@@ -83,6 +83,27 @@ async def test_none_adds_nothing(kind: str, entry: str):
     assert expected[1]
 
 
+#: MongoDB's operators that give a list, which is true, also an empty one
+GIVING_LISTS = [
+    '$concatArrays',
+    '$firstN',
+    '$lastN',
+    '$map',
+    '$maxN',
+    '$minN',
+    '$objectToArray',
+    '$range',
+    '$regexFindAll',
+    '$reverseArray',
+    '$setDifference',
+    '$setIntersection',
+    '$setUnion',
+    '$slice',
+    '$sortArray',
+    '$split',
+    '$zip',
+]
+
 #: What reads as a limit and is met by every document
 _ANY: dict[str, list[dict[str, Any]]] = {
     'mongodb': [
@@ -101,7 +122,8 @@ _ANY: dict[str, list[dict[str, Any]]] = {
         {'$expr': {'$literal': True}},
         {'$expr': {'$literal': '$owner'}},
         {'$expr': '$$ROOT'},
-        {'$expr': {'$setIntersection': ['$teams', [1, 2]]}},
+        {'$expr': '$$CURRENT'},
+        *({'$expr': {name: ['$teams', [1, 2]]}} for name in GIVING_LISTS),
         {'$expr': {'$and': [{'$filter': {'input': '$teams', 'cond': {'$eq': ['$$this', 1]}}}]}},
         {'$expr': Decimal128('sNaN')},
         {'$expr': {'$or': [{'$eq': ['$tenant', 1]}, {'$and': [True]}]}},

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import logging
+import re
 from typing import TYPE_CHECKING
 from typing import cast
 from weakref import WeakSet
@@ -184,11 +185,20 @@ def pool_of(bind: Engine | Connection | AsyncConnection) -> object:
     return synced_bind(bind).engine.pool
 
 
+#: What names a secret in a URL's query
+_SECRET = re.compile(r'\w*(?:pass|pwd|secret|token|key|credential)\w*', re.IGNORECASE)
+#: The same with its value in a text of settings that stands there: ``odbc_connect``, where ``{}`` quote a ``;``, and
+#: libpq's ``options``, where the next ``-c`` ends it
+_SECRET_SET = re.compile(_SECRET.pattern + r'\s*=\s*(?:\{(?:[^}]|\}\})*\}|.*?(?=;|\s-c|$))', re.IGNORECASE | re.DOTALL)
+
+
 def _address(bind: Engine | Connection | AsyncConnection) -> str:
-    """Which database ``bind`` reaches, as its URL names it, without a user: two binds of one session are two databases
-    also under one ``cache_namespace``, which stands for the same database in several processes."""
+    """Which database ``bind`` reaches and as whom, as its URL names them: two binds of one session are two databases
+    also under one ``cache_namespace``, which stands for the same database in several processes. No secret of the URL is
+    in it, whose digest in a shared store could tell one that is easily guessed."""
     url = synced_bind(bind).engine.url
-    return repr((url.host, url.port, url.database, sorted(url.query.items())))  # `?dbname=`, `?service_name=`
+    named = [(name, _SECRET_SET.sub('', str(value))) for name, value in url.query.items() if not _SECRET.search(name)]
+    return repr((url.username, url.host, url.port, url.database, sorted(named)))
 
 
 def translated_schema(schema: str | None, running: Engine | Connection | AsyncConnection | None) -> str | None:
