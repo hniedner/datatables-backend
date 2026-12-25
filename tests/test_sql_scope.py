@@ -110,6 +110,7 @@ from .conftest import nearest
 from .conftest import ranking
 from .conftest import request
 from .conftest import words_search
+from .test_limits_sql import Hidden
 from .test_sql import ids
 
 # -- the tables: people of two tenants, and what an app keeps beside them ---
@@ -1465,6 +1466,23 @@ def _upto(element: Upto, compiler: Any, **kw: Any) -> str:
     return f'people.id <= {compiler.process(bindparam("id", element.last), **kw)}'
 
 
+class OnSQLite(ColumnElement[bool]):
+    """A construct of the app's that it writes for its own database alone."""
+
+    type = Boolean()
+    inherit_cache = False
+
+
+@compiles(OnSQLite, 'sqlite')
+def _on_sqlite(_element: OnSQLite, _compiler: Any, **_kw: Any) -> str:
+    return 'people.id = 2'
+
+
+def test_a_construct_for_one_database_is_written_for_it(db: Databases):
+    """PRD-F31: catches the check of a statement without a cache key asking for another database's SQL."""
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=OnSQLite())) == [2]
+
+
 def test_a_value_only_a_construct_of_the_apps_knows_is_not_sent_for_another(db: Databases):
     """PRD-F31: SQLAlchemy sends one value for a name, so the base filter's 1 would be the scope's 4. Catches rows the
     base filter leaves out. One such construct, or two of one value, answer."""
@@ -2344,30 +2362,15 @@ def test_a_table_that_one_limit_joins_is_not_read_in_a_subquery_of_the_other(db:
     assert ids(table_of(people, base_filter=and_(joins, apart)).fetch_sync(request('id'), db.session)) == sorted(both)
 
 
-class Wrapped(ColumnElement[bool]):
-    """A construct of the app's that shows SQLAlchemy nothing of what it holds."""
-
-    type = Boolean()
-    inherit_cache = False
-
-    def __init__(self, held: Any) -> None:
-        self.held = held
-
-
-@compiles(Wrapped)
-def _wrapped(element: Wrapped, compiler: Any, **kw: Any) -> str:
-    return f'({compiler.process(element.held, **kw)})'
-
-
 def test_a_subquery_in_a_construct_of_the_apps_is_refused_beside_a_limit_that_joins(db: Databases):
     """PRD-F31: SQLAlchemy ties a subquery inside it to the joined row as well. Catches a blocked person shown, and a
     construct without a subquery refused."""
     joins = and_(profiles.c.person_id == people.c.id, profiles.c.user == USER)
     group = exists().where(profiles.c.person_id == people.c.id, profiles.c.group_id == teams.c.id, teams.c.id > 0)
-    for base, scope in ((Wrapped(~group), joins), (joins, Wrapped(~group))):
+    for base, scope in ((Hidden(~group), joins), (joins, Hidden(~group))):
         with pytest.raises(SchemaError, match='joins profiles to the source, and a subquery of'):
             table_of(people, base_filter=base).fetch_sync(request('id'), db.session, scope=scope)
-    simple = Wrapped(people.c.id > 0)
+    simple = Hidden(people.c.id > 0)
     shown = table_of(people, base_filter=joins).fetch_sync(request('id'), db.session, scope=simple)
     assert ids(shown) == db.paired(people, joins)
 
@@ -3009,8 +3012,9 @@ def test_a_stored_total_that_is_no_count_is_counted_again(db: Databases, stored:
         people.c.tenant == any_(postgresql.array([1, 2])),
         people.c.id.in_(select(people.c.id).order_by(people.c.id).limit(3)),
         func.current_date() > people.c.tenant,
+        people.c.name.op('NOT REGEXP')('^a'),
     ],
-    ids=['full text', 'an array', 'a number of rows', 'the day'],
+    ids=['full text', 'an array', 'a number of rows', 'the day', 'an operator in words'],
 )
 def test_a_common_limit_that_answers_everybody_alike_keeps_its_cache(limit: Any):
     """PRD-C15: catches a total counted again on each request without a reason, where 2.7.0 kept it. Not through the

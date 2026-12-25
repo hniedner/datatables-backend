@@ -175,6 +175,8 @@ async def test_an_or_with_a_part_that_asks_for_nothing_is_refused_beside_another
         {'$expr': '$visible'},
         {'readers': {'$elemMatch': {'user': 1}}},
         {'levels': {'$elemMatch': {'$gt': 1}}},
+        {'readers': {'$elemMatch': {}, '$size': 2}},
+        {'tenant': 1, '$and': [{}]},
         {'$expr': {'$or': []}},
         {'$expr': 0},
         {'$expr': Decimal128('0')},

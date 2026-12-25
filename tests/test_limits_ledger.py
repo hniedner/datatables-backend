@@ -54,6 +54,7 @@ from .conftest import OLD_NAMES
 from .conftest import request
 from .limit_kinds import SIX_ROWS
 from .test_limits_sql import EitherOwner
+from .test_limits_sql import Hidden
 from .test_limits_sql import Leg
 from .test_limits_sql import Reader
 from .test_limits_sql import Sharing
@@ -197,6 +198,7 @@ FOUND: dict[str, Found] = {
         _pinned, lambda u: ~exists().where(chunks.c.doc_id == _OF.id, chunks.c.author == u)),
     'round 4: a subquery over the table that a search joins': Found(_pinned, lambda u: ~exists().where(
         shares.c.shared_id == _OF.id, shares.c.reader == users.c.user_id, users.c.realm == u)),
+    'reader: a construct that shows nothing of its subquery': Found(_pinned, lambda u: Hidden(_unread(u))),
     # what is no condition
     'wave 1 C: a value for a condition': Found(_pinned, lambda u: _OF.tenant, refused=True),
     'wave 1 D: a not_() of nothing': Found(_pinned, lambda u: not_(and_(true(), _OF.id < 0)) if u == 1 else true()),

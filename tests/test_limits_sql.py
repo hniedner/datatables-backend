@@ -36,6 +36,7 @@ import sqlalchemy
 from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
+from sqlalchemy import ColumnElement
 from sqlalchemy import Connection
 from sqlalchemy import Date
 from sqlalchemy import Engine
@@ -280,6 +281,21 @@ def _exists_for(c: Reach, reader: int) -> Any:
         .where(Sharing.shared_id == c('id'))
         .exists()
     )
+
+
+class Hidden(ColumnElement[bool]):
+    """A construct of the app's that shows SQLAlchemy nothing of what it holds."""
+
+    type = Boolean()
+    inherit_cache = False
+
+    def __init__(self, held: Any) -> None:
+        self.held = held
+
+
+@compiles(Hidden)
+def _hidden(element: Hidden, compiler: Any, **kw: Any) -> str:
+    return f'({compiler.process(element.held, **kw)})'
 
 
 class EitherOwner(FunctionElement[bool]):

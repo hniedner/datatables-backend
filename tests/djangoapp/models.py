@@ -542,8 +542,11 @@ class SubFolder(Folder):
 
 
 class Deed(models.Model):
-    """A document whose owner and creator are both authors, so that one relation can take the other's table."""
+    """A document whose owner and creator are both authors, so that one relation can take the other's table. Its key is
+    not its first column."""
 
+    place = models.IntegerField(default=99)
+    id = models.BigAutoField(primary_key=True)
     owner = models.ForeignKey(Author, models.CASCADE, related_name='+')
     creator = models.ForeignKey(Author, models.CASCADE, related_name='+')
     readers = models.ManyToManyField(Author)

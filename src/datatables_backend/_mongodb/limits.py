@@ -31,7 +31,7 @@ def filter_limit(limit: object, argument: str) -> Query | None:
     query = document_limit(limit, argument)
     if _joins_no_list(query):
         raise SchemaError(f'{argument} holds an $and or an $or of something else than a list of filters.')
-    if query is not None and _admits_all(query):
+    if _admits_all(query):
         raise asks_for_nothing(argument)
     if _holds_an_open_or(query):
         raise SchemaError(

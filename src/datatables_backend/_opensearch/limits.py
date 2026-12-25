@@ -64,7 +64,7 @@ def query_limit(limit: object, argument: str) -> dict[str, object] | None:
     query = document_limit(limit, argument)
     if (wrong := next(_wrong(query), None)) is not None:
         raise SchemaError(f'{argument} holds {wrong}')
-    if query is not None and _admits_all(query):
+    if _admits_all(query):
         raise asks_for_nothing(argument)
     return query
 
