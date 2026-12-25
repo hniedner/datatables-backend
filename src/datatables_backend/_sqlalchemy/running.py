@@ -4,7 +4,6 @@ statements, and what a cache key reads of the connection (PRD-C15, PRD-C17, PRD-
 from __future__ import annotations
 
 from collections.abc import Mapping
-from collections.abc import Sequence
 import logging
 from typing import TYPE_CHECKING
 from typing import cast
@@ -21,12 +20,10 @@ from ..cache import AsyncWaits
 from ..cache import SyncWaits
 from ..cache import cache_identity
 from ..cache import cache_key
-from ..cache import exact_json
 from .compiled import COMPILED
 from .compiled import asks_a_function
-from .compiled import compiled_once
 from .inside import called
-from .sent import values_sent
+from .sent import written_out
 from .session import asks_the_session
 from .shared_names import LIBRARY_NAMES
 from .shared_names import refuse_shared_names
@@ -264,19 +261,16 @@ def bound_by(statement: ClauseElement) -> dict[str, object]:
 
 
 def _key_text(statement: _Counted, dialect: Dialect, table: str) -> str | None:
-    """A statement as a cache key writes it: its SQL as ``dialect`` compiles it, then every value the database is sent
-    for it, exact, read from this request's statement (an app may change a bound value between requests); None for one
-    with no exact text, for one asked of a function when it is sent, and for SQL that may ask the session. Where the SQL
-    marks a value by its place alone (``?``), the names in the order of their places say which goes where."""
-    compiled, key = compiled_once(statement, dialect)
-    sql = str(compiled)
-    asked = 'a bindparam() with callable_' if asks_a_function(compiled, key) else asks_the_session(sql, dialect.name)
+    """A statement as a cache key writes it: the SQL and all the values the database is sent for it, exact
+    (``written_out``), of this request's statement, compiled anew; None where one has no exact text or is asked of a
+    function when it is sent, and for SQL that may ask the session."""
+    compiled = statement.compile(dialect=dialect)
+    sql, values = written_out(compiled)
+    asked = 'a bindparam() with callable_' if asks_a_function(compiled, None) else asks_the_session(sql, dialect.name)
     if asked is not None:
         note_uncached(table, asked)
         return None
-    places = cast('Sequence[str] | None', getattr(compiled, 'positiontup', None))
-    exact = exact_json([places and list(places), sorted(values_sent(compiled, key).items())])
-    return None if exact is None else f'{sql} {exact}'
+    return None if values is None else f'{sql} {values}'
 
 
 #: The methods by which a type changes a value it reads, or stands for another that may

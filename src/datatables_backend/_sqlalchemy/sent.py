@@ -18,29 +18,41 @@ if TYPE_CHECKING:
     from sqlalchemy import BindParameter
     from sqlalchemy.engine import Compiled
     from sqlalchemy.engine import Dialect
-    from sqlalchemy.sql.cache_key import CacheKey
+    from sqlalchemy.sql.compiler import SQLCompiler
 
 
-def values_sent(compiled: Compiled, key: CacheKey | None) -> dict[str, object]:
-    """What the database is sent for each value of a statement kept as ``compiled``, by its name as SQLAlchemy has it
-    before it escapes one for the driver: what its type makes now of the value in ``key``, this request's statement, as
-    the Python of a type of the app's may read who asks. SQLAlchemy 2.1 keeps a value that ``.params()`` gives on the
-    statement and hands it over with the key; 2.0's key has none.
+def written_out(compiled: Compiled) -> tuple[str, str | None]:
+    """The SQL of ``compiled``, a statement compiled for this request, and all it is sent with, as one exact text. Both
+    are SQLAlchemy's own last form of them (``construct_expanded_state``), taken whole and never picked out by a name: a
+    name may be escaped for the driver, shared or missing, and a value left out would show one user another's total.
+    Where the SQL marks a value by its place alone (``?``), the names in the order of their places say which goes where.
+    The type of each value stands beside them, and what a type of the app's makes of one now, as its Python may read who
+    asks. None for the text where a value has no exact one."""
+    state = cast('SQLCompiler', compiled).construct_expanded_state()
+    given = cast('Mapping[str, object]', state.parameters)
+    return state.statement, exact_json([state.positiontup, sorted(given.items()), _by_type(compiled)])
 
-    Raises:
-        KeyError: a value is not found, so that nobody takes the others for all of them.
-    """
-    given = cast('Mapping[str, object] | None', getattr(key, 'params', None))
-    listed = None if key is None else key.bindparams
-    values = cast(
-        'Mapping[str, object]', compiled.construct_params(given, extracted_parameters=listed, escape_names=False)
-    )
+
+def _by_type(compiled: Compiled) -> list[object]:
+    """The type of each value of ``compiled`` in their order, and of an app's type what it makes of the value."""
     binds = cast('Mapping[BindParameter[object], str]', getattr(compiled, 'bind_names', {}))
-    return {
-        # the bind itself has no exact text, so nothing is kept
-        name: bind if _is_written_by_the_app(bind) else sent_as(bind, values[name], compiled.dialect)
+    values = cast('Mapping[str, object]', compiled.construct_params(escape_names=False))
+    return [
+        [type(bind.type).__qualname__, _made(bind, values[name], compiled.dialect)]
+        if _is_the_apps(bind)
+        else repr(bind.type)
         for bind, name in binds.items()
-    }
+    ]
+
+
+def _is_the_apps(bind: BindParameter[object]) -> bool:
+    return any(map(is_of_the_app, types_within(bind.type)))
+
+
+def _made(bind: BindParameter[object], value: object, dialect: Dialect) -> object:
+    """What the app's type of ``bind`` makes of ``value``; the bind itself, which has no exact text, where the type
+    writes it into the SQL as its Python likes (``literal_execute``)."""
+    return bind if bind.literal_execute else sent_as(bind, value, dialect)
 
 
 def sent_as(bind: BindParameter[object], value: object, dialect: Dialect) -> object:
@@ -50,11 +62,6 @@ def sent_as(bind: BindParameter[object], value: object, dialect: Dialect) -> obj
     listed = cast('Sequence[Sequence[object]]', value or ())
     kinds = cast('Sequence[TypeEngine[object]] | None', getattr(bind.type, 'types', None))
     return [_row(kinds, each, dialect) if kinds else _processed(bind.type, each, dialect) for each in listed]
-
-
-def _is_written_by_the_app(bind: BindParameter[object]) -> bool:
-    """Whether a type of the app's writes the value into the SQL itself, as its Python likes (``literal_execute``)."""
-    return bind.literal_execute and any(map(is_of_the_app, types_within(bind.type)))
 
 
 def _row(kinds: Sequence[TypeEngine[object]], row: Sequence[object], dialect: Dialect) -> list[object]:

@@ -3,6 +3,8 @@ the expression types the other modules read."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from collections.abc import Mapping
 from itertools import chain
 from typing import TYPE_CHECKING
 from typing import cast
@@ -22,7 +24,6 @@ from sqlalchemy.types import TypeEngine
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from collections.abc import Mapping
 
     from sqlalchemy.engine import Dialect
 
@@ -42,15 +43,22 @@ def impl_of(declared: TypeEngine[object]) -> TypeEngine[object]:
 
 
 def types_within(kind: object) -> Iterator[TypeEngine[object]]:
-    """``kind`` and every type inside it: a decorator's, a variant's for each database and an array's items'."""
-    if isinstance(kind, TypeEngine):
-        yield cast('TypeEngine[object]', kind)
-        yield from chain.from_iterable(map(types_within, _inside(cast('object', kind))))
+    """``kind`` and every type inside it, whatever it calls them: a decorator's, a variant's for each database, an
+    array's items', those of a list of tuples."""
+    seen, waiting = set[int](), [kind]
+    while waiting:
+        each = waiting.pop()
+        if isinstance(each, TypeEngine) and id(cast('object', each)) not in seen:
+            seen.add(id(cast('object', each)))
+            yield cast('TypeEngine[object]', each)
+            waiting.extend(chain.from_iterable(map(_listed, vars(cast('object', each)).values())))
 
 
-def _inside(kind: object) -> list[object]:
-    variants = cast('Mapping[str, object]', getattr(kind, '_variant_mapping', {}))
-    return [getattr(kind, 'impl', None), getattr(kind, 'item_type', None), *variants.values()]
+def _listed(held: object) -> Iterable[object]:
+    """What an attribute of a type holds, in a list or a mapping or by itself."""
+    if isinstance(held, Mapping):
+        return cast('Mapping[object, object]', held).values()
+    return cast('Iterable[object]', held) if isinstance(held, list | tuple) else (held,)
 
 
 def defines(kind: TypeEngine[object], methods: frozenset[str]) -> bool:

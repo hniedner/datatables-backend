@@ -46,6 +46,7 @@ from datatables_backend import FullTextSearch
 from datatables_backend import OptionsCache
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
+from datatables_backend._sqlalchemy.sent import written_out
 from datatables_backend.sqlalchemy import ChildText
 from datatables_backend.sqlalchemy import SQLTable
 
@@ -342,6 +343,24 @@ def test_a_limit_is_sent_as_sqlalchemy_writes_it_and_stays_as_it_was(ledger: Leg
                 assert sql in statement
                 assert values <= Counter(map(repr, given))
             assert written(connection, limit) == before
+
+
+@pytest.mark.parametrize('name', [name for name, found in FOUND.items() if not found.refused])
+def test_a_cache_key_holds_the_sql_and_the_values_that_the_driver_gets(ledger: Leg, name: str):
+    """PRD-C15: catches a key made of anything but what is sent: a value left out, or read as another. Not through the
+    public API, which shows no key."""
+    with ledger.engine.connect() as connection:
+        keys = []
+        for u in (1, 2):
+            asked = select(docs.c.id).where(FOUND[name].scope(u))
+            sql, values = written_out(asked.compile(dialect=connection.dialect))
+            with listening(connection) as sent:
+                connection.execute(asked, execution_options={'compiled_cache': None}).all()
+            ((received, given),) = sent
+            assert _unnumbered(sql) == received
+            keys.append((sql, values, received, given))
+        one, other = keys
+        assert (one[:2] == other[:2]) == (one[2:] == other[2:])
 
 
 class Lowered(String):
