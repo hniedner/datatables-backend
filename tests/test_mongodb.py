@@ -433,7 +433,7 @@ class Client:
 
 
 # whose classes alone a cache serves (`sends_as_written`)
-for stands_in in (Database, AsyncDatabase, Client):
+for stands_in in (Calls, Database, AsyncDatabase, Client):
     stands_in.__module__ = 'pymongo.stand_in'
 
 

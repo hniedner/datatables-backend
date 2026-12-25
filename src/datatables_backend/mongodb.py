@@ -156,11 +156,7 @@ _NATURAL: Query = {'$natural': 1}
 
 
 #: PyMongo's classes
-_PACKAGES = ('pymongo.',)
-#: The methods by which a database or a client leads to a query
-_SENDING = frozenset(
-    ('aggregate', 'command', 'get_collection', 'get_database', 'with_options', '__getitem__', '__getattr__')
-) | {'__getattribute__'}
+_PACKAGES = frozenset(('pymongo',))
 
 
 class _Mongo[DB: Database[Any] | AsyncDatabase[Any]]:
@@ -194,7 +190,7 @@ class _Mongo[DB: Database[Any] | AsyncDatabase[Any]]:
     def _changes(self, encoded: bytes) -> str | None:
         """What may answer two users of one key differently, in words for the log: a class of the app's around the
         database, or the roles of the client's own user, where the ``cache_namespace`` stands for several clients."""
-        if not all(sends_as_written(each, _PACKAGES, _SENDING) for each in (self.database, self._client)):
+        if not all(sends_as_written(each, _PACKAGES) for each in (self.database, self._client)):
             return f'the class {type(self.database).__name__} of your own'
         return '$$USER_ROLES' if self.namespace is not None and b'$$USER_ROLES' in encoded else None
 

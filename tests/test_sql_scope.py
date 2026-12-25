@@ -2823,13 +2823,6 @@ class OfTenant(Session):
         return super().execute(statement.options(with_loader_criteria(Person, Person.id <= self.last)), *args, **given)
 
 
-class Renamed(Session):
-    """A session of the app's that sends each statement as it is."""
-
-    def close(self) -> None:
-        super().close()
-
-
 class ConnectionOfTenant(Connection):
     """A connection of the app's that adds the user's rows itself."""
 
@@ -2882,18 +2875,25 @@ def test_a_class_made_from_sqlalchemys_that_sends_statements_itself_shares_no_ca
     assert totals == [1, 3]
 
 
-def test_a_session_class_that_sends_each_statement_as_it_is_keeps_its_cache(db: Databases):
-    """PRD-C15: catches the cache unused for a class of the app's that only has another `close()`."""
-    engine = db.session.connection().engine
-    table = SQLTable(people, [Column('id')], total_cache=TotalCache(60))
-    searched = request('id', column_search={'id': {'value': '1'}})
-    totals = []
+@pytest.mark.parametrize(
+    'handle',
+    [
+        lambda engine: sessionmaker(engine)(),
+        lambda engine: scoped_session(sessionmaker(engine)),
+        type('Session', (Session,), {'__module__': 'sqlmodel.orm.session', 'execute': Session.execute}),
+        lambda engine: engine.connect(),
+    ],
+    ids=['of-a-sessionmaker', 'of-a-scoped-session', 'of-sqlmodel', 'a-connection'],
+)
+def test_a_handle_whose_classes_are_known_keeps_its_cache(db: Databases, handle: Callable[[Engine], Any]):
+    """PRD-C15: catches the cache unused for the handles that apps have, as SQLAlchemy makes a class for each maker."""
+    engine, store = db.session.connection().engine, Store()
+    table = SQLTable(people, [Column('id')], total_cache=store)
     for _ in range(2):
-        with Renamed(engine) as session:
-            totals.append(table.fetch_sync(searched, session).recordsTotal)
-            session.execute(people.delete().where(people.c.id == 4))
-            session.commit()
-    assert totals == [4, 4]
+        opened = handle(engine)
+        table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), opened)
+        opened.close()
+    assert store.puts == 1
 
 
 async def test_an_async_session_inside_a_class_of_the_apps_shares_no_cache_entry(db: Databases):

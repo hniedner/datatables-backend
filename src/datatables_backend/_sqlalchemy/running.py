@@ -238,13 +238,8 @@ async def connected(waits: Waits) -> Dialect:
     return dialect
 
 
-#: SQLAlchemy's classes, and SQLModel's session, whose ``execute()`` only hands on
-_PACKAGES = ('sqlalchemy.', 'sqlmodel.')
-#: The methods by which a session or a connection sends a statement
-_SENDING = frozenset({
-    'execute', 'scalar', 'scalars', 'stream', 'stream_scalars', 'connection', 'exec_driver_sql', '__getattribute__',
-    '_execute_internal', '_execute_20', '_execute_clauseelement', '_connection_for_bind',
-})  # fmt: skip
+#: SQLAlchemy's classes, and the sessions of SQLModel and Flask-SQLAlchemy, which send each statement as it is
+_PACKAGES = frozenset(('sqlalchemy', 'sqlmodel', 'flask_sqlalchemy'))
 #: The execution option by which a table over this one says why nothing may be kept (``DjangoTable``)
 UNKEPT = 'datatables_unkept'
 
@@ -252,7 +247,7 @@ UNKEPT = 'datatables_unkept'
 def _session_changes(source: object) -> str | None:
     """What of the app's may change a statement on its way through the session, as one that adds the user's tenant to
     each, in words for the log; None for nothing. Each object from ``source`` to the session it stands for is asked."""
-    if not sends_as_written(source, _PACKAGES, _SENDING):
+    if not sends_as_written(source, _PACKAGES):
         return f'the class {type(source).__name__} of your own'
     scoped = getattr(source, 'registry', None)
     held = cast('object', scoped() if callable(scoped) else getattr(source, 'sync_session', source))
@@ -268,7 +263,7 @@ def _engine_changes(running: Engine | Connection | AsyncConnection) -> str | Non
     synced = synced_bind(running)
     if getattr(synced.dispatch, 'before_execute', False):
         return 'a before_execute listener of the engine'
-    own = next((each for each in (running, synced) if not sends_as_written(each, _PACKAGES, _SENDING)), None)
+    own = next((each for each in (running, synced) if not sends_as_written(each, _PACKAGES)), None)
     told = synced.get_execution_options().get(UNKEPT)
     return cast('str | None', told) if own is None else f'the class {type(own).__name__} of your own'
 

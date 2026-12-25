@@ -6,13 +6,14 @@ from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Collection
 from collections.abc import Coroutine
+from collections.abc import Iterable
 from dataclasses import dataclass
 import datetime
 from decimal import Decimal
 import enum
+from functools import partial
 import hashlib
 import inspect
-from itertools import chain
 import json
 import logging
 import threading
@@ -375,14 +376,26 @@ def note_uncached(table: str, asked: str) -> None:
     )
 
 
-def sends_as_written(handle: object, packages: tuple[str, ...], methods: frozenset[str]) -> bool:
-    """Whether ``handle``, through which a table sends its statements, hands them on as they are: it is of a class of
-    ``packages`` (``'sqlalchemy.'``), or of one made from it that has none of ``methods`` of its own. A class of the
-    app's may add each user's tenant to a statement after the key of a cache was made of it (PRD-C15)."""
-    own = [each for each in type(handle).__mro__ if not f'{each.__module__}.'.startswith((*packages, 'builtins.'))]
-    from_them = any(f'{each.__module__}.'.startswith(packages) for each in type(handle).__mro__)
-    named = chain(getattr(handle, '__dict__', ()), chain.from_iterable(map(vars, own)))
-    return from_them and methods.isdisjoint(named)
+#: Of which a class of a driver's may be made besides
+_PLAIN = frozenset(('builtins', 'typing', 'abc', 'collections'))
+
+
+def sends_as_written(handle: object, packages: frozenset[str]) -> bool:
+    """Whether ``handle``, through which a table sends its statements, is known to hand them on as they are: each class
+    it is made of is of ``packages`` (``'sqlalchemy'``), and none of its methods is replaced on the object itself. A
+    class of the app's may add each user's tenant to a statement after the key of a cache was made of it (PRD-C15). What
+    it does is not asked: whatever is not known is answered without a cache, which is slower and never wrong."""
+    made_of = {each.__module__.partition('.')[0] for each in type(handle).__mro__}
+    known = made_of <= packages | _PLAIN and not made_of.isdisjoint(packages)
+    return known and not any(map(partial(_is_a_method, type(handle)), _own_names(handle)))
+
+
+def _own_names(handle: object) -> Iterable[str]:
+    return cast('Iterable[str]', getattr(handle, '__dict__', ()))
+
+
+def _is_a_method(kind: type, name: str) -> bool:
+    return callable(cast('object', getattr(kind, name, None)))
 
 
 def _forget(owner: int) -> None:

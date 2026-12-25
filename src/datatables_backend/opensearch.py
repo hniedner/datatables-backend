@@ -246,9 +246,8 @@ class AsyncVectorMappingClient(Protocol):
     def indices(self) -> AsyncPlainMappings | AsyncDefaultsMappings: ...
 
 
-#: The clients' own classes, and the methods by which one sends a search
-_PACKAGES = ('opensearchpy.', 'elasticsearch.')
-_SENDING = frozenset(('search', 'count', 'perform_request', '__getattribute__'))
+#: The clients' own classes
+_PACKAGES = frozenset(('opensearchpy', 'elasticsearch'))
 
 
 class _SyncOS(SyncWaits):
@@ -1095,7 +1094,7 @@ class SearchTable:
         index, with ``facts`` that shape the answer; None where it has no exact text, which is then not cached."""
         if sent is None:
             return None
-        if not sends_as_written(waits.client, _PACKAGES, _SENDING):
+        if not sends_as_written(waits.client, _PACKAGES):
             return note_uncached(self._index, f'the class {type(waits.client).__name__} of your own')
         identity = waits.identity
         return None if identity is None else cache_key('opensearch', identity, self._index, facts, sent)
