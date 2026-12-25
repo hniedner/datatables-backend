@@ -27,10 +27,11 @@ from ..protocol import SchemaError
 if TYPE_CHECKING:
     from sqlalchemy.engine import Dialect
 
-#: A quoted text or name, a ``CASE`` with no other in it, and the innermost parentheses: what holds its own ``OR``
+#: A comment, a quoted text or name, a ``CASE`` with no other in it, and the innermost parentheses: what holds its
+#: own ``OR``
 _CLOSED = re.compile(
-    r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\([^()'"`]*\)|\bcase\b(?:(?!\bcase\b)[^'"`()])*?\bend\b""",
-    re.IGNORECASE,
+    r"""/\*.*?\*/|--[^\n]*|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\([^()'"`]*\)|\bcase\b(?:(?!\bcase\b)[^'"`()])*?\bend\b""",
+    re.IGNORECASE | re.DOTALL,
 )
 _OR = r'\bx?or\b'
 _AND_OR = r'\b(?:x?or|and)\b'
@@ -75,11 +76,15 @@ def _taken(element: object) -> Iterable[object]:
 
 
 def _conditions_beside(read: Select[tuple[object]]) -> Iterable[object]:
-    """The conditions of ``read`` that stand beside another. To those of a mapped class SQLAlchemy may add its own,
-    for a class that shares its table with others (single-table inheritance)."""
+    """The conditions of ``read`` that stand beside another. To those of a mapped class that shares its table with its
+    parent (single-table inheritance) SQLAlchemy adds its own."""
     held = conditions_read(read)
-    adds = cast('dict[str, object]', getattr(read, '_propagate_attrs', {})).get('compile_state_plugin') == 'orm'
-    return chain.from_iterable(held if adds else map(_several, held))
+    return chain.from_iterable(held if any(map(_shares_its_table, iterate(read))) else map(_several, held))
+
+
+def _shares_its_table(element: object) -> bool:
+    mapper = cast('object', getattr(element, '_annotations', {}).get('parentmapper'))
+    return getattr(mapper, 'single', False) is True
 
 
 def _several(parts: Iterable[object]) -> list[object]:
@@ -111,8 +116,16 @@ def _said(element: object, dialect: Dialect | None) -> str:
     if is_text(element):
         return str(element)
     if is_of_the_app(element):
-        return '' if dialect is None else str(cast('ClauseElement', element).compile(dialect=dialect))
+        return '' if dialect is None else _written_alone(cast('ClauseElement', element), dialect)
     return own_operator(element) or ''
+
+
+def _written_alone(element: ClauseElement, dialect: Dialect) -> str:
+    """The SQL of a construct of the app's; nothing for one that can only be written inside a statement."""
+    try:
+        return str(element.compile(dialect=dialect))
+    except Exception:  # whatever the app's own function raises
+        return ''
 
 
 def _open(sql: str) -> str:

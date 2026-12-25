@@ -155,7 +155,7 @@ chunks = Table(
     SQLColumn('author', Integer),
     SQLColumn('body', String(20)),
     SQLColumn('model', Integer),
-    SQLColumn('vector', LargeBinary),
+    SQLColumn('vector', LargeBinary, quote=True),
 )
 models = Table(
     'dtb_test_limits_models',

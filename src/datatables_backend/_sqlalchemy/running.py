@@ -10,7 +10,6 @@ from collections.abc import Mapping
 from collections.abc import MutableMapping
 from collections.abc import Sequence
 from collections.abc import Sized
-from itertools import chain
 import logging
 import threading
 from typing import TYPE_CHECKING
@@ -33,6 +32,8 @@ from ..cache import cache_identity
 from ..cache import cache_key
 from ..cache import exact_json
 from .session import asks_the_session
+from .stored import defines
+from .stored import types_within
 
 if TYPE_CHECKING:
     from sqlalchemy import BindParameter
@@ -368,7 +369,7 @@ def _bound(bind: BindParameter[object], value: object, dialect: Dialect) -> obje
 
 def _is_written_by_the_app(bind: BindParameter[object]) -> bool:
     """Whether a type of the app's writes the value into the SQL itself, as its Python likes (``literal_execute``)."""
-    return bind.literal_execute and any(map(is_of_the_app, _within(bind.type)))
+    return bind.literal_execute and any(map(is_of_the_app, types_within(bind.type)))
 
 
 def _row(kinds: Sequence[TypeEngine[object]], row: Sequence[object], dialect: Dialect) -> list[object]:
@@ -387,37 +388,23 @@ def _processed(kind: TypeEngine[object], value: object, dialect: Dialect) -> obj
 
 
 def _is_told_by(sent: object, kind: TypeEngine[object]) -> bool:
-    return exact_json([sent]) is not None or any(map(is_of_the_app, _within(kind)))
+    return exact_json([sent]) is not None or any(map(is_of_the_app, types_within(kind)))
 
 
 def _decorated(kind: TypeDecorator[object], value: object, dialect: Dialect) -> object:
-    own = kind._has_bind_processor  # pyright: ignore[reportPrivateUsage]  # whether it writes `process_bind_param`
+    own = type(kind).process_bind_param is not TypeDecorator.process_bind_param  # pyright: ignore[reportUnknownMemberType]
     held = cast('object', kind.process_bind_param(value, dialect)) if own else value
     return _processed(kind.load_dialect_impl(dialect), held, dialect)
 
 
-def _within(kind: object) -> Iterator[TypeEngine[object]]:
-    """``kind`` and every type inside it: a decorator's, a variant's for each database and an array's items'."""
-    if isinstance(kind, TypeEngine):
-        yield cast('TypeEngine[object]', kind)
-        yield from chain.from_iterable(map(_within, _inside(cast('object', kind))))
-
-
-def _inside(kind: object) -> list[object]:
-    variants = cast('Mapping[str, object]', getattr(kind, '_variant_mapping', {}))
-    return [getattr(kind, 'impl', None), getattr(kind, 'item_type', None), *variants.values()]
+#: The methods by which a type changes a value it reads, or stands for another that may
+_READERS = frozenset(('process_result_value', 'result_processor', 'load_dialect_impl'))
 
 
 def is_shown_alike(column: Expr) -> bool:
     """Whether every user reads the same from ``column``'s values, so that a cache may keep its option list: not where a
     type of the app's, at any depth, changes them in Python, which may read who asks (a mask)."""
-    return not any(is_of_the_app(kind) and _reads(kind) for kind in _within(column.type))
-
-
-def _reads(kind: TypeEngine[object]) -> bool:
-    """Whether the class of ``kind`` changes a value it reads."""
-    written = [vars(each) for each in type(kind).__mro__ if not each.__module__.startswith('sqlalchemy.')]
-    return any('process_result_value' in each or 'result_processor' in each for each in written)
+    return not defines(column.type, _READERS)
 
 
 def is_of_the_app(kind: TypeEngine[object]) -> bool:

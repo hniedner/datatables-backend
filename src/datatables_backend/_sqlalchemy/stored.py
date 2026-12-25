@@ -3,6 +3,7 @@ the expression types the other modules read."""
 
 from __future__ import annotations
 
+from itertools import chain
 from typing import TYPE_CHECKING
 from typing import cast
 
@@ -20,6 +21,7 @@ from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from collections.abc import Mapping
 
     from sqlalchemy.engine import Dialect
@@ -37,6 +39,25 @@ def impl_of(declared: TypeEngine[object]) -> TypeEngine[object]:
     while isinstance(declared, TypeDecorator):  # one may decorate another
         declared = cast('TypeEngine[object]', declared.impl_instance)
     return declared
+
+
+def types_within(kind: object) -> Iterator[TypeEngine[object]]:
+    """``kind`` and every type inside it: a decorator's, a variant's for each database and an array's items'."""
+    if isinstance(kind, TypeEngine):
+        yield cast('TypeEngine[object]', kind)
+        yield from chain.from_iterable(map(types_within, _inside(cast('object', kind))))
+
+
+def _inside(kind: object) -> list[object]:
+    variants = cast('Mapping[str, object]', getattr(kind, '_variant_mapping', {}))
+    return [getattr(kind, 'impl', None), getattr(kind, 'item_type', None), *variants.values()]
+
+
+def defines(kind: TypeEngine[object], methods: frozenset[str]) -> bool:
+    """Whether a class of the app's in ``kind``, at any depth, defines one of ``methods``."""
+    classes = chain.from_iterable(type(each).__mro__ for each in types_within(kind))
+    written = (each for each in classes if not each.__module__.startswith('sqlalchemy.'))
+    return any(not methods.isdisjoint(vars(each)) for each in written)
 
 
 def as_variant(column: Expr, dialect: Dialect) -> Expr:

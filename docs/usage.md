@@ -603,7 +603,8 @@ And to get it right:
 - A subquery that hides rows, `not_in(select(...))` or `~exists()`, and reads two tables or more must use an alias of each one that the source or the
   `base_filter` reads too. SQLAlchemy ties the table itself to the statement's own, so the subquery sees one
   joined row in place of all and can hide too little: for a table over `docs.join(users)`, `u = users.alias()`, then
-  `docs.c.id.not_in(select(shares.c.doc_id).where(shares.c.user_id == u.c.id, u.c.name == 'ann'))`. The chunks of `ChildVectors` and `ChildText` need none.
+  `docs.c.id.not_in(select(shares.c.doc_id).where(shares.c.user_id == u.c.id, u.c.name == 'ann'))`. The chunks of `ChildVectors` and `ChildText` need none, but in a subquery that you
+  tie to them yourself, by `correlate(...)` or `correlate_except(...)`: read an alias of the chunks there.
 - A scope chooses rows of the table, not chunks. With `ChildVectors` or `ChildText`, a user who may see a document is
   shown its nearest chunk and finds it by the words of every chunk. Where chunks of one document have different readers, make the source and the chunk
   table subqueries over what every user of the table may read, or build a table for each group of readers.

@@ -15,6 +15,7 @@ from sqlalchemy.sql import schema
 from sqlalchemy.sql import selectable
 from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.visitors import iterate
+from sqlalchemy.types import TypeEngine
 
 from .limits import plain_element
 from .open_text import class_of
@@ -22,6 +23,7 @@ from .open_text import is_text
 from .open_text import own_operator
 from .session import FOR_ALL
 from .session import OPERATORS
+from .stored import defines
 
 #: The classes a limit may be of, by their names in the modules they are of, as the versions of SQLAlchemy differ
 _CLASSES = frozenset(
@@ -46,6 +48,8 @@ _CLASSES = frozenset(
 )
 
 
+#: The methods by which a type writes SQL, or stands for another that may
+_WRITERS = frozenset(('bind_expression', 'column_expression', 'load_dialect_impl'))
 #: What SQLAlchemy writes as text itself, in an ``exists()`` and a ``count()``
 _WRITTEN = frozenset(('*', '1'))
 
@@ -77,9 +81,16 @@ def _unknown(part: object) -> str | None:
 
 def _unknown_element(part: object) -> str | None:
     kind, operator = class_of(part), own_operator(part)
-    if kind not in _CLASSES or getattr(getattr(part, 'type', None), '_has_bind_expression', False):
+    if kind not in _CLASSES or _writes_sql(getattr(part, 'type', None)):
         return f'a limit with a {kind.__name__}'
     return None if operator is None or _is_known(operator) else f'the operator {operator}'
+
+
+def _writes_sql(kind: object) -> bool:
+    """Whether a type of the app's may write SQL around a value. It is read from the classes alone: SQLAlchemy keeps
+    what a type answers, and one asked before it met a database gives its values other SQL ever after, in the app's own
+    statements too."""
+    return isinstance(kind, TypeEngine) and defines(cast('TypeEngine[object]', kind), _WRITERS)
 
 
 def _is_known(operator: str) -> bool:

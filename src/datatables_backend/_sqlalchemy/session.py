@@ -78,7 +78,7 @@ _WHO = re.compile(
 #: temporary one, quoted or not
 _RELATION = re.compile(
     r"""(?<![\w$#])(?:
-    pg_(?!typeof\b)\w+|(?:information|performance)_schema|duckdb_\w+|sqlite_temp_\w+|sys\s*\.\s*[\w$#]+|g?v_?\$\w+
+    pg_(?!typeof\b)\w+|(?:information|performance)_schema|duckdb_\w+|sqlite_temp_\w+|sys\s*\.\s*[\w$#]+|sys(?:processes|users|logins)|g?v_?\$\w+
     |temp\s*\.\s*[\w$#]+|session_(?:privs|roles|context|variables|status)|(?:user|role|all|dba)_\w*privs
     |nls_(?:session|database|instance)_parameters
     )(?![\w$#])""",

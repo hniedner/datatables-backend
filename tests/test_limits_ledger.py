@@ -1,8 +1,9 @@
-"""Every way in which a limit of a `SQLTable` was found to show a row, a count or a value it leaves out (PRD-F31,
-PRD-C15), up to 2.8.2, each asked again of the released code: two users in turn, through one total and one options
+"""The ways in which a limit of a `SQLTable` was found to show a row or a count it leaves out (PRD-F31), up to 2.8.2,
+each asked again: two users in turn, through one total and one options
 cache, as the base filter and as the scope, and beside a table's child texts. The answer is the database's own to each
 limit alone, read by SQLAlchemy without its cache of statements; a limit may also be refused. It runs on SQLite and on
-the database of DTB_SQL_URL.
+the database of DTB_SQL_URL. Those that need a session's setting, a type of the app's, a vector or another source are
+tests/test_sql_scope.py's (PRD-C15, PRD-F49).
 """
 
 from collections.abc import Callable
@@ -122,6 +123,8 @@ FOUND: dict[str, Found] = {
     'S1: an own operator': Found(_pinned, lambda u: _tenant(u).op('OR', precedence=20, return_type=Boolean())(_OF.owner == 3)),
     'V1: one name in two limits': Found(
         lambda u: text('owner <= :id').bindparams(id=2), lambda u: text('tenant = :id').bindparams(id=u + 2), refused=True),
+    'reads: two names the other way round': Found(
+        lambda u: text('tenant = :a OR owner = :b').bindparams(a=u, b=3 - u), _pinned),
     'V1: one name for one value': Found(lambda u: _OF.owner <= bindparam('id', u), lambda u: _OF.tenant == bindparam('id', u)),
     'round 2: a name inside any()': Found(
         lambda u: _OF.owner <= bindparam('id', 3),

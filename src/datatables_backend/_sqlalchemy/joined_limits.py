@@ -172,16 +172,16 @@ def _written(compiled: Compiled) -> Iterable[_Named]:
 
 def set_apart(conditions: Iterable[ClauseElement], key: ColumnElement[object], source: FromClause) -> list[_Condition]:
     """``conditions``, the app's limits and the request's on ``source``, as they stand where the library joins a child
-    table to it (``ChildVectors``, ``ChildText``): only what compares columns stands beside the join. Everything else
-    goes into a ``select()`` of its own that gives the ``key`` of each row. SQLAlchemy ties a subquery to the
-    ``select()`` around it alone, so that a ``not_in()`` over the chunks in a limit does not look at the one chunk of a
-    joined row and hide nothing, and SQL text (``id > 1``) names no column of the child's."""
+    table to it (``ChildVectors``, ``ChildText``): beside the join if all of them only compare columns. Else all of them
+    go together into a ``select()`` of its own that gives the ``key`` of each row, and those that compare columns stand
+    beside the join as well: one may join a table that another reads, as may the score of a query text. SQLAlchemy ties
+    a subquery to the ``select()`` around it alone, so that a ``not_in()`` over the chunks in a limit does not look at
+    the one chunk of a joined row and hide nothing, and SQL text (``id > 1``) names no column of the child's."""
     given = cast('list[_Condition]', list(conditions))
-    apart = [each for each in given if not _is_plain(each)]
-    if not apart:
+    plain = [each for each in given if _is_plain(each)]
+    if len(plain) == len(given):
         return given
-    keys = select(key).select_from(source).where(*apart).correlate(None)
-    return [*filter(_is_plain, given), key.in_(keys)]
+    return [*plain, key.in_(select(key).select_from(source).where(*given).correlate(None))]
 
 
 def _is_plain(condition: ClauseElement) -> bool:

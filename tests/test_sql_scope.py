@@ -1514,6 +1514,7 @@ def _or_first(element: OrFirst, compiler: Any, **_kw: Any) -> str:
         ),
         not_(type_coerce(or_(people.c.active, people.c.id == 1), Boolean)),
         and_(type_coerce(literal_column(_OPEN), Boolean), people.c.tenant == THEIRS),
+        and_(text("people.id = 1 /* the user's own */ OR people.active"), people.c.tenant == THEIRS),
         literal_column(_OPEN, Boolean).is_not_distinct_from(true()),
         and_(Either(), people.c.tenant == THEIRS),
         and_(Either().is_(true()), people.c.tenant == THEIRS),
@@ -1532,6 +1533,7 @@ def _or_first(element: OrFirst, compiler: Any, **_kw: Any) -> str:
         'an-own-operator',
         'columns-under-a-type',
         'under-a-type',
+        'after-a-comment-with-a-quote',
         'compared',
         'a-construct',
         'a-construct-compared',
@@ -1564,6 +1566,7 @@ def test_sql_text_with_an_or_beside_another_condition_is_refused(db: Databases, 
         (and_(or_(people.c.active, people.c.id == 1).label('open'), people.c.tenant == THEIRS), [2]),
         (people.c.id.in_(select(profiles.c.person_id).where(text(f'user = {USER} OR person_id = 2'))), [1, 2]),
         (and_(text('people.id BETWEEN 2 AND 3'), people.c.tenant == THEIRS), [2]),
+        (people.c.id.in_(select(Profile.person_id).where(text(f'user = {USER} OR person_id = 2'))), [1, 2]),
     ],
     ids=[
         'parentheses',
@@ -1574,6 +1577,7 @@ def test_sql_text_with_an_or_beside_another_condition_is_refused(db: Databases, 
         'a-label',
         'alone-in-a-where',
         'between',
+        'alone-over-a-mapped-class',
     ],
 )
 def test_what_is_closed_in_itself_is_no_open_text(db: Databases, limit: Any, kept: list[int]):
@@ -1803,6 +1807,73 @@ def test_an_orm_option_in_a_limits_subquery_is_ignored_as_sqlalchemy_does(db: Da
     read = select(Person.id).where(Person.id < 3).options(with_loader_criteria(Person, Person.id == 1))
     limit = people.c.id.in_(read)
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == db.paired(people, limit)
+
+
+class Folded(String):
+    """What a type of the app's is on a database: it writes its values as `lower(...)`."""
+
+    def bind_expression(self, bindvalue: Any) -> Any:
+        return func.lower(bindvalue, type_=self)
+
+
+class Name(TypeDecorator[str]):
+    impl = String
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Any) -> Any:
+        return Folded()
+
+
+def test_a_fetch_changes_no_type_of_the_apps(db: Databases):
+    """PRD-F31: SQLAlchemy keeps what a type answers. Catches the library asking the type of a column before SQLAlchemy
+    does: the values then go without their SQL, a limit by `!=` shows the row it hides, and so do the app's own
+    statements ever after."""
+    names = Table('people', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('name', Name()))
+
+    def limit() -> Any:
+        return func.lower(names.c.name, type_=names.c.name.type) != 'ANN'
+
+    table = SQLTable(names, [Column('id'), Column('name', options=True)], total_cache=TotalCache(60))
+    shown = table.fetch_sync(request('id', 'name'), db.session, scope=limit())
+    assert ids(shown) == list(db.session.scalars(select(names.c.id).where(limit()))) == [2, 3, 4]
+
+
+@pytest.mark.parametrize('turned', [False, True], ids=['joined-by-the-base-filter', 'by-the-scope'])
+def test_a_table_one_limit_joins_is_read_with_the_other_beside_child_texts(db: Databases, turned: bool):
+    """PRD-F31, PRD-F50: one limit joins the profiles and the other reads them, with a subquery or SQL text, while the
+    library joins the notes. Catches the two set apart from each other: the second then holds for every row, and
+    `recordsFiltered` tells whether a hidden row has the word."""
+    joins = profiles.c.person_id == people.c.id
+    for user, kept in ((USER, [1]), (ANOTHER, [3])):
+        for more in (text(f'people.tenant = {MINE}'), people.c.id.in_(select(notes.c.person_id))):
+            reads = and_(profiles.c.user == user, people.c.tenant == MINE, more)
+            base, scope = (and_(joins, more), and_(joins, reads)) if turned else (joins, reads)
+            table = table_of(
+                people,
+                base_filter=base,
+                full_text_search=words_search(lambda words: (notes.c.body.contains(words), func.length(notes.c.body))),
+                child_text=ChildText(notes, 'person_id'),
+            )
+            answer = table.fetch_sync(request('id'), db.session, scope=scope, query_text='kiwi')
+            assert (ids(answer), answer.recordsTotal, answer.recordsFiltered) == (kept, 1, 1)
+
+
+class InAStatement(ColumnElement[bool]):
+    """A condition of the app's that can only be written inside a statement."""
+
+    type = Boolean()
+    inherit_cache = True
+
+
+@compiles(InAStatement)
+def _in_a_statement(_element: InAStatement, compiler: Any, **_kw: Any) -> str:
+    return f'people.id < {1 + 2 * len(compiler.stack[-1:]) if compiler.stack[-1] else 0}'
+
+
+def test_a_construct_that_cannot_be_written_alone_is_left_to_the_app(db: Databases):
+    """PRD-F31: catches its own error raised for a right limit, when the library looks for an `OR` in it."""
+    limit = and_(InAStatement(), people.c.tenant == MINE)
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == [1]
 
 
 def _twin(inner: Any) -> Any:
