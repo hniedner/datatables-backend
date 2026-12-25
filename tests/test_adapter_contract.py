@@ -3,15 +3,19 @@ pass, and over adapters with one mistake each, of which every one must fail a te
 are held to the reference evaluator in `tests/test_reference_adapters.py`.
 """
 
+from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
+import re
 import sqlite3
 from typing import Any
+from typing import ClassVar
 from typing import cast
 from typing import override
+import unicodedata
 
 import pytest
 
@@ -55,9 +59,17 @@ def loaded(rows: Sequence[Mapping[str, object]]) -> sqlite3.Connection:
 
 
 class TestSqlite(AdapterContractTests):
+    #: The adapter under test, which each mistake below takes the place of. A hook the contract tests ask for later, such
+    #: as one for a second table, is to build its adapter from it too, or a mistake there is never seen
+    kind: ClassVar[type[SqliteAdapter]] = SqliteAdapter
+
     @override
     def adapter(self) -> Any:
-        return SqliteAdapter('memory', 'things', integers=('id', 'owner'))
+        return self.kind('memory', 'things', integers=('id', 'owner'))
+
+    @override
+    def other_adapter(self) -> Any:
+        return self.kind('memory', 'others')
 
     @override
     def load(self, rows: Sequence[Mapping[str, object]]) -> object:
@@ -264,8 +276,314 @@ class CheckOfNothing(Mistaken):
         pass
 
 
-#: Each adapter and the first test that must find it: who sees what wherever a user's rows are at stake
-FOUND_BY = {
+# -- mistakes that show one user another's rows, or another's numbers, and passed every contract test ---
+
+
+def exact_text(node: FilterNode) -> bool:
+    """Whether a list is compared exactly over a text, as a scope on a tenant is."""
+    return isinstance(node, InList) and node.field.type == 'string' and not node.fold
+
+
+class Changed(Mistaken):
+    """An adapter that changes the connection or the clause it is given before each query."""
+
+    def given(self, handle: Any, clause: Any) -> tuple[Any, Any]:
+        return handle, clause
+
+    @override
+    def page(self, handle: Any, clause: Any, **rest: Any) -> Any:
+        return super().page(*self.given(handle, clause), **rest)
+
+    @override
+    def count(self, handle: Any, clause: Any, *, limit: int | None) -> int:
+        return super().count(*self.given(handle, clause), limit=limit)
+
+    @override
+    def values(self, handle: Any, clause: Any, *, field: SourceField, limit: int) -> ValueCounts:
+        return super().values(*self.given(handle, clause), field=field, limit=limit)
+
+
+class LooseText(Changed):
+    """A database that compares two texts by a part of what they hold: `key` says which part."""
+
+    key: ClassVar[Callable[[str], object]]
+
+    @override
+    def compile(self, node: FilterNode) -> Clause:
+        if not exact_text(node):
+            return super().compile(node)
+        listed = cast('InList', node)
+        values = tuple(type(self).key(str(value)) for value in listed.values)
+        return f'(loose({quoted(listed.field.source)}) IN ({", ".join("?" * len(values))}))', values
+
+    @override
+    def given(self, handle: Any, clause: Any) -> tuple[Any, Any]:
+        key = type(self).key
+        handle.create_function('loose', 1, lambda text: None if text is None else key(text))
+        return handle, clause
+
+
+def without_accents(text: str) -> str:
+    return ''.join(each for each in unicodedata.normalize('NFKD', text) if not unicodedata.combining(each))
+
+
+class AccentsIgnored(LooseText):
+    """A collation in which `Müller` is `Muller`, as MySQL's default is."""
+
+    key = staticmethod(without_accents)
+
+
+class DigitsAsANumber(LooseText):
+    """A text of digits compared as a number, so `7` is `007`."""
+
+    key = staticmethod(lambda text: float(text) if re.fullmatch(r'[0-9]+', text) else text)
+
+
+class LongTextCut(LooseText):
+    """A key of 64 characters, which cuts a longer text."""
+
+    key = staticmethod(lambda text: text[:64])
+
+
+class LastNewlineIgnored(LooseText):
+    """A pattern whose `$` matches before a last newline."""
+
+    key = staticmethod(lambda text: text.removesuffix('\n'))
+
+
+class ValueEndsAtANul(Mistaken):
+    """A driver that takes a text as a C string: the scope's value ends at its NUL, the stored one does not."""
+
+    @override
+    def compile(self, node: FilterNode) -> Clause:
+        if exact_text(node):
+            listed = cast('InList', node)
+            node = replace(listed, values=tuple(str(value).split('\0')[0] for value in listed.values))
+        return super().compile(node)
+
+
+class NumbersAsFloats(Mistaken):
+    """Whole numbers compared as floats, in which 2^53 and 2^53 + 1 are one."""
+
+    @override
+    def compile(self, node: FilterNode) -> Clause:
+        sql, values = super().compile(node)
+        if isinstance(node, InList) and node.field.type == 'number':
+            name = quoted(node.field.source)
+            return sql.replace(name, f'CAST({name} AS REAL)', 1), tuple(float(cast('Any', each)) for each in values)
+        return sql, values
+
+
+class FalsyValuesLeftOut(Mistaken):
+    """`if value:` leaves 0 and False out, and a list with nothing left is no condition."""
+
+    @override
+    def compile(self, node: FilterNode) -> Clause:
+        if isinstance(node, InList):
+            values = tuple(value for value in node.values if value)
+            return super().compile(replace(node, values=values)) if values else ('1', ())
+        return super().compile(node)
+
+
+class NameForSource(Mistaken):
+    """The column's name read where the database's own name for the field is meant."""
+
+    @override
+    def compile(self, node: FilterNode) -> Clause:
+        if isinstance(node, TextMatch | InList | Range | Missing):
+            node = replace(node, field=replace(node.field, source=node.field.name))
+        return super().compile(node)
+
+
+class LongListWithoutParentheses(Mistaken):
+    """A list of over 1,000 values cut into several joined by OR, their common parentheses forgotten."""
+
+    @override
+    def compile(self, node: FilterNode) -> Clause:
+        if not isinstance(node, InList) or not 1_000 < len(node.values) <= self._most_values:
+            return super().compile(node)
+        cuts = range(0, len(node.values), 1_000)
+        parts = [super(LongListWithoutParentheses, self).compile(replace(node, values=node.values[at : at + 1_000]))
+                 for at in cuts]  # fmt: skip
+        return ' OR '.join(sql for sql, _ in parts), tuple(value for _, values in parts for value in values)
+
+
+class KeysOfTheListBefore(Changed):
+    """A list of over 50 values goes to a temporary table, which nobody empties."""
+
+    @override
+    def compile(self, node: FilterNode) -> Clause:
+        if isinstance(node, InList) and len(node.values) > 50 and not node.fold:
+            return f'({quoted(node.field.source)} IN (SELECT value FROM temp.keys))', (node.values,)  # noqa: S608  # a quoted name
+        return super().compile(node)
+
+    @override
+    def given(self, handle: Any, clause: Any) -> tuple[Any, Any]:
+        if clause is None:
+            return handle, None
+        sql, values = clause
+        for keys in (value for value in values if isinstance(value, tuple)):
+            handle.execute('CREATE TEMP TABLE IF NOT EXISTS keys (value)')
+            handle.executemany('INSERT INTO temp.keys VALUES (?)', [(key,) for key in keys])
+        return handle, (sql, tuple(value for value in values if not isinstance(value, tuple)))
+
+
+class LongFilterLeftOutOfLists(Mistaken):
+    """An option list is read without a filter of more than 200 values."""
+
+    @override
+    def values(self, handle: Any, clause: Any, *, field: SourceField, limit: int) -> ValueCounts:
+        kept = None if clause is not None and len(clause[1]) > 200 else clause
+        return super().values(handle, kept, field=field, limit=limit)
+
+
+class DeepFilterLeftOut(Mistaken):
+    """What is nested more than 5 deep is no condition."""
+
+    depth = 0
+
+    @override
+    def compile(self, node: FilterNode) -> Clause:
+        if self.depth > 5:
+            return '1', ()
+        self.depth += 1
+        try:
+            return super().compile(node)
+        finally:
+            self.depth -= 1
+
+
+class OneConditionPerField(Mistaken):
+    """An AND kept as a mapping by field, as a MongoDB filter is: a second condition on a field replaces the first, so a
+    user who filters by the scope's own field chooses whose rows they see."""
+
+    @staticmethod
+    def merges(node: FilterNode) -> bool:
+        return isinstance(node, TextMatch | InList | Range)
+
+    @override
+    def compile(self, node: FilterNode) -> Clause:
+        if isinstance(node, And):
+            kept = {
+                cast('InList', each).field.source if self.merges(each) else at: each
+                for at, each in enumerate(node.nodes)
+            }
+            node = And(nodes=tuple(kept.values()))
+        return super().compile(node)
+
+
+class OneListPerField(OneConditionPerField):
+    """The same for exact lists alone, so a text search of the field is right and a number's `=` is not."""
+
+    @staticmethod
+    @override
+    def merges(node: FilterNode) -> bool:
+        return isinstance(node, InList) and not node.fold
+
+
+class OneNameForTwoValues(Mistaken):
+    """Each value of a list bound by the name of its field and its place, so two lists on one field share names."""
+
+    _bound_names = 0
+
+    @override
+    def compile(self, node: FilterNode) -> Any:
+        if isinstance(node, And | Or):
+            parts = cast('list[tuple[str, dict[str, object]]]', [self.compile(each) for each in node.nodes])
+            word = ' AND ' if isinstance(node, And) else ' OR '
+            return f'({word.join(sql for sql, _ in parts)})', {k: v for _, named in parts for k, v in named.items()}
+        if isinstance(node, Not):
+            sql, named = self.compile(node.node)
+            return f'NOT coalesce({sql}, 0)', named
+        sql, values = super().compile(node)
+        listed = isinstance(node, InList) and not node.fold
+        return self._named(sql, values, cast('InList', node).field.source if listed else None)
+
+    def _named(self, sql: str, values: Any, field: str | None) -> tuple[str, dict[str, object]]:
+        named: dict[str, object] = {}
+        for at, value in enumerate(values):
+            self._bound_names += 1
+            name = f'{field}_{at}' if field else f'value{self._bound_names}'
+            named[name] = value
+            sql = sql.replace('?', f':{name} ', 1)
+        return sql, named
+
+    @override
+    def _from_where(self, clause: Any) -> Clause:
+        if clause is None:
+            return super()._from_where(None)
+        sql, named = clause
+        values = tuple(named[name] for name in re.findall(r':(\w+) ', sql))
+        return super()._from_where((re.sub(r':\w+ ', '?', sql), values))
+
+
+class BoundedCountForgetsTheFilter(Mistaken):
+    """Only a count with a limit, which a table with `max_filtered_count` asks for, is of every row."""
+
+    @override
+    def count(self, handle: Any, clause: Any, *, limit: int | None) -> int:
+        return super().count(handle, clause if limit is None else None, limit=limit)
+
+
+class TruncatedByEveryRow(Mistaken):
+    """Whether a list is cut is looked up over every row, so a user is told that others hold more values."""
+
+    @override
+    def values(self, handle: Any, clause: Any, *, field: SourceField, limit: int) -> ValueCounts:
+        cut = super().values(handle, None, field=field, limit=limit).truncated
+        return replace(super().values(handle, clause, field=field, limit=limit), truncated=cut)
+
+
+class FirstConnectionKept(Changed):
+    """The first connection it is given answers every later request."""
+
+    first: Any = None
+
+    @override
+    def given(self, handle: Any, clause: Any) -> tuple[Any, Any]:
+        self.first = handle if self.first is None else self.first
+        return self.first, clause
+
+
+class CountsKeptByClause(Mistaken):
+    """Counts kept on the adapter by their clause, and not by the connection."""
+
+    @override
+    def count(self, handle: Any, clause: Any, *, limit: int | None) -> int:
+        kept: dict[object, int] = self.__dict__.setdefault('kept', {})
+        if (clause, limit) not in kept:
+            kept[clause, limit] = super().count(handle, clause, limit=limit)
+        return kept[clause, limit]
+
+
+class ClauseKeptOnTheAdapter(Mistaken):
+    """`page` reads the clause `compile` made last, which is another request's once two are answered at a time."""
+
+    last: Any = None
+
+    @override
+    def compile(self, node: FilterNode) -> Clause:
+        self.last = super().compile(node)
+        return self.last
+
+    @override
+    def page(self, handle: Any, clause: Any, **rest: Any) -> Any:
+        return super().page(handle, None if clause is None else self.last, **rest)
+
+
+class SourceOfEveryTable(Mistaken):
+    """`source` names the database alone, so two tables on one cache share their totals and lists."""
+
+    def __init__(self, database: str, table: str, **options: Any) -> None:
+        super().__init__(database, table, **options)
+        self.source: str = database
+
+
+#: Each adapter and the first test that must find it: who sees what wherever a user's rows are at stake. One mistake is
+#: left out: a page that reads its keys under the filter and then the rows by key alone is right wherever the key is
+#: unique, as `unique_key` says it is and as the tests' own table makes it. The table finds it where the key is not
+#: (`tests/test_adapter_scopes.py`)
+FOUND_BY: dict[type[SqliteAdapter], str] = {
     CountForgetsTheFilter: 'test_a_user_sees_the_rows_of_the_scope_and_no_other',
     ListsForgetTheFilter: 'test_an_option_list_holds_the_values_of_the_scope_and_no_other',
     NoParentheses: 'test_a_user_sees_the_rows_of_the_scope_and_no_other',
@@ -288,6 +606,27 @@ FOUND_BY = {
     TruncatedSaidByNobody: 'test_a_list_of_too_many_values_is_told',
     CountWithoutALimit: 'test_a_count_ends_at_its_limit',
     CheckOfNothing: 'test_check_finds_a_field_the_table_does_not_have',
+    AccentsIgnored: 'test_a_tenant_is_told_from_one_that_looks_alike',
+    BoundedCountForgetsTheFilter: 'test_a_bounded_count_and_a_cut_list_are_of_the_scope',
+    ClauseKeptOnTheAdapter: 'test_an_adapter_keeps_nothing_of_a_request',
+    CountsKeptByClause: 'test_an_adapter_keeps_nothing_of_a_request',
+    DeepFilterLeftOut: 'test_a_scope_of_many_parts_loses_none',
+    DigitsAsANumber: 'test_a_tenant_is_told_from_one_that_looks_alike',
+    FalsyValuesLeftOut: 'test_a_user_sees_the_rows_of_the_scope_and_no_other',
+    FirstConnectionKept: 'test_an_adapter_keeps_nothing_of_a_request',
+    KeysOfTheListBefore: 'test_a_long_scope_is_beside_the_base_filter_and_forgets_the_one_before',
+    LastNewlineIgnored: 'test_a_tenant_is_told_from_one_that_looks_alike',
+    LongFilterLeftOutOfLists: 'test_a_long_scope_is_beside_the_base_filter_and_forgets_the_one_before',
+    LongListWithoutParentheses: 'test_a_long_scope_is_beside_the_base_filter_and_forgets_the_one_before',
+    LongTextCut: 'test_a_tenant_is_told_from_one_that_looks_alike',
+    NameForSource: 'test_a_field_is_read_by_the_databases_name',
+    NumbersAsFloats: 'test_an_owner_is_told_from_the_number_beside_it',
+    OneConditionPerField: 'test_a_user_who_filters_by_the_scopes_own_field_sees_no_more',
+    OneListPerField: 'test_a_user_who_filters_by_the_scopes_own_field_sees_no_more',
+    OneNameForTwoValues: 'test_a_user_who_filters_by_the_scopes_own_field_sees_no_more',
+    SourceOfEveryTable: 'test_it_says_what_it_reads',
+    TruncatedByEveryRow: 'test_a_bounded_count_and_a_cut_list_are_of_the_scope',
+    ValueEndsAtANul: 'test_a_tenant_with_a_nul_is_not_the_one_before_it',
 }
 
 
@@ -307,15 +646,11 @@ class Failures:
 def failures(tmp_path_factory: pytest.TempPathFactory) -> set[tuple[str, str]]:
     """What fails when each mistake is given the test that is about it, in one run of pytest inside this one."""
     path = tmp_path_factory.mktemp('mistakes') / 'test_mistakes_of_adapters.py'
-    classes = [
-        f'class Test{kind.__name__}(made.TestSqlite):\n'
-        f"    def adapter(self): return made.{kind.__name__}('memory', 'things', integers=('id', 'owner'))\n"
-        for kind in FOUND_BY
-    ]
+    classes = [f'class Test{kind.__name__}(made.TestSqlite):\n    kind = made.{kind.__name__}\n' for kind in FOUND_BY]
     path.write_text('from tests import test_adapter_contract as made\n' + ''.join(classes))
     asked = [f'{path}::Test{kind.__name__}::{test}' for kind, test in FOUND_BY.items()]
     failed = Failures()
-    pytest.main(['-q', '-p', 'no:cacheprovider', '--tb=no', *asked], plugins=[failed])
+    pytest.main(['-q', '-p', 'no:cacheprovider', '--tb=no', '-m', 'not hypothesis', *asked], plugins=[failed])
     return failed.found
 
 
@@ -323,4 +658,4 @@ def failures(tmp_path_factory: pytest.TempPathFactory) -> set[tuple[str, str]]:
 def test_an_adapter_with_a_mistake_fails(failures: set[tuple[str, str]], mistaken: type[SqliteAdapter], test: str):
     """PRD-X11: each mistake is found, without a generated request, by the test that is about it. Catches contract tests
     that pass whatever they are given."""
-    assert (f'Test{mistaken.__name__}', test) in failures
+    assert (f'Test{mistaken.__name__}', test) in failures, mistaken.__doc__

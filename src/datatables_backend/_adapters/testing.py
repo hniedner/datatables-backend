@@ -5,6 +5,7 @@
     class TestMyAdapter(AdapterContractTests):
         def adapter(self): return MyAdapter(...)
         def load(self, rows): ...  # make `rows` the table's only rows, and return the connection
+        def other_adapter(self): return MyAdapter(...)  # over another table, which need not exist
 
 Each answer over the adapter is compared with the answer over the same rows in a list. The first tests are who sees
 what: two users' rows and nobody's, under every form of scope. They do not prove the collation of a production
@@ -16,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Collection
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -48,6 +50,7 @@ from .nodes import And
 from .nodes import FilterNode
 from .nodes import InList
 from .nodes import Not
+from .nodes import OrderEntry
 from .nodes import RefusedValueError
 from .nodes import SourceField
 from .scopes import Scope
@@ -96,7 +99,7 @@ COLUMNS = (
     Column('open', type='boolean', options=True),
     Column('order', type='string'),
 )
-LIMITS = (Column('tenant'), Column('owner', type='number'))
+LIMITS = (Column('tenant', options=True), Column('owner', type='number', options=True))
 _NAMES = tuple(column.name for column in COLUMNS)
 
 # -- who sees what ---
@@ -145,7 +148,14 @@ BASES: dict[str, tuple[Scope | None, _Sees]] = {
     'no base filter': (None, lambda _: True),
     'a base filter over the limits': (one_of('owner', [1, 2]), lambda row: row['owner'] in (1, 2)),
     'a base filter over a column': (equals('amount', 7), lambda row: row['amount'] == 7),  # noqa: PLR2004  # the value
+    'a base filter over a day': (equals('day', _DAYS[0]), lambda row: row['day'] == _DAYS[0]),
+    'a base filter over false': (equals('open', value=False), lambda row: row['open'] is False),
 }
+
+
+#: Two tenants that a database, or a slip, takes for one: by a collation without accents, as numbers, by a pattern whose
+#: end is before a last newline, by the first 64 characters
+_ALIKE = (('Müller', 'Muller'), ('7', '007'), ('acme\n', 'acme'), ('a' * 64 + '1', 'a' * 64 + '2'))
 
 
 def _asked(*columns: Mapping[str, object], **body: object) -> _Body:
@@ -156,6 +166,10 @@ def _asked(*columns: Mapping[str, object], **body: object) -> _Body:
         for name in _NAMES
     ]
     return {'draw': 1, 'start': 0, 'length': 50, 'columns': named, **body}
+
+
+#: A request for every row
+_EVERY = _asked()
 
 
 def _tree(logic: str, *criteria: tuple[str, str, list[str]]) -> _Body:
@@ -175,6 +189,15 @@ _SCOPED: dict[str, _Body] = {
     'one of two conditions': _asked(**_tree('OR', ('title', '=', ['red']), ('amount', '=', ['7']))),
     'a negation': _asked(**_tree('AND', ('title', '!=', ['red']))),
     'no value': _asked(**_tree('AND', ('title', 'null', []))),
+}
+
+#: Filters by the scope's own fields, for a table that shows them too: a user cannot choose whose rows they see
+_BY_THE_LIMIT: dict[str, _Body] = {
+    'every row': _asked(),
+    'the start of another tenant': _asked(**_tree('AND', ('tenant', 'starts', ['ze']))),
+    'another tenant': _asked(**_tree('AND', ('tenant', '=', ['zeta']))),
+    'another owner': _asked(**_tree('AND', ('owner', '=', ['2']))),
+    'any other tenant': _asked(**_tree('AND', ('tenant', '!=', ['acme']))),
 }
 
 # -- directed requests ---
@@ -332,6 +355,10 @@ class AdapterContractTests:
         it may be an ``async def``. Each value is a ``str``, ``int``, ``Decimal``, ``date``, ``bool`` or None."""
         raise NotImplementedError(f'Give the class a load() that fills the table with rows such as {rows[:1]}.')
 
+    def other_adapter(self) -> SyncAdapter[Any, Any] | AsyncAdapter[Any, Any]:
+        """The same adapter over another table, which need not exist: nothing is read."""
+        raise NotImplementedError('Give the class an other_adapter() that returns yours over another table.')
+
     @pytest.fixture(scope='class', autouse=True)
     @classmethod
     def _event_loop(cls) -> Iterator[None]:
@@ -365,6 +392,113 @@ class AdapterContractTests:
         """A generated request finds no row outside a scope and a base filter, and every one inside."""
         answer = self._answer(self._table(BASES[base][0]), body, self._loaded(rows), SCOPES[name][0])
         _same(answer, self._expected(body, _seen(rows, name, base)), f'{name}, {base}')
+
+    @pytest.mark.parametrize('pair', _ALIKE, ids=['accents', 'zeros', 'a newline', 'a long text'])
+    def test_a_tenant_is_told_from_one_that_looks_alike(self, pair: tuple[str, str]) -> None:
+        """A scope compares a text exactly, whatever the database's collation, so neither sees the other's row."""
+        rows = [{**ROWS[0], 'id': at, 'tenant': tenant} for at, tenant in enumerate(pair, 1)]
+        for row, tenant in zip(rows, pair, strict=True):
+            self._answers_alone(equals('tenant', tenant), [row], rows)
+
+    def test_a_tenant_with_a_nul_is_not_the_one_before_it(self) -> None:
+        """A value is refused or compared as a whole: a driver that ends it at its NUL would find another tenant."""
+        self._answers_alone(equals('tenant', 'acme\0x'), [], ROWS, or_refuses=True)
+
+    @pytest.mark.parametrize('pair', [(2**53 + 1, 2**53), (0, 1)], ids=['one no float holds', 'zero'])
+    def test_an_owner_is_told_from_the_number_beside_it(self, pair: tuple[int, int]) -> None:
+        """A number is compared exactly, a whole ``Decimal`` too, and 0 is a value."""
+        rows = [{**ROWS[0], 'id': at, 'owner': owner} for at, owner in enumerate(pair, 1)]
+        for row, owner in zip(rows, pair, strict=True):
+            for number in (owner, Decimal(owner)):
+                self._answers_alone(equals('owner', number), [row], rows, or_refuses=True)
+
+    @pytest.mark.parametrize('body', _BY_THE_LIMIT.values(), ids=_BY_THE_LIMIT)
+    def test_a_user_who_filters_by_the_scopes_own_field_sees_no_more(self, body: _Body) -> None:
+        """The user's condition on a field stands beside the scope's on the same field, and never in its place."""
+        mine = all_of(equals('tenant', 'acme'), equals('owner', 1))
+        self._answers_alone(mine, [row for row in ROWS if (row['tenant'], row['owner']) == ('acme', 1)], ROWS, body)
+        self._answers_alone(equals('owner', 1), [row for row in ROWS if row['owner'] == 1], ROWS, body)
+
+    def test_a_long_scope_is_beside_the_base_filter_and_forgets_the_one_before(self) -> None:
+        """Two scopes of over a thousand keys, one after the other: the second user sees their own rows alone. The last
+        keys are owners, as those are what a list cut in pieces loses."""
+        base, shown = one_of('tenant', ['acme', 'acm']), _holding(ROWS, 'tenant', ['acme', 'acm'])
+        body, handle = _asked(searchPanes_options=_COUNTED), self._loaded(ROWS)
+        for keys in ((*range(100, 1_600), 2), (1, *range(3_000, 4_500), 11)):
+            seen = _holding(shown, 'owner', keys)
+            self._answers_alone(one_of('owner', keys), seen, ROWS, body, or_refuses=True, base=base, handle=handle)
+
+    def test_a_scope_of_many_parts_loses_none(self) -> None:
+        """A scope nested eight deep limits as its innermost part says."""
+        mine = equals('tenant', 'acme')
+        for at in range(4):
+            mine = all_of(any_of(mine, equals('owner', 70 + at)), any_of(mine, equals('owner', 80 + at)))
+        self._answers_alone(mine, [row for row in ROWS if row['tenant'] == 'acme'], ROWS)
+
+    def test_a_bounded_count_and_a_cut_list_are_of_the_scope(self) -> None:
+        """``count`` with a ``limit``, and whether ``values`` was cut, tell nothing of the rows outside."""
+        body = _asked(search={'value': 'red'}, searchPanes_options=_COUNTED)
+        seen = [row for row in ROWS if (row['tenant'], row['owner']) == ('acme', 1)]
+        mine = all_of(equals('tenant', 'acme'), equals('owner', 1))
+        self._answers_alone(mine, seen, ROWS, body, max_filtered_count=5, max_options=2)
+
+    def test_a_field_is_read_by_the_databases_name(self) -> None:
+        """``SourceField.source`` is what the database calls it, ``name`` what the page does. Here the page calls the
+        column ``order`` by the name of another, ``title``."""
+        rows = [
+            {**ROWS[0], 'id': at, 'title': title, 'order': order} for at, title, order in ((1, 'x', 'a'), (2, 'a', 'x'))
+        ]
+        columns = [Column('id', type='number'), Column('title', field='order')]
+        table = AdapterTable(self.adapter(), columns, unique_key='id', limited_by=columns[1:])
+        found = self._response(
+            table, {**_asked(), 'columns': [{'data': 'title'}]}, self._loaded(rows), equals('title', 'a')
+        )
+        _same((found.data, found.recordsTotal), ([{'id': 1, 'title': 'a'}], 1), 'the rows of a renamed field')
+
+    def test_an_adapter_keeps_nothing_of_a_request(self) -> None:
+        """One adapter answers every request of an app at once: a clause made for one user is read for no other, and a
+        second connection is not answered from the first."""
+        adapter, key, tenant = cast('Any', self.adapter()), field_of(COLUMNS[0]), field_of(LIMITS[0])
+        handle = self._loaded(ROWS)
+        asked = {'order': [OrderEntry(field=key, descending=False)], 'fields': [key], 'start': 0, 'length': 50}
+        mine, _ = (adapter.compile(InList(field=tenant, values=(whose,), fold=False)) for whose in ('acme', 'zeta'))
+        found = cast('Sequence[_Row]', self._now(adapter.page(handle, mine, **asked)))
+        _same(
+            [row['id'] for row in found], [row['id'] for row in _holding(ROWS, 'tenant', ['acme'])], 'the first clause'
+        )
+        table = AdapterTable(adapter, self._columns(), unique_key='id', limited_by=LIMITS)
+        for rows in (ROWS, ROWS[:3]):
+            _same(
+                self._answer(table, _asked(), self._loaded(rows), everything()), self._expected(_asked(), rows), 'rows'
+            )
+
+    def _answers_alone(  # noqa: PLR0913  # each case by its keywords
+        self,
+        scope: Scope,
+        seen: Sequence[_Row],
+        rows: Sequence[_Row],
+        body: _Body = _EVERY,
+        *,
+        or_refuses: bool = False,
+        base: Scope | None = None,
+        handle: object = None,
+        **options: Any,  # noqa: ANN401  # AdapterTable's own
+    ) -> None:
+        """Fail unless ``scope`` answers ``body`` over ``rows`` as over ``seen`` alone, in a table that shows the
+        limits' own fields too; or, where it may, refuses the scope before anything is sent. ``handle`` is the
+        connection where ``rows`` are loaded already."""
+        listed = [*self._columns(), *(replace(column, options=self._lists()) for column in LIMITS)]
+        table = AdapterTable(
+            self.adapter(), listed, unique_key='id', limited_by=LIMITS, base_filter=base, **cast('Any', options)
+        )
+        asked = _with_the_limits(body)
+        try:
+            answer = self._answer(table, asked, self._loaded(rows) if handle is None else handle, scope)
+        except RefusedValueError:
+            if or_refuses:
+                return
+            raise
+        _same(answer, self._expected(asked, seen, listed, **options), 'the rows of the scope alone')
 
     def _scoped_answers(self, body: _Body) -> Iterator[tuple[str, _Answer, list[_Row]]]:
         """The answer under every scope and base filter, twice, on shared caches; and the rows its user may see."""
@@ -477,6 +611,7 @@ class AdapterContractTests:
         """``source`` is part of every cache key, so it is no empty text, and the same each time."""
         first, second = self.adapter().source, self.adapter().source
         _same((bool(first.strip()), second), (True, first), 'whether source says something, and what it says again')
+        _same(self.other_adapter().source != first, right=True, what='whether another table has a source of its own')
 
     # -- how an answer is had ---
 
@@ -511,15 +646,37 @@ class AdapterContractTests:
     def _answer(self, table: AdapterTable[Any, Any], body: _Body, handle: object, scope: Scope) -> _Answer:
         return _shown(self._response(table, body, handle, scope))
 
-    def _expected(self, body: _Body, rows: Sequence[_Row]) -> _Answer:
+    def _expected(
+        self,
+        body: _Body,
+        rows: Sequence[_Row],
+        columns: Sequence[Column] | None = None,
+        **options: Any,  # noqa: ANN401  # AdapterTable's own
+    ) -> _Answer:
         """The answer over ``rows`` in a list, all of which the user may see."""
         stored = rows if self.traits.stores_empty_text else [_without_empty_texts(row) for row in rows]
-        table = AdapterTable(MemoryAdapter(self.traits.text_key), self._columns(), unique_key='id', limited_by=())
+        table = AdapterTable(
+            MemoryAdapter(self.traits.text_key),
+            self._columns() if columns is None else columns,
+            unique_key='id',
+            limited_by=(),
+            **options,
+        )
         return _shown(table.fetch_sync(parse_request(body), stored))
 
     def _answers_as_the_list(self, body: _Body, rows: Sequence[_Row]) -> None:
         answer = self._answer(self._table(None), body, self._loaded(rows), everything())
         _same(answer, self._expected(body, rows), 'the answer')
+
+
+def _holding(rows: Sequence[_Row], name: str, values: Collection[object]) -> list[_Row]:
+    return [row for row in rows if row[name] in values]
+
+
+def _with_the_limits(body: _Body) -> _Body:
+    """``body`` with the limits' fields among its columns."""
+    named = [{'data': column.name, 'searchable': True, 'search': {'value': ''}} for column in LIMITS]
+    return {**body, 'columns': [*cast('list[object]', body['columns']), *named]}
 
 
 def _seen(rows: Sequence[_Row], scope: str, base: str) -> list[_Row]:
