@@ -52,6 +52,7 @@ from datatables_backend import OptionsCache
 from datatables_backend import RowHooks
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
+from datatables_backend import cache
 from datatables_backend import parse_request
 from datatables_backend.mongodb import MongoTable
 
@@ -1565,6 +1566,41 @@ async def test_a_cached_list_is_shared_only_by_databases_that_read_values_alike(
         assert pane_options(await fetch(cached, request('name', **PANES), first), 'name') == {'Ann': (1, 1)}
         assert pane_options(await fetch(cached, request('name', **PANES), db), 'name') == {wanted: (1, 1)}
         assert len(db.aggregates) == (wanted != 'Ann')
+
+
+@MODES
+async def test_a_list_that_a_decoder_of_the_apps_reads_is_not_kept(mode: str):
+    """PRD-C19: a `TypeDecoder` hides a value by who asks, under one client and one registry. Catches the first user's
+    values shown to the second."""
+    shown = ['Ann']
+
+    class ByWhoAsks(Hidden):
+        def transform_bson(self, value: Any) -> Any:
+            return shown[0]
+
+    options = CodecOptions(type_registry=TypeRegistry([ByWhoAsks()]))
+    cached = MongoTable('people', [Column('name', options=True)], options_cache=OptionsCache(60))
+    client = Client()
+    for shown[0] in ('Ann', '***'):
+        db = database(mode, codec_options=options, groups=answering({'name': [group(shown[0], 1)]}))
+        db.client = client  # type: ignore[attr-defined]
+        assert pane_options(await fetch(cached, request('name', **PANES), db), 'name') == {shown[0]: (1, 1)}
+
+
+@MODES
+async def test_two_processes_share_a_list_and_a_total_under_one_namespace(mode: str, monkeypatch: pytest.MonkeyPatch):
+    """PRD-C15: a key under a `cache_namespace` holds nothing of the process that made it. Catches a token of an object
+    in it, by which a store that several processes share would answer none but the first."""
+    cached = MongoTable(
+        'people', [Column('name', options=True)], options_cache=OptionsCache(60), total_cache=TotalCache(60)
+    )
+    asked = []
+    for _ in range(2):
+        monkeypatch.setattr(cache, '_TOKENS', {})  # as in another process
+        db = database(mode, groups=answering({'name': [group('Ann', 1)]}))
+        await fetch(cached, request('name', search={'value': 'an'}, **PANES), db, cache_namespace='people-db')
+        asked.append((len(db.aggregates), len(db.limits_counts())))
+    assert asked == [(1, 1), (0, 0)]
 
 
 async def test_a_word_that_a_request_repeats_is_sent_once():

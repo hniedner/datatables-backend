@@ -7037,3 +7037,16 @@ def test_a_client_inside_a_class_of_the_apps_shares_no_cache_entry(
         totals.append(cached.fetch_sync(searched, around, cache_namespace=namespace).recordsTotal)
     assert totals == [1, 3]
     assert namespace is not None or 'the class OfOneTenant of your own' in caplog.text
+
+
+def test_a_transport_of_the_apps_shares_no_cache_entry():
+    """PRD-C15: `OpenSearch(transport_class=...)`, whose transport adds the user's tenant to each query. Catches one user's
+    total shown to the next."""
+    client: Any = Client()
+    client.transport = OfOneTenant(client)
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(60))
+    totals = []
+    for rows in (1, 3):
+        client.count_answer = {'count': rows, '_shards': SHARDS}
+        totals.append(cached.fetch_sync(request(*NAMES, search={'value': 'ann'}), client).recordsTotal)
+    assert totals == [1, 3]

@@ -2876,6 +2876,24 @@ def test_a_class_made_from_sqlalchemys_that_sends_statements_itself_shares_no_ca
     assert totals == [1, 3]
 
 
+def test_two_databases_under_one_namespace_share_no_total(tmp_path: Path):
+    """PRD-C15: Flask-SQLAlchemy's session finds an engine for each bind, and an app names one `cache_namespace` for all.
+    Catches the total of one database shown for the other; two engines of one URL, as two processes have, share."""
+    table = SQLTable(numbered, [Column('id')], total_cache=TotalCache(60))
+    totals = []
+    for name, rows in (('one', 1), ('two', 2), ('one', 3)):
+        engine = create_engine(f'sqlite:///{tmp_path / name}.db')
+        numbered.metadata.create_all(engine, [numbered], checkfirst=True)
+        with Session(engine) as session:
+            session.execute(numbered.delete())
+            session.execute(numbered.insert(), [{'id': n} for n in range(rows)])
+            session.commit()
+            searched = request('id', column_search={'id': {'value': '0'}})
+            totals.append(table.fetch_sync(searched, session, cache_namespace='crm').recordsTotal)
+        engine.dispose()
+    assert totals == [1, 2, 1]
+
+
 @pytest.mark.parametrize(
     'handle',
     [

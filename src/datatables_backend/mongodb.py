@@ -132,6 +132,10 @@ class _Waits(Protocol):
         """A cache key of ``document`` under this database (``_Mongo.key``)."""
         ...
 
+    def list_key(self, collection: str, pipeline: list[Query]) -> str | None:
+        """That of a column's list (``_Mongo.list_key``)."""
+        ...
+
     async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]: ...
 
     async def count(self, collection: str, flt: Query, limit: int | None = None) -> int:
@@ -166,22 +170,28 @@ class _Mongo[DB: Database[Any] | AsyncDatabase[Any]]:
         self.database: DB = database
         self.namespace: str | None = namespace
 
-    def key(self, collection: str, document: Query) -> str | None:
+    def key(self, collection: str, document: Query, read: str = '') -> str | None:
         """A key of the total cache or the options cache (PRD-C15): whose documents (the app's ``cache_namespace``,
         else the database's client, or the database itself without one; no key when no weak reference can follow it,
         ``cache_identity``), the database's name, the collection and ``document`` (the limits, or a list's pipeline) as
         BSON, so that two values of different types (an ObjectId and its text) never
         share one. The document is encoded with the database's own codec options, as PyMongo sends it: a value only
-        they encode (a UUID under a ``uuidRepresentation``, a type of a ``TypeRegistry``) is keyed, never refused; and
-        the options say how a list's values are read, so two of them share none."""
-        options = self.database.codec_options
-        encoded = bson.encode(document, codec_options=options)
+        they encode (a UUID under a ``uuidRepresentation``, a type of a ``TypeRegistry``) is keyed, never refused.
+        ``read`` says how a list's values are read, so that two ways share none."""
+        encoded = bson.encode(document, codec_options=self.database.codec_options)
         if asked := self._changes(encoded):
             return note_uncached(collection, asked)
         identity = cache_identity(self.namespace, self._client)
         if identity is None:
             return None
-        return cache_key('mongodb', identity, self.database.name, collection, encoded.hex(), read_as(options))
+        return cache_key('mongodb', identity, self.database.name, collection, encoded.hex(), read)
+
+    def list_key(self, collection: str, pipeline: list[Query]) -> str | None:
+        """The key of a column's list by its ``pipeline`` (``key``); None where code of the app's reads the values."""
+        read = read_as(self.database.codec_options)
+        if read is None:
+            return note_uncached(collection, 'a TypeDecoder or a document_class of your own')
+        return self.key(collection, {'pipeline': pipeline}, read)
 
     @property
     def _client(self) -> object:
@@ -593,7 +603,7 @@ class MongoTable:
         cache then keeps (PRD-C19)."""
         pipeline = list_pipeline(column, limits, self._max_options)
         cache = self._options_cache
-        key = None if cache is None else waits.key(self._collection, {'pipeline': pipeline})
+        key = None if cache is None else waits.list_key(self._collection, pipeline)
         if cache is None or key is None:
             return await self._aggregated(column, pipeline, waits, natural=not limits)
         found = lists_of(cache).get(key)

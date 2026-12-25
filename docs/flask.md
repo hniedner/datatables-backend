@@ -63,4 +63,8 @@ def request_data() -> Any:
 - **Other failures.** A failure that is not the user's (a lost connection, a missing table) raises out of `fetch_sync`;
   [A failure that is not the user's](usage.md#a-failure-that-is-not-the-users) says how to answer it to the page too.
 
+- **Flask-SQLAlchemy.** Pass `db.session`; a `total_cache` keeps working with it. With several binds build the table on
+  `select(Model).subquery()`: from `Model.__table__` SQLAlchemy cannot tell the model, and the session reads the default
+  bind. Two binds share nothing in a cache.
+
 `tests/test_recipes.py` runs this block with Flask's test client on SQLite.

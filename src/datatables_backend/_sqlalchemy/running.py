@@ -184,6 +184,13 @@ def pool_of(bind: Engine | Connection | AsyncConnection) -> object:
     return synced_bind(bind).engine.pool
 
 
+def _address(bind: Engine | Connection | AsyncConnection) -> str:
+    """Which database ``bind`` reaches, as its URL names it, without a user: two binds of one session are two databases
+    also under one ``cache_namespace``, which stands for the same database in several processes."""
+    url = synced_bind(bind).engine.url
+    return repr((url.host, url.port, url.database))
+
+
 def translated_schema(schema: str | None, running: Engine | Connection | AsyncConnection | None) -> str | None:
     """A table's schema as the connection's ``schema_translate_map`` gives it, as the requests read it; as declared
     where ``running`` is None."""
@@ -293,7 +300,15 @@ def _statements_key(
     identity = cache_identity(waits.namespace, pool_of(running))
     if identity is None or None in written:
         return None
-    return cache_key('sql', identity, dialect.name, schema_map(running, waits.source), facts, *filter(None, written))
+    return cache_key(
+        'sql',
+        identity,
+        _address(running),
+        dialect.name,
+        schema_map(running, waits.source),
+        facts,
+        *filter(None, written),
+    )
 
 
 def bound_by(statement: ClauseElement) -> dict[str, object]:

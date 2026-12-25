@@ -247,7 +247,7 @@ class AsyncVectorMappingClient(Protocol):
 
 
 #: The clients' own classes
-_PACKAGES = frozenset(('opensearchpy', 'elasticsearch'))
+_PACKAGES = frozenset(('opensearchpy', 'elasticsearch', 'elastic_transport'))
 
 
 class _SyncOS(SyncWaits):
@@ -1094,8 +1094,9 @@ class SearchTable:
         index, with ``facts`` that shape the answer; None where it has no exact text, which is then not cached."""
         if sent is None:
             return None
-        if not sends_as_written(waits.client, _PACKAGES):
-            return note_uncached(self._index, f'the class {type(waits.client).__name__} of your own')
+        for sending in (waits.client, getattr(waits.client, 'transport', waits.client)):
+            if not sends_as_written(sending, _PACKAGES):
+                return note_uncached(self._index, f'the class {type(sending).__name__} of your own')
         identity = waits.identity
         return None if identity is None else cache_key('opensearch', identity, self._index, facts, sent)
 
