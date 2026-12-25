@@ -135,7 +135,8 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   `order_by` picks. A window function in `annotations` beside a filter on another one numbers the rows before that filter, as Django does, so its numbers can have gaps. A model
   with a `CompositePrimaryKey` is refused: the table needs a key of one column. In both cases, and for `.distinct()` on such a join beside a window function, in a filter or in the
   table's `annotations`, the table reads the model's rows whose keys the QuerySet selects (`pk__in`): a window function in the table's `annotations` counts those rows alone, and an annotation there cannot refer to one the
-  model's manager adds: write that one out in `annotations` too.
+  model's manager adds: write that one out in `annotations` too. SQL text in `annotations`
+  (`RawSQL`) may name the columns of the model's own table alone: which relation another table's name means there depends on the joins of each request's QuerySet.
 - **The connection.** Every statement runs through Django's own cursor on the QuerySet's database (`using()`
   included). Inside `transaction.atomic()` a fetch sees the block's writes, a database error reaches the app as
   Django's `DatabaseError`, and Django's query log (`connection.queries` under `DEBUG`, which `TestCase.assertNumQueries`

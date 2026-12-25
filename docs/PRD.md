@@ -1369,7 +1369,10 @@ no copy, so that it means beside another limit, the request's conditions and a j
 SQLAlchemy alone. What would mean something else raises `SchemaError` before a statement runs: SQL text, an operator or
 a construct of the app's with an `OR` outside parentheses beside another condition of a limit or under a `not_()`; a
 name that stands for two values in the limits and the source, for which SQLAlchemy sends one; a named value that is
-given none; a value of a type known to be no boolean in place of a condition. What the app's own SQL means besides, the
+given none; a value of a type known to be no boolean in place of a condition; SQL text that closes a parenthesis it
+does not open; beside a joined child table, a table that a limit joins to the source where any limit holds a subquery,
+SQL text or a construct of the app's. A type or a construct of the app's is asked for its SQL for the request's own
+database alone, once it is connected. What the app's own SQL means besides, the
 library does not judge.
 
 One of no conditions raises `SchemaError` too, wherever it stands in a scope or a base filter: on SQL an `or_()`, on
@@ -2104,7 +2107,7 @@ nothing in a cache where a limit holds SQL text, a construct of the app's, or a 
 answer everybody alike; and where the SQL, as it is sent, calls a function or an operator not known to answer everybody
 alike, names a value of the session or a relation of the database's own, or cannot be read (a comment, a backslash). A
 `cache_namespace` changes nothing in that, as it names a data source and no user. The library logs the WARNING
-`datatables_cache_unused` once for each such part or statement. A view, a temporary table and an Oracle function written
+`datatables_cache_unused` once for each table and such part, and names both. A view, a temporary table and an Oracle function written
 without parentheses do not show in the SQL (`docs/usage.md`).
 
 Two requests with equal scopes may share a total within the TTL. That is a saving the cache happens to make, not a

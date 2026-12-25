@@ -13,6 +13,7 @@ import math
 from typing import TYPE_CHECKING
 from typing import cast
 
+from ..protocol import SchemaError
 from . import duckdb_vec
 from . import mariadb_vec
 from . import mssql_vec
@@ -198,6 +199,14 @@ def server_unknown(dialect: Dialect) -> bool:
     """Whether ``dialect`` is MySQL's before its first connection, which alone tells a MariaDB server, whose search by
     meaning runs, from MySQL, which has none: SQLAlchemy sets ``is_mariadb`` when it first connects."""
     return dialect.name == 'mysql' and dialect.server_version_info is None
+
+
+def refuse_unanswered(dialect: Dialect, declaration: VectorSearch, *, subject: str) -> None:
+    """``SchemaError`` where ``dialect`` alone tells that the database cannot answer (``unanswered``), which needs no
+    connection but the one that tells a MariaDB server."""
+    refusal = None if server_unknown(dialect) else unanswered(dialect, declaration, subject=subject)
+    if refusal is not None:
+        raise SchemaError(refusal)
 
 
 def unanswered(dialect: Dialect, declaration: VectorSearch, *, subject: str) -> str | None:

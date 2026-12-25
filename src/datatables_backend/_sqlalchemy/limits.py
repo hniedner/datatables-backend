@@ -18,7 +18,6 @@ from itertools import filterfalse
 from typing import cast
 
 from sqlalchemy import BinaryExpression
-from sqlalchemy import BindParameter
 from sqlalchemy import Boolean
 from sqlalchemy import ColumnClause
 from sqlalchemy import FromClause
@@ -121,6 +120,11 @@ def check_limit(own: frozenset[FromClause], limit: object, argument: str, *besid
     return own | read
 
 
+def joined_by(limits: Iterable[ClauseElement], source: FromClause) -> frozenset[FromClause]:
+    """The tables that ``limits`` join to ``source``."""
+    return frozenset(chain.from_iterable(map(_tables, limits))) - own_tables(source)
+
+
 def _is_a_bool_or_none(limit: object, argument: str) -> bool:
     if limit is True:
         raise _shows_all(argument, 'is True')
@@ -129,7 +133,7 @@ def _is_a_bool_or_none(limit: object, argument: str) -> bool:
 
 def _told(apart: frozenset[FromClause], own: frozenset[FromClause], argument: str) -> str:
     """The message of a limit that reads tables ``apart``."""
-    names = ', '.join(sorted(_name(table) + _hint(table, own) for table in apart))
+    names = ', '.join(sorted(name_of(table) + _hint(table, own) for table in apart))
     return (
         f'{argument} reads {names}, which is not the source of this table and which no comparison that this check can '
         'read joins to it. A table that nothing joins is paired with every row of the source, so rows the condition is '
@@ -142,12 +146,12 @@ def _told(apart: frozenset[FromClause], own: frozenset[FromClause], argument: st
 
 def _hint(table: FromClause, own: frozenset[FromClause]) -> str:
     """What to do about ``table``, where its name alone would mislead."""
-    made = sorted(_name(each) for each in own if _shows(each, table))
+    made = sorted(name_of(each) for each in own if _shows(each, table))
     if made:
         return f" (which the source is made from: for the source's own rows use the columns of {' or '.join(made)})"
     if isinstance(table, Lateral):
         return _LATERAL
-    return _ANOTHER * (_name(table) in set(map(_name, own)) - {_UNNAMED})
+    return _ANOTHER * (name_of(table) in set(map(name_of, own)) - {_UNNAMED})
 
 
 def _shows(source: FromClause, table: FromClause) -> bool:
@@ -184,14 +188,17 @@ def _condition(limit: object, argument: str) -> ClauseElement:
 
 #: The operators of a number that may stand for a condition, a flag among its bits
 _BITS = frozenset((operators.bitwise_and_op, operators.bitwise_or_op, operators.bitwise_xor_op))
+_NEGATIONS = frozenset((operators.inv, operators.is_false))
 #: What takes a condition and gives another: ``not_()``, and SQLAlchemy's reading of a value as one
-_OF_A_CONDITION = frozenset((operators.inv, operators.is_true, operators.is_false))
+_OF_A_CONDITION = _NEGATIONS | {operators.is_true}
 
 
 def _refuse_a_bare_value(limit: ClauseElement, argument: str) -> None:
     """Raise ``SchemaError`` for a value where a condition stands, in the limit or in a subquery of it: one of a type
     known to be no boolean, a comparison somebody left out, for which SQLite, DuckDB and MySQL show every row whose
-    value is not 0; or a bound ``True``."""
+    value is not 0; or a limit that a bound ``True`` makes hold for every row."""
+    if _always_holds(limit):
+        raise _shows_all(argument, 'is or holds a bound True')
     for part in filterfalse(_may_be_a_flag, _all_conditions(limit)):
         kind = impl_of(cast('TypeEngine[object]', getattr(part, 'type', _UNKNOWN)))
         if not isinstance(kind, Boolean | NullType):
@@ -200,8 +207,16 @@ def _refuse_a_bare_value(limit: ClauseElement, argument: str) -> None:
                 'show every row whose value is not 0. Compare it with what it must be, as in people.c.tenant == 7, '
                 'and a number that stands for true or false with 1.'
             )
-        if isinstance(part, BindParameter) and cast('object', part.value) is True:
-            raise _shows_all(argument, 'is or holds a bound True')
+
+
+def _always_holds(limit: ClauseElement) -> bool:
+    """Whether a bound ``True`` alone decides ``limit``: itself, one part of an ``or_()`` or all of an ``and_()``."""
+    held = tuple(_joined_in(limit) or ())
+    if not held:
+        return getattr(limit, 'value', None) is True
+    operator = getattr(limit, 'operator', None)
+    decides = any if operator is operators.or_ else all
+    return operator not in _NEGATIONS and decides(map(_always_holds, held))
 
 
 #: The type of what SQLAlchemy knows none of, such as SQL text
@@ -350,7 +365,7 @@ def _unwrapped(condition: ClauseElement) -> ClauseElement:
     return condition
 
 
-def _name(table: FromClause) -> str:
+def name_of(table: FromClause) -> str:
     """The table's name, with its schema; one SQLAlchemy names only in the statement has none yet."""
     name = str(getattr(table, 'fullname', None) or getattr(table, 'name', '%('))
     return _UNNAMED if name.startswith('%(') else name

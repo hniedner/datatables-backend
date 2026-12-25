@@ -113,7 +113,7 @@ users = SQLTable(users_table, columns, total_cache=cache)
   as neither a session nor a connection reads and keeps nothing in a cache.
   On SQL and on Django the statement may ask the database who the user is: `current_user`, `current_setting('app.tenant')`, or a function of your own. Two users' statements are then the same. So where a limit holds SQL text, a construct of your own, or a function or an operator that the library does not know to answer everybody alike, and where the SQL it
   sends calls a function or an operator it does not know to answer everybody alike, names a variable of the session or a table of the database's own, or holds a comment or a backslash, the total and the
-  option lists are read on every request, whatever the `cache_namespace`. The first time, it logs the WARNING `datatables_cache_unused` with what decided it. The same goes for the option list of a column whose
+  option lists are read on every request, whatever the `cache_namespace`. The first time, it logs the WARNING `datatables_cache_unused` with the table and what decided it. (In a QuerySet, SQL text that calls no unknown function or operator keeps its cache.) The same goes for the option list of a column whose
   type is a class of yours that changes a value as it is read. To keep the cache, write the limit with the user's value, `docs.c.tenant == user.tenant`.
   **It cannot see** a view that asks, a temporary table of each session, a function that is written as a column (Oracle's `app_ctx.tenant`, PostgreSQL's `docs.visible` for `visible(docs)`), or one of yours that has the name
   of a standard one (`position`): give such a table no cache. Nor does it see the session's time zone or text search configuration, which `created::date` and `to_tsvector(body)` follow: where users' sessions differ in them, name them in a
@@ -246,6 +246,8 @@ users = SQLTable(
 - `shape` runs first; `row_id` and `row_data` read the shaped row. A `row_id` of `None` or `''` adds nothing (`0` is
   an id), and so does a `row_data` of `None` or `{}`.
 - All three are optional.
+- An error that your own hook raises is yours: a Pydantic model quotes the row's value in it, and a log then holds it. Set
+  `model_config = ConfigDict(hide_input_in_errors=True)` on the model.
 - A binary value in a row (`bytes`, `bytearray`, `memoryview`, as a `BLOB`, `BYTEA` or `VARBINARY` column gives it)
   is written as its text where it is UTF-8 and as hex where it is not, which JSON cannot hold: hex is how a hash, a
   `BINARY(16)` UUID or a rowversion is read. A column that holds both kinds shows both: SQL Server's rowversion
@@ -558,15 +560,17 @@ response = await users.fetch(params, session, scope=users_table.c.owner_id == cu
 On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={'term': {'owner': user.id}})`, and
 `fetch_sync` takes the same keyword. Name a field that keeps the whole value: `keyword`, a number or a boolean. On an analysed `text`
 field `term` compares with single words, so a scope of `acme` also shows the rows of `Acme Labs`; a text field the cluster
-mapped by itself has the whole value in `owner.keyword`. `None` is the one way to pass no limit. An empty mapping on OpenSearch and MongoDB, and
-`True` or an `and_()` of nothing on SQL, raise `SchemaError`: each is more often a mistake that shows every row.
+mapped by itself has the whole value in `owner.keyword`. `None` is the way to pass no limit. An empty mapping on OpenSearch and MongoDB, and
+`True` or an `and_()` of nothing on SQL, raise `SchemaError`: each is more often a mistake that shows every row. What says so outright passes: `true()`, `{'match_all': {}}`.
 
 **What the library cannot judge is what your own SQL means.** It puts each whole limit in parentheses beside the others and changes nothing inside it, so a limit means what it means to SQLAlchemy alone: `text('tenant = tenant')` limits nothing, and nobody
 is told. Prefer SQLAlchemy's expressions, and try each limit as two users with different rows. What it can see to go wrong, it refuses with `SchemaError`:
 
 - SQL text, an operator or a construct of your own with an `OR` beside another condition, as in `and_(text('a OR b'), c)`, which the database reads as `a OR (b AND c)`: write `text('(a OR b)')`. It refuses the cases it can see and does not find the others.
-- One name for two values, in two limits or in a limit and the source: SQLAlchemy sends the last value for both. Give each a name of its own, or write the value itself, `docs.c.owner == user.id`. A name without a value is refused too.
+- One name for two values, in the limits, the source, a child table or a full-text pair: SQLAlchemy sends the last value for both. Give each a name of its own, or write the value itself, `docs.c.owner == user.id`. A name without a value is refused too. Give no name that ends in `_1` or another number: SQLAlchemy makes such names, and raises `CompileError` for a request where one meets yours.
 - A value where a condition should be, as `scope=docs.c.tenant`.
+- SQL text that closes a parenthesis it does not open.
+- Beside `ChildVectors` or `ChildText`, a limit that joins a table to the source and a subquery or SQL text in any of the limits: read that table in a subquery too, `docs.c.id.in_(select(shares.c.doc_id).where(...))`, or make the join a part of the source.
 
 And to get it right:
 
@@ -611,7 +615,7 @@ And to get it right:
 - The check finds a table that nobody joined. It does not judge the join: `archive.c.tenant == docs.c.id * 0 + 7` passes
   and limits nothing. So test a scope with two users. Python's own `and` between
   two conditions keeps only one of them, unseen: write `and_()`. `text()` and the tables a subquery reads are not checked.
-- `DjangoTable` takes a QuerySet, which joins through the model's relations. SQL text in it (`extra()`, `RawSQL`) is not checked: name only tables that the QuerySet itself joins, by a filter or `select_related()`, and tie a
+- `DjangoTable` takes a QuerySet, which joins through the model's relations. SQL text in it (`extra()`, `RawSQL`) is not checked: name the table of each column (`app_order.tenant`), as a joined one may have a column of the same name, and only tables that the QuerySet itself joins, by a filter or `select_related()`, and tie a
   table of `extra(tables=...)` to the model's own. A query on `SearchTable` or `MongoTable` reads the one index or collection.
 - For a list that may be empty, such as a user's teams, use what matches nothing then: `docs.c.team_id.in_(teams)`,
   `team__in=teams` on Django, `{'terms': {'team': teams}}`, `{'team': {'$in': teams}}`. One of no conditions, `or_(*[])`

@@ -16,29 +16,32 @@ corrected.
 
 ### What changes for you
 
-Run every table of your app once with the new version before users do, with a user who has a limit, in a test or a script: `table.fetch_sync(params, session, scope=limit_of(user))`. A `base_filter` is checked when the table is built, so an app with
+Run every table of your app with the new version before users do, in a test or a script, **once as each kind of user**: one with a limit, one who may see all, one of no team or tenant: `table.fetch_sync(params, session, scope=limit_of(user))`. Some refusals below meet only one of them: `{}` the admin, `or_(*[])` the user of no team. A `base_filter` is checked when the table is built, so an app with
 one that is refused does not start; what depends on the database is checked at the first request. A refusal is a `SchemaError` (`TypeError` for a value that is no condition at all), and its message says what to write.
 
 | Refused now | Why | Write instead |
 | --- | --- | --- |
-| two limits, or a limit and the source, with one name for two values: `text("owner = :id")` beside `bindparam("id", 7)` ("Two values of the limits and the source are named "id"") | SQLAlchemy sends one value for a name, the last | a name for each, or the value itself: `docs.c.owner == user.id` |
+| two limits, or a limit and the source or a child table, with one name for two values: `text("owner = :id")` beside `bindparam("id", 7)` ("Two values of the limits and the source are named "id"") | SQLAlchemy sends one value for a name, the last | a name for each, or the value itself: `docs.c.owner == user.id` |
 | SQL text, a construct or an operator of your own with an `OR` beside another condition: `and_(text("a OR b"), c)`, a `not_()` of it, two conditions in a `where()` ("holds SQL text with an OR beside another condition") | `AND` binds first: it is `a OR (b AND c)` | parentheses: `text("(a OR b)")` |
 | a named value that is given none: `text("owner = :u")` ("names the value "u" and gives none") | after a request that had it, `NULL` was sent | `.bindparams(u=user.id)` |
-| `True`, `literal(True)`, `and_()` of nothing ("is True, so every row would be shown") | every row | `None` for a user who may see all |
+| `True`, `literal(True)`, also in an `or_()`: `or_(literal(user.is_admin), docs.c.tenant == 1)` for an admin, `and_()` of nothing ("is True, so every row would be shown", "is or holds a bound True", "is an and_() of no conditions") | every row | `None` for a user who may see all |
 | `{}`, `{"bool": {}}`, a `$comment` alone, also inside a `dis_max` or a `function_score`; `{"$expr": {"$and": []}}` ("holds no condition") | every document | `None` |
-| a value in place of a condition: `scope=docs.c.tenant`, a `case()` or a `cast()` of 1 and 0, a JSON value ("a value of type Integer in place of a condition") | SQLite, DuckDB and MySQL show every row whose value is not 0 | a comparison: `docs.c.tenant == user.tenant`, `... == 1`, `.as_boolean()` |
+| a value in place of a condition: `scope=docs.c.tenant`, a `case()` or a `cast()` of 1 and 0, a JSON value ("a value of type Integer in place of a condition") | SQLite, DuckDB and MySQL show every row whose value is not 0 | a comparison: `docs.c.tenant == user.tenant`, `.as_boolean()`; for a flag that a reflected MySQL table holds as a `TINYINT`, `docs.c.active == 1` |
 | a `should` that limits nothing, an empty one a template always writes, a `range` with `None` for a bound, `None` for clauses, a `wrapper` query | the engine leaves it out | `"minimum_should_match": 1`, `terms`, or leave it out |
 | in a `DjangoTable`, SQL text that names a table its QuerySet does not join (an error of the database) | it read another relation's table | join it: `select_related("owner")` |
 | in a `DjangoTable`, a column of your own named `col1`, `col2` and so on beside SQL text | Django uses these names | another name |
 | from 2.7.0 or older: a limit on another table than the source ("which is not the source of this table") | the database pairs each row with every row of it | `docs.c.id.in_(select(shares.c.doc_id).where(...))` |
 | from 2.7.0 or older: `or_(*[])` or an empty `should` for a user of no team ("an or_() of no conditions") | it is left out | `docs.c.team_id.in_(teams)`, `terms` |
+| SQL text that closes a parenthesis it does not open: `text("a = 1) OR (b = 2")` ("closes a parenthesis it does not open") | the limit stands in parentheses, which the text would end | a pair for each |
+| beside `ChildVectors` or `ChildText`, a limit that joins a table to the source, as `shares.c.doc_id == docs.c.id`, and a subquery or SQL text in any limit ("Beside child_vectors or child_text the library cannot keep both together") | the joined table's rows would stand under one limit and not the other | read it in a subquery, `docs.c.id.in_(select(shares.c.doc_id).where(...))` |
+| in a `DjangoTable`, SQL text with a column that two of its tables have, without its table, beside `select_related()` or an order by a relation: `extra(where=["tenant = 1"])` (an error of the database: ambiguous) | the join was left out before; now the QuerySet is run as Django writes it, which has it | name the table: `app_order.tenant = 1` |
 | two `cte()` of one name in two limits | SQLAlchemy cannot write them | no name: `.cte()` |
 
-**What gets slower:** a total and an option list are read on each request, and kept in no cache, where a limit holds SQL text, a construct of your own, or a function or an operator the library does not know. It cannot tell whether that
-asks the database who the user is. Your log has the WARNING `datatables_cache_unused` once for each such part and names it. To get the cache back, write the limit with columns and the user's value: `docs.c.tenant == user.tenant`.
+**What gets slower:** a total and an option list are read on each request, and kept in no cache, where a limit holds SQL text, a construct of your own, a type of your own that writes SQL, or a function or an operator the library does not know. It cannot tell whether that
+asks the database who the user is. In a `DjangoTable` SQL text keeps its cache, unless it calls a function or an operator that is not known. Your log has the WARNING `datatables_cache_unused` once for each table and cause, and names both. To get the cache back, write the limit with columns and the user's value: `docs.c.tenant == user.tenant`.
 
 **Known limits.** What a limit made of your own SQL means, the library cannot judge, before or after this release: `text("tenant = tenant")` limits nothing, and nobody is told. Inside your own `and_()`, `not_()` or `where()`, SQL text means what SQLAlchemy writes:
-the library refuses an `OR` there that it can see, and does not find the others. It also cannot see
+the library refuses an `OR` there that it can see, and does not find the others: behind a quote that only your database reads as one (`$$it's$$`), in a construct of your own that can only be written inside a statement, or added by a listener of your session. It also cannot see
 
 - `scope=user.tenant and {...}`, which is `None` for a user whose tenant is `None`, and shows every row;
 - a view, row-level security, a temporary table, a role or a search path that decides by user: use no cache on such a table;
@@ -82,7 +85,7 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
   limit alone, an `OR` let rows of the limit past the user's search, and with a `full_text_search` whose condition has one `recordsFiltered` was too high.
 - SQL text, a construct or an operator of your own with an `OR` beside another condition inside a limit is refused. `and_(text("pinned OR public"), docs.c.tenant == 1)` showed the pinned rows of every tenant.
   It is the same inside a relationship's `any()`, `has()` or `and_()`.
-- One name for two values is refused, wherever it stands: with `text('level <= :id')` and `text('owner = :id')` the last value was sent for both. So is a named value that you give none: after a request that had one, `text(":u IS NULL OR owner = :u")` was sent
+- One name for two values is refused, wherever it stands: in the limits, the source, a full-text pair and the child tables of `ChildVectors` and `ChildText`, where the scope's value chose another user's chunks. With `text('level <= :id')` and `text('owner = :id')` the last value was sent for both. So is a named value that you give none: after a request that had one, `text(":u IS NULL OR owner = :u")` was sent
   with `NULL` and showed every row.
 - A `bindparam(callable_=...)` is asked on each request. Where the same limit had come with a plain value before, `NULL` was sent for it.
 - A subquery over the chunk table of `ChildVectors` or `ChildText` reads all of it beside a `query_vector` or a `query_text`, unless you tie it to that table yourself (`correlate(...)`): use an alias then. Before, a `not_in(select(...))` could hide too little and count too much.
@@ -106,7 +109,7 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 - A limit is copied when a table is built with it, a `base_filter` for each request too, so that a hook of your client that changes a body changes no later one, and a `scope` when the request starts to run. Give each request a mapping of its own: `asyncio.gather` starts its coroutines later, when a mapping you reuse in a loop holds the
   last user's value.
 
-**`None` is the one way to pass no limit** (PRD-F31): see the table above. Before, each of the others showed every row.
+**`None` is the way to pass no limit** (PRD-F31): see the table above. Before, each of the others showed every row. What says so outright still passes: `true()`, `text('1 = 1')`, `{'match_all': {}}`.
 
 **Caches** (PRD-C15, PRD-C19). With a `total_cache` or an `options_cache`, two users could share an entry where
 

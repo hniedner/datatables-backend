@@ -27,12 +27,14 @@ from ..protocol import SchemaError
 if TYPE_CHECKING:
     from sqlalchemy.engine import Dialect
 
-#: A comment, a quoted text or name, a ``CASE`` with no other in it, and the innermost parentheses: what holds its
-#: own ``OR``
-_CLOSED = re.compile(
-    r"""/\*.*?\*/|--[^\n]*|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\([^()'"`]*\)|\bcase\b(?:(?!\bcase\b)[^'"`()])*?\bend\b""",
-    re.IGNORECASE | re.DOTALL,
-)
+#: A quoted text or name, a ``CASE`` with no other in it, and the innermost parentheses: what holds its own ``OR``
+_CLOSED = r"""|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\([^()'"`]*\)|\bcase\b(?:(?!\bcase\b)[^'"`()])*?\bend\b"""
+#: The same and a comment
+_UNREAD = re.compile(r'/\*.*?\*/|--[^\n]*' + _CLOSED, re.IGNORECASE | re.DOTALL)
+#: On MySQL and MariaDB, where ``--`` starts one only before a space, and what ``/*! ... */`` holds is run
+_UNREAD_MYSQL = re.compile(r'/\*(?!M?!).*?\*/|--(?=\s|$)[^\n]*' + _CLOSED, re.IGNORECASE | re.DOTALL)
+#: What may hold a parenthesis in a way that is not read: half a quote, a backslash, a dollar quote, brackets
+_UNSURE = re.compile(r"""['"`\\$\[#]""")
 _OR = r'\bx?or\b'
 _AND_OR = r'\b(?:x?or|and)\b'
 #: MySQL and MariaDB read ``||`` as an ``OR``, where others join texts by it
@@ -41,7 +43,13 @@ _MYSQL = ('mysql', 'mariadb')
 
 def refuse_open_text(limit: ClauseElement, argument: str, dialect: Dialect | None = None) -> None:
     """Raise ``SchemaError`` where SQL text or an operator of the app's in ``limit`` ends the condition around it, and
-    with a ``dialect``, for which it can be written, a construct of the app's too."""
+    with a ``dialect``, for which it can be written, a construct of the app's too. Also where the text closes a
+    parenthesis it did not open, which would be the library's."""
+    if any(map(_closes_another, cast('Iterable[object]', iterate(limit)))):
+        raise SchemaError(
+            f'{argument} holds SQL text that closes a parenthesis it does not open, and so would end the ones around '
+            'the limit: rows past the other conditions would be shown. Give each parenthesis its pair.'
+        )
     if any(_ends(part, beside, dialect) for beside, part in _parts(limit)):
         raise SchemaError(
             f'{argument} holds SQL text with an OR beside another condition, or in a not_() or an operator: a text(), '
@@ -49,6 +57,12 @@ def refuse_open_text(limit: ClauseElement, argument: str, dialect: Dialect | Non
             'around it, and rows that this one is to leave out are shown. Put it in parentheses: '
             "text('(tenant = 1 OR public)')."
         )
+
+
+def _closes_another(part: object) -> bool:
+    """Whether SQL text has a ``)`` too many. Not told of a text with a quote or an escape that is not read here."""
+    said = _open(text_of(part), None) if is_text(part) else ''
+    return ')' in said.partition('(')[0] and _UNSURE.search(said) is None
 
 
 def conditions_read(read: Select[tuple[object]]) -> tuple[Iterable[ClauseElement], Iterable[ClauseElement]]:
@@ -99,12 +113,16 @@ def _ends(part: object, beside: object, dialect: Dialect | None) -> bool:
     held, negated = _unwrapped(part), _is(beside, operators.inv, operators.is_false)
     if held is not part and isinstance(held, BooleanClauseList):  # which SQLAlchemy writes without its parentheses
         return len(held.clauses) > 1 and (negated or held.operator is operators.or_)
-    return re.search(_words(dialect, negated=negated), _open(_said(held, dialect)), re.IGNORECASE) is not None
+    return re.search(_words(dialect, negated=negated), _open(_said(held, dialect), dialect), re.IGNORECASE) is not None
 
 
 def _words(dialect: Dialect | None, *, negated: bool) -> str:
     words = _AND_OR if negated else _OR
-    return words if dialect is None or dialect.name not in _MYSQL else words + r'|\|\|'
+    return words + r'|\|\|' if _is_mysql(dialect) else words
+
+
+def _is_mysql(dialect: Dialect | None) -> bool:
+    return dialect is not None and dialect.name in _MYSQL
 
 
 def _is(element: object, *any_of: object) -> bool:
@@ -114,7 +132,7 @@ def _is(element: object, *any_of: object) -> bool:
 def _said(element: object, dialect: Dialect | None) -> str:
     """What of ``element`` is the app's own SQL; nothing where SQLAlchemy writes it all, or it cannot be known yet."""
     if is_text(element):
-        return str(element)
+        return text_of(element)
     if is_of_the_app(element):
         return '' if dialect is None else _written_alone(cast('ClauseElement', element), dialect)
     return own_operator(element) or ''
@@ -128,11 +146,12 @@ def _written_alone(element: ClauseElement, dialect: Dialect) -> str:
         return ''
 
 
-def _open(sql: str) -> str:
+def _open(sql: str, dialect: Dialect | None) -> str:
     """``sql`` without what is closed in itself."""
+    unread = _UNREAD_MYSQL if _is_mysql(dialect) else _UNREAD
     said, count = sql, 1
     while count:
-        said, count = _CLOSED.subn(' ? ', said)
+        said, count = unread.subn(' ? ', said)
     return said
 
 
@@ -146,6 +165,12 @@ def _unwrapped(element: object) -> object:
 
 def is_text(element: object) -> bool:
     return isinstance(element, TextClause) or getattr(element, 'is_literal', False) is True
+
+
+def text_of(element: object) -> str:
+    """The SQL of a ``text()`` or a ``literal_column()`` as the app gave it. ``str()`` would write it for no database
+    and ask the types of its values for that one, which the app may not know."""
+    return cast('str', element.text if isinstance(element, TextClause) else getattr(element, 'name', ''))
 
 
 def own_operator(element: object) -> str | None:

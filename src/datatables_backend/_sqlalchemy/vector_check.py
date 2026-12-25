@@ -28,11 +28,12 @@ from sqlalchemy.sql import column as sql_column
 
 from ..protocol import SchemaError
 from .exact import exact_engine
+from .exact import refuse_unanswered
 from .exact import server_unknown
-from .exact import unanswered
 from .pgvector import pgvector_names
 from .pgvector import scan_settings
 from .pgvector import scans_fix
+from .running import connected
 from .running import dialect_of
 from .running import translated_schema
 from .vector import EXACT_CEILING
@@ -250,7 +251,7 @@ async def probe_serves(waits: Waits, declaration: VectorSearch, vectors: Expr, k
     column = cast('ColumnClause[object]', vectors)
     held = cast('Table', column.table)
     running = await waits.running(waits.table)
-    name = relation_name((held.schema, held.name), running, dialect_of(waits.source, waits.table))
+    name = relation_name((held.schema, held.name), running, waits.dialect)
     keyed = None if key is None else cast('ColumnClause[object]', key).name
     asked = _PROBE_INDEXES.params(relation=name, column=column.name, key=keyed)
     indexes = (await waits.execute(asked, beside=True)).all()
@@ -276,12 +277,10 @@ async def check_vector(
             'check_vector_search checks a table built with vector_search: pass vector_search=VectorSearch(field, '
             'dimensions) to SQLTable, or do not call it.'
         )
-    if server_unknown(dialect_of(waits.source, waits.table)):
-        _ = await waits.running(waits.table)  # the first connection tells a MariaDB server from MySQL
-    dialect = dialect_of(waits.source, waits.table)
-    refusal = unanswered(dialect, declaration, subject='vector_search')
-    if refusal is not None:
-        raise SchemaError(refusal)
+    dialect = waits.dialect = dialect_of(waits)
+    if server_unknown(dialect):
+        dialect = await connected(waits)  # which tells a MariaDB server from MySQL
+    refuse_unanswered(dialect, declaration, subject='vector_search')
     exact = exact_engine(dialect)
     if exact is not None:
         return await _checked_exact(waits, exact, declaration, vectors)

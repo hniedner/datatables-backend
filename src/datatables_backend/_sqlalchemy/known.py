@@ -21,6 +21,7 @@ from .limits import plain_element
 from .open_text import class_of
 from .open_text import is_text
 from .open_text import own_operator
+from .open_text import text_of
 from .session import FOR_ALL
 from .session import OPERATORS
 from .stored import defines
@@ -73,16 +74,18 @@ def _elements(parts: Iterable[object]) -> Iterator[object]:
 
 def _unknown(part: object) -> str | None:
     if is_text(part):
-        return None if str(part) in _WRITTEN else 'SQL text in a limit'
+        return None if text_of(part) in _WRITTEN else 'SQL text in a limit'
     if isinstance(part, functions.FunctionElement):
         return _unknown_function(cast('object', part))
     return _unknown_element(part)
 
 
 def _unknown_element(part: object) -> str | None:
-    kind, operator = class_of(part), own_operator(part)
-    if kind not in _CLASSES or _writes_sql(getattr(part, 'type', None)):
+    kind, operator, written = class_of(part), own_operator(part), cast('object', getattr(part, 'type', None))
+    if kind not in _CLASSES:
         return f'a limit with a {kind.__name__}'
+    if _writes_sql(written):
+        return f'a limit with a value or column of the type {type(written).__name__}'
     return None if operator is None or _is_known(operator) else f'the operator {operator}'
 
 

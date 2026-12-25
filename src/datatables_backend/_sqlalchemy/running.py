@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from typing import cast
 from typing import final
 from typing import override
+from weakref import WeakSet
 
 from sqlalchemy import select
 from sqlalchemy.engine import Connection
@@ -31,6 +32,7 @@ from ..cache import SyncWaits
 from ..cache import cache_identity
 from ..cache import cache_key
 from ..cache import exact_json
+from .limits import name_of
 from .session import asks_the_session
 from .stored import defines
 from .stored import types_within
@@ -147,6 +149,8 @@ class SyncSQL(SyncWaits):
         self.unknown: str | None = None
         #: How its statements run (``asks_when_sent``)
         self.options: Mapping[str, object] = _OWN_CACHE
+        #: Its database's (``connected``)
+        self.dialect: Dialect
 
     async def running(self, statement: ClauseElement) -> Engine | Connection | AsyncConnection | None:
         """What ``statement`` runs on, whose options the cache key reads, asked for only when a cache is read: a
@@ -180,6 +184,8 @@ class AsyncSQL(AsyncWaits):
         self.unknown: str | None = None
         #: As ``SyncSQL.options``
         self.options: Mapping[str, object] = _OWN_CACHE
+        #: As ``SyncSQL.dialect``
+        self.dialect: Dialect
 
     async def running(self, statement: ClauseElement) -> Engine | Connection | AsyncConnection | None:
         """As ``SyncSQL.running``, the session's connection awaited."""
@@ -263,11 +269,29 @@ def bind_of(source: AsyncSource | SyncSource, table: FromClause) -> Engine | Con
     get_bind = getattr(source, 'get_bind', None)  # a Session or an AsyncSession
     # A source without `get_bind` is one of the two connections; AsyncConnection is imported for the checker only, so
     # no isinstance can tell it
-    return get_bind(clause=table) if get_bind else cast('Connection | AsyncConnection', source)
+    return get_bind(clause=select(table)) if get_bind else cast('Connection | AsyncConnection', source)
 
 
-def dialect_of(source: AsyncSource | SyncSource, table: FromClause) -> Dialect:
-    return bind_of(source, table).dialect
+#: The dialects a connection was made with. SQLAlchemy learns the server's version by it, and keeps for good what a type
+#: of the app's answers for a dialect, so one asked before (``load_dialect_impl``) would give the app's own statements
+#: other SQL ever after
+_CONNECTED: WeakSet[Dialect] = WeakSet()
+
+
+def dialect_of(waits: Waits) -> Dialect:
+    """The dialect of the database ``waits`` reads, connected or not: for its name alone (``connected``)."""
+    return bind_of(waits.source, waits.table).dialect
+
+
+async def connected(waits: Waits) -> Dialect:
+    """The dialect of the database ``waits`` reads, once it is connected, which ``waits`` holds from then on: nothing of
+    the app's is compiled, and no type of its asked, for another or before."""
+    dialect = dialect_of(waits)
+    if dialect not in _CONNECTED and (running := await waits.running(select(waits.table))) is not None:
+        dialect = synced_bind(running).dialect
+        _CONNECTED.add(dialect)
+    waits.dialect = dialect
+    return dialect
 
 
 async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, facts: str = '') -> str | None:
@@ -278,7 +302,7 @@ async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, f
     bound value that has no exact text, and for a statement that may read the session's state (``asks_the_session``),
     whatever the ``cache_namespace``, which says whose data it is: the request reads and keeps nothing in a cache."""
     if waits.unknown is not None:  # what a limit holds may ask who the user is (``unknown_part``)
-        note_uncached(waits.unknown, waits.unknown)
+        note_uncached(name_of(waits.table), waits.unknown)
         return None
     running = await waits.running(statement)
     if running is None:
@@ -290,7 +314,7 @@ def _statements_key(
     waits: Waits, running: Engine | Connection | AsyncConnection, statements: tuple[_Counted, ...], facts: str
 ) -> str | None:
     dialect = synced_bind(running).dialect
-    written = [_key_text(each, dialect) for each in statements]
+    written = [_key_text(each, dialect, name_of(waits.table)) for each in statements]
     identity = cache_identity(waits.namespace, pool_of(running))
     if identity is None or None in written:
         return None
@@ -305,19 +329,19 @@ def bound_by(statement: ClauseElement) -> dict[str, object]:
     return {'clause': statement} | ({} if mapper is None else {'mapper': mapper})
 
 
-def _key_text(statement: _Counted, dialect: Dialect) -> str | None:
+def _key_text(statement: _Counted, dialect: Dialect, table: str) -> str | None:
     """A statement as a cache key writes it: its SQL as ``dialect`` compiles it, then every bound value exact, read
     from this request's statement (an app may change a bound value between requests, in place or by ``callable_``, and
     SQLAlchemy 2.1 keeps one ``.params()`` gives on the statement, handed over with its cache key);
     None for a value with no exact text and for SQL that may ask the session."""
     compiled, key = compiled_once(statement, dialect)
     if key is None:
-        return _written(compiled, cast('Mapping[str, object]', compiled.params))
+        return _written(compiled, cast('Mapping[str, object]', compiled.params), table)
     # SQLAlchemy 2.1 keeps a value `.params()` gives on the statement and hands it over with the key; 2.0's key has none
     given = cast('Mapping[str, object] | None', getattr(key, 'params', None))
     values = compiled.construct_params(given, extracted_parameters=key.bindparams)
     # typed optional, it always returns a dict
-    return _written(compiled, cast('Mapping[str, object]', values))
+    return _written(compiled, cast('Mapping[str, object]', values), table)
 
 
 def compiled_once(statement: ClauseElement, dialect: Dialect) -> tuple[Compiled, CacheKey | None]:
@@ -335,12 +359,12 @@ def compiled_once(statement: ClauseElement, dialect: Dialect) -> tuple[Compiled,
     return compiled, key
 
 
-def _written(compiled: Compiled, values: Mapping[str, object]) -> str | None:
+def _written(compiled: Compiled, values: Mapping[str, object], table: str) -> str | None:
     """The SQL of a key's statement and the values the database is sent for it, exact; None for one without. Where the
     SQL marks a value by its place alone (``?``), the names in the order of their places say which goes where."""
     sql = str(compiled)
     if (asked := asks_the_session(sql, compiled.dialect.name)) is not None:
-        note_uncached(sql, asked)
+        note_uncached(table, asked)
         return None
     places = cast('Sequence[str] | None', getattr(compiled, 'positiontup', None))
     exact = exact_json([places and list(places), sorted(_sent(compiled, values).items())])
@@ -412,23 +436,24 @@ def is_of_the_app(kind: TypeEngine[object]) -> bool:
     return not type(kind).__module__.startswith('sqlalchemy.')
 
 
-#: The statements told of, by their hash, and how many at most: an app that writes a new text each time is told no more
-_uncached_logged: set[int] = set()
+#: What was told of which table, and how much at most: an app that writes a new text each time is told no more
+_uncached_logged: set[tuple[str, str]] = set()
 _MOST_TOLD = 100
 
 
-def note_uncached(sql: str, asked: str) -> None:
-    """Log ``datatables_cache_unused`` the first time this process keeps nothing of ``sql`` in a cache for what it may
-    ask (PRD-C15), and which word of it ``asked``: the answers stay right, and only their number of statements shows it.
-    The SQL is not told, as a text of the app's may hold a value."""
-    if (key := hash(sql)) in _uncached_logged or len(_uncached_logged) >= _MOST_TOLD:
+def note_uncached(table: str, asked: str) -> None:
+    """Log ``datatables_cache_unused`` the first time this process keeps nothing of ``table`` in a cache for what its
+    SQL may ask (PRD-C15), and which word of it ``asked``: the answers stay right, and only their number of statements
+    shows it. The SQL is not told, as a text of the app's may hold a value."""
+    if (key := (table, asked)) in _uncached_logged or len(_uncached_logged) >= _MOST_TOLD:
         return
     _uncached_logged.add(key)
     log.warning(
-        'datatables_cache_unused: a total or an option list is read on every request and kept in no cache, since its '
-        'SQL may ask the database who the user is, by %s',
+        'datatables_cache_unused: a total or an option list of %s is read on every request and kept in no cache, since '
+        'its SQL may ask the database who the user is, by %s',
+        table,
         asked,
-        extra={'asked': asked},
+        extra={'table': table, 'asked': asked},
     )
 
 

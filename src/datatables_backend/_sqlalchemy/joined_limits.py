@@ -29,6 +29,8 @@ from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.sql.visitors import iterate
 
 from ..protocol import SchemaError
+from .limits import joined_by
+from .limits import name_of
 from .limits import plain_element
 from .open_text import is_of_the_app
 from .open_text import is_text
@@ -173,15 +175,30 @@ def _written(compiled: Compiled) -> Iterable[_Named]:
 def set_apart(conditions: Iterable[ClauseElement], key: ColumnElement[object], source: FromClause) -> list[_Condition]:
     """``conditions``, the app's limits and the request's on ``source``, as they stand where the library joins a child
     table to it (``ChildVectors``, ``ChildText``): beside the join if all of them only compare columns. Else all of them
-    go together into a ``select()`` of its own that gives the ``key`` of each row, and those that compare columns stand
-    beside the join as well: one may join a table that another reads, as may the score of a query text. SQLAlchemy ties
-    a subquery to the ``select()`` around it alone, so that a ``not_in()`` over the chunks in a limit does not look at
-    the one chunk of a joined row and hide nothing, and SQL text (``id > 1``) names no column of the child's."""
+    go together into a ``select()`` of its own that gives the ``key`` of each row. SQLAlchemy ties a subquery to the
+    ``select()`` around it alone, so that a ``not_in()`` over the chunks in a limit does not look at the one chunk of a
+    joined row and hide nothing, and SQL text (``id > 1``) names no column of the child's.
+
+    Raises:
+        SchemaError: they would go into that ``select()``, and one of them joins a table to the source: outside, where a
+            query text's match or score may read it, its rows would stand under no limit.
+    """
     given = cast('list[_Condition]', list(conditions))
-    plain = [each for each in given if _is_plain(each)]
-    if len(plain) == len(given):
+    if all(map(_is_plain, given)):
         return given
-    return [*plain, key.in_(select(key).select_from(source).where(*given).correlate(None))]
+    joined = joined_by(given, source)
+    if joined:
+        raise SchemaError(_told_apart(joined))
+    return [key.in_(select(key).select_from(source).where(*given).correlate(None))]
+
+
+def _told_apart(joined: Iterable[FromClause]) -> str:
+    names = ', '.join(sorted(map(name_of, joined)))
+    return (
+        f'A limit joins {names} to the source, and one of the limits holds a subquery, SQL text or a construct of your '
+        'own. Beside child_vectors or child_text the library cannot keep both together. Read that table in a subquery, '
+        'key.in_(select(...)), make the join a part of the source, or write every limit as comparisons of columns.'
+    )
 
 
 def _is_plain(condition: ClauseElement) -> bool:

@@ -841,8 +841,20 @@ def limited_answers(leg: Leg, given: Case, views: list[View], *, by_ref: bool) -
                 with pytest.raises(SchemaError, match='are named "id"'):
                     ask_it()
             else:
-                answers.append((view, ask_it()))
+                answers.extend((view, answer) for answer in answered(given, view, ask_it))
     return answers
+
+
+def answered(given: Case, view: View, ask_it: Callable[[], dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """The answer, none where a table that a limit joins may not stand beside the chunks (PRD-F31)."""
+    joins = any('joined' in name for name in {*names_of(view.base), *names_of(view.scope)})
+    try:
+        yield ask_it()
+    except SchemaError as refused:
+        assert joins, refused
+        assert given.search is not None
+        assert given.search.children != 'none'
+        assert 'cannot keep both together' in str(refused)
 
 
 def refuses_base(leg: Leg, given: Case, base: Limit | None, *, by_ref: bool) -> None:

@@ -32,6 +32,7 @@ from sqlalchemy import Table
 from sqlalchemy import and_
 from sqlalchemy import asc
 from sqlalchemy import desc
+from sqlalchemy import exists
 from sqlalchemy import func
 from sqlalchemy import literal
 from sqlalchemy import not_
@@ -97,8 +98,7 @@ from ._sqlalchemy.exact import exact_draw
 from ._sqlalchemy.exact import exact_engine
 from ._sqlalchemy.exact import in_keys
 from ._sqlalchemy.exact import incapable
-from ._sqlalchemy.exact import server_unknown
-from ._sqlalchemy.exact import unanswered
+from ._sqlalchemy.exact import refuse_unanswered
 from ._sqlalchemy.inside import Probed
 from ._sqlalchemy.inside import seen_inside
 from ._sqlalchemy.joined_limits import grouped
@@ -130,6 +130,7 @@ from ._sqlalchemy.running import ANEW
 from ._sqlalchemy.running import AsyncSQL
 from ._sqlalchemy.running import SyncSQL
 from ._sqlalchemy.running import Waits
+from ._sqlalchemy.running import connected
 from ._sqlalchemy.running import dialect_of
 from ._sqlalchemy.running import is_shown_alike
 from ._sqlalchemy.running import note_untested
@@ -574,11 +575,8 @@ class SQLTable:
                 engine), or on Oracle through SQLAlchemy's cx_Oracle dialect; after every mistake above.
         """
         waits = AsyncSQL(source, self._source, check_cache_namespace(cache_namespace))
-        text = self._query_text(query_text, ranked, source)
-        vector = self._query_vector(query_vector, ranked, source)
-        keys = self._ranked(ranked, source)
         _ = check_limit(self._joined, scope, 'scope')
-        return await self._fetch(params, waits, scope, (keys, vector, text))
+        return await self._fetch(params, waits, scope, (ranked, query_vector, query_text))
 
     def fetch_sync(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
@@ -604,11 +602,8 @@ class SQLTable:
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
         waits = SyncSQL(source, self._source, check_cache_namespace(cache_namespace))
-        text = self._query_text(query_text, ranked, source)
-        vector = self._query_vector(query_vector, ranked, source)
-        keys = self._ranked(ranked, source)
         _ = check_limit(self._joined, scope, 'scope')
-        return drive(self._fetch(params, waits, scope, (keys, vector, text)))
+        return drive(self._fetch(params, waits, scope, (ranked, query_vector, query_text)))
 
     async def check_vector_search(self, source: AsyncSource) -> bool:
         """Check, on an ``AsyncSession`` or ``AsyncConnection``, that the database can answer the table's
@@ -650,63 +645,55 @@ class SQLTable:
         vectors = self._vectors, () if self._child else self._tie_breakers
         return drive(check_vector(SyncSQL(source, self._source), self._vector_search, vectors))
 
-    def _query_vector(self, vector: object, ranked: object, source: AsyncSource | SyncSource) -> Query | None:
-        """The app's query vector as floats, with the table's declaration (PRD-F49): the app's mistakes first, the
-        vector's and then the key column's, so that its own tests on SQLite find them, and then what the database
-        cannot answer (PRD-D25, ``unanswered``)."""
+    def _beside_the_request(
+        self, ranked: object, vector: object, text: object, dialect: Dialect
+    ) -> tuple[Query | None, str | None]:
+        """The app's query vector as floats, with the table's declaration (PRD-F49), and its query text, alone or beside
+        the vector (PRD-F50): the app's mistakes first, so that its own tests on SQLite find them, and then what the
+        database cannot answer, as far as its ``dialect`` alone tells (PRD-D25, ``refuse_unanswered``). The user's
+        mistakes are answered (``_statements``)."""
+        read = read_query_text(text, declared=self._full_text is not None, ranked=ranked is not None)
         if vector is None:
-            return None
+            return None, read
         checked = query_vector(vector, self._vector_search, ranked=ranked is not None)
-        dialect = dialect_of(source, self._source)
-        _ = ranked_key(ranked_key_column(self._tie_breakers, 'query_vector'), dialect, 'query_vector')
-        if not server_unknown(dialect):  # else ``_refused_on_connection``, once a connection tells the server
-            _refuse(dialect, checked)
-        return checked
+        refuse_unanswered(dialect, checked[0], subject='query_vector')
+        return checked, read
 
-    async def _refused_on_connection(self, waits: Waits, vector: Query | None) -> None:
-        """A query vector on MySQL's dialect before its first connection (``server_unknown``): the connection, which
-        tells a MariaDB server from MySQL, and then what ``_query_vector`` left, what the database cannot answer, before
-        any statement."""
-        if vector is None:
-            return
-        if server_unknown(dialect_of(waits.source, self._source)):
-            _ = await waits.running(self._source)
-        # also where the server is known by now: another request may have connected since ``_query_vector`` looked
-        _refuse(dialect_of(waits.source, self._source), vector)
-
-    def _query_text(self, text: object, ranked: object, source: AsyncSource | SyncSource) -> str | None:
-        """The app's query text, alone or fused with its query vector (PRD-F50): the app's mistakes raise here, before
-        the vector's dialect is checked, so that an app's tests on SQLite find them, the key column's included, which
-        the rows it keeps are read back by (``RankedKey``); the user's are answered (``_statements``)."""
-        declared = self._full_text is not None
-        read = read_query_text(text, declared=declared, ranked=ranked is not None)
-        if read is not None:
-            _ = ranked_key(
-                ranked_key_column(self._tie_breakers, 'query_text'), dialect_of(source, self._source), 'query_text'
-            )
-        return read
-
-    def _ranked(self, ranked: object, source: AsyncSource | SyncSource) -> tuple[object, ...] | None:
-        """The app's ranked list, each key once in the form the rows are ranked by on the source's database
-        (PRD-F48, ``RankedKey``)."""
+    def _with_keys(self, ranked: object, query: tuple[Query | None, str | None], dialect: Dialect) -> _Beside:
+        """What comes beside the request, once the database is connected, which the key column's type is read for: the
+        app's ranked list, each key once in the form the rows are ranked by there (PRD-F48, ``RankedKey``), and
+        ``query``, whose rows are read back by the same key."""
+        for name, given in (('query_text', query[1]), ('query_vector', query[0])):
+            if given is not None:
+                _ = ranked_key(ranked_key_column(self._tie_breakers, name), dialect, name)
+        if query[0] is not None:
+            refuse_unanswered(dialect, query[0][0], subject='query_vector')
         if ranked is None:
-            return None
-        column = ranked_key_column(self._tie_breakers)
-        return ranked_keys(ranked, ranked_key(column, dialect_of(source, self._source)).key)
+            return None, *query
+        return ranked_keys(ranked, ranked_key(ranked_key_column(self._tie_breakers), dialect).key), *query
+
+    @cached_property
+    def _child_sources(self) -> tuple[FromClause, ...]:
+        """What the library joins to the source (``ChildVectors``, ``ChildText``), each a table or a subquery of the
+        app's."""
+        return tuple(child.source for child in (self._child, self._child_text) if child is not None)
 
     def _judge(self, waits: Waits, scope: Limit | None) -> None:
         """Tell ``waits`` what the limits hold that no cache may keep an answer for (``unknown_part``), or for which
         each request's statements are compiled anew (``asks_when_sent``)."""
         limits = (self._base_filter, scope)
         waits.unknown = unknown_part(limits)
-        if asks_when_sent((self._source, *limits)):
+        if asks_when_sent((self._source, *limits, *self._child_sources, *(self._full_text or ()))):
             waits.options, waits.unknown = ANEW, 'a bindparam() with callable_'
 
-    async def _fetch(self, params: DTParams, waits: Waits, scope: Limit | None, beside: _Beside) -> DTResponse:
+    async def _fetch(
+        self, params: DTParams, waits: Waits, scope: Limit | None, given: tuple[object, object, object]
+    ) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each statement runs through ``waits``. Beside the request come
-        the app's ranked list, its query vector and its query text."""
-        await self._refused_on_connection(waits, beside[1])
-        dialect = dialect_of(waits.source, self._source)
+        the app's ranked list, its query vector and its query text, as ``given``."""
+        query = self._beside_the_request(*given, dialect_of(waits))
+        dialect = await connected(waits)
+        beside = self._with_keys(given[0], query, dialect)
         note_untested(dialect)
         if beside[1] is not None and (refusal := await incapable(waits, dialect, subject='query_vector')) is not None:
             raise SchemaError(refusal)
@@ -807,7 +794,7 @@ class SQLTable:
 
     def _bound_keys(self, waits: Waits, keys: Sequence[object]) -> list[object]:
         """``keys``, a draw's, as a statement binds them (``bound_keys``: on Oracle padded)."""
-        return bound_keys(dialect_of(waits.source, self._source), keys)
+        return bound_keys(waits.dialect, keys)
 
     def _named(self, read: Sequence[Sequence[object]]) -> list[dict[str, object]]:
         """The rows ``read``, each its declared columns' values and then its key, as rows by the columns' names."""
@@ -1208,14 +1195,16 @@ class SQLTable:
         return self._ordered(keyed, request, dialect), (key, request.ranked, start, length)
 
     def _limits(self, scope: Limit | None, dialect: Dialect) -> list[Limit]:
-        """The base filter and the scope, those that are set, each as it stands beside the other (``joined_limit``).
+        """The base filter and the scope, those that are set, each as it stands beside the other (``grouped``).
 
         Raises:
-            SchemaError: SQLAlchemy would send the value of one for the other's (``refuse_shared_names``).
+            SchemaError: SQLAlchemy would send the value of one for the other's, the source's or a child table's
+                (``refuse_shared_names``).
         """
         given = {'base_filter': self._base_filter, 'scope': scope}
         limits = [_beside_others(limit, name, dialect) for name, limit in given.items() if limit is not None]
-        refuse_shared_names(select(literal(1)).select_from(self._source).where(*limits), dialect)
+        children = [exists(select(literal(1)).select_from(each).correlate(None)) for each in self._child_sources]
+        refuse_shared_names(select(literal(1)).select_from(self._source).where(*limits, *children), dialect)
         return limits
 
     def _plain(self, columns: Sequence[Column], scope: Limit | None, dialect: Dialect) -> dict[str, Listed]:
@@ -1606,13 +1595,6 @@ def _beside_others(limit: Limit, argument: str, dialect: Dialect) -> Limit:
     if isinstance(element, ClauseElement):  # not False
         refuse_open_text(element, argument, dialect)
     return grouped(limit)
-
-
-def _refuse(dialect: Dialect, vector: Query) -> None:
-    """``SchemaError`` where the database cannot answer ``vector`` (PRD-D25, ``unanswered``)."""
-    refusal = unanswered(dialect, vector[0], subject='query_vector')
-    if refusal is not None:
-        raise SchemaError(refusal)
 
 
 def _unflattened(dialect: Dialect) -> bool:

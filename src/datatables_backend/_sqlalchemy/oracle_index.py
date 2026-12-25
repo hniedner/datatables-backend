@@ -22,7 +22,6 @@ from sqlalchemy.sql import column as sql_column
 from .oracle_vec import ALL_TAB_COLUMNS
 from .oracle_vec import in_catalogue
 from .oracle_vec import stored_name
-from .running import dialect_of
 
 if TYPE_CHECKING:
     from sqlalchemy.sql import FromClause
@@ -111,7 +110,7 @@ async def probe_serves(waits: Waits, key: Expr, vectors: Expr) -> bool:
     ``key``, asked of the catalogue in one statement: the database's word, not the ``Table``'s. Without an index the
     probe would measure every row before the filter applies, one the filter leaves out for its length among them, which
     fails the request; Oracle builds no index over vectors of several lengths. False for a view."""
-    dialect = dialect_of(waits.source, waits.table)
+    dialect = waits.dialect
     indexed = _has_hnsw(literal(stored_name(cast('str', vectors.name), dialect), String()))
     return await _shown(waits, cast('Table', key.table), key, _IS_UNIQUE, indexed) == (True, True)
 

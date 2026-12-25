@@ -251,6 +251,17 @@ def test_no_find_shows_a_row_again(ledger: Leg, name: str, turned: bool):
             assert shown(ranked) == (both & red, len(both), len(both & red))
 
 
+@pytest.mark.parametrize('sql', ['level > 5--1 OR pinned', '/*! OR pinned */', 'tenant = 1 || pinned'])
+def test_an_or_that_only_mysql_reads_is_refused_there(ledger: Leg, sql: str):
+    """PRD-F31: on MySQL and MariaDB `--` starts a comment only before a space, `/*! ... */` is run, and `||` is an
+    `OR`. Catches it taken for a comment, as on other databases, and the pinned rows of everybody shown."""
+    if ledger.engine.dialect.name not in {'mysql', 'mariadb'}:
+        return  # another database's own SQL
+    limit = and_(text(sql), docs.c.tenant == 1)
+    with ledger.engine.connect() as connection, pytest.raises(SchemaError, match='with an OR beside another'):
+        table_of(None, texts=False).fetch_sync(WHOLE, connection, scope=limit)
+
+
 # -- the library changes nothing of the app's ---
 
 type Sent = list[tuple[str, tuple[Any, ...]]]

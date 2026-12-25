@@ -78,7 +78,7 @@ _WHO = re.compile(
 #: temporary one, quoted or not
 _RELATION = re.compile(
     r"""(?<![\w$#])(?:
-    pg_(?!typeof\b)\w+|(?:information|performance)_schema|duckdb_\w+|sqlite_temp_\w+|sys\s*\.\s*[\w$#]+|sys(?:processes|users|logins)|g?v_?\$\w+
+    pg_(?!typeof\b)\w+|(?:information|performance)_schema|duckdb_\w+|sqlite_temp_\w+|sys\s*\.\s*[\w$#]+|g?v_?\$\w+
     |temp\s*\.\s*[\w$#]+|session_(?:privs|roles|context|variables|status)|(?:user|role|all|dba)_\w*privs
     |nls_(?:session|database|instance)_parameters
     )(?![\w$#])""",
@@ -90,12 +90,19 @@ _ORACLE = re.compile(
     |ind_\w+|policies|source|triggers|types|segments|catalog|dependencies|procedures|proxies|ts_quotas)(?![\w$#])""",
     re.IGNORECASE | re.VERBOSE,
 )
+#: SQL Server's views of what the user may see, which it finds without their schema
+_SQL_SERVER = re.compile(
+    r"""(?<![\w$#])sys(?:altfiles|cacheobjects|columns|comments|configures|constraints|curconfigs|databases|depends|devices
+    |filegroups|files|foreignkeys|fulltextcatalogs|indexes|indexkeys|lockinfo|logins|members|messages|objects|oledbusers
+    |opentapes|perfinfo|permissions|processes|protects|references|remotelogins|servers|types|users)(?![\w$#])""",
+    re.IGNORECASE | re.VERBOSE,
+)
 _TEXT = re.compile(r"'(?:[^']|'')*'")
 _QUOTED_NAME = re.compile(r'"((?:[^"]|"")*)"|`((?:[^`]|``)*)`|\[((?:[^\]]|\]\])*)\]')
 #: The words for the user that other databases take for a plain name, as of a table
 _USER = re.compile(r'(?<![\w.$#])(?:user|uid)(?![\w$#])', re.IGNORECASE)
 _WORDS: dict[str, tuple[re.Pattern[str], ...]] = dict.fromkeys(('mysql', 'mariadb', 'sqlite'), (_WHO,))
-_RELATIONS = {'oracle': (_RELATION, _ORACLE)}
+_RELATIONS = {'oracle': (_RELATION, _ORACLE), 'mssql': (_RELATION, _SQL_SERVER)}
 #: The place of a value, which is no operator: ``?``, ``%s``, ``%(name)s``, ``:name`` and ``$1``
 _PLACE = re.compile(r'%\([^)]*\)s|%s|(?<!:):\w+|\$\d+|(?<![\w"?@])\?(?![|&?])')
 #: The operators known to compare and compute for everybody alike. Another may be one the app made, or a variable of the

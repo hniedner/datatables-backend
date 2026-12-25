@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import field
 import operator
+from pathlib import Path
 import re
 import struct
 from typing import Any
@@ -1419,11 +1420,14 @@ class Twice(TypeDecorator[bool]):
 
 def test_a_bound_true_is_no_limit_and_refused(db: Databases):
     """PRD-F31: `literal(user.is_admin)` and `or_(literal(True), ...)` show every row as `True` itself does. A bound
-    `False` shows none."""
-    for limit in (literal(True), or_(people.c.id == 1, literal(True))):
+    `False` shows none, and beside a condition of an `and_()` each means what it says."""
+    for limit in (literal(True), or_(people.c.id == 1, literal(True)), and_(literal(True), literal(True))):
         with pytest.raises(SchemaError, match='bound True'):
             table_of(people).fetch_sync(request('id'), db.session, scope=limit)
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=literal(False))) == []
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=not_(literal(True)))) == []
+    for held in (and_(literal(True), people.c.id == 2), or_(literal(False), people.c.id == 2)):
+        assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=held)) == [2]
 
 
 class Upto(ColumnElement[bool]):
@@ -1838,24 +1842,213 @@ def test_a_fetch_changes_no_type_of_the_apps(db: Databases):
     assert ids(shown) == list(db.session.scalars(select(names.c.id).where(limit()))) == [2, 3, 4]
 
 
+def _read_beside_notes(user: int, *more: Any, turned: bool = False) -> tuple[SQLTable, Any]:
+    """The people the ``user`` has a profile of, by one limit that joins the profiles and one that reads them; a query
+    text is looked for in a person's notes, which the library joins, and in the profile's note."""
+    joins, reads = profiles.c.person_id == people.c.id, and_(profiles.c.user == user, *more)
+    base, scope = (and_(joins, *more), and_(joins, reads)) if turned else (joins, reads)
+    found = words_search(
+        lambda words: (or_(notes.c.body.contains(words), profiles.c.word.contains(words)), func.length(notes.c.body))
+    )
+    return table_of(people, base_filter=base, full_text_search=found, child_text=ChildText(notes, 'person_id')), scope
+
+
 @pytest.mark.parametrize('turned', [False, True], ids=['joined-by-the-base-filter', 'by-the-scope'])
-def test_a_table_one_limit_joins_is_read_with_the_other_beside_child_texts(db: Databases, turned: bool):
-    """PRD-F31, PRD-F50: one limit joins the profiles and the other reads them, with a subquery or SQL text, while the
-    library joins the notes. Catches the two set apart from each other: the second then holds for every row, and
-    `recordsFiltered` tells whether a hidden row has the word."""
-    joins = profiles.c.person_id == people.c.id
-    for user, kept in ((USER, [1]), (ANOTHER, [3])):
+def test_a_table_one_limit_joins_is_read_under_the_other_beside_child_texts(db: Databases, turned: bool):
+    """PRD-F31, PRD-F50: one limit joins the profiles and the other reads them, while the library joins the notes and the
+    query text's match reads both. Limits that only compare columns are answered as SQLAlchemy alone does; with a
+    subquery or SQL text in one, they are refused. Catches a joined row read outside the limit that hides it, so that
+    `recordsFiltered` tells whether a hidden one has the word, and advice that does not work."""
+    for user in (USER, ANOTHER):
+        table, scope = _read_beside_notes(user, people.c.tenant == MINE, turned=turned)
+        answer = table.fetch_sync(request('id'), db.session, scope=scope, query_text='kiwi')
+        matched = and_(
+            notes.c.person_id == people.c.id, or_(notes.c.body.contains('kiwi'), profiles.c.word.contains('kiwi'))
+        )
+        joined = select(people.c.id).distinct().where(profiles.c.person_id == people.c.id, scope)
+        assert ids(answer) == sorted(db.session.scalars(joined.where(matched)))
+        assert answer.recordsTotal == len(list(db.session.scalars(joined)))
         for more in (text(f'people.tenant = {MINE}'), people.c.id.in_(select(notes.c.person_id))):
-            reads = and_(profiles.c.user == user, people.c.tenant == MINE, more)
-            base, scope = (and_(joins, more), and_(joins, reads)) if turned else (joins, reads)
-            table = table_of(
-                people,
-                base_filter=base,
-                full_text_search=words_search(lambda words: (notes.c.body.contains(words), func.length(notes.c.body))),
-                child_text=ChildText(notes, 'person_id'),
+            table, scope = _read_beside_notes(user, more, turned=turned)
+            with pytest.raises(SchemaError, match='A limit joins profiles to the source'):
+                table.fetch_sync(request('id'), db.session, scope=scope, query_text='kiwi')
+            assert table.fetch_sync(request('id'), db.session, scope=scope).recordsTotal > 0
+
+
+@pytest.mark.parametrize('sql', ['tenant = 1) OR (active', "name = ')' AND id = 1) OR (id = 2", '1 = 1) -- ('])
+def test_sql_text_that_closes_the_librarys_parenthesis_is_refused(db: Databases, sql: str):
+    """PRD-F31: the limits stand in parentheses, so such a text, an error of the database when it stood alone, would
+    show rows past the other limit. Catches it answered, and a right text with a parenthesis in a quote or a comment
+    refused."""
+    with pytest.raises(SchemaError, match='closes a parenthesis it does not open'):
+        table_of(people, base_filter=text(sql))
+    table = table_of(people, base_filter=people.c.id < 3)
+    with pytest.raises(SchemaError, match='closes a parenthesis it does not open'):
+        table.fetch_sync(request('id'), db.session, scope=text(sql))
+    for right in ("(name <> ')' AND (id = 1))", 'id = 1 /* :) */', "name <> 'it''s )' AND id = 1"):
+        assert ids(table.fetch_sync(request('id'), db.session, scope=text(right))) == [1]
+
+
+type Heard = list[tuple[Any, bool]]
+
+
+def _asking(asked: Heard, written: type[String]) -> type[TypeDecorator[str]]:
+    """A type of the app's that is another on another database or version, and tells ``asked`` for which it was."""
+
+    class Told(TypeDecorator[str]):
+        impl = String
+        cache_ok = True
+
+        def load_dialect_impl(self, dialect: Any) -> Any:
+            asked.append((dialect, dialect.server_version_info is not None))
+            if dialect.name != 'sqlite':
+                raise NotImplementedError(dialect.name)
+            return written() if (dialect.server_version_info or (0,)) >= (3, 0) else String()
+
+    return Told
+
+
+@pytest.mark.parametrize('entry', ['fetch_sync', 'fetch'])
+@pytest.mark.parametrize('on', ['session', 'connection'])
+@pytest.mark.parametrize('kind', ['a column', 'text', 'text in the base filter', 'the key'])
+async def test_a_type_of_the_apps_is_asked_for_the_connected_database_alone(
+    tmp_path: Path, entry: str, on: str, kind: str
+):
+    """PRD-F31: SQLAlchemy keeps for good what a type answers for a dialect, and one that is not connected knows no
+    version. On an engine nobody has used, a type of the app's is asked for the request's own database alone, once it is
+    connected. Catches the limit written before that or for no database: a request then shows the row its limit
+    hides, as do the app's own statements ever after, or raises the type's error."""
+    asked: Heard = []
+    kept = _asking(asked, String if kind == 'the key' else Folded)  # a key of the app's own SQL is refused
+    names = Table('people', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('name', kept()))
+    if kind == 'the key':
+        names = Table('people', MetaData(), SQLColumn('id', Integer), SQLColumn('name', kept(), primary_key=True))
+    path = tmp_path / 'fresh.db'
+    with create_engine(f'sqlite:///{path}').begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE people (id INTEGER, name TEXT)')
+        connection.exec_driver_sql("INSERT INTO people VALUES (1, 'ann'), (2, 'bob')")
+    asked.clear()
+    given = text('people.name <> :n').bindparams(bindparam('n', 'ANN', type_=kept()))
+    limit = given if kind.startswith('text') else names.c.name != ('ann' if kind == 'the key' else 'ANN')
+    options: dict[str, Any] = {'base_filter': limit} if kind == 'text in the base filter' else {}
+    table = SQLTable(names, [Column('id'), Column('name', options=True)], total_cache=TotalCache(60), **options)
+    beside: dict[str, Any] = {'ranked': ['bob', 'ann']} if kind == 'the key' else {}
+    if not options:
+        beside['scope'] = limit
+    if entry == 'fetch_sync':
+        engine = create_engine(f'sqlite:///{path}')
+        with Session(engine) if on == 'session' else engine.connect() as source:
+            shown = table.fetch_sync(request('id', 'name'), source, **beside)
+            own = source.execute(select(names.c.id).where(limit)).scalars().all()
+        dialect = engine.dialect
+    else:
+        async_engine = create_async_engine(f'sqlite+aiosqlite:///{path}')
+        async with AsyncSession(async_engine) if on == 'session' else async_engine.connect() as source:
+            shown = await table.fetch(request('id', 'name'), source, **beside)
+            own = (await source.execute(select(names.c.id).where(limit))).scalars().all()
+        dialect = async_engine.dialect
+        await async_engine.dispose()
+    assert asked
+    assert all(one is dialect and connected for one, connected in asked)
+    assert ids(shown) == list(own) == [2]
+
+
+#: A row and its two pages, each with a text and a vector
+readers = Table('readers', MetaData(), SQLColumn('id', Integer, primary_key=True))
+pages = Table(
+    'pages',
+    readers.metadata,
+    SQLColumn('id', Integer, primary_key=True),
+    SQLColumn('reader_id', Integer),
+    SQLColumn('body', String(20)),
+    SQLColumn('embedding', LargeBinary),
+)
+
+
+@pytest.fixture
+def paged(sqlite_vec: VecEngines) -> VecEngines:
+    with sqlite_vec.engine.begin() as connection:
+        readers.metadata.create_all(connection)
+        connection.execute(readers.insert(), [{'id': 1}, {'id': 2}])
+        rows = [
+            {'id': n, 'reader_id': 1 + n % 2, 'body': f'kiwi {n}', 'embedding': struct.pack('<3f', n, 1, 0)}
+            for n in range(1, 5)
+        ]
+        connection.execute(pages.insert(), rows)
+    return sqlite_vec
+
+
+def _named(value: int) -> Any:
+    return bindparam('lvl', value, type_=Integer)
+
+
+#: Each place of a table where an app writes SQL, by what it is given: a condition that holds for every row
+WRITTEN: dict[str, Callable[[Any], dict[str, Any]]] = {
+    'the source': lambda held: {'source': select(readers).where(held).subquery('readers')},
+    'the base filter': lambda held: {'base_filter': held},
+    'the scope': lambda held: {'scope': held},
+    'the child table of the vectors': lambda held: {'vectors': select(pages).where(held).subquery('pages')},
+    'the child table of the texts': lambda held: {'texts': select(pages).where(held).subquery('pages')},
+    'the match': lambda held: {'match': held},
+    'the score': lambda held: {'score': case((held, 1), else_=0)},
+}
+#: Two that no statement of the library holds together
+_APART = [{'the child table of the vectors', one} for one in ('the match', 'the score')]
+
+
+def _written(places: dict[str, Any]) -> tuple[SQLTable, dict[str, Any]]:
+    given = {name: value for place, held in places.items() for name, value in WRITTEN[place](held).items()}
+    source, texts, vectors = given.get('source', readers), given.get('texts', pages), given.get('vectors', pages)
+    table = SQLTable(
+        source,
+        [Column('id')],
+        unique_key='id',
+        base_filter=given.get('base_filter'),
+        full_text_search=words_search(
+            lambda words: (
+                and_(texts.c.body.contains(words), given.get('match', true())),
+                given.get('score', texts.c.id),
             )
-            answer = table.fetch_sync(request('id'), db.session, scope=scope, query_text='kiwi')
-            assert (ids(answer), answer.recordsTotal, answer.recordsFiltered) == (kept, 1, 1)
+        ),
+        child_text=ChildText(texts, 'reader_id'),
+        vector_search=VectorSearch('embedding', 3),
+        child_vectors=ChildVectors(vectors, 'reader_id'),
+    )
+    return table, {'scope': given.get('scope')}
+
+
+@pytest.mark.parametrize('one', WRITTEN)
+@pytest.mark.parametrize('other', WRITTEN)
+def test_a_name_in_any_two_places_of_a_table_stands_for_one_value(paged: VecEngines, one: str, other: str):
+    """PRD-F31: SQLAlchemy sends one value for a name of a statement, wherever the app wrote it. Catches a place that the
+    check leaves out, as the child table of a query vector was: the scope's value then chose the chunks, and hidden
+    ones were shown; and one value under one name refused."""
+    beside = {'query_text': 'kiwi', **nearest([1.0, 0.0, 0.0])}
+    alike = {place: _named(0) < 1 for place in (one, other)}
+    with Session(paged.engine) as session:
+        table, scope = _written(alike)
+        assert ids(table.fetch_sync(request('id'), session, **scope, **beside)) != []
+        if one == other or {one, other} in _APART:
+            return
+        table, scope = _written({one: _named(0) < 1, other: _named(-1) < 1})
+        with pytest.raises(SchemaError, match='are named "lvl"'):
+            table.fetch_sync(request('id'), session, **scope, **beside)
+
+
+@pytest.mark.parametrize('place', WRITTEN)
+def test_a_value_of_a_callable_is_asked_for_in_every_place_of_a_table(paged: VecEngines, place: str):
+    """PRD-F31: SQLAlchemy sends NULL for a `callable_` where it kept the same statement with a plain value. Catches a
+    place whose statements still come from there: `:lvl IS NULL OR ...` then holds for everybody."""
+    beside = {'query_text': 'kiwi', **nearest([1.0, 0.0, 0.0])}
+    sent = []
+    for value in (_named(5), bindparam('lvl', callable_=lambda: 5, type_=Integer)):
+        held = or_(value.is_(None), value < 1)  # for no row
+        table, scope = _written({place: held})
+        paged.sent.clear()
+        with Session(paged.engine) as session:
+            table.fetch_sync(request('id'), session, **scope, **beside)
+        sent.append([[one for one in given if not isinstance(one, memoryview)] for _, given, _ in paged.sent])
+    assert sent[0] == sent[1]
 
 
 class InAStatement(ColumnElement[bool]):
@@ -2008,6 +2201,9 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('mysql', "name = '' # '\n or name = current_user() # '", True),
         ('mssql', "tenant = SESSION_CONTEXT(N'tenant')", True),
         ('mssql', 'owner = SUSER_SNAME()', True),
+        ('mssql', 'id IN (SELECT id FROM sysobjects)', True),
+        ('mssql', 'id IN (SELECT memberuid FROM [sysmembers])', True),
+        ('postgresql', 'id IN (SELECT id FROM sysusers)', False),
         ('mssql', "[user].[current_user] = ? AND lower([user].[a (b)]) LIKE ? ESCAPE '\\'", False),
         ('mssql', "[a'b] = CURRENT_USER AND [a'b] = ?", True),
         ('sqlite', '"user".id IN (SELECT id FROM "user") AND \'user()\' <> ?', False),
@@ -2328,15 +2524,17 @@ def test_a_cache_that_keeps_nothing_is_told_once(
 ):
     """PRD-C15: an app that passes a cache and finds each total counted again is told why, once and without the SQL,
     whose text may hold a value. Catches no word at all, and one on every request."""
-    monkeypatch.setattr(running, '_uncached_logged', set[int]())  # which other tests may have filled
+    monkeypatch.setattr(running, '_uncached_logged', set[tuple[str, str]]())  # which other tests may have filled
     raw: Any = db.session.connection().connection.driver_connection
     raw.create_function('of_nobody_known', 0, lambda: MINE)
     table = _cached(base_filter=and_(people.c.tenant == func.of_nobody_known(), people.c.name != 'Zoe'))
     for _ in range(3):
         assert _shown(table, db.session)[0] == 2
     told = [record for record in caplog.records if record.getMessage().startswith('datatables_cache_unused')]
-    assert 1 <= len(told) <= 3  # the total's statement and the list's two
-    assert {record.__dict__['asked'] for record in told} == {'the function of_nobody_known'}
+    assert [(record.__dict__['table'], record.__dict__['asked']) for record in told] == [
+        ('people', 'the function of_nobody_known')
+    ]
+    assert ' of people ' in told[0].getMessage()
     monkeypatch.setattr(running, '_MOST_TOLD', len(running._uncached_logged))  # pyright: ignore[reportPrivateUsage]
     _ = _shown(_cached(base_filter=people.c.tenant == func.abs(func.of_nobody_known())), db.session)
     assert sum('datatables_cache_unused' in line for line in caplog.text.splitlines()) == len(told)
