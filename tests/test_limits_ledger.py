@@ -326,18 +326,32 @@ def test_an_or_that_only_mysql_reads_is_refused_there(ledger: Leg, sql: str):
         table_of(None, texts=False).fetch_sync(WHOLE, connection, scope=limit)
 
 
+#: A list of `team` and what `team_1` is compared with, which SQLAlchemy before 2.0.56 and 2.1.6 may name alike
+NUMBERED: dict[str, Callable[[Any], tuple[Any, Any]]] = {
+    'a list and a value': lambda c: (c.team.in_([1, 2]), c.team_1 == 2),
+    'a list of one and a value': lambda c: (c.team.in_([1]), c.team_1 == 2),
+    'a list of three and a value': lambda c: (c.team.in_([2, 1, 0]), c.team_1 == 2),
+    'two lists': lambda c: (c.team.in_([1, 2]), c.team_1.in_([2, 3])),
+    'a list of one and a list': lambda c: (c.team.in_([1]), c.team_1.in_([2])),
+}
+
+
 @pytest.mark.parametrize('turned', [False, True], ids=['as-found', 'turned'])
-def test_a_list_beside_a_value_of_a_column_named_after_it(ledger: Leg, turned: bool):
-    """PRD-F31: SQLAlchemy before 2.0.56 and 2.1.6 names two values of `team` and `team_1` alike. Catches the wrong
-    rows there, and with a newer one the limit refused where the page's own numbers are written into the SQL (Oracle)."""
+@pytest.mark.parametrize('limits', NUMBERED.values(), ids=NUMBERED)
+def test_a_list_beside_a_value_of_a_column_named_after_it(
+    ledger: Leg, limits: Callable[[Any], tuple[Any, Any]], turned: bool
+):
+    """PRD-F31: catches one value sent for two, and the wrong rows shown for it; and with a newer SQLAlchemy the limit
+    refused where the page's own numbers are written into the SQL (Oracle)."""
     table = Table('dtb_test_limits_numbered', MetaData(), SQLColumn('id', Integer, primary_key=True, autoincrement=False),
                   SQLColumn('team', Integer), SQLColumn('team_1', Integer))  # fmt: skip
-    limits = table.c.team.in_([1, 2]), table.c.team_1 == 2
-    base, scope = reversed(limits) if turned else limits
+    rows = [{'id': n, 'team': n % 3, 'team_1': n % 4} for n in range(1, 13)]
+    base, scope = reversed(limits(table.c)) if turned else limits(table.c)
     with ledger.engine.connect() as connection:
         table.drop(connection, checkfirst=True)
         table.create(connection)
-        connection.execute(table.insert(), [{'id': n, 'team': n % 3, 'team_1': n % 4} for n in range(1, 13)])
+        connection.execute(table.insert(), rows)
+        kept = set.intersection(*(set(connection.scalars(select(table.c.id).where(each))) for each in (base, scope)))
         try:
             answer = SQLTable(table, [Column('id')], base_filter=base).fetch_sync(
                 request('id'), connection, scope=scope
@@ -345,7 +359,7 @@ def test_a_list_beside_a_value_of_a_column_named_after_it(ledger: Leg, turned: b
         except SchemaError:
             assert OLD_NAMES
         else:
-            assert shown(answer) == ({2, 10}, 2, 2)
+            assert shown(answer) == (kept, len(kept), len(kept))
         connection.rollback()
         table.drop(connection, checkfirst=True)
         connection.commit()
