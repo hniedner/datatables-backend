@@ -13,8 +13,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
+from collections.abc import Mapping
 from itertools import chain
 from itertools import filterfalse
+from itertools import permutations
 from typing import cast
 
 from sqlalchemy import BinaryExpression
@@ -126,6 +128,35 @@ def check_limit(own: frozenset[FromClause], limit: object, argument: str, *besid
 def joined_by(limits: Iterable[ClauseElement], source: FromClause) -> frozenset[FromClause]:
     """The tables that ``limits`` join to ``source``."""
     return frozenset(chain.from_iterable(map(_tables, limits))) - own_tables(source)
+
+
+def refuse_a_table_tied(given: Mapping[str, object], source: FromClause) -> None:
+    """Raise ``SchemaError`` where one of the limits ``given`` joins a table to ``source`` and a subquery of another
+    reads that table: SQLAlchemy ties the subquery to the joined row, so a ``not_in()`` or a ``~exists()`` there looks
+    at that row alone and hides less than it does without the first."""
+    for (joins, one), (reads, other) in permutations(given.items(), 2):
+        if tied := _tied(plain_element(one), plain_element(other), source):
+            raise SchemaError(_told_tied(joins, reads, ', '.join(sorted(map(name_of, tied)))))
+
+
+def _tied(joins: object, reads: object, source: FromClause) -> frozenset[FromClause]:
+    if not isinstance(joins, ClauseElement) or not isinstance(reads, ClauseElement):  # None or a bool
+        return frozenset()
+    return joined_by((joins,), source).intersection(_read_inside(reads)) - joined_by((reads,), source)
+
+
+def _read_inside(limit: ClauseElement) -> Iterator[FromClause]:
+    """The tables that the subqueries of ``limit`` select from."""
+    selects = (cast('Select[tuple[object]]', each) for each in iterate(limit) if isinstance(each, Select))
+    return chain.from_iterable(map(own_tables, chain.from_iterable(each.get_final_froms() for each in selects)))
+
+
+def _told_tied(joins: str, reads: str, named: str) -> str:
+    return (
+        f'{joins} joins {named} to the source, and a subquery of {reads} reads the same table, which SQLAlchemy then '
+        f'ties to the one joined row: rows that {reads} is to leave out would be shown. Read an alias of the table in '
+        'the subquery, as in other = shares.alias(), or join none: key.in_(select(...)).'
+    )
 
 
 def _is_a_bool_or_none(limit: object, argument: str) -> bool:

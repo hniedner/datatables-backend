@@ -39,8 +39,10 @@ _UNREAD_MYSQL = re.compile(r'/\*(?!M?!).*?\*/|--(?=\s|$)[^\n]*' + _CLOSED, re.IG
 _UNSURE = re.compile(r"""['"`\\$\[#]""")
 #: The ``AND`` of a ``BETWEEN``, which joins no conditions
 _BETWEEN = re.compile(r'\bbetween\b(?:(?!\b(?:between|and|x?or)\b).)*\band\b', re.IGNORECASE | re.DOTALL)
-_OR = r'\bx?or\b'
-_AND_OR = r'\b(?:x?or|and)\b'
+#: Before a word: its start, or a number, which some databases read apart from it (``1OR``)
+_START = r'(?:\b|(?<![\w$#])\d[\d.]*)'
+_OR = _START + r'x?or\b'
+_AND_OR = _START + r'(?:x?or|and)\b'
 #: MySQL and MariaDB read ``||`` as an ``OR``, where others join texts by it
 _MYSQL = ('mysql', 'mariadb')
 

@@ -28,7 +28,8 @@ def written_out(compiled: Compiled) -> tuple[str, str | None]:
     Where the SQL marks a value by its place alone (``?``), the names in the order of their places say which goes where.
     What each value's type makes of it stands beside them (``_by_type``). None for the text where a value has no exact
     one."""
-    state = cast('SQLCompiler', compiled).construct_expanded_state()
+    # escaped names fail on SQLAlchemy 2.0, where a list's has a sign the driver reads (``org.id``)
+    state = cast('SQLCompiler', compiled).construct_expanded_state(escape_names=False)
     given = cast('Mapping[str, object]', state.parameters)
     return state.statement, exact_json([state.positiontup, sorted(given.items()), _by_type(compiled)])
 

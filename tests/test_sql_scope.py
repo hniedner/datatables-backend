@@ -78,6 +78,7 @@ from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.types import ARRAY
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import UserDefinedType
+from sqlalchemy.util import immutabledict
 
 from datatables_backend import Column
 from datatables_backend import DTParams
@@ -2164,6 +2165,107 @@ def test_two_columns_whose_names_the_driver_takes_for_one(db: Databases):
             assert ids(answer) == kept
 
 
+#: Two columns, the second named as SQLAlchemy names a value of the first
+numbered = Table(
+    'numbered', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('team', String(20)),
+    SQLColumn('team_1', String(20)),
+)  # fmt: skip
+
+
+@pytest.fixture
+def teams_of_two(db: Databases) -> Session:
+    numbered.create(db.session.connection())
+    rows = [{'id': n, 'team': 'red' if n % 2 else 'blue', 'team_1': 'red' if n < 3 else 'blue'} for n in range(1, 5)]
+    db.session.execute(numbered.insert(), rows)
+    return db.session
+
+
+@pytest.mark.parametrize(
+    'chosen',
+    [
+        {'searchPanes': {'team': {'0': 'red', '1': 'green'}}},
+        {'searchBuilder': {'logic': 'AND', 'criteria': [
+            {'condition': condition, 'origData': 'team', 'type': 'string', 'value1': 'red', 'value': ['red']}
+            for condition in ('=', '!null')]}},
+        {'flags': {'team': {'columnControl': {'list': {'0': 'red', '1': 'green'}}}}},
+    ],
+    ids=['a pane', 'a tree', 'a list of ColumnControl'],
+)  # fmt: skip
+def test_what_a_user_chooses_takes_no_value_of_a_limit(teams_of_two: Session, chosen: dict[str, Any]):
+    """PRD-F31: SQLAlchemy before 2.0.56 and before 2.1.6 names the values of a list of `team` as the value of `team_1`,
+    and sends one of them for both. Catches the rows of the team that the user chose shown in place of their own, by a
+    request alone; and the choice refused, as no limit is at fault."""
+    table = SQLTable(numbered, [Column('id'), Column('team', fold_case=False), Column('team_1')])
+    for limit in (numbered.c.team_1 == 'blue', numbered.c.team_1.in_(['blue', 'none'])):
+        answer = table.fetch_sync(request('id', 'team', 'team_1', **chosen), teams_of_two, scope=limit)
+        assert (ids(answer), answer.recordsTotal) == ([3], 2)
+
+
+def test_a_list_of_one_limit_takes_no_value_of_the_other(teams_of_two: Session):
+    """PRD-F31: the same of two limits, and of a name of the app's own. Catches the wrong rows; a refusal is right, as is
+    the answer of a SQLAlchemy that names them apart."""
+    one = numbered.c.team.in_(['red', 'green'])
+    named = numbered.c.team_1.in_(bindparam('mine', ['red', 'blue'], expanding=True))
+    for base, scope, kept in (
+        (one, numbered.c.team_1 == 'blue', [3]),
+        (named, numbered.c.team == bindparam('mine_1', 'blue'), [2, 4]),
+    ):
+        try:
+            answer = SQLTable(numbered, [Column('id')], base_filter=base).fetch_sync(
+                request('id'), teams_of_two, scope=scope
+            )
+        except SchemaError as refused:
+            assert 'before 2.0.56' in str(refused)
+        else:
+            assert ids(answer) == kept
+
+
+def test_a_table_that_one_limit_joins_is_not_read_in_a_subquery_of_the_other(db: Databases):
+    """PRD-F31: SQLAlchemy ties the subquery to the one joined row, so that a `~exists()` over the profiles and another
+    table finds less. Catches a blocked person shown as soon as the scope joins the profiles, and an alias, which the
+    message advises, refused."""
+    joins = and_(profiles.c.person_id == people.c.id, profiles.c.user == USER)
+
+    def blocked(read: Any) -> Any:
+        return exists().where(read.c.person_id == people.c.id, read.c.group_id == teams.c.id, teams.c.id > 0)
+
+    for base, scope in ((~blocked(profiles), joins), (joins, ~blocked(profiles))):
+        with pytest.raises(SchemaError, match='joins profiles to the source, and a subquery of'):
+            table_of(people, base_filter=base).fetch_sync(request('id'), db.session, scope=scope)
+    apart = ~blocked(profiles.alias())
+    both = set(db.paired(people, joins)) & set(db.paired(people, apart))
+    assert ids(table_of(people, base_filter=apart).fetch_sync(request('id'), db.session, scope=joins)) == sorted(both)
+    assert ids(table_of(people, base_filter=and_(joins, apart)).fetch_sync(request('id'), db.session)) == sorted(both)
+
+
+def test_a_list_of_two_types_over_one_column_is_kept_apart(db: Databases):
+    """PRD-C19: two tables of one app declare a flag as a number and as a boolean, over one cache. Catches the list of
+    the first shown by the second."""
+    cache, shown = OptionsCache(60), []
+    for kind in (Integer(), Boolean()):
+        typed = Table('people', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('active', kind))
+        table = SQLTable(typed, [Column('id'), Column('active', options=True)], options_cache=cache)
+        answer = table.fetch_sync(request('id', 'active'), db.session)
+        shown.append([repr(one.value) for one in (answer.columnControl or {})['active']])
+    assert shown[0] != shown[1]
+
+
+def test_a_map_of_schemas_that_a_session_gets_later_is_in_the_cache_key(db: Databases):
+    """PRD-C15: SQLAlchemy 2.1 runs a statement under the options a session has then. Catches the total of the first
+    tenant's schema shown for the second's."""
+    if not hasattr(db.session, 'execution_options'):
+        return  # SQLAlchemy 2.0 has none
+    there = Table('people', MetaData(), SQLColumn('id', Integer, primary_key=True))
+    table, session = SQLTable(there, [Column('id')], total_cache=TotalCache(60)), typing_cast('Any', db.session)
+    session.execute(text("ATTACH ':memory:' AS second"))
+    session.execute(text('CREATE TABLE second.people (id INTEGER)'))
+    totals = []
+    for schema in (None, 'second'):
+        session.execution_options = immutabledict({'schema_translate_map': {None: schema}} if schema else {})
+        totals.append(table.fetch_sync(request('id'), session).recordsTotal)
+    assert totals == [len(EVERY), 0]
+
+
 def test_two_names_that_the_driver_takes_for_one(db: Databases):
     """PRD-F31: the same with names of the app's own. Catches one's value sent for the other, and SQLAlchemy 2.0's bare
     AssertionError, which says nothing."""
@@ -2240,6 +2342,9 @@ def test_a_construct_with_an_or_beside_another_condition_of_a_match_is_refused(d
         table_of(people, full_text_search=found).fetch_sync(request('id'), db.session, query_text='Ann')
     between = not_(literal_column('people.id BETWEEN 2 AND 3', Boolean))
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=between)) == db.paired(people, between)
+    for crowded in ('people.id = 1OR people.tenant = 1', 'people.id = 1.5or people.tenant = 1'):  # as DuckDB reads it
+        with pytest.raises(SchemaError, match='with an OR beside another condition'):
+            table_of(people, base_filter=and_(text(crowded), people.c.id > 0))
     with pytest.raises(SchemaError, match='with an OR beside another condition'):
         limit = not_(literal_column('people.id BETWEEN 2 AND 3 AND people.tenant = 1', Boolean))
         table_of(people).fetch_sync(request('id'), db.session, scope=limit)

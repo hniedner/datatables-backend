@@ -14,6 +14,9 @@ found. The advisory [GHSA-5gm9-f46w-397w](https://github.com/hniedner/datatables
 **`{}` raises `SchemaError` now,** where the notes of 2.8.0 still say it means no limit. **From 2.7.0 or older, read "When you upgrade", "Two more limits that showed everything are refused" and "Upgrade impact" of 2.8.0 too:** what it refuses, this release refuses, and an app may not start until a limit is
 corrected.
 
+**Update SQLAlchemy too, to 2.0.56 or later or to 2.1.6 or later.** An older one can send a value that a user chose in a filter in place of the value of your limit, where one column is named as another with a number behind it (`team` and `team_1`). This release answers
+or refuses such a request with every SQLAlchemy; your own statements need the newer one.
+
 ### What changes for you
 
 Run every table of your app with the new version before users do, in a test or a script, **once as each kind of user**: one with a limit, one who may see all, one of no team or tenant: `table.fetch_sync(params, session, scope=limit_of(user))`. Some refusals below meet only one of them: `{}` the admin, `or_(*[])` the user of no team. A `base_filter` is checked when the table is built, so an app with
@@ -23,7 +26,7 @@ one that is refused may not start. What the names of values and constructs of yo
 | --- | --- | --- |
 | two limits, or a limit and the source or a child table, with one name for two values: `text("owner = :id")` beside `bindparam("id", 7)` ("Two values of the limits and the source are named "id"") | SQLAlchemy sends one value for a name, the last | a name for each, or the value itself: `docs.c.owner == user.id` |
 | one name for one value that columns of two types send in two ways, as a `Date` and a `DateTime`: `from_day <= bindparam("now", now, Date)` beside `expires > bindparam("now", now, DateTime)` ("compared with columns of two types") | SQLAlchemy sends it as one of the two types writes it | a name for each, or the value itself |
-| two names that the driver takes for one: columns `org.id` and `org_id` in one request, on SQLAlchemy 2.0 ("are both sent as") | the value of the user's search was sent for the limit | a key of its own: `Column("org.id", key="organisation")` |
+| two names that the driver takes for one: columns `org.id` and `org_id` in one request, on SQLAlchemy 2.0; before 2.0.56 and 2.1.6 also two limits as `docs.c.team.in_([...])` and `docs.c.team_1 == 1` ("are both sent as") | one value was sent for both | update SQLAlchemy, or give a column a key of its own: `Column("org.id", key="organisation")` |
 | SQL text, a construct or an operator of your own with an `OR` beside another condition: `and_(text("a OR b"), c)`, a `not_()` of it, two conditions in a `where()` ("holds SQL text with an OR beside another condition") | `AND` binds first: it is `a OR (b AND c)` | parentheses: `text("(a OR b)")` |
 | a named value that is given none: `text("owner = :u")` ("names the value "u" and gives none") | after a request that had it, `NULL` was sent | `.bindparams(u=user.id)` |
 | `True`, `literal(True)`, also in an `or_()`: `or_(literal(user.is_admin), docs.c.tenant == 1)` for an admin, `and_()` of nothing, `text("")` ("is True, so every row would be shown", "is or holds a bound True", "is an and_() of no conditions", "is SQL text without a condition"). Without `literal()`, `or_(user.is_admin, ...)` passes, and shows an admin every row, as it says | every row | `None` for a user who may see all |
@@ -32,6 +35,7 @@ one that is refused may not start. What the names of values and constructs of yo
 | a `should` that limits nothing, an empty one a template always writes, a `range` with `None` for a bound, `None` for clauses | the engine leaves it out, so it limits nothing | `"minimum_should_match": 1`, or `terms`; take out only a clause that is always empty |
 | an `$or`, or a `should`, one part of which asks for nothing: `{"tenant": 1, "$or": [{"owner": 7}, {}]}` ("one part") | the whole tenant | leave the empty part out |
 | a `wrapper` query | it limits, but the library cannot read what it holds | **the query it holds, as a mapping**: `{"term": {"tenant": 1}}`. Do not leave it out |
+| a limit that joins a table to the source, as `shares.c.doc_id == docs.c.id`, beside a subquery of the other limit that reads the same table, as `~exists().where(shares.c.doc_id == docs.c.id, ...)` ("reads the same table") | SQLAlchemy ties the subquery to the one joined row, so it hides less | an alias in the subquery: `other = shares.alias()` |
 | in a `DjangoTable`, SQL text that names a table its QuerySet does not join (an error of the database) | it read another relation's table | join it: `select_related("owner")` |
 | in a `DjangoTable`, a QuerySet with SQL text whose own `annotate()` or `extra(select=...)` gives a column the name `col1`, `col2` and so on | Django uses these names | another name |
 | from 2.7.0 or older: a limit on another table than the source ("which is not the source of this table") | the database pairs each row with every row of it | `docs.c.id.in_(select(shares.c.doc_id).where(...))` |
@@ -65,6 +69,8 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 | up to 2.7.0: a limit on another table than the source; `or_(*...)` or `should` of a list that may be empty; `scope=... and {` | all but `DjangoTable` | every row |
 | `text(`, `literal_column(`, `@compiles`, `.op('OR'` in a limit or in the condition of a `full_text_search`, with an `OR` | `SQLTable` | rows past the other limit, or past the user's search |
 | `:name` or `bindparam('name'` in two limits, or in a limit and the source, or without a value | `SQLTable` | the value of one was used for both |
+| two columns of which one is named as the other with `_` and a number (`team`, `team_1`), and SQLAlchemy before 2.0.56 or 2.1.6 | `SQLTable` | **a user's choice in a filter shows them another tenant's rows** |
+| a `not_in(` or `~exists(` in one limit over a table that the other limit joins | `SQLTable` | rows that the first is to hide |
 | a limit that reads the table of `ChildVectors` or `ChildText` and one more in a `not_in(` | `SQLTable` | hidden rows were counted |
 | a `unique_key` that two tenants' rows can share, with `distance_column` or a chunk's columns | `SQLTable` | the distance or chunk of the other tenant's row |
 | a limit without a comparison, as `scope=docs.c.tenant` | `SQLTable` on SQLite, DuckDB, MySQL | every row whose value is not 0 |
@@ -91,6 +97,9 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
   It is the same inside a relationship's `any()`, `has()` or `and_()`.
 - One name for two values is refused, wherever it stands: in the limits, the source, a full-text pair and the child tables of `ChildVectors` and `ChildText`. With `text('level <= :id')` and `text('owner = :id')` the last value was sent for both. So is a named value that you give none: after a request that had one, `text(":u IS NULL OR owner = :u")` was sent
   with `NULL` and showed every row.
+- What a user chooses in a filter takes no value of a limit. SQLAlchemy before 2.0.56 and 2.1.6 names the values of a list of `team` as the value of a column `team_1`, and sent one for both: with `scope=docs.c.team_1 == 'mine'` the choice of a `team` in SearchPanes
+  showed that team's rows. The library's values have names of their own now.
+- A table that one limit joins is not read in a subquery of the other: a `~exists()` over it and one more table found only the joined row, and a document blocked for somebody was shown.
 - A `bindparam(callable_=...)` is asked on each request. Where the same limit had come with a plain value before, `NULL` was sent for it.
 - A subquery over the chunk table of `ChildVectors` or `ChildText` reads all of it beside a `query_vector` or a `query_text`, unless you tie it to that table yourself (`correlate(...)`): use an alias then. Before, a `not_in(select(...))` could hide too little and count too much.
 - The distance of a row is read under the limits.

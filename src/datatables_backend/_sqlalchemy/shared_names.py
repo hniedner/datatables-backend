@@ -7,13 +7,18 @@ from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from itertools import chain
+from itertools import product
+from itertools import starmap
+import re
 from typing import TYPE_CHECKING
 from typing import cast
 
 from sqlalchemy import BindParameter
+from sqlalchemy import bindparam
 from sqlalchemy.exc import CompileError
 from sqlalchemy.exc import UnsupportedCompilationError
 from sqlalchemy.sql.visitors import iterate
+from sqlalchemy.sql.visitors import replacement_traverse
 
 from ..protocol import SchemaError
 from .compiled import compiled_once
@@ -23,6 +28,7 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import Compiled
     from sqlalchemy.engine import Dialect
     from sqlalchemy.sql.cache_key import CacheKey
+    from sqlalchemy.sql.compiler import SQLCompiler
     from sqlalchemy.sql.elements import ClauseElement
 
 #: The bound parameter of the keys of a query vector's draw that the page reads (PRD-F49); the vector's own is
@@ -45,6 +51,30 @@ _NOTHING: _Given = {}
 _PARAMS = '_params'
 
 
+def named_apart[Condition: ClauseElement](condition: Condition) -> Condition:
+    """``condition``, one the library wrote for a request, with a name for each of its values that no column and no
+    value of the app's has. SQLAlchemy names a value after its column, and one before 2.0.56 or 2.1.6 gives those of a
+    list the names of others: the list of ``team`` and the value of a column ``team_1`` both have a ``team_1_1``, and
+    the user's list took the place of the limit's value."""
+
+    def renamed(element: object, **_how: object) -> object:
+        if not isinstance(element, BindParameter) or not element.unique:
+            return None
+        bind = cast('_Named', element)
+        own = bindparam(
+            'dtb_value',
+            bind.value,
+            type_=bind.type,
+            unique=True,
+            expanding=bind.expanding,
+            literal_execute=bind.literal_execute,
+        )
+        own.expand_op = bind.expand_op  # by which an empty list is written
+        return own
+
+    return cast('Condition', replacement_traverse(condition, {}, renamed))
+
+
 def refuse_shared_names(
     statement: ClauseElement, dialect: Dialect, own: frozenset[str] = _NOBODY
 ) -> tuple[Compiled, CacheKey | None]:
@@ -60,6 +90,7 @@ def refuse_shared_names(
     """
     compiled, key = _compiled(statement, dialect, own)
     _refuse_names_sent_alike(compiled)
+    _refuse_a_list_over_a_value(statement, compiled)
     if all(bind.unique for bind in _written(compiled)):
         return compiled, key  # no name but SQLAlchemy's own
     fresh = statement.compile(dialect=dialect)  # with this request's values
@@ -150,11 +181,36 @@ def _refuse_names_sent_alike(compiled: Compiled) -> None:
         raise _sent_as_one(f'"{twice}"')
 
 
+def _refuse_a_list_over_a_value(statement: ClauseElement, compiled: Compiled) -> None:
+    """The same where SQLAlchemy gives a value of a list the name of another value (``named_apart``)."""
+    binds = cast('Mapping[_Named, str]', getattr(compiled, 'bind_names', {}))
+    lists = {name for bind, name in binds.items() if bind.expanding}
+    if not any(starmap(_may_name, product(lists, binds.values()))):
+        return
+    if _loses_a_value(cast('SQLCompiler', statement.compile(dialect=compiled.dialect)), lists):
+        raise _sent_as_one('one name')
+
+
+def _loses_a_value(fresh: SQLCompiler, lists: set[str]) -> bool:
+    names = set(cast('Mapping[_Named, str]', fresh.bind_names).values())
+    # the library's own names have their values when the statement runs
+    given = {name: [None] if name in lists else None for name in LIBRARY_NAMES & names}
+    state = fresh.construct_expanded_state(given, escape_names=False)
+    listed = list(chain.from_iterable(state.parameter_expansion.values()))
+    return len(cast('Mapping[str, object]', state.parameters)) < len(names - lists) + len(listed)
+
+
+def _may_name(listed: str, name: str) -> bool:
+    return re.fullmatch(rf'{re.escape(listed)}(?:_\d+)+', name) is not None
+
+
 def _sent_as_one(name: str) -> SchemaError:
     return SchemaError(
         f'Two values of a statement are both sent as {name}: SQLAlchemy names a value after its column and writes "_" '
         'for a sign that the driver reads itself, as the point of "org.id". Declare one of the columns with a key of '
-        "its own, Column('org.id', key='organisation'), and use that key; give one of two bindparam() another name."
+        "its own, Column('org.id', key='organisation'), and use that key; give one of two bindparam() another name. "
+        'SQLAlchemy before 2.0.56, and 2.1 before 2.1.6, also gives a list of values of "team" the name of a value of '
+        '"team_1": update it.'
     )
 
 

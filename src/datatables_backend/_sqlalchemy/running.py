@@ -154,15 +154,26 @@ type Waits = SyncSQL | AsyncSQL
 type _Counted = Select[int] | Select[object, int]
 
 
-def schema_map(bind: Engine | Connection | AsyncConnection) -> str:
+def schema_map(bind: Engine | Connection | AsyncConnection, source: AsyncSource | SyncSource) -> str:
     """The ``schema_translate_map`` the statements run under, which SQLAlchemy applies when a statement runs, not when
-    it is compiled, so the key holds it (PRD-C15)."""
-    synced = synced_bind(bind)
-    translated = cast('Mapping[object, object]', synced.get_execution_options().get('schema_translate_map') or {})
+    it is compiled, so the key holds it (PRD-C15): the connection's, and that of the session ``source`` itself, which an
+    app may change after the session took its connection."""
+    of_connection = _map_of(synced_bind(bind).get_execution_options())
+    of_session = _map_of(getattr(getattr(source, 'sync_session', source), 'execution_options', None))
+    return repr([_map_text(of_connection), _map_text(of_session)]) if of_connection or of_session else ''
+
+
+def _map_of(options: object) -> Mapping[object, object]:
+    """The map in ``options``, none for a source that has no options (a connection's are a method)."""
+    given = cast('Mapping[str, object]', options).get('schema_translate_map') if isinstance(options, Mapping) else None
+    return cast('Mapping[object, object]', given or {})
+
+
+def _map_text(translated: Mapping[object, object]) -> list[str]:
     written = dict(translated)
     if None in written:  # SQLAlchemy adds '_none' beside None when it first runs under the map: the map as written
         _ = written.pop('_none', None)
-    return repr(sorted(map(repr, written.items()))) if written else ''
+    return sorted(map(repr, written.items()))
 
 
 def pool_of(bind: Engine | Connection | AsyncConnection) -> object:
@@ -249,7 +260,7 @@ def _statements_key(
     identity = cache_identity(waits.namespace, pool_of(running))
     if identity is None or None in written:
         return None
-    return cache_key('sql', identity, dialect.name, schema_map(running), facts, *filter(None, written))
+    return cache_key('sql', identity, dialect.name, schema_map(running, waits.source), facts, *filter(None, written))
 
 
 def bound_by(statement: ClauseElement) -> dict[str, object]:

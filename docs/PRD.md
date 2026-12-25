@@ -1372,7 +1372,7 @@ a construct of the app's with an `OR` outside parentheses beside another conditi
 name that stands for two values in one statement, whatever place of a table the app wrote it in, for which SQLAlchemy
 sends one; a named value that is
 given none; a value of a type known to be no boolean in place of a condition; SQL text that closes a parenthesis it
-does not open; beside a joined child table, a table that a limit joins to the source where any limit holds a subquery,
+does not open; a subquery of one limit over a table that the other joins to the source; beside a joined child table, a table that a limit joins to the source where any limit holds a subquery,
 SQL text or a construct of the app's. A type or a construct of the app's is asked for its SQL for the request's own
 database alone, once it is connected. What the app's own SQL means besides, the
 library does not judge.

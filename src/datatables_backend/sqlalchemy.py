@@ -108,6 +108,7 @@ from ._sqlalchemy.known import unknown_part
 from ._sqlalchemy.limits import check_limit
 from ._sqlalchemy.limits import own_tables
 from ._sqlalchemy.limits import plain_element
+from ._sqlalchemy.limits import refuse_a_table_tied
 from ._sqlalchemy.lists import Counts
 from ._sqlalchemy.lists import Held
 from ._sqlalchemy.lists import Listed
@@ -136,6 +137,7 @@ from ._sqlalchemy.running import note_untested
 from ._sqlalchemy.running import statements_key
 from ._sqlalchemy.shared_names import NEAREST_KEYS
 from ._sqlalchemy.shared_names import QUERY_TEXT
+from ._sqlalchemy.shared_names import named_apart
 from ._sqlalchemy.shared_names import refuse_shared_names
 from ._sqlalchemy.stored import Expr
 from ._sqlalchemy.stored import RowsSelect
@@ -853,7 +855,7 @@ class SQLTable:
         under every count (PRD-F48), bound in the stored type, and the plan's (``_conditions``)."""
         key = None if request.ranked is None else ranked_key(self._tie_breakers[0], dialect)
         listed: list[ColumnElement[bool]] = (
-            [] if key is None else [key.column.in_([key.bound(each) for each in request.ranked or ()])]
+            [] if key is None else [named_apart(key.column.in_([key.bound(each) for each in request.ranked or ()]))]
         )
         return _Filters(request, limits, limited, self._conditions(request, dialect, mistakes), listed, key)
 
@@ -1195,6 +1197,7 @@ class SQLTable:
         given = {'base_filter': self._base_filter, 'scope': scope}
         own = own_tables(self._source)
         limits = [_beside_others(limit, name, own, dialect) for name, limit in given.items() if limit is not None]
+        refuse_a_table_tied(given, self._source)
         children = [exists(select(literal(1)).select_from(each).correlate(None)) for each in self._child_sources]
         _ = refuse_shared_names(select(literal(1)).select_from(self._source).where(*limits, *children), dialect)
         return limits
@@ -1215,7 +1218,7 @@ class SQLTable:
         value, one more group than ``max_options`` at most. Counting the empty rows by the same condition the
         selection uses keeps the two equal also where a PAD SPACE collation finds ``' '`` equal to ``''``."""
         expr = as_variant(self._sql(column), dialect)
-        empty = empty_condition(expr, self._type_of(column), dialect)
+        empty = named_apart(empty_condition(expr, self._type_of(column), dialect))
         value = as_stored(expr)
         counted = select(func.count()).select_from(self._source).where(*limits, empty)
         grouped = (
@@ -1244,7 +1247,7 @@ class SQLTable:
             counted, grouped = self._list(column, limits, dialect)
             return counted.add_columns(func.count()), grouped.add_columns(func.count())
         expr = as_variant(self._sql(column), dialect)
-        empty = empty_condition(expr, self._type_of(column), dialect)
+        empty = named_apart(empty_condition(expr, self._type_of(column), dialect))
         value = as_stored(expr)
         source = self._source
         totals = select(value.label('value'), func.count().label('row_count')).select_from(source)
@@ -1310,7 +1313,7 @@ class SQLTable:
         for node in request.filters:
             built = self._compile(node, dialect, mistakes)
             if built is not None:
-                conditions.append((node, built))
+                conditions.append((node, named_apart(built)))
         return conditions
 
     def _compile(self, node: Filter | Group, dialect: Dialect, mistakes: Mistakes) -> ColumnElement[bool] | None:
@@ -1429,8 +1432,8 @@ class SQLTable:
         if cache is None:
             return '', None
         column = listed[0]  # how the list's values are read shapes them (PRD-R8)
-        facts = repr((column.type, column.fold_case, column.many, self._max_options))
         shown = self._sql(column)
+        facts = repr((column.type, column.fold_case, column.many, self._max_options, shown.type))
         if not is_shown_alike(shown):
             note_uncached(called(self._source), f'the type {type(shown.type).__name__} of the column {column.name}')
             return '', None

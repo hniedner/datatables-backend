@@ -116,7 +116,7 @@ users = SQLTable(users_table, columns, total_cache=cache)
   option lists are read on every request, whatever the `cache_namespace`; so they are where a limit holds a `bindparam(callable_=...)`. The first time, it logs the WARNING `datatables_cache_unused` with the table and what decided it. (In a QuerySet, SQL text that calls no unknown function or operator keeps its cache.) The same goes for the option list of a column whose
   type is a class of yours that changes a value as it is read (`process_result_value`), whatever the limit. To keep the cache, write the limit with the user's value, `docs.c.tenant == user.tenant`.
   **It cannot see** a view that asks, a temporary table of each session, a function that is written as a column (Oracle's `app_ctx.tenant`, PostgreSQL's `docs.visible` for `visible(docs)`), or one of yours that has the name
-  of a standard one (`position`): give such a table no cache. Nor does it see the session's time zone or text search configuration, which `created::date` and `to_tsvector(body)` follow: where users' sessions differ in them, name them in a
+  of a standard one (`position`): give such a table no cache. Nor does it see the session's time zone, text search configuration or Oracle's `NLS_DATE_FORMAT`, which `created::date`, `to_tsvector(body)` and `to_char(day)` follow: where users' sessions differ in them, name them in a
   `cache_namespace`.
   Rows scoped by anything the key cannot see share a total, so give each such scope a cache of its own: a database
   session's state (row-level security, a role, a schema search path, the current database), an option a listener sets
@@ -567,9 +567,10 @@ mapped by itself has the whole value in `owner.keyword`. `None` is the way to pa
 is told. Prefer SQLAlchemy's expressions, and try each limit as two users with different rows. What it can see to go wrong, it refuses with `SchemaError`:
 
 - SQL text, an operator or a construct of your own with an `OR` beside another condition, as in `and_(text('a OR b'), c)`, which the database reads as `a OR (b AND c)`: write `text('(a OR b)')`. It refuses the cases it can see and does not find the others.
-- One name for two values, in the limits, the source, a child table or a full-text pair: SQLAlchemy sends the last value for both. Give each a name of its own, or write the value itself, `docs.c.owner == user.id`. So is one name compared with columns of two types that send its value in two ways, as a `Date` and a `DateTime`. A name without a value is refused too. Give no name that ends in `_1` or another number: SQLAlchemy makes such names, and a request where one meets yours raises an error.
+- One name for two values, in the limits, the source, a child table or a full-text pair: SQLAlchemy sends the last value for both. Give each a name of its own, or write the value itself, `docs.c.owner == user.id`. So is one name compared with columns of two types that send its value in two ways, as a `Date` and a `DateTime`. A name without a value is refused too. Give no name that ends in `_1` or another number: SQLAlchemy makes such names. Before 2.0.56 and before 2.1.6 it also gives the values of a list of `team` the names of those of a column `team_1`: use a later one.
 - A value where a condition should be, as `scope=docs.c.tenant`.
 - SQL text that closes a parenthesis it does not open.
+- A subquery of one limit over a table that the other limit joins to the source: read an alias of the table there.
 - Beside `ChildVectors` or `ChildText`, a limit that joins a table to the source and a subquery or SQL text in any of the limits: read that table in a subquery too, `docs.c.id.in_(select(shares.c.doc_id).where(...))`, or make the join a part of the source.
 
 And to get it right:
