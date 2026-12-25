@@ -2813,6 +2813,58 @@ def test_a_session_inside_a_class_of_the_apps_shares_no_cache_entry(db: Database
     assert totals == [1, 3]
 
 
+class OfTenant(Session):
+    """A session of the app's that adds the user's rows itself."""
+
+    last = 1
+
+    def execute(self, statement: Any, *args: Any, **given: Any) -> Any:
+        return super().execute(statement.options(with_loader_criteria(Person, Person.id <= self.last)), *args, **given)
+
+
+class Renamed(Session):
+    """A session of the app's that sends each statement as it is."""
+
+    def close(self) -> None:
+        super().close()
+
+
+class ConnectionOfTenant(Connection):
+    """A connection of the app's that adds the user's rows itself."""
+
+    last = 1
+
+    def execute(self, statement: Any, *args: Any, **given: Any) -> Any:
+        limited = statement.where(people.c.id <= self.last) if people in statement.get_final_froms() else statement
+        return super().execute(limited, *args, **given)
+
+
+def test_a_class_made_from_sqlalchemys_that_sends_statements_itself_shares_no_cache_entry(db: Databases):
+    """PRD-C15: catches one user's total shown to the next where a session, a connection, or a connection behind a
+    session has an `execute()` of its own; and the cache unused for a class that only has another `close()`."""
+    engine = db.session.connection().engine
+    source = select(Person).subquery()
+    for kind in ('a session', 'a connection', 'a connection behind a session'):
+        table = SQLTable(source if kind == 'a session' else people, [Column('id')], total_cache=TotalCache(60))
+        totals = []
+        for last in (1, 3):
+            with OfTenant(engine) as session, ConnectionOfTenant(engine) as connection, Session(connection) as over:
+                session.last = last
+                typing_cast('Any', connection).last = last
+                handle = {'a session': session, 'a connection': connection}.get(kind, over)
+                totals.append(table.fetch_sync(request('id'), handle).recordsTotal)
+        assert totals == [1, 3], kind
+    table = SQLTable(people, [Column('id')], total_cache=TotalCache(60))
+    searched = request('id', column_search={'id': {'value': '1'}})
+    totals = []
+    for _ in range(2):
+        with Renamed(engine) as session:
+            totals.append(table.fetch_sync(searched, session).recordsTotal)
+            session.execute(people.delete().where(people.c.id == 4))
+            session.commit()
+    assert totals == [4, 4]
+
+
 async def test_an_async_session_inside_a_class_of_the_apps_shares_no_cache_entry(db: Databases):
     """PRD-C15: a class that hands on whatever it lacks shows the `sync_session` of the session in it, and has an
     `execute()` of its own that adds the user's rows. Catches that session asked in its place, and one user's total

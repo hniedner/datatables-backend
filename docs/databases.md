@@ -1143,8 +1143,8 @@ unless an entry says otherwise.
 
 - **What you see:** Oracle 23 takes all that an `AND` joins into a `NOT` that stands behind a comparison, so
   `visible = NOT hidden AND tenant = 1` shows rows of other tenants. SQLAlchemy 2.1 writes that for
-  `and_(docs.c.visible == not_(docs.c.hidden), docs.c.tenant == 1)`. The library refuses it in a limit; two limits, a `base_filter`
-  and a `scope`, stand in parentheses each and are right.
+  `and_(docs.c.visible == not_(docs.c.hidden), docs.c.tenant == 1)`; an `OR` behind it is taken in too. The library refuses
+  it in a limit where it can see it.
 - **What to do:** compare with `!=`, `docs.c.visible != docs.c.hidden`, or put the `NOT` in parentheses.
 - **How it is known:** MEASURED 2026-12-25 on Oracle AI Database 26ai Free 23.26.4, with SQLAlchemy 2.1.10 alone too; `tests/test_limits_sql.py`
   holds it in CI's `oracle` job.

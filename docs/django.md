@@ -196,7 +196,7 @@ mistake in its declaration, and when a request is answered for one in the QueryS
 - **The primary key breaks ties.** Every order ends on the model's primary key, or on `unique_key`. A model whose
   primary key is not unique in its rows (an unmanaged model over a view) is not supported: declare a `unique_key`
   whose values are.
-- **The caches.** A shared `TotalCache` or `OptionsCache` tells two databases apart by the alias's settings (its
+- **The caches.** While an `execute_wrapper` is on the connection nothing is kept in a cache, as it may add a condition to each statement. A shared `TotalCache` or `OptionsCache` tells two databases apart by the alias's settings (its
   engine, host, port, name, user and options). Where the same settings see other rows from one request to the next (a
   schema search path or row-level-security variables set per request), give each such scope a cache of its own, as
   [the usage guide](usage.md) says for `SQLTable`.

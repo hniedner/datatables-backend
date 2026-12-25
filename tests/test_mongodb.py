@@ -432,6 +432,11 @@ class Client:
     """A stand-in for the client PyMongo's databases name (`Database.client`)."""
 
 
+# whose classes alone a cache serves (`sends_as_written`)
+for stands_in in (Database, AsyncDatabase, Client):
+    stands_in.__module__ = 'pymongo.stand_in'
+
+
 @MODES
 async def test_two_handles_of_one_client_share_a_total(mode: str):
     """SPEC-M1.2, PRD-C15: PyMongo gives a new database object each time an app names one (`client['dtb']`), so a view that
@@ -444,6 +449,47 @@ async def test_two_handles_of_one_client_share_a_total(mode: str):
         db.client = client  # type: ignore[attr-defined]
         await fetch(cached, request(*NAMES, column_search={'name': {'value': 'ann'}}), db)
     assert [len(db.limits_counts()) for db in handles] == [1, 0]
+
+
+@MODES
+@pytest.mark.parametrize('around', ['a subclass', 'a wrapper'])
+async def test_a_database_inside_a_class_of_the_apps_shares_no_cache_entry(
+    mode: str, around: str, caplog: pytest.LogCaptureFixture
+):
+    """PRD-C15: a class of the app's around the database adds the user's tenant to each query, after the key was made.
+    Catches one user's total shown to the next, under one client and under a namespace, and the cache unused in silence."""
+    cached = MongoTable(f'of_{mode}_{around}', COLUMNS, total_cache=TotalCache(60))  # told once for each
+    client = Client()
+    for namespace in (None, 'people-db'):
+        totals = []
+        for rows in (1, 3):
+            db = database(mode, counter=lambda _query, rows=rows: rows)
+            db.client = client  # type: ignore[attr-defined]
+            given: Any = Around(db)
+            if around == 'a subclass':
+                given = type('OfTenant', (type(db),), {'__getitem__': type(db).__getitem__})(counter=db.counter)
+                given.client = client
+            params = request(*NAMES, column_search={'name': {'value': 'ann'}})
+            if mode == 'async':
+                answer = await cached.fetch(params, given, cache_namespace=namespace)
+            else:
+                answer = cached.fetch_sync(params, given, cache_namespace=namespace)
+            totals.append(answer.recordsTotal)
+        assert totals == [1, 3]
+    assert 'datatables_cache_unused' in caplog.text
+
+
+class Around:
+    """A class of the app's that hands on what it lacks."""
+
+    def __init__(self, database: Database) -> None:
+        self._database = database
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._database, name)
+
+    def __getitem__(self, name: str) -> Any:
+        return self._database[name]
 
 
 @MODES

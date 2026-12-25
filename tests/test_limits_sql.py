@@ -1213,6 +1213,8 @@ def _in_its_own_way(name: str) -> list[Any]:
             text('tenant = 1dor owner = 1'),
             text('tenant = (1\uff09 OR owner = 1'),
             text('b = NOT b'),
+            or_(docs.c.b == not_(docs.c.b), docs.c.owner == 1),
+            docs.c.b == type_coerce(not_(docs.c.b), Boolean),
             docs.c.b == not_(docs.c.b),
         ]
     return kinds
@@ -1222,7 +1224,7 @@ def test_what_ends_a_condition_in_another_way_is_refused(leg: Leg):
     """PRD-F31: a lambda, a `tstring()`, a `cast()` that MySQL has not, a comment that takes in the next condition, and
     what Oracle alone reads so. Catches each answered beside another condition, which showed another tenant's rows."""
     for limit in _in_its_own_way(leg.engine.dialect.name):
-        with pytest.raises(SchemaError, match=r'^scope holds (SQL text|a lambda)'):
+        with pytest.raises(SchemaError, match=r'^scope holds (SQL text|a lambda|a NOT)'):
             shown(leg, and_(limit, docs.c.tenant == 1))
 
 

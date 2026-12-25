@@ -23,8 +23,9 @@ _JOINING: dict[str, Callable[[Iterable[bool]], bool]] = {'$and': all, '$or': any
 
 #: The operators of an expression that give a list, which is true whatever is in it
 _GIVING_LISTS = frozenset({
-    '$concatArrays', '$filter', '$map', '$objectToArray', '$range', '$reverseArray', '$setDifference',
-    '$setIntersection', '$setUnion', '$slice', '$sortArray', '$split', '$zip',
+    '$concatArrays', '$filter', '$firstN', '$lastN', '$map', '$maxN', '$minN', '$objectToArray', '$range',
+    '$regexFindAll', '$reverseArray', '$setDifference', '$setIntersection', '$setUnion', '$slice', '$sortArray',
+    '$split', '$zip',
 })  # fmt: skip
 
 

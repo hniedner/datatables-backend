@@ -68,6 +68,7 @@ from ._meaning import query_vector as checked_query_vector
 from ._meaning import read_query_text
 from ._meaning import refused_query_text
 from ._meaning import text_top_k
+from ._sqlalchemy.running import UNKEPT
 from .cache import check_cache_namespace
 from .columns import Column
 from .columns import FullTextSearch
@@ -256,7 +257,9 @@ class DjangoTable:
             # (PRD-D25); a unique key of several columns is SQLTable's to refuse, after the database's refusal here
             _ = checked_query_vector(query_vector, self._vector_search, ranked=ranked is not None)
             _check_vector_database(queryset.db)
-        with django_engine(queryset.db).connect() as connection:
+        with django_engine(queryset.db).connect() as opened:
+            wrapped = bool(connections[queryset.db].execute_wrappers)  # which may add the user's tenant to a statement
+            connection = opened.execution_options(**{UNKEPT: 'an execute_wrapper of the connection'} if wrapped else {})
             return table.fetch_sync(
                 params, connection, cache_namespace=namespace, ranked=ranked, query_vector=query_vector, query_text=text
             )

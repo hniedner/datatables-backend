@@ -12,6 +12,8 @@ from decimal import Decimal
 import enum
 import hashlib
 import inspect
+from itertools import chain
+from itertools import takewhile
 import json
 import threading
 import time
@@ -348,6 +350,16 @@ def cache_identity(namespace: str | None, owner: object) -> str | None:
                 return None
             entry = _TOKENS[id(owner)] = held, uuid.uuid4().hex
     return f'process {entry[1]}'
+
+
+def sends_as_written(handle: object, packages: tuple[str, ...], methods: frozenset[str]) -> bool:
+    """Whether ``handle``, through which a table sends its statements, hands them on as they are: it is of a class of
+    ``packages`` (``'sqlalchemy.'``), or of one made from it that has none of ``methods`` of its own. A class of the
+    app's may add each user's tenant to a statement after the key of a cache was made of it (PRD-C15)."""
+    classes = type(handle).__mro__
+    own = [*takewhile(lambda each: not f'{each.__module__}.'.startswith(packages), classes)]
+    named = chain(getattr(handle, '__dict__', ()), chain.from_iterable(map(vars, own)))
+    return len(own) < len(classes) and methods.isdisjoint(named)
 
 
 def _forget(owner: int) -> None:

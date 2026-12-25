@@ -920,6 +920,28 @@ def test_a_queryset_that_asks_the_session_shares_no_cache_entry(books: None, kin
         assert table.fetch_sync(params, rows).recordsTotal == totals[0][0] > 0
 
 
+def test_a_wrapper_of_djangos_connection_shares_no_cache_entry(books: None):
+    """PRD-C15: an `execute_wrapper` of the app's adds the user's rows to each statement, after the key was made. Catches
+    one user's total shown to the next."""
+    from django.db import connection
+
+    if connection.vendor != 'sqlite':
+        pytest.skip('the wrapper is written for the SQL of SQLite')
+    table = django_table(app().Book, [Column('id')], total_cache=TotalCache(60))
+    books_named, last = f'"{app().Book._meta.db_table}"', [1]
+
+    def limited(execute: Any, sql: str, *given: Any) -> Any:
+        mine = f'(SELECT * FROM {books_named} WHERE id <= {last[0]}) AS {books_named}'  # noqa: S608  # the test's own
+        return execute(sql.replace(f'FROM {books_named}', f'FROM {mine}'), *given)
+
+    totals = []
+    for last[0] in (1, 3):
+        with connection.execute_wrapper(limited):
+            searched = every('id', column_search={'id': {'value': '1'}})
+            totals.append(table.fetch_sync(searched, orm().Book.objects.all()).recordsTotal)
+    assert totals == [1, 3]
+
+
 def test_a_value_django_refuses_in_a_full_text_query_shows_no_text(books: None):
     """PRD-F50, PRD-E8: `isdigit()` holds for `4²`, which no number field takes. Catches Django's own error, whose message
     shows what the user typed."""

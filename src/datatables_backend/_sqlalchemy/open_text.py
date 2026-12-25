@@ -147,6 +147,19 @@ def _is_a_line(last: Iterable[re.Match[str]], sql: str) -> bool:
     return any(piece[0].startswith('--') and piece.end() == len(sql) for piece in last)
 
 
+def _is_a_not_compared(part: object, dialect: Dialect | None) -> bool:
+    """Whether ``part`` is ``a = NOT b``, which Oracle reads with all that an ``AND`` or an ``OR`` joins to it, as ``a =
+    NOT (b AND c)``."""
+    if dialect is None or dialect.name != 'oracle':
+        return False
+    return _is_against_a_not(part) or 'not' in _bare_words(_said(part, dialect))
+
+
+def _is_against_a_not(part: object) -> bool:
+    other = cast('object', part.right) if isinstance(part, BinaryExpression) else None
+    return _is(_unwrapped(other), operators.inv, operators.is_false)
+
+
 def _is_a_lambda(part: object, _dialect: Dialect | None) -> bool:
     return isinstance(part, LambdaElement)
 
@@ -167,12 +180,17 @@ _FAULTS: tuple[tuple[Callable[[object, Dialect | None], bool], str], ...] = (
         'SQL text that ends in a comment, which takes in what SQLAlchemy writes behind it, as another condition. End '
         'the comment with a line break, or leave it out.',
     ),
+    (
+        _is_a_not_compared,
+        'a NOT behind a comparison, a = NOT b, which Oracle reads with all that stands behind it, as a = NOT (b AND '
+        'c): rows past the other conditions would be shown. Write a != b, or in SQL text a = (NOT b).',
+    ),
 )
 _OPEN = (
     'SQL text with an OR beside another condition, or in a not_() or an operator: a text(), an operator or a construct '
     'of your own. SQLAlchemy writes it as it is, so an OR outside parentheses ends the condition around it, and rows '
-    'that this one is to leave out are shown. An OR in a CASE counts too, in a not_() an AND, on Oracle a NOT behind a '
-    'comparison (a = NOT b), and any behind a quote or a comment that databases read in different ways. Put it in '
+    'that this one is to leave out are shown. An OR in a CASE counts too, in a not_() an AND, and '
+    'any behind a quote or a comment that databases read in different ways. Put it in '
     "parentheses: text('(tenant = 1 OR public)'). Where a backslash or such a sign stands in the text, write each part "
     'of the OR as a text() of its own in an or_().'
 )
@@ -244,8 +262,8 @@ def _ends(part: object, beside: object, dialect: Dialect | None) -> bool:
     bind closer, with an ``AND`` too. A value that SQLAlchemy compares with 1, where a database has no boolean, may have
     one there: ``a OR b = 1`` is ``a OR b``, and what is around that is asked for it."""
     held = _unwrapped(part)
-    said = {re.sub(r'[=<>]\s*', '', word) for word in _open(_said(held, dialect)) or ()}
-    return not said.isdisjoint(_loose(beside, dialect)) or _is_bare(held, beside) or _is_a_not(held, dialect)
+    said = _bare_words(_said(held, dialect))
+    return not said.isdisjoint(_loose(beside, dialect)) or _is_bare(held, beside)
 
 
 def _is_bare(held: object, beside: object) -> bool:
@@ -259,28 +277,12 @@ def _loose(beside: object, dialect: Dialect | None) -> tuple[str, ...]:
     ors, ands = _ORS, _ANDS
     if _is_mysql(dialect):
         ors, ands = (*ors, '||'), (*ands, '&&')
-    if _is_oracle(dialect):
-        ors = (*ors, 'not')
     takes = not isinstance(beside, Select | BooleanClauseList) and own_operator(beside) is None
     return ors + ands if takes else ors
 
 
-def _is_a_not(held: object, dialect: Dialect | None) -> bool:
-    """Whether ``held`` is ``a = NOT b``, which Oracle reads with all that an ``AND`` joins to it, as ``a = NOT (b AND
-    c)``."""
-    return (
-        _is_oracle(dialect)
-        and isinstance(held, BinaryExpression)
-        and _is(held.right, operators.inv, operators.is_false)
-    )
-
-
 def _is_mysql(dialect: Dialect | None) -> bool:
     return dialect is not None and dialect.name in _MYSQL
-
-
-def _is_oracle(dialect: Dialect | None) -> bool:
-    return dialect is not None and dialect.name == 'oracle'
 
 
 def _is(element: object, *any_of: object) -> bool:
@@ -328,6 +330,11 @@ def _open(sql: str) -> set[str] | None:
     if min(depths[: len(sure)], default=0) < 0:
         return None
     return {said for said, depth in zip([*sure, *behind], depths, strict=True) if depth <= 0}
+
+
+def _bare_words(sql: str) -> set[str]:
+    """The words that ``_open`` gives, without the comparison before a ``NOT``."""
+    return {re.sub(r'[=<>]\s*', '', word) for word in _open(sql) or ()}
 
 
 def _pieces(sql: str) -> tuple[list[str], list[str]]:

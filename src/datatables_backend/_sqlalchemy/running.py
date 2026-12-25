@@ -20,6 +20,7 @@ from ..cache import AsyncWaits
 from ..cache import SyncWaits
 from ..cache import cache_identity
 from ..cache import cache_key
+from ..cache import sends_as_written
 from .compiled import COMPILED
 from .compiled import asks_a_function
 from .inside import called
@@ -236,33 +237,38 @@ async def connected(waits: Waits) -> Dialect:
     return dialect
 
 
-def _is_listened_to(source: object) -> bool:
-    """Whether a session of the app's hands its statements to a listener, as one that adds the user's tenant to each, or
-    may: a class of the app's around a session, whose listeners nobody shows and whose own ``execute()`` may do it too.
-    So each object from ``source`` to the session it stands for has to be SQLAlchemy's."""
-    if not _is_of_sqlalchemy(source):
-        return True
+#: SQLAlchemy's classes, and SQLModel's session, whose ``execute()`` only hands on
+_PACKAGES = ('sqlalchemy.', 'sqlmodel.')
+#: The methods by which a session or a connection sends a statement
+_SENDING = frozenset(
+    ('execute', 'scalar', 'scalars', 'stream', 'stream_scalars', 'connection', 'exec_driver_sql', '__getattribute__')
+)
+#: The execution option by which a table over this one says why nothing may be kept (``DjangoTable``)
+UNKEPT = 'datatables_unkept'
+
+
+def _session_changes(source: object) -> str | None:
+    """What of the app's may change a statement on its way through the session, as one that adds the user's tenant to
+    each, in words for the log; None for nothing. Each object from ``source`` to the session it stands for is asked."""
+    if not sends_as_written(source, _PACKAGES, _SENDING):
+        return f'the class {type(source).__name__} of your own'
     scoped = getattr(source, 'registry', None)
     held = cast('object', scoped() if callable(scoped) else getattr(source, 'sync_session', source))
-    return _listens(source) if held is source else _is_listened_to(held)
+    if held is not source:
+        return _session_changes(held)
+    listens = getattr(getattr(source, 'dispatch', None), 'do_orm_execute', False)
+    return 'a do_orm_execute listener of the session' if listens else None
 
 
-def _listens(session: object) -> bool:
-    return bool(getattr(getattr(session, 'dispatch', None), 'do_orm_execute', False))
-
-
-def _is_of_sqlalchemy(source: object) -> bool:
-    """Whether ``source`` is of a class of SQLAlchemy's or of one made from it."""
-    return any(each.__module__.startswith('sqlalchemy.') for each in type(source).__mro__)
-
-
-def _is_changed_by(running: Engine | Connection | AsyncConnection, table: str) -> bool:
-    """Whether a ``before_execute`` listener of the engine may do the same. One of ``before_cursor_execute``, by which
-    every tool that traces statements works, is not asked."""
-    listens = bool(getattr(synced_bind(running).dispatch, 'before_execute', False))
-    if listens:
-        note_uncached(table, 'a before_execute listener of the engine')
-    return listens
+def _engine_changes(running: Engine | Connection | AsyncConnection) -> str | None:
+    """The same of the engine or the connection. A listener of ``before_cursor_execute``, by which every tool that
+    traces statements works, is not asked for, nor what a dialect does."""
+    synced = synced_bind(running)
+    if getattr(synced.dispatch, 'before_execute', False):
+        return 'a before_execute listener of the engine'
+    own = next((each for each in (running, synced) if not sends_as_written(each, _PACKAGES, _SENDING)), None)
+    told = synced.get_execution_options().get(UNKEPT)
+    return cast('str | None', told) if own is None else f'the class {type(own).__name__} of your own'
 
 
 async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, facts: str = '') -> str | None:
@@ -272,13 +278,12 @@ async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, f
     share a total, nor a list (PRD-C15, PRD-C19). None for a source whose connection the table does not recognise or a
     bound value that has no exact text, and for a statement that may read the session's state (``asks_the_session``),
     whatever the ``cache_namespace``, which says whose data it is: the request reads and keeps nothing in a cache."""
-    # what a limit holds may ask who the user is (``unknown_part``), and so may what a listener adds after this key
-    unknown = 'a do_orm_execute listener of the session' if _is_listened_to(waits.source) else waits.unknown
-    if unknown is not None:
-        note_uncached(called(waits.table), unknown)
-        return None
+    # what a limit holds may ask who the user is (``unknown_part``), and so may what is added after this key
     running = await waits.running(statement)
-    if running is None or _is_changed_by(running, called(waits.table)):
+    if running is None:
+        return None
+    if unknown := _session_changes(waits.source) or waits.unknown or _engine_changes(running):
+        note_uncached(called(waits.table), unknown)
         return None
     return _statements_key(waits, running, (statement, *others), facts)
 
