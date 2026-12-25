@@ -1139,6 +1139,17 @@ unless an entry says otherwise.
   limit or a condition of your own write `CASE WHEN (t = 2 OR o = 1) THEN 1 ELSE 0 END = 0`, which holds for false too.
 - **How it is known:** MEASURED 2026-12-24 on Oracle AI Database 26ai Free 23.26.4, in plain SQL without the library.
 
+### `a = NOT b AND c` is `a = NOT (b AND c)` on Oracle
+
+- **What you see:** Oracle 23 takes all that an `AND` joins into a `NOT` that stands behind a comparison, so
+  `visible = NOT hidden AND tenant = 1` shows rows of other tenants. SQLAlchemy 2.1 writes that for
+  `and_(docs.c.visible == not_(docs.c.hidden), docs.c.tenant == 1)`. The library refuses it in a limit; two limits, a `base_filter`
+  and a `scope`, stand in parentheses each and are right.
+- **What to do:** compare with `!=`, `docs.c.visible != docs.c.hidden`, or put the `NOT` in parentheses.
+- **How it is known:** MEASURED 2026-12-25 on Oracle AI Database 26ai Free 23.26.4, with SQLAlchemy 2.1.10 alone too; `tests/test_limits_sql.py`
+  holds it in CI's `oracle` job.
+- **Requirement:** PRD-F31.
+
 ### A number an Oracle `NUMBER` cannot hold is refused
 
 - **What you see:** a `NUMBER`, which Oracle's `FLOAT` is too, holds no size of 1e126 or more, none nearer to zero than

@@ -10,15 +10,12 @@ from itertools import chain
 from typing import TYPE_CHECKING
 from typing import cast
 
-from sqlalchemy.dialects import postgresql
-from sqlalchemy.sql import elements
 from sqlalchemy.sql import functions
-from sqlalchemy.sql import schema
-from sqlalchemy.sql import selectable
 from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.types import TypeEngine
 
 from .limits import plain_element
+from .open_text import CLASSES
 from .open_text import class_of
 from .open_text import is_of_the_app
 from .open_text import is_text
@@ -31,30 +28,6 @@ from .stored import defines
 
 if TYPE_CHECKING:
     from sqlalchemy.sql import FromClause
-
-#: The classes a limit may be of, by their names in the modules they are of, as the versions of SQLAlchemy differ
-_CLASSES = frozenset(
-    kind
-    for module, names in (
-        (schema, 'Column Table'),
-        (postgresql, 'array'),
-        (
-            elements,
-            'ColumnClause BindParameter BinaryExpression UnaryExpression BooleanClauseList ExpressionClauseList '
-            'OperatorExpression ClauseList Grouping Tuple Case Cast TryCast TypeCoerce Extract Label Null True_ '
-            'False_ CollationClause CollectionAggregate Over FrameClause FunctionFilter WithinGroup AsBoolean '
-            'AggregateOrderBy OrderByList',
-        ),
-        (
-            selectable,
-            'TableClause Alias Subquery CTE Join Select CompoundSelect ScalarSelect Exists SelectStatementGrouping '
-            'FromGrouping TableSample Values ScalarValues Lateral TableValuedAlias _OffsetLimitParam',
-        ),
-    )
-    for name in names.split()
-    if (kind := cast('object', getattr(module, name, None))) is not None
-)
-
 
 #: The methods by which a type writes SQL, or stands for another that may
 _WRITERS = frozenset(('bind_expression', 'column_expression', 'load_dialect_impl'))
@@ -83,7 +56,7 @@ def _unknown(part: object, writers: _Writers) -> str | None:
 
 def _unknown_element(part: object, writers: _Writers) -> str | None:
     kind, operator, written = class_of(part), own_operator(part), cast('object', getattr(part, 'type', None))
-    if kind not in _CLASSES:
+    if kind not in CLASSES:
         return f'a limit with a {kind.__name__}'
     if _writes_sql(written, writers):
         return f'a limit with a value or column of the type {type(written).__name__}'

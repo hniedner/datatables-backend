@@ -20,8 +20,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import replace
 from functools import partial
+from importlib import import_module
 from itertools import product
 import os
+from platform import python_version_tuple
 import sqlite3
 from typing import Any
 from typing import Literal
@@ -49,6 +51,7 @@ from sqlalchemy import TextClause
 from sqlalchemy import and_
 from sqlalchemy import bindparam
 from sqlalchemy import case
+from sqlalchemy import cast
 from sqlalchemy import create_engine
 from sqlalchemy import event as sql_event
 from sqlalchemy import exists
@@ -68,6 +71,7 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.orm import foreign
 from sqlalchemy.orm import registry
 from sqlalchemy.orm import relationship
+from sqlalchemy.orm import with_loader_criteria
 from sqlalchemy.sql.functions import FunctionElement
 
 from datatables_backend import Column
@@ -1184,6 +1188,42 @@ def test_an_or_in_sql_text_ends_no_condition_around_it(leg: Leg):
 
     holds()
     assert min(seen.values()) >= 20, seen
+
+
+def _in_its_own_way(name: str) -> list[Any]:
+    """Conditions beside `tenant = 1` that a database reads as wider than the two, or SQLAlchemy writes so for it."""
+    crowded: Any = text('owner = 1 OR owner = 2')
+    reader: Any = Reader
+    added = with_loader_criteria(Reader, users.c.user_id == docs.c.owner)
+    kinds: list[Any] = [
+        docs.c.id.in_(select(docs.c.id).where(lambda: crowded, docs.c.owner > 0)),
+        select(docs.c.id).where(text('1 = 1 -- mine'), docs.c.owner > 0).limit(1).exists(),
+        docs.c.id.between(1, literal_column('5 OR tenant = 2')),
+        docs.c.id.op('= 1) OR (1 =')(1),
+        select(reader.realm).where(text('realm = 1 OR realm = 2')).options(added).exists(),
+        literal_column('owner = 1 AND tenant = 2', Boolean) == docs.c.b,
+    ]
+    if hasattr(sqlalchemy, 'tstring') and int(python_version_tuple()[1]) >= 14:  # which has `t'...'`
+        template = import_module('string.templatelib').Template('owner = 1 OR owner = 2')
+        kinds.append(sqlalchemy.tstring(template))
+    if name in ('mysql', 'mariadb'):
+        kinds.append(cast(crowded, Boolean))
+    if name == 'oracle':
+        kinds += [
+            text('tenant = 1dor owner = 1'),
+            text('tenant = (1\uff09 OR owner = 1'),
+            text('b = NOT b'),
+            docs.c.b == not_(docs.c.b),
+        ]
+    return kinds
+
+
+def test_what_ends_a_condition_in_another_way_is_refused(leg: Leg):
+    """PRD-F31: a lambda, a `tstring()`, a `cast()` that MySQL has not, a comment that takes in the next condition, and
+    what Oracle alone reads so. Catches each answered beside another condition, which showed another tenant's rows."""
+    for limit in _in_its_own_way(leg.engine.dialect.name):
+        with pytest.raises(SchemaError, match=r'^scope holds (SQL text|a lambda)'):
+            shown(leg, and_(limit, docs.c.tenant == 1))
 
 
 def test_a_value_given_by_a_callable_is_read_after_a_plain_one(leg: Leg):

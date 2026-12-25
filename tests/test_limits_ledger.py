@@ -236,9 +236,10 @@ OF_A_BOOLEAN = {
 
 def is_an_error_alone(connection: Connection, name: str) -> bool:
     """Whether the find's scope is no SQL of the database's, with this library or without."""
-    of_numbers = connection.dialect.name in ('mssql', 'oracle') and not connection.dialect.supports_native_boolean
-    if not of_numbers or name not in OF_A_BOOLEAN:
+    if connection.dialect.name not in ('mssql', 'oracle') or connection.dialect.supports_native_boolean:
         return False
+    if name not in OF_A_BOOLEAN or (connection.dialect.name == 'oracle' and name.startswith('reader')):
+        return False  # Oracle compares a NOT EXISTS with 1
     with pytest.raises(DatabaseError):
         alone(connection, FOUND[name].scope(1))
     connection.rollback()
