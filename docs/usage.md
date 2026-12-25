@@ -564,7 +564,7 @@ mapped by itself has the whole value in `owner.keyword`. `None` is the one way t
 **What the library cannot judge is what your own SQL means.** It puts each whole limit in parentheses beside the others and changes nothing inside it, so a limit means what it means to SQLAlchemy alone: `text('tenant = tenant')` limits nothing, and nobody
 is told. Prefer SQLAlchemy's expressions, and try each limit as two users with different rows. What it can see to go wrong, it refuses with `SchemaError`:
 
-- SQL text, an operator or a construct of your own with an `OR` beside another condition, as in `and_(text('a OR b'), c)`, which the database reads as `a OR (b AND c)`: write `text('(a OR b)')`.
+- SQL text, an operator or a construct of your own with an `OR` beside another condition, as in `and_(text('a OR b'), c)`, which the database reads as `a OR (b AND c)`: write `text('(a OR b)')`. It refuses the cases it can see and does not find the others.
 - One name for two values, in two limits or in a limit and the source: SQLAlchemy sends the last value for both. Give each a name of its own, or write the value itself, `docs.c.owner == user.id`. A name without a value is refused too.
 - A value where a condition should be, as `scope=docs.c.tenant`.
 

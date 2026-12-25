@@ -27,6 +27,7 @@ from typing import Any
 from typing import Literal
 from typing import NamedTuple
 
+from hypothesis import assume
 from hypothesis import example
 from hypothesis import given
 from hypothesis import strategies as st
@@ -536,6 +537,14 @@ def opens(limit: Limit | None) -> bool:
     return inside or any(map(opens, limit[1:]))
 
 
+def falls_away(limit: Limit | None) -> bool:
+    """Whether SQLAlchemy leaves out a part of ``limit``: what stands beside `false()` in an `and_()`, or beside `true()`
+    in an `or_()`. What is left out is refused for nothing."""
+    if limit is None or isinstance(limit, str):
+        return False
+    return {'and': 'false', 'or': 'true'}.get(limit[0]) in limit[1:] or any(map(falls_away, limit[1:]))
+
+
 def share_a_name(given: 'Case', *limits: Limit | None) -> bool:
     """Whether the name `id` has two values in a statement under ``limits``."""
     values = [NAMED[name] for limit in limits for name in names_of(limit) if name in NAMED]
@@ -693,6 +702,7 @@ SEARCHES = st.builds(
 @st.composite
 def limited(draw: st.DrawFn, *, searches: bool) -> Case:
     base, first, second = (draw(limits(KINDS)) for _ in range(3))
+    assume(not any(falls_away(each) for each in (base, first, second)))
     source = draw(spread(list(SOURCES)))
     search = draw(SEARCHES) if searches else None
     seeds = draw(st.lists(st.integers(0, 419), min_size=1, max_size=5))
@@ -962,7 +972,8 @@ def each_kind(*, searches: bool) -> Iterator[Case]:
     for turn, name in enumerate(KINDS):
         search = Search(CHILDREN[turn % 4], *wanted[turn % 3]) if searches else None
         scopes = (None, ('or', 'not tenant 1', 'in a joined select'))
-        yield Case(UNFILTERED if searches else SEARCHED, SEEDS, places[turn % len(places)], name, scopes, search)
+        place = 'table' if name in NAMED else places[turn % len(places)]  # the subquery's own `id` is another value
+        yield Case(UNFILTERED if searches else SEARCHED, SEEDS, place, name, scopes, search)
     for part in EACH_PART:
         if part.ranked is None or not searches:
             search = Search('none', [1, 2, 0], None, top_k=30) if searches else None

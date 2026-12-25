@@ -37,7 +37,8 @@ one that is refused does not start; what depends on the database is checked at t
 **What gets slower:** a total and an option list are read on each request, and kept in no cache, where a limit holds SQL text, a construct of your own, or a function or an operator the library does not know. It cannot tell whether that
 asks the database who the user is. Your log has the WARNING `datatables_cache_unused` once for each such part and names it. To get the cache back, write the limit with columns and the user's value: `docs.c.tenant == user.tenant`.
 
-**Known limits.** What a limit made of your own SQL means, the library cannot judge, before or after this release: `text("tenant = tenant")` limits nothing, and nobody is told. It also cannot see
+**Known limits.** What a limit made of your own SQL means, the library cannot judge, before or after this release: `text("tenant = tenant")` limits nothing, and nobody is told. Inside your own `and_()`, `not_()` or `where()`, SQL text means what SQLAlchemy writes:
+the library refuses an `OR` there that it can see, and does not find the others. It also cannot see
 
 - `scope=user.tenant and {...}`, which is `None` for a user whose tenant is `None`, and shows every row;
 - a view, row-level security, a temporary table, a role or a search path that decides by user: use no cache on such a table;
