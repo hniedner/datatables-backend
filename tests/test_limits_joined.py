@@ -269,6 +269,7 @@ _ASKS = [Step(Drawn('one value twice', values=(None, 1)), user, asks=True, named
 @given(STEPS)
 @example([*_ROUND, *_ROUND])
 @example(_ASKS)
+@example([Step(Drawn('one value twice in text'), 1, asks=True)])
 @server_examples(100)
 def test_a_sequence_of_limits_and_users_is_answered_as_without_a_cache(leg: Leg, steps: list[Step]):
     """PRD-C15, PRD-C19: the requests of several users, replayed twice through one total cache and one options cache, a
@@ -290,7 +291,7 @@ def test_a_sequence_of_limits_and_users_is_answered_as_without_a_cache(leg: Leg,
 def _of(step: Step) -> Any:
     limit = step.limit.written()
     # its OR is refused beside another condition of the app's
-    asks = step.asks and step.limit.shape != 'text'
+    asks = step.asks and step.limit.shape not in {'text', 'one value twice in text'}
     return and_(limit, docs.c.tenant == func.asking()) if asks else limit
 
 
