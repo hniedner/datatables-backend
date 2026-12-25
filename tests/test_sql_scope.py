@@ -1483,6 +1483,39 @@ def test_a_construct_for_one_database_is_written_for_it(db: Databases):
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=OnSQLite())) == [2]
 
 
+class EitherOnSQLite(OnSQLite):
+    pass
+
+
+@compiles(EitherOnSQLite, 'sqlite')
+def _either_on_sqlite(_element: EitherOnSQLite, _compiler: Any, **_kw: Any) -> str:
+    return 'people.id = 2 OR people.id = 3'
+
+
+def test_an_or_that_a_construct_writes_for_one_database_is_found_there(db: Databases):
+    """PRD-F31: a construct can be written once the database is known. Catches its `OR` sent beside another condition,
+    and the row of another tenant shown."""
+    with pytest.raises(SchemaError, match='with an OR beside another condition'):
+        limit = and_(EitherOnSQLite(), people.c.tenant == MINE)
+        table_of(people).fetch_sync(request('id'), db.session, scope=limit)
+
+
+def test_sql_text_of_the_source_is_not_taken_for_the_limits(db: Databases):
+    """PRD-F31: a limit reads the columns of a subquery that holds SQL text of its own. Catches the limit refused."""
+    rows = select(people).where(text('people.id = 1 OR people.id = 2'), people.c.id > 0).subquery()
+    assert ids(table_of(rows).fetch_sync(request('id'), db.session, scope=rows.c.id < 2)) == [1]
+
+
+@pytest.mark.parametrize('kept', [lambda c: c.label('x'), lambda c: type_coerce(c, Boolean)], ids=['label', 'type'])
+def test_an_or_of_sqlalchemys_under_a_label_or_a_type_is_answered(db: Databases, kept: Any):
+    """PRD-F31: SQLAlchemy writes these in parentheses beside another condition. Catches a right limit refused; under a
+    `not_()` it writes none around one with a type, `NOT a AND b`, which is refused."""
+    either = kept(or_(people.c.id == 1, people.c.id == 2))
+    read = people.c.id.in_(select(people.c.id).where(either, people.c.tenant == MINE).correlate(None))
+    for limit in (and_(either, people.c.tenant == MINE), and_(people.c.id > 1, either), read):
+        assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == db.paired(people, limit)
+
+
 def test_a_value_only_a_construct_of_the_apps_knows_is_not_sent_for_another(db: Databases):
     """PRD-F31: SQLAlchemy sends one value for a name, so the base filter's 1 would be the scope's 4. Catches rows the
     base filter leaves out. One such construct, or two of one value, answer."""
@@ -2387,19 +2420,22 @@ def test_a_list_of_two_types_over_one_column_is_kept_apart(db: Databases):
     assert shown[0] != shown[1]
 
 
-def test_a_map_of_schemas_that_a_session_gets_later_is_in_the_cache_key(db: Databases):
+@pytest.mark.parametrize('awaited', [False, True], ids=['sync', 'async'])
+async def test_a_map_of_schemas_that_a_session_gets_later_is_in_the_cache_key(db: Databases, awaited: bool):
     """PRD-C15: SQLAlchemy 2.1 runs a statement under the options a session has then. Catches the total of the first
     tenant's schema shown for the second's."""
     if not hasattr(db.session, 'execution_options'):
         return  # SQLAlchemy 2.0 has none
     there = Table('people', MetaData(), SQLColumn('id', Integer, primary_key=True))
-    table, session = SQLTable(there, [Column('id')], total_cache=TotalCache(60)), typing_cast('Any', db.session)
-    session.execute(text("ATTACH ':memory:' AS second"))
-    session.execute(text('CREATE TABLE second.people (id INTEGER)'))
+    table = SQLTable(there, [Column('id')], total_cache=TotalCache(60))
+    entry, session = ('fetch', db.async_session.sync_session) if awaited else ('fetch_sync', db.session)
+    for made in ("ATTACH ':memory:' AS second", 'CREATE TABLE second.people (id INTEGER)'):
+        _ = await db.async_session.execute(text(made)) if awaited else db.session.execute(text(made))
     totals = []
     for schema in (None, 'second'):
-        session.execution_options = immutabledict({'schema_translate_map': {None: schema}} if schema else {})
-        totals.append(table.fetch_sync(request('id'), session).recordsTotal)
+        given = immutabledict({'schema_translate_map': {None: schema}} if schema else {})
+        typing_cast('Any', session).execution_options = given
+        totals.append((await db.answer(entry, table, request('id'))).recordsTotal)
     assert totals == [len(EVERY), 0]
 
 
@@ -2558,14 +2594,17 @@ def test_a_limit_means_the_same_over_a_table_with_child_texts(db: Databases, sco
     assert set(ids(found)) <= set(kept)
 
 
-@pytest.mark.parametrize('scoped', [False, True], ids=['a session', 'a scoped session'])
-def test_a_session_whose_listener_changes_statements_shares_no_cache_entry(db: Databases, scoped: bool):
+@pytest.mark.parametrize('kind', ['a session', 'a scoped session', 'an async session'])
+async def test_a_session_whose_listener_changes_statements_shares_no_cache_entry(db: Databases, kind: str):
     """PRD-C15: an app adds each user's rows to every select of a class by `with_loader_criteria()` in a listener of
     its session, after the library wrote the key. Catches one user's total and list shown to the next."""
     asking = [1]
     shared = scoped_session(sessionmaker())
     shared.registry.set(db.session)
-    session: Any = shared if scoped else db.session
+    entry = 'fetch' if kind == 'an async session' else 'fetch_sync'
+    listened = db.async_session.sync_session if entry == 'fetch' else db.session
+    if kind == 'a scoped session':
+        db.session = typing_cast('Any', shared)
 
     def limited(state: Any) -> None:
         state.statement = state.statement.options(with_loader_criteria(Person, Person.id <= asking[0]))
@@ -2573,15 +2612,10 @@ def test_a_session_whose_listener_changes_statements_shares_no_cache_entry(db: D
     caches: dict[str, Any] = {'total_cache': TotalCache(60), 'options_cache': OptionsCache(60)}
     table = SQLTable(select(Person).subquery(), [Column('id'), Column('name', options=True)], **caches)
     params = request('id', 'name', search={'value': 'zzz'})
-    event.listen(db.session, 'do_orm_execute', limited)
-    shown = []
-    for asking[0] in (1, 3):
-        answer = table.fetch_sync(params, session)
-        held = db.session.connection().scalars(select(people.c.name).where(people.c.id <= asking[0])).all()
-        lists = answer.columnControl or {}
-        assert (answer.recordsTotal, len(lists['name'])) == (len(held), len(set(held)))
-        shown.append(answer.recordsTotal)
-    assert shown[0] != shown[1]
+    event.listen(listened, 'do_orm_execute', limited)
+    for asking[0], names in ((1, 1), (3, 3)):
+        answer = await db.answer(entry, table, params)
+        assert (answer.recordsTotal, len((answer.columnControl or {})['name'])) == (asking[0], names)
 
 
 def test_an_engine_whose_listener_changes_statements_shares_no_cache_entry(db: Databases):
@@ -2747,6 +2781,16 @@ def test_a_limit_whose_value_is_read_when_it_is_sent_is_read_for_every_request(d
             assert _shown(table, db.session, **scope) == (2, names)
 
 
+async def test_a_value_that_is_read_when_it_is_sent_is_read_for_every_awaited_request(db: Databases):
+    """PRD-F31: the same through `fetch`. Catches the value sent as NULL, by the compiled statement of a request that
+    gave the same condition a plain one."""
+    asking: list[int] = [MINE]
+    limit = people.c.tenant.is_distinct_from(bindparam('me', callable_=lambda: asking[0]))
+    for asking[0] in (MINE, THEIRS, MINE):
+        plain = await db.answer('fetch', _cached(), request('id'), scope=people.c.tenant.is_distinct_from(asking[0]))
+        assert ids(await db.answer('fetch', _cached(), request('id'), scope=limit)) == ids(plain)
+
+
 @pytest.mark.parametrize('written', ['text', 'bindparam'])
 def test_two_limits_that_give_two_names_their_values_the_other_way_round_share_no_entry(db: Databases, written: str):
     """PRD-C15: "sent by me to them" and "sent by them to me" are one SQL with two names whose values change places.
@@ -2873,6 +2917,27 @@ def test_a_processor_of_the_apps_own_is_asked_for_the_cache_key(db: Databases, m
     for tenant, names in ((MINE, ['Ann', 'Cy']), (THEIRS, ['Bob', 'Dee'])):
         monkeypatch.setattr(Asked, 'asking', tenant)
         assert _shown(table, db.session, scope=limit) == (2, names)
+
+
+class AsManyBytes(UserDefinedType[Any]):
+    """A type of the app's that sends an object without an exact text, by who asks."""
+
+    cache_ok = True
+    asking = 1
+
+    @override
+    def bind_processor(self, dialect: Any) -> Any:
+        return lambda _value: bytearray(self.asking)
+
+
+def test_an_object_that_a_type_of_the_apps_sends_is_kept_for_nobody(db: Databases, monkeypatch: pytest.MonkeyPatch):
+    """PRD-C15: a type of the app's may send an object that no key can tell apart. Catches the value itself written in
+    its place, as for a driver's own type, and one user's total shown to the next."""
+    table = _cached()
+    for last, names in ((1, ['Ann']), (2, ['Ann', 'Bob'])):
+        monkeypatch.setattr(AsManyBytes, 'asking', last)
+        limit = people.c.id <= func.length(literal(0, AsManyBytes()))
+        assert _shown(table, db.session, scope=limit) == (last, names)
 
 
 def test_a_value_the_driver_takes_as_an_object_of_its_own_is_in_the_cache_key(db: Databases):
