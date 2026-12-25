@@ -2131,7 +2131,7 @@ def test_one_value_that_two_types_send_in_two_ways_is_refused(db: Databases):
     made = func.coalesce('2026-12-24', people.c.name)
     with pytest.raises(SchemaError, match='columns of two types'):
         table_of(people, base_filter=made <= day).fetch_sync(request('id'), db.session, scope=made <= now)
-    chosen = bindparam('now', 'Ann', type_=SQLEnum('ann', 'bob'))
+    chosen = bindparam('now', 'Ann', type_=SQLEnum('ann', 'bob', validate_strings=True))
     with pytest.raises(SchemaError, match='columns of two types'):
         limit = people.c.name == bindparam('now', 'Ann', type_=String())
         table_of(people, base_filter=people.c.name == chosen).fetch_sync(request('id'), db.session, scope=limit)
