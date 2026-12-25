@@ -20,7 +20,10 @@ from sqlalchemy.sql.visitors import replacement_traverse
 
 from ..protocol import SchemaError
 from .compiled import compiled_once
+from .sent import is_of_the_app
 from .sent import sent_as
+from .stored import python_type_of
+from .stored import types_within
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Compiled
@@ -28,6 +31,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql.cache_key import CacheKey
     from sqlalchemy.sql.compiler import SQLCompiler
     from sqlalchemy.sql.elements import ClauseElement
+    from sqlalchemy.types import TypeEngine
 
 #: The bound parameter of the keys of a query vector's draw that the page reads (PRD-F49); the vector's own is
 #: ``pgvector.QUERY_VECTOR``
@@ -164,12 +168,21 @@ def _refuse(one: _Meant, other: _Meant, dialect: Dialect) -> None:
 
 def _is_sent_alike(one: _Meant, other: _Meant, dialect: Dialect) -> bool:
     (bind, value), (again, _) = one, other
-    if bind.type is again.type or callable(value):
+    if bind.type is again.type:
         return True
+    if callable(value):  # asked when it is sent, and not before
+        return _are_of_a_kind(bind.type, again.type)
     try:
         return bool(sent_as(bind, value, dialect) == sent_as(again, value, dialect))
     except Exception:  # what one of the types does not take, or no bool, as of two arrays
         return False
+
+
+def _are_of_a_kind(one: TypeEngine[object], other: TypeEngine[object]) -> bool:
+    """Whether two types send any value alike, by what they are: a ``String`` and a ``Text``, no ``Date`` and
+    ``DateTime``; of the app's own only two of one class."""
+    own = any(map(is_of_the_app, chain(types_within(one), types_within(other))))
+    return type(one) is type(other) or (not own and python_type_of(one) is python_type_of(other))
 
 
 def _refuse_names_sent_alike(compiled: Compiled) -> None:

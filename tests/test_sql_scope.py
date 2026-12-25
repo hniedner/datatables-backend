@@ -37,6 +37,7 @@ from sqlalchemy import ForeignKey
 from sqlalchemy import Integer
 from sqlalchemy import LargeBinary
 from sqlalchemy import MetaData
+from sqlalchemy import Numeric
 from sqlalchemy import Select
 from sqlalchemy import String
 from sqlalchemy import Table
@@ -1705,10 +1706,28 @@ async def test_a_name_with_two_values_is_refused_and_two_names_are_answered(db: 
         assert ids(same) == [1]
 
 
-def test_a_name_of_the_librarys_own_is_refused(db: Databases):
+def test_a_callable_under_one_name_beside_columns_of_two_types_is_refused(db: Databases):
+    """PRD-F31: SQLAlchemy asks it once and sends the answer as one of the two types writes it. It is not asked before, so
+    the types alone decide. Catches it passed, and one beside two columns of a type refused."""
+
+    def limit(other: Any) -> Any:
+        given: dict[str, Any] = {'callable_': lambda: 2}
+        return and_(people.c.id <= bindparam('me', **given), other >= bindparam('me', **given))
+
+    for whole in (people.c.tenant, cast(people.c.tenant, BigInteger)):
+        kept = table_of(people).fetch_sync(request('id'), db.session, scope=limit(whole))
+        assert ids(kept) == [1, 2]
+    with pytest.raises(SchemaError, match='compared with columns of two types'):
+        table_of(people).fetch_sync(request('id'), db.session, scope=limit(cast(people.c.id, Numeric)))
+    with pytest.raises(SchemaError, match='compared with columns of two types'):
+        table_of(people).fetch_sync(request('id'), db.session, scope=limit(type_coerce(people.c.tenant, Mine())))
+
+
+@pytest.mark.parametrize('name', ['dtb_nearest_keys', 'dtb_request', 'dtb_query_text', 'dtb_query_vector'])
+def test_a_name_of_the_librarys_own_is_refused(db: Databases, name: str):
     """PRD-F31: a draw binds its keys as `dtb_nearest_keys`, and a limit that uses the name would get them."""
     with pytest.raises(SchemaError, match='a name of the library'):
-        scope = people.c.id == bindparam('dtb_nearest_keys', 1)
+        scope = people.c.id == bindparam(name, 1)
         table_of(people).fetch_sync(request('id'), db.session, scope=scope)
 
 
