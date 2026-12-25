@@ -52,6 +52,8 @@ fastapi = ["fastapi>=0.133", "python-multipart>=0.0.9"]
 # DjangoTable answers from a QuerySet through the SQL backend on Django's own connection (#442), so it needs SQLAlchemy;
 # Django 5.2 is the oldest LTS that is supported.
 django = ["django>=5.2", "sqlalchemy>=2.0.31"]
+# The contract tests the author of an adapter runs (PRD-X11); nothing else in the package imports either
+adapter-testing = ["hypothesis>=6.100", "pytest>=8.3"]
 
 [project.urls]
 Homepage = "https://github.com/hniedner/datatables-backend"
@@ -294,6 +296,7 @@ source_modules = [
     "datatables_backend.rows",
     "datatables_backend.cache",
     "datatables_backend.tables",
+    "datatables_backend._adapters",
     "datatables_backend._backends",
 ]
 forbidden_modules = [
@@ -318,6 +321,16 @@ forbidden_modules = [
     "datatables_backend.fastapi",
     "fastapi",
     "starlette",
+]
+
+[[tool.importlinter.contracts]]
+name = "Only the contract tests of an adapter import a testing library"
+type = "forbidden"
+source_modules = ["datatables_backend"]
+forbidden_modules = ["hypothesis", "pytest", "_pytest"]
+ignore_imports = [
+    "datatables_backend._adapters.testing -> hypothesis",
+    "datatables_backend._adapters.testing -> pytest",
 ]
 
 [[tool.importlinter.contracts]]

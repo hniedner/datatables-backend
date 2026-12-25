@@ -58,6 +58,8 @@ _bindparams  # _django.source._DjangoSQL: SQLAlchemy's TextClause builds its cac
 rounding  # _mongodb.query: decimal's Context rounds by it
 
 # Read outside the package
+_event_loop  # _adapters.testing: an autouse fixture of pytest
+fold  # _adapters.nodes.InList: an adapter reads it
 note  # _backends.Entry: scripts/backends_table.py writes it into the README's backend table
 
 # A TypeDecorator's stored type, which SQLAlchemy reads as a class attribute
