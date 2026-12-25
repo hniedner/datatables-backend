@@ -39,6 +39,7 @@ from ._django.declaration import annotated_fields
 from ._django.declaration import annotations_group
 from ._django.declaration import annotations_window
 from ._django.declaration import check_full_text
+from ._django.declaration import check_names
 from ._django.declaration import check_path
 from ._django.declaration import check_queryset
 from ._django.declaration import check_store
@@ -407,8 +408,15 @@ class DjangoTable:
         rows = queryset_rows(queryset, grouped=self._grouped, windowed=self._windowed)
         expressions = selected(cast('DjangoQuery', cast('object', rows.query)), sources)
         values = cast('QuerySet[Model]', rows.annotate(**self._annotations).values(**expressions))
-        text = holds_sql_text(cast('DjangoQuery', cast('object', queryset.query)))
-        return under_other_names(values) if text and not self._written else values
+        query = cast('DjangoQuery', cast('object', queryset.query))
+        return self._apart(queryset, values) if query.distinct_fields or holds_sql_text(query) else values
+
+    def _apart(self, queryset: QuerySet[Model], values: QuerySet[Model]) -> QuerySet[Model]:
+        """``values``, in which the SQL text of ``queryset`` reads no table of the rows'."""
+        if not self._written:
+            return under_other_names(values)
+        check_names(queryset)
+        return values
 
 
 def _check_vector_database(alias: str) -> None:

@@ -286,7 +286,7 @@ def test_a_limit_sends_as_many_values_as_alone(base: Drawn, scope: Drawn):
     """PRD-F31: PostgreSQL tells `$1 IS NULL OR tenant = $1` from two values, of which the first has no type. Catches one
     value sent as two, and two limits' values of one name sent as one."""
     counts = [places([limit.written()]) for limit in (base, scope)]
-    joined = [joined_limit(limit.written(), [chunks]) for limit in (base, scope)]
+    joined = [joined_limit(limit.written(), asyncpg.dialect(), [chunks]) for limit in (base, scope)]
     assert [places([limit]) for limit in joined] == counts
     assert places(joined) == sum(counts)
 

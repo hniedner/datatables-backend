@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Container
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
+from functools import partial
 from itertools import chain
+from itertools import filterfalse
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
@@ -36,18 +39,30 @@ from ..protocol import SchemaError
 from .limits import conditions_read
 from .limits import own_tables
 from .limits import plain_element
+from .running import compiled_once
 from .session import has_or
 
 if TYPE_CHECKING:
+    from sqlalchemy.engine import Compiled
     from sqlalchemy.engine import Dialect
 
 type _Read = Select[tuple[object]]
 type _Condition = ColumnElement[bool]
+type _Held = frozenset[FromClause]
+_NONE: _Held = frozenset()
 
 
-def joined_limit[Limit](limit: Limit, children: Iterable[FromClause]) -> Limit:
-    """``limit`` as a statement takes it beside another one, over a source whose ``children`` a draw may join."""
-    return grouped(apart_from(children, with_own_binds(limit)))
+def joined_limit[Limit](
+    limit: Limit, dialect: Dialect, children: Iterable[FromClause] = (), held: _Held = _NONE
+) -> Limit:
+    """``limit`` as a statement takes it beside another one, over a source whose ``children`` a draw may join, and which
+    is or holds ``held``: these stay as they are in ``limit``, as SQLAlchemy takes a copy for another table."""
+    return grouped(apart_from(children, with_own_binds(limit, dialect, held=held), held), held)
+
+
+def held_by(source: FromClause) -> _Held:
+    """``source``, and every subquery, alias and common table expression in it."""
+    return frozenset(each for each in iterate(source) if isinstance(each, FromClause))
 
 
 # -- copies ---
@@ -56,13 +71,15 @@ def joined_limit[Limit](limit: Limit, children: Iterable[FromClause]) -> Limit:
 type _Replace = Callable[[ClauseElement], ClauseElement | None]
 
 
-def _copied(limit: ClauseElement, replace: _Replace) -> ClauseElement:
-    """A copy of ``limit`` with what ``replace`` gives for an element in its place. SQLAlchemy's
-    ``replacement_traverse()`` passes over what a relationship's ``any()`` or ``has()`` holds, so a value named there
-    stayed shared with another limit's, and SQL text there had no parentheses."""
+def _copied(limit: ClauseElement, replace: _Replace, held: _Held) -> ClauseElement:
+    """A copy of ``limit``, but of what is ``held``, with what ``replace`` gives for an element in its place.
+    SQLAlchemy's ``replacement_traverse()`` passes over what a relationship's ``any()`` or ``has()`` holds, so a value
+    named there stayed shared with another limit's, and SQL text there had no parentheses."""
     copies: dict[int, ClauseElement] = {}
 
     def copy(element: ClauseElement, **how: Any) -> ClauseElement:  # noqa: ANN401  # pyright: ignore[reportAny, reportExplicitAny]
+        if _stays(element, held):
+            return element
         found = _first_of((replace, lambda each: copies.get(id(each)), how.get('replace', _nothing)), element)
         if found is None:
             copies[id(element)] = found = element._clone(**how)  # pyright: ignore[reportPrivateUsage]
@@ -70,9 +87,14 @@ def _copied(limit: ClauseElement, replace: _Replace) -> ClauseElement:
         return copies.setdefault(id(element), found)
 
     def later(element: ClauseElement) -> ClauseElement:
-        return _copied(element, replace)
+        return _copied(element, replace, held)
 
     return copy(limit, deferred_copy_internals=later)
+
+
+def _stays(element: object, held: _Held) -> bool:
+    """Whether ``element`` is no part of a statement's SQL (an ORM option, which a subquery ignores) or is ``held``."""
+    return not isinstance(element, ClauseElement) or (isinstance(element, FromClause) and element in held)
 
 
 def _first_of(given: Iterable[_Replace], element: ClauseElement) -> ClauseElement | None:
@@ -88,14 +110,14 @@ def _nothing(_element: ClauseElement) -> None:
 # -- parentheses ---
 
 
-def grouped[Limit](limit: Limit) -> Limit:
+def grouped[Limit](limit: Limit, held: _Held = _NONE) -> Limit:
     """``limit`` in parentheses. SQLAlchemy writes what it cannot read (SQL text, an operator or a construct of the
     app's) as it is, so an OR in it would let rows past every other limit. All limits get them, since a list of the
     kinds that need none was wrong before."""
     element = plain_element(limit)
     if not isinstance(element, ColumnElement | TextClause) or isinstance(element, True_ | False_):
         return limit  # a bool of either language, which SQLAlchemy writes for each database
-    element = _with_grouped_texts(cast('ClauseElement', element))
+    element = _with_grouped_texts(cast('ClauseElement', element), held)
     whole = element.self_group(against=operators.and_)  # a column as a condition, `= 1` where a database has no boolean
     return cast('Limit', whole if _stands_alone(whole) else Grouping(cast('_Condition', whole)))
 
@@ -105,7 +127,7 @@ def _stands_alone(element: object) -> bool:
     return isinstance(element, Grouping) or (isinstance(element, BooleanClauseList) and not element.clauses)
 
 
-def _with_grouped_texts(limit: ClauseElement) -> ClauseElement:
+def _with_grouped_texts(limit: ClauseElement, held: _Held) -> ClauseElement:
     """``limit`` with parentheses around what is one of its conditions and SQLAlchemy writes as it is, which never means
     to end the condition around it: ``and_(text('a OR b'), c)`` is no ``a OR (b AND c)``."""
     whole = {id(part) for element in iterate(limit) for part in _written_as_they_are(element)}
@@ -113,10 +135,12 @@ def _with_grouped_texts(limit: ClauseElement) -> ClauseElement:
     def with_parentheses(element: object) -> ClauseElement | None:
         if id(element) not in whole:
             return None
-        inside = _with_grouped_texts(cast('ClauseElement', _unwrapped(element)))  # which the traversal passes over
+        inside = _with_grouped_texts(
+            cast('ClauseElement', _unwrapped(element)), held
+        )  # which the traversal passes over
         return Grouping(cast('_Condition', inside))
 
-    return _copied(limit, with_parentheses) if whole else limit
+    return _copied(limit, with_parentheses, held) if whole else limit
 
 
 #: The operators of one condition: ``not_()``, and a value that SQLAlchemy takes for a condition or its opposite
@@ -196,18 +220,67 @@ type _Given = Mapping[str, object]
 type _Found = tuple[_Named, _Given]
 
 
-def with_own_binds[Expression](expression: Expression, keep: str = '') -> Expression:
+def with_own_binds[Expression](
+    expression: Expression, dialect: Dialect, keep: str = '', held: _Held = _NONE
+) -> Expression:
     """``expression`` with each named value as one of its own, but ``keep``, which the table fills. SQLAlchemy sends one
     value for a name, the last: ``:id`` in the scope would take the place of ``:id`` in the base filter. A value that
     ``expression`` names twice stays one, as PostgreSQL tells ``$1 IS NULL OR tenant = $1`` from two."""
     element = plain_element(expression)
     if not isinstance(element, ClauseElement):
         return expression
-    owned = _own_binds([found for found in _named_in(element, {}) if found[0].key != keep])
-    copied = _copied(element, lambda each: owned.get(id(each)))
-    for each in filter(_params_of, iterate(copied)):  # now in the values themselves
-        setattr(each, _PARAMS, {})
+    found = [each for each in _named_in(element, {}, held) if each[0].key != keep]
+    owned = _own_binds(found)
+    copied = _copied(element, lambda each: owned.get(id(each)), held)
+    _refuse_unread({named.key for named, _ in found}, element)
+    _settle(copied, _by_name_of(_valued(found, owned)), dialect)
     return cast('Expression', copied)
+
+
+def _valued(found: list[_Found], owned: Mapping[int, _Named]) -> Iterator[tuple[str, object]]:
+    return ((named.key, owned[id(named)].value) for named, _ in found)
+
+
+def _settle(copied: ClauseElement, values: Mapping[str, list[object]], dialect: Dialect) -> None:
+    """Take what ``.params()`` gave from ``copied``, whose own binds have the ``values`` now, but for a name that
+    SQLAlchemy keeps where it stands, by which that gets its value."""
+    kept = {bind.key for bind in _written(compiled_once(copied, dialect)[0])}.intersection(values)
+    if kept:
+        _refuse_other(copied, {name: values[name] for name in kept}, dialect)
+    _keep_params(copied, kept)
+
+
+def _keep_params(limit: ClauseElement, kept: set[str]) -> None:
+    for each in filter(_params_of, iterate(limit)):
+        setattr(each, _PARAMS, {name: value for name, value in _params_of(each).items() if name in kept})
+
+
+def _refuse_other(limit: ClauseElement, values: Mapping[str, list[object]], dialect: Dialect) -> None:
+    """Raise ``SchemaError`` where a name that SQLAlchemy keeps as it stands in ``limit`` has another value there than
+    in ``values``, which it may send for it."""
+    given, written = _by_params(limit), _by_name(_written(limit.compile(dialect=dialect)))
+    for name, own in values.items():
+        if _several([*own, *(given.get(name) or _values(written[name]))]):
+            raise _two_values(name)
+
+
+def _two_values(name: str) -> SchemaError:
+    return SchemaError(
+        f'Two values of the limits and the source are named "{name}", and SQLAlchemy sends one value for a name. Give '
+        'each a name of its own, or write the value itself: owner == user.id. In a construct of your own use '
+        'bindparam(..., unique=True).'
+    )
+
+
+def _refuse_unread(names: set[str], limit: ClauseElement) -> None:
+    """Raise ``SchemaError`` where ``.params()`` gives a value to a name that is not among those read in ``limit``: a
+    part that SQLAlchemy does not show would keep its default."""
+    for name in chain.from_iterable(map(_params_of, iterate(limit))):
+        if name not in names:
+            raise SchemaError(
+                f'A limit gives "{name}" a value by params(), and no part of it that can be read has that name. Leave '
+                'the name out, or write the value where it is used: owner == user.id.'
+            )
 
 
 def _own_binds(found: list[_Found]) -> dict[int, _Named]:
@@ -230,22 +303,18 @@ def _refuse_two_values(found: list[_Found]) -> None:
     for named, given in found:
         one, other = first.setdefault(id(named), given).get(named.key, first), given.get(named.key, first)
         if one is not other and one != other:
-            raise SchemaError(
-                f'A limit reads one expression with two values of "{named.key}", each given by a params() of its own, '
-                'and SQLAlchemy sends one value for a name. Build the expression once for each value, with the value '
-                'in it: owner == user.id.'
-            )
+            raise _two_values(named.key)
 
 
-def _named_in(element: ClauseElement, given: _Given) -> Iterator[_Found]:
+def _named_in(element: ClauseElement, given: _Given, held: _Held) -> Iterator[_Found]:
     """Each named value in ``element``, with the values that ``.params()`` gave around it: the outermost one's counts,
     as in SQLAlchemy, so that a request's value takes the place of a default."""
     own = _params_of(element)
     given = {**own, **given} if own else given
     if isinstance(element, BindParameter) and not element.unique:
         yield cast('_Named', element), given
-    for child in element.get_children():
-        yield from _named_in(child, given)
+    for child in filterfalse(partial(_stays, held=held), element.get_children()):
+        yield from _named_in(child, given, held)
 
 
 def _which(named: _Named, given: _Given) -> _Which:
@@ -263,12 +332,8 @@ def _params_of(element: object) -> _Given:
 
 def _own_bind(same: list[_Named], given: _Given) -> _Named:
     """One bind for the ``same`` named value, of the type that any of them has."""
+    _refuse_unset(same, given)
     last = same[-1]
-    if last.required and last.key not in given:
-        raise SchemaError(
-            f'A limit names the value "{last.key}" and gives none. Give it one with the condition, as in '
-            f'text(...).bindparams({last.key}=user.id).'
-        )
     typed = next((each for each in same if not isinstance(each.type, NullType)), last)
     return bindparam(
         last.key,
@@ -281,30 +346,73 @@ def _own_bind(same: list[_Named], given: _Given) -> _Named:
 
 
 def refuse_shared_names(statement: ClauseElement, dialect: Dialect) -> None:
-    """Raise ``SchemaError`` where two values of ``statement`` have one name: SQLAlchemy sends the last for both. A
-    construct of the app's may write one that it does not show (a ``bindparam()`` made in its ``@compiles``), so what
-    is written is read; only where the statement holds such a construct, as the library names all others apart."""
-    if not any(map(_is_a_construct, iterate(statement))):
-        return
-    sent: dict[str, object] = {}
-    binds = cast('Mapping[_Named, str]', getattr(statement.compile(dialect=dialect), 'bind_names', {}))
-    for bind, name in binds.items():
-        value = cast('object', bind.effective_value)
-        if sent.setdefault(name, value) != value:
-            raise SchemaError(
-                f'Two values of the limits and the source are named "{bind.key}", one of them in a construct of your '
-                'own, and SQLAlchemy sends one value for a name. Give the value there bindparam(..., unique=True).'
-            )
+    """Raise ``SchemaError`` where two values of ``statement`` have one name: SQLAlchemy sends the last for both. The
+    names a limit can be seen to hold were made its own (``with_own_binds``). SQLAlchemy keeps some as they are, such
+    as those of ``join(relation.and_(...))`` and of an ``aliased()`` class over a subquery, and a construct of the
+    app's may write one that it does not show. So this reads, for every statement, the values that are written, and
+    those of its cache key, from which SQLAlchemy takes what it sends by their names."""
+    compiled, key = compiled_once(statement, dialect)
+    if all(bind.unique for bind in _written(compiled)):
+        return  # no name but SQLAlchemy's own, as with every limit whose names were made its own
+    written = _by_name(_written(statement.compile(dialect=dialect)))  # with this request's values
+    listed = _by_name(cast('Iterable[_Named]', getattr(key, 'bindparams', ())))
+    given = _by_params(statement)
+    for name, same in written.items():
+        _refuse_unset(same, given)
+        if _are_shared(same, listed.get(name, []), given.get(name, [])):
+            raise _two_values(name)
 
 
-def _is_a_construct(element: object) -> bool:
-    return not _module(element).startswith(('sqlalchemy.', 'datatables_backend.'))
+def _are_shared(written: list[_Named], listed: list[_Named], given: list[object]) -> bool:
+    """Whether the binds of one name, in a statement and in its cache key, and what ``.params()`` gave it, are not one
+    value."""
+    return (len(written) > 1 and bool(given)) or _several(given) or _several(_values([*written, *listed]))
+
+
+def _by_params(statement: ClauseElement) -> dict[str, list[object]]:
+    """The values that ``.params()`` gives anywhere in ``statement``, by name."""
+    return _by_name_of(chain.from_iterable(_params_of(each).items() for each in iterate(statement)))
+
+
+def _refuse_unset(same: list[_Named], given: Container[str]) -> None:
+    """Raise ``SchemaError`` for a named value that has none, which SQLAlchemy sends as NULL where it kept the statement
+    of a request that had it."""
+    last = same[-1]
+    if last.required and last.key not in given:
+        raise SchemaError(
+            f'A limit names the value "{last.key}" and gives none. Give it one with the condition, as in '
+            f'text(...).bindparams({last.key}=user.id).'
+        )
+
+
+def _values(binds: list[_Named]) -> list[object]:
+    return [bind.effective_value for bind in binds]
+
+
+def _several(values: list[object]) -> bool:
+    """Whether ``values`` are not all one."""
+    return any(value is not values[0] and value != values[0] for value in values)
+
+
+def _written(compiled: Compiled) -> Iterable[_Named]:
+    return cast('Mapping[_Named, str]', getattr(compiled, 'bind_names', {}))
+
+
+def _by_name(binds: Iterable[_Named]) -> dict[str, list[_Named]]:
+    return _by_name_of((bind.key, bind) for bind in binds)
+
+
+def _by_name_of[Held](pairs: Iterable[tuple[str, Held]]) -> dict[str, list[Held]]:
+    named: dict[str, list[Held]] = {}
+    for name, held in pairs:
+        named.setdefault(name, []).append(held)
+    return named
 
 
 # -- the tables the library joins ---
 
 
-def apart_from[Limit](children: Iterable[FromClause], limit: Limit) -> Limit:
+def apart_from[Limit](children: Iterable[FromClause], limit: Limit, held: _Held = _NONE) -> Limit:
     """``limit`` whose subqueries read all rows of ``children``, the tables the library joins itself (``ChildVectors``,
     ``ChildText``). SQLAlchemy would tie a subquery's table to the statement's own, and the app cannot know of that
     join: a ``not_in()`` over the chunks would look at the one chunk of a joined row and hide nothing. It ties a
@@ -317,7 +425,7 @@ def apart_from[Limit](children: Iterable[FromClause], limit: Limit) -> Limit:
     def untied(element: object) -> ClauseElement | None:
         return _untied(cast('_Read', element), joined) if isinstance(element, Select) else None
 
-    return cast('Limit', _copied(element, untied))
+    return cast('Limit', _copied(element, untied, held))
 
 
 def _untied(read: _Read, joined: frozenset[FromClause]) -> _Read:

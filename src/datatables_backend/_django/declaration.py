@@ -497,17 +497,18 @@ def queryset_rows(queryset: QuerySet[Model], *, grouped: bool, windowed: bool) -
     """The rows the table selects from: ``queryset`` without its order, or the model's rows whose keys it selects when
     its own SQL would change the table's answer: a join over a many-valued relation (or its own aggregate) would
     multiply or narrow what a ``grouped`` table's aggregates count (#523), ``DISTINCT ON`` keeps the row its
-    order picks, which the table's own order would replace (#524), and ``distinct()`` leaves a row that a join
-    repeats at each value of a window function, the filter's or the table's. SQL text of the app's names the joins of
+    order picks, that of a ``Meta.ordering`` too, which the table's own order would replace (#524), and ``distinct()``
+    leaves a row that a join repeats at each value of a window function, the filter's or the table's. SQL text of
+    the app's names the joins of
     ``queryset`` as it stands, those of ``select_related()`` and its order among them, which the table would leave
     out: a join of a declared column's then takes the name, and a limit on the owner reads the creator. No manager's
     filter is added to the keys it selects, and neither path keeps the model's ``Meta.ordering``, a sort PostgreSQL
     would not flatten."""
     query = cast('DjangoQuery', cast('object', queryset.query))
-    if holds_sql_text(query):
+    if query.is_empty():
+        return _of_keys(queryset, [])  # as Django, which runs no SQL for it, whatever its text names
+    if query.distinct_fields or holds_sql_text(query):
         return _of_keys(queryset, _keys_as_it_stands(queryset))
-    if query.distinct_fields:
-        return _of_keys(queryset, queryset.values('pk'))
     rows = queryset.order_by()
     return _of_keys(queryset, rows.values('pk')) if _changes(query, grouped=grouped, windowed=windowed) else rows
 
@@ -535,7 +536,7 @@ def _keys_as_it_stands(queryset: QuerySet[Model]) -> RawSQL:
     query = cast('DjangoQuery', cast('object', queryset.query.chain()))
     compiler = query.get_compiler(using=queryset.db, elide_empty=False)
     sql, params = compiler.as_sql(with_col_aliases=True)
-    names = [alias for _, _, alias in compiler.select]
+    names = [alias.casefold() for _, _, alias in compiler.select]  # as SQLite and MySQL compare them
     if len(set(names)) != len(names):
         raise SchemaError(_TWICE)
     key = next(alias for column, _, alias in compiler.select if _is_the_key(column, query))
@@ -550,6 +551,17 @@ def under_other_names(rows: QuerySet[Model]) -> QuerySet[Model]:
     query = cast('DjangoQuery', cast('object', rows.query))
     query.bump_prefix(query)
     return rows
+
+
+def check_names(queryset: QuerySet[Model]) -> None:
+    """Let the database read ``queryset`` by itself, for no row: SQL text that names a table it does not join is its
+    error then. For a table whose annotations are SQL text too, which name the rows' tables as they are, so that these
+    cannot get other names (``under_other_names``)."""
+    query = cast('DjangoQuery', cast('object', queryset.query.chain()))
+    sql, params = query.get_compiler(using=queryset.db, elide_empty=False).as_sql(with_col_aliases=True)
+    given = cast('Sequence[str]', params)  # each as Django gives it to its own cursor
+    with connections[queryset.db].cursor() as cursor:
+        cursor.execute(f'SELECT 1 FROM ({sql}) dtb_rows WHERE 1 = 0', given)  # noqa: S608  # Django's own SQL
 
 
 def _is_the_key(column: object, query: DjangoQuery) -> bool:

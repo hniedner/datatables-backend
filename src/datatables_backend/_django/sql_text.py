@@ -60,9 +60,13 @@ def expression_holds_text(expression: object) -> bool:
 
 
 def _within(node: object) -> Iterator[object]:
-    """Every node of a query or an expression, a subquery's too."""
-    yield node
-    yield from chain.from_iterable(map(_within, _held(node)))
+    """Every node of a query or an expression, a subquery's too, and of the lists a condition holds."""
+    if isinstance(node, tuple | list):
+        held = filterfalse(_is_a_value, cast('Iterable[object]', node))
+    else:
+        yield node
+        held = _held(node)
+    yield from chain.from_iterable(map(_within, held))
 
 
 def _held(node: object) -> Iterable[object]:
@@ -92,4 +96,4 @@ def _is_a_value(held: object) -> bool:
 
 
 #: What is no node, though a node may hold it
-_VALUES = (str, bytes, bool, int, float, tuple, list, set, dict)
+_VALUES = (str, bytes, bool, int, float, set, dict)

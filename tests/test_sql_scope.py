@@ -19,6 +19,7 @@ from typing import override
 import warnings
 
 import pytest
+import sqlalchemy
 from sqlalchemy import JSON
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
@@ -63,6 +64,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm import aliased
 from sqlalchemy.orm import mapped_column
 from sqlalchemy.orm import relationship
+from sqlalchemy.orm import with_loader_criteria
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.types import ARRAY
@@ -1619,11 +1621,115 @@ def test_one_expression_given_two_values_shows_what_each_keeps_or_is_refused(db:
     try:
         shown = ids(table_of(people).fetch_sync(request('id'), db.session, scope=both))
     except SchemaError as refused:
-        assert 'two values of "who"' in str(refused)
+        assert 'are named "who"' in str(refused)
     else:
         assert shown == []
     same = or_(people.c.id.in_(seen.params(who=USER)), people.c.id.in_(seen.params(who=int(str(USER)))))
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=same)) == [1]
+
+
+def _by_join(name: str, user: int) -> Any:
+    """The people of ``user``, by the condition of a relationship's join, which SQLAlchemy keeps as the app wrote it."""
+    return people.c.id.in_(select(Person.id).join(Person.profile.and_(Profile.user == bindparam(name, user))))
+
+
+def _by_joined_class(name: str, user: int) -> Any:
+    theirs = aliased(Profile, select(Profile).where(Profile.user == bindparam(name, user)).subquery())
+    return people.c.id.in_(select(Person.id).join(theirs, theirs.person_id == Person.id))
+
+
+def _by_read_class(name: str, user: int) -> Any:
+    theirs = aliased(Profile, select(Profile).where(Profile.user == bindparam(name, user)).subquery())
+    return people.c.id.in_(select(theirs.person_id))
+
+
+_KEPT = [_by_join, _by_joined_class, _by_read_class]
+
+
+@pytest.mark.parametrize('scope', _KEPT)
+@pytest.mark.parametrize('base', _KEPT)
+def test_a_name_sqlalchemy_keeps_in_two_limits_shows_no_row_past_either(db: Databases, base: Any, scope: Any):
+    """PRD-F31: the value of a relationship's join, or of an `aliased()` class over a subquery, keeps its name in the
+    statement, and SQLAlchemy sends one value for a name: the scope's user saw their rows past the base filter. Catches
+    that; two names, or one user in both, are answered."""
+    limited = table_of(people, base_filter=base('who', USER))
+    try:
+        assert ids(limited.fetch_sync(request('id'), db.session, scope=scope('who', ANOTHER))) == []
+    except SchemaError as refused:
+        assert 'are named "who"' in str(refused)
+    assert ids(limited.fetch_sync(request('id'), db.session, scope=scope('other', ANOTHER))) == []
+    assert ids(limited.fetch_sync(request('id'), db.session, scope=scope('who', int(str(USER))))) == [1]
+
+
+@pytest.mark.parametrize('limit', _KEPT)
+def test_a_name_sqlalchemy_keeps_in_a_limit_and_the_source_shows_no_row_past_either(db: Databases, limit: Any):
+    """PRD-F31: the same between the source's own `:tenant` and the scope's."""
+    source = select(people).where(people.c.tenant == bindparam('who', MINE)).subquery('mine')
+    scope = source.c.id.in_(select(limit('who', ANOTHER).right.subquery()))
+    try:
+        assert ids(table_of(source).fetch_sync(request('id'), db.session, scope=scope)) == [3]
+    except SchemaError as refused:
+        assert 'are named "who"' in str(refused)
+
+
+def test_the_lists_of_a_refused_request_stand_under_both_limits_too(db: Databases):
+    """PRD-F31, PRD-R8: a request with a mistake still gets its option lists, read by themselves. Catches these read
+    with the scope's value in the base filter."""
+    table = table_of(people, base_filter=_by_join('who', USER))
+    wrong = request('id', 'name', search={'value': '('} | {'regex': True}, searchPanes_options={'viewCount': True})
+    with pytest.raises(SchemaError, match='are named "who"'):
+        table.fetch_sync(wrong, db.session, scope=_by_join('who', ANOTHER))
+
+
+@pytest.mark.parametrize('limit', _KEPT)
+def test_a_value_by_params_reaches_a_name_sqlalchemy_keeps(db: Databases, limit: Any):
+    """PRD-F31: `.params(who=user.id)` around a query whose own value is a default. Catches the default sent, by which
+    each user sees the rows of the default's, and a name that a limit does not hold given a value and not told.
+    SQLAlchemy 2.0 itself sends the default of a name it keeps."""
+    old, table = sqlalchemy.__version__.startswith('2.0.'), table_of(people)
+    for user, kept in ((USER, [1]), (ANOTHER, [2, 3, 4])):
+        given = people.c.id.in_(limit('who', 0).right.element.params(who=user))
+        try:
+            shown = ids(table.fetch_sync(request('id'), db.session, scope=given))
+        except SchemaError as refused:
+            assert old, refused
+            assert 'are named "who"' in str(refused)
+        else:
+            assert shown == kept or (old and shown == [] and limit is _by_join)
+    if not old:  # which gives a value to the binds it finds, and forgets the rest
+        unread = people.c.id.in_(select(notes.c.person_id).params(nobody=1))
+        with pytest.raises(SchemaError, match='gives "nobody" a value'):
+            table.fetch_sync(request('id'), db.session, scope=unread)
+
+
+def test_a_forgotten_value_of_a_relationships_join_is_refused(db: Databases):
+    """PRD-F31: also after a request that had it, whose statement SQLAlchemy kept."""
+    either = ':who IS NULL OR user = :who'
+    table = table_of(people)
+    for _ in range(2):
+        given = select(Person.id).join(Person.profile.and_(text(f'({either})').bindparams(who=USER)))
+        assert ids(table.fetch_sync(request('id'), db.session, scope=people.c.id.in_(given))) == [1]
+        forgotten = select(Person.id).join(Person.profile.and_(text(f'({either})')))
+        with pytest.raises(SchemaError, match='names the value "who" and gives none'):
+            table.fetch_sync(request('id'), db.session, scope=people.c.id.in_(forgotten))
+
+
+def test_a_limit_may_read_the_source_again_where_it_holds_a_named_value(db: Databases):
+    """PRD-F31: a source that is a `cte()` with a value of the app's own name, read once more in a limit. Catches the
+    limit's copy of it, which SQLAlchemy takes for another table of the same name and refuses."""
+    source = select(people).where(people.c.id <= bindparam('last', 3)).cte('some')
+    again = source.alias('again')
+    for limit in (source.c.team_id.in_(select(again.c.team_id).where(again.c.id == 3)), source.c.id > 1):
+        kept = db.paired(source, limit)
+        assert kept == [2, 3]
+        assert ids(table_of(source).fetch_sync(request('id'), db.session, scope=limit)) == kept
+
+
+def test_an_orm_option_in_a_limits_subquery_is_ignored_as_sqlalchemy_does(db: Databases):
+    """PRD-F31: catches an error that names nothing."""
+    read = select(Person.id).where(Person.id < 3).options(with_loader_criteria(Person, Person.id == 1))
+    limit = people.c.id.in_(read)
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == db.paired(people, limit)
 
 
 def _twin(inner: Any) -> Any:
@@ -1849,7 +1955,7 @@ def test_a_value_a_limit_names_twice_is_sent_as_one():
     called = bindparam('called', callable_=now)
     twice = or_(people.c.tenant == called, people.c.id == called)
     for limit in (once, twice, text(':t IS NULL OR people.tenant = :t').bindparams(t=1)):
-        compiled = joined_limit(limit, ()).compile(dialect=postgresql.asyncpg.dialect())
+        compiled = joined_limit(limit, postgresql.asyncpg.dialect()).compile(dialect=postgresql.asyncpg.dialect())
         assert len(compiled.params) == 1, str(compiled)
     assert len(asked) == 1
 

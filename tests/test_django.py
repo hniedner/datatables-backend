@@ -704,6 +704,7 @@ def test_sql_text_that_names_a_table_the_queryset_does_not_join_is_an_error_as_i
     """PRD-J1: Django alone fails on it. Catches the text answered by a join of the table's own column."""
     from django.db import DatabaseError
     from django.db import transaction
+    from django.db.models import IntegerField
     from sqlalchemy.exc import DBAPIError
 
     name = app().Author.objects.order_by('id')[0].name
@@ -713,6 +714,17 @@ def test_sql_text_that_names_a_table_the_queryset_does_not_join_is_an_error_as_i
     table = django_table(deeds, [Column('id'), Column('by', field='creator__name')])
     with pytest.raises((DBAPIError, DatabaseError)), transaction.atomic():
         table.fetch_sync(every('id', 'by'), _written(deeds.objects.all(), name, 'extra'))
+    # a column of SQL text names the rows' own table, which then cannot get another name
+    twice = {'twice': orm().RawSQL('dtb_test_dj_deed.id * 2', [], output_field=IntegerField())}
+    table = django_table(deeds, [Column('id'), Column('by', field='creator__name'), Column('twice')], annotations=twice)
+    with pytest.raises((DBAPIError, DatabaseError)), transaction.atomic():
+        table.fetch_sync(every('id', 'by', 'twice'), _written(deeds.objects.all(), name, 'extra'))
+    joined = _written(deeds.objects.select_related('owner'), name, 'extra')
+    answer = table.fetch_sync(every('id', 'by', 'twice'), joined)
+    wanted = sorted(deeds.objects.filter(owner__name=name).values_list('pk', flat=True))
+    assert sorted((row['id'], row['twice']) for row in answer.data) == [(key, key * 2) for key in wanted]
+    # Django runs no SQL for none(), so nothing is wrong with it
+    assert table.fetch_sync(every('id'), _written(deeds.objects.none(), name, 'extra')).recordsTotal == 0
 
 
 @pytest.mark.parametrize('how', ['its order', 'its columns', 'a combined one'])
@@ -745,8 +757,9 @@ def test_a_name_that_django_gives_a_column_is_refused_beside_sql_text(deeds: Any
     owner = app().Author.objects.order_by('id')[0]
     limited = deeds.objects.select_related('owner').extra(where=[f'{_OWNER} = %s'], params=[owner.name])  # noqa: S610  # the app's own SQL
     table = django_table(deeds, [Column('id'), Column('by', field='creator__name')])
-    with pytest.raises(SchemaError, match='Give that column another name'):
-        table.fetch_sync(every('id', 'by'), limited.extra(select={'col1': 'dtb_test_dj_deed.owner_id'}))
+    for taken in ('col1', 'COL1'):  # one name to SQLite and MySQL
+        with pytest.raises(SchemaError, match='Give that column another name'):
+            table.fetch_sync(every('id', 'by'), limited.extra(select={taken: 'dtb_test_dj_deed.owner_id'}))  # noqa: S610
     answer = table.fetch_sync(every('id', 'by'), limited.extra(select={'mine': 'dtb_test_dj_deed.owner_id'}))
     assert answer.recordsTotal == deeds.objects.filter(owner=owner).count() == 2
 
@@ -2709,16 +2722,32 @@ def test_a_literal_with_a_colon_in_the_querysets_own_sql_finds_what_django_finds
     assert sorted(answered(answer)) == expected
 
 
+def _template(column: str) -> Any:
+    from django.db.models import Func
+
+    return Func(template=column)
+
+
+def _last_first(column: str) -> Any:
+    """An author's later book before the others, by a condition whose value is SQL text."""
+    from django.db.models import Case
+    from django.db.models import When
+
+    later = f"CASE WHEN {column} > '2024-01-02' THEN dtb_test_dj_book.title ELSE '' END"
+    return Case(When(orm().Q(title=orm().RawSQL(later, [])), then=0), default=1)  # the app's own SQL
+
+
 @ON_POSTGRESQL_ONLY
-@pytest.mark.parametrize('how', ['raw', 'template', 'extra'])
+@pytest.mark.parametrize('how', ['raw', 'template', 'extra', 'in a case'])
 def test_distinct_on_keeps_the_rows_that_an_order_in_sql_text_picks(books: None, how: str):
     """PRD-J1: a view of each author's newest book, whose order is SQL text. Catches the QuerySet put into another, where
     Django renames its table and the text reads the outer one: another book of the author is then shown."""
     column, books_ = 'dtb_test_dj_book.published', app().Book.objects
     ordered = {
         'raw': lambda: books_.order_by('author', orm().RawSQL(column, []).desc()),
-        'template': lambda: books_.order_by('author', orm().Func(template=column).desc()),
+        'template': lambda: books_.order_by('author', _template(column).desc()),
         'extra': lambda: books_.extra(order_by=['author_id', f'-{column}']),
+        'in a case': lambda: books_.order_by('author', _last_first(column)),
     }[how]()
     queryset = ordered.distinct('author')
     expected = sorted(queryset.values_list('pk', flat=True))

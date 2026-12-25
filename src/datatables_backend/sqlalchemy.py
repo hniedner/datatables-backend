@@ -101,6 +101,7 @@ from ._sqlalchemy.exact import unanswered
 from ._sqlalchemy.inside import Probed
 from ._sqlalchemy.inside import seen_inside
 from ._sqlalchemy.joined_limits import grouped
+from ._sqlalchemy.joined_limits import held_by
 from ._sqlalchemy.joined_limits import joined_limit
 from ._sqlalchemy.joined_limits import refuse_shared_names
 from ._sqlalchemy.joined_limits import with_own_binds
@@ -480,6 +481,8 @@ class SQLTable:
         _check_text_limits(self._joined, self._child_text, self._full_text)
         #: The tables a draw joins, which the app's limits are kept apart from
         self._children: tuple[FromClause, ...] = _sources(self._child, self._child_text)
+        #: What a limit may read of the source and leaves as it is
+        self._own: frozenset[FromClause] = held_by(source)
         #: The row fields of a search by meaning, the distance and the nearest child's columns (#602), None for none
         self._shown: Shown | None = _shown_of(self._columns, self._vector_search, self._child)
 
@@ -822,14 +825,13 @@ class SQLTable:
         ranked, vector, text = beside
         mistakes = Mistakes()
         request = plan(params, self._columns, self._describe, mistakes, ranked)
-        limits = self._limits(scope)
+        limits = self._limits(scope, dialect)
         limited = select(*(self._sql(column).label(column.name) for column in self._columns)).select_from(self._source)
         filters = self._filters(request, limits, limited.where(*limits), dialect, mistakes)
         with mistakes.part():
             check_query_text(text)
         mistakes.raise_first()
         total, filtered = self._counted(filters)
-        refuse_shared_names(total, dialect)
         # All rows are asked for at most the maximum: the filtered count, run first, refuses any more (PRD-P13)
         all_rows = params.length == ALL_ROWS
         narrows = bool(filters.conditions) or (vector, text) != (None, None)
@@ -1144,7 +1146,7 @@ class SQLTable:
         if text is None or self._full_text is None:
             return nearest
         match, score = self._full_text
-        match, score = grouped(with_own_binds(match, keep=QUERY_TEXT)), with_own_binds(score, keep=QUERY_TEXT)
+        match, score = grouped(with_own_binds(match, dialect, QUERY_TEXT)), with_own_binds(score, dialect, QUERY_TEXT)
         key = self._drawn_key(dialect)
         if self._child_text is None:
             # best first, a NULL score last, written as each database takes it (MySQL and SQL Server have no NULLS LAST)
@@ -1186,13 +1188,20 @@ class SQLTable:
         keyed = filters.rows.add_columns(key.raw.label(_RANKED_KEY))
         return self._ordered(keyed, request, dialect), (key, request.ranked, start, length)
 
-    def _limits(self, scope: Limit | None) -> list[Limit]:
-        """The base filter and the scope, those that are set, each as it stands beside the other (``joined_limit``)."""
-        return [joined_limit(limit, self._children) for limit in (self._base_filter, scope) if limit is not None]
+    def _limits(self, scope: Limit | None, dialect: Dialect) -> list[Limit]:
+        """The base filter and the scope, those that are set, each as it stands beside the other (``joined_limit``).
+
+        Raises:
+            SchemaError: SQLAlchemy would send the value of one for the other's (``refuse_shared_names``).
+        """
+        given = (limit for limit in (self._base_filter, scope) if limit is not None)
+        limits = [joined_limit(limit, dialect, self._children, self._own) for limit in given]
+        refuse_shared_names(select(literal(1)).select_from(self._source).where(*limits), dialect)
+        return limits
 
     def _plain(self, columns: Sequence[Column], scope: Limit | None, dialect: Dialect) -> dict[str, Listed]:
         """The statements of each column's own list under the base filter and the scope, by the column's name."""
-        limits = self._limits(scope)
+        limits = self._limits(scope, dialect) if columns else []
         return {column.name: (column, *self._list(column, limits, dialect)) for column in columns}
 
     def _list(

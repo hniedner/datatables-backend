@@ -36,8 +36,8 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 Then try each table as two users with different rows: compare the rows, `recordsTotal`, `recordsFiltered` and the option lists, and do it twice where the table has a cache.
 
 **What this release settles, and what it does not.** How two limits stand beside each other is settled for good: each means what it means alone. **What a limit made of your own SQL text or construct means, the library cannot
-judge**, before or after this release: write it with SQLAlchemy's or Django's own expressions where you can, and test it with two users where you cannot. SQL text beside an operator (`text(...) == x`) is written as it is, so
-put your own parentheses in it.
+judge**, before or after this release: write it with SQLAlchemy's or Django's own expressions where you can, and test it with two users where you cannot. SQL text beside an operator (`text(...) == x`) and in the
+condition of a relationship's join means what the database reads there, so put your own parentheses in it.
 
 **It also cannot see:** `scope=user.tenant and {...}`, which is `None` for a user whose tenant is `None`, and shows every row; a view, row-level security, a temporary table, a role or a search path that decides by user (use no cache on such a table); a limit in SQL text that compares
 nothing; an `exists()` that compares with no column of the source; a `unique_key` that two tenants share, by which a chunk table still finds the other tenant's chunks.
@@ -57,8 +57,8 @@ nothing; an `exists()` that compares with no column of the source; a `unique_key
   limit alone, an `OR` let rows of the limit past the user's search, and with a `full_text_search` whose condition has one `recordsFiltered` was too high.
 - SQL text, a construct or an operator of your own with an `OR` is one condition inside your own `and_()`, `not_()` or `where()` too. `and_(text("pinned OR public"), docs.c.tenant == 1)` showed the pinned rows of every tenant.
   So is one inside a relationship's `any()` or `has()`: `Doc.shares.any(text("reader = 1 OR reader = 2"))` showed every row that has no share of its own.
-- Each limit has its own named values. With `text('level <= :id')` and `text('owner = :id')` the last value was sent for both, also inside `any()` and `has()`. A value given by `.params()` around a `select()` takes the place of a default inside it, as in SQLAlchemy. Where a construct of your own makes such a value as it is written, two different ones of one name are
-  refused with `SchemaError`.
+- Each limit has its own named values. With `text('level <= :id')` and `text('owner = :id')` the last value was sent for both, also inside `any()` and `has()`. A value given by `.params()` around a `select()` takes the place of a default inside it, as in SQLAlchemy. Where SQLAlchemy keeps a name as it is, in the condition of a relationship's join (`join(Share.user.and_(...))`), a join to an `aliased()` class over a subquery, or a construct of your own that makes the value as it is written, two different values of one name are
+  refused with `SchemaError`: give each a name of its own.
 - A subquery over the chunk table of `ChildVectors` or `ChildText` reads all of it beside a `query_vector` or a `query_text`. Before, a `not_in(select(...))` could hide too little and count too much.
 - A named value that you give no value is refused with `SchemaError`. Before, after a request that had one, `text(":u IS NULL OR owner = :u")` was sent with `NULL` and showed every row.
 - One `select()` that a limit reads twice with two values by `.params()` is refused on SQLAlchemy 2.1, which sends one value for both: build it once for each value.
@@ -72,7 +72,7 @@ nothing; an `exists()` that compares with no column of the source; a `unique_key
 - A QuerySet that holds SQL text or anything else Django did not write entirely (`extra()`, `RawSQL`, a `Func()`, a `template=` or `function=` you give, an expression or a lookup of your own) is run as Django writes it, with every join it has, and the table reads the rows by the keys it gives. Before, the table left
   out the joins of `select_related()` and `order_by()`, so a text that names the owner's table could read the creator's, a column of the table, and show the rows of another owner. A `distinct('field')` whose order is such text kept other rows
   than Django does. Name only tables that the QuerySet itself joins: another is
-  an error of the database now, as in Django alone. Such a QuerySet takes the database longer, as it reads the keys first. A column that you name `col1`, `col2` and so on beside SQL text is refused, as Django uses these names.
+  an error of the database now, as in Django alone. Such a QuerySet takes the database longer, as it reads the keys first. A column that you name `col1`, `col2` and so on beside SQL text is refused, as Django uses these names. Where an annotation of the table is SQL text too, the database is asked once more on each request, whether the QuerySet names only tables that it joins.
 
 **`SearchTable` and `MongoTable`**
 
@@ -83,7 +83,7 @@ nothing; an `exists()` that compares with no column of the source; a `unique_key
   last user's value.
 
 **`None` is the one way to pass no limit** (PRD-F31). `True` (`user.is_admin or docs.c.tenant == user.tenant`) and an `and_()` of no conditions on `SQLTable`, and on `SearchTable` and `MongoTable` a mapping that asks for nothing
-(`{}`, `{'bool': {}}`, a `$comment` alone, `{'$expr': {'$and': []}}`) raise `SchemaError`. Before, each showed every row. Write `None if user.is_admin else ...`.
+(`{}`, `{'bool': {}}`, also inside a `dis_max` or a `function_score`, a `$comment` alone, `{'$expr': {'$and': []}}`) raise `SchemaError`. Before, each showed every row. Write `None if user.is_admin else ...`.
 
 **Caches** (PRD-C15, PRD-C19). With a `total_cache` or an `options_cache`, two users could share an entry where
 

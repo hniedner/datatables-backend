@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql import ClauseElement
     from sqlalchemy.sql import FromClause
     from sqlalchemy.sql import Select
+    from sqlalchemy.sql.cache_key import CacheKey
     from sqlalchemy.sql.selectable import TypedReturnsRows
 
     from .stored import Expr
@@ -274,23 +275,30 @@ def _key_text(statement: _Counted, dialect: Dialect) -> str | None:
     """A statement as a cache key writes it: its SQL as ``dialect`` compiles it, then every bound value exact, read
     from this request's statement (an app may change a bound value between requests, in place or by ``callable_``, and
     SQLAlchemy 2.1 keeps one ``.params()`` gives on the statement, handed over with its cache key);
-    None for a value with no exact text and for SQL that may ask the session. The SQL is compiled once per shape
-    (SQLAlchemy's cache key, which leaves the values out) and kept in ``_COMPILED``; a statement without such a key is
-    compiled each time. MEASURED (#666): a total's statement of three conditions on SQLite, 64 us to compile against
-    11 us to read from the cache."""
-    key = statement._generate_cache_key()  # pyright: ignore[reportPrivateUsage]  # the key SQLAlchemy's own cache uses
-    if key is None:  # an element that declares no cache key
-        compiled = statement.compile(dialect=dialect)
-        return _written(compiled, compiled.params)
-    kept = ('cache key', dialect, key.key)
-    compiled = _COMPILED.get(kept)
-    if compiled is None:
-        compiled = _COMPILED[kept] = statement.compile(dialect=dialect, cache_key=key)
+    None for a value with no exact text and for SQL that may ask the session."""
+    compiled, key = compiled_once(statement, dialect)
+    if key is None:
+        return _written(compiled, cast('Mapping[str, object]', compiled.params))
     # SQLAlchemy 2.1 keeps a value `.params()` gives on the statement and hands it over with the key; 2.0's key has none
     given = cast('Mapping[str, object] | None', getattr(key, 'params', None))
     values = compiled.construct_params(given, extracted_parameters=key.bindparams)
     # typed optional, it always returns a dict
     return _written(compiled, cast('Mapping[str, object]', values))
+
+
+def compiled_once(statement: ClauseElement, dialect: Dialect) -> tuple[Compiled, CacheKey | None]:
+    """``statement`` compiled once per shape (SQLAlchemy's cache key, which leaves the values out), kept in
+    ``_COMPILED``, and its key; a statement without such a key, one of an element that declares none, is compiled each
+    time. MEASURED (#666): a total's statement of three conditions on SQLite, 64 us to compile against 11 us to read
+    from the cache."""
+    key = statement._generate_cache_key()  # pyright: ignore[reportPrivateUsage]  # the key SQLAlchemy's own cache uses
+    if key is None:
+        return statement.compile(dialect=dialect), None
+    kept = ('cache key', dialect, key.key)
+    compiled = _COMPILED.get(kept)
+    if compiled is None:
+        compiled = _COMPILED[kept] = statement.compile(dialect=dialect, cache_key=key)
+    return compiled, key
 
 
 def _written(compiled: Compiled, values: Mapping[str, object]) -> str | None:

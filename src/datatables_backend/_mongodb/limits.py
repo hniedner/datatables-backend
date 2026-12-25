@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Iterable
-from collections.abc import Mapping
 from typing import TYPE_CHECKING
 from typing import cast
 
@@ -45,22 +44,14 @@ def _holds_for_all(name: str, asked: object) -> bool:
 
 def _is_true(expression: object) -> bool:
     """Whether ``expression`` is true for every document: one of nothing (``{}``, an ``$and`` of no conditions, as an
-    empty list gives), a value that is no field and not false, and what these make of others."""
-    if not isinstance(expression, dict):
-        return bool(expression) and not _reads(expression)
-    return all(_is_true_by(name, asked) for name, asked in cast('Query', expression).items())
+    empty list gives), a value that is not false and no field (``$tenant``), and what these make of others."""
+    if isinstance(expression, list):
+        return True  # as MongoDB reads any, whatever is in it
+    if isinstance(expression, dict):
+        return all(_is_true_by(name, asked) for name, asked in cast('Query', expression).items())
+    return expression not in {None, 0} and not str(expression).startswith('$')
 
 
 def _is_true_by(operator: str, asked: object) -> bool:
     parts = cast('list[object]', asked) if isinstance(asked, list) else [asked]
     return operator in _JOINING and _JOINING[operator](map(_is_true, parts))
-
-
-def _reads(expression: object) -> bool:
-    """Whether ``expression`` reads a field or a variable, which is a text that begins with ``$``, or is a condition of
-    its own."""
-    if isinstance(expression, Mapping):
-        return True
-    if isinstance(expression, list):
-        return any(map(_reads, cast('list[object]', expression)))
-    return isinstance(expression, str) and expression.startswith('$')

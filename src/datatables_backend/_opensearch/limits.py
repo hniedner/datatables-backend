@@ -93,12 +93,23 @@ def _wrong_as(name: str, asked: object) -> Iterable[str]:
 
 def _admits_all(query: object) -> bool:
     """Whether ``query`` is made of ``bool`` queries that ask for nothing: ``{'bool': {}}``, one of empty lists, or one
-    that has such a query for its only clause or in its ``should``. A ``match_all`` is somebody's word, and passes."""
+    that has such a query for its only clause or in its ``should``, or a query that shows what such a
+    one does. A ``match_all`` is somebody's word, and passes."""
     named = cast('Query', query) if isinstance(query, dict) else {}
-    held, clauses = named.get('constant_score'), named.get('bool')
-    if isinstance(held, dict):
-        return _admits_all(cast('Query', held).get('filter'))
+    clauses = named.get('bool')
+    if named.keys() & _HOLDING.keys():
+        return any(map(_admits_all, _held_in(named)))
     return len(named) == 1 and isinstance(clauses, dict) and _asks_nothing(cast('Query', clauses))
+
+
+#: The queries that show what a query they hold does, and where they hold it
+_HOLDING = {'constant_score': 'filter', 'dis_max': 'queries', 'boosting': 'positive', 'function_score': 'query'}
+
+
+def _held_in(named: Query) -> Iterator[object]:
+    for name in _HOLDING.keys() & named.keys():
+        asked = named[name]
+        yield from _listed(cast('Query', asked).get(_HOLDING[name]) if isinstance(asked, dict) else None)
 
 
 def _asks_nothing(clauses: Query) -> bool:
