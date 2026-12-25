@@ -85,7 +85,7 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
   limit alone, an `OR` let rows of the limit past the user's search, and with a `full_text_search` whose condition has one `recordsFiltered` was too high.
 - SQL text, a construct or an operator of your own with an `OR` beside another condition inside a limit is refused. `and_(text("pinned OR public"), docs.c.tenant == 1)` showed the pinned rows of every tenant.
   It is the same inside a relationship's `any()`, `has()` or `and_()`.
-- One name for two values is refused, wherever it stands: in the limits, the source, a full-text pair and the child tables of `ChildVectors` and `ChildText`, where the scope's value chose another user's chunks. With `text('level <= :id')` and `text('owner = :id')` the last value was sent for both. So is a named value that you give none: after a request that had one, `text(":u IS NULL OR owner = :u")` was sent
+- One name for two values is refused, wherever it stands: in the limits, the source, a full-text pair and the child tables of `ChildVectors` and `ChildText`. With `text('level <= :id')` and `text('owner = :id')` the last value was sent for both. So is a named value that you give none: after a request that had one, `text(":u IS NULL OR owner = :u")` was sent
   with `NULL` and showed every row.
 - A `bindparam(callable_=...)` is asked on each request. Where the same limit had come with a plain value before, `NULL` was sent for it.
 - A subquery over the chunk table of `ChildVectors` or `ChildText` reads all of it beside a `query_vector` or a `query_text`, unless you tie it to that table yourself (`correlate(...)`): use an alias then. Before, a `not_in(select(...))` could hide too little and count too much.
