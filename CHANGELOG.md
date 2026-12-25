@@ -61,6 +61,14 @@ one that is refused may not start. What the names of values and constructs of yo
 | a value of your own named `dtb_request`, `dtb_nearest_keys`, `dtb_query_text` or `dtb_query_vector` ("a name of the library") | the library's own values have these names | another name |
 | two `cte()` of one name in two limits | SQLAlchemy cannot write them | no name: `.cte()` |
 
+**Some apps lose their `total_cache` or `options_cache`, without an error.** If your session, connection, database or search client is of a class of your own, whatever that class does, each request counts again. Your log then has one WARNING for each table:
+
+```text
+datatables_cache_unused: a total or an option list of docs is read on every request and kept in no cache, since it may answer two users differently, by the class TenantSession of your own
+```
+
+Pass the driver's own object to keep the cache.
+
 **What gets slower:** a total and an option list are read on each request, and kept in no cache, where your session has a `do_orm_execute` listener, a Django connection an `execute_wrapper`, or your handle is of a class of your own (a wrapper around a session, a connection, PyMongo's `Database` or a search client, or one made from theirs, also by `sessionmaker(class_=...)`, whatever it does; SQLModel's and Flask-SQLAlchemy's own sessions keep the cache), or where your engine has a `before_execute` listener (it may add each user's tenant, which the key of a cache did not show), or where a limit holds SQL text, a construct of your own, a type of your own that writes SQL, a `bindparam(callable_=...)` (SQLAlchemy writes one for `Doc.owner == user`, `Doc.readers.contains(user)` and `with_parent()`: compare the keys, `Doc.owner_id == user.id`), or a function or an operator the library does not know. (`text("1 = 1")` for an admin is SQL text too: pass `None`.) It cannot tell whether that
 asks the database who the user is. In a `DjangoTable` SQL text keeps its cache, unless it calls a function or an operator that is not known. **The option list of a column whose type is a class of yours that changes a value as it is read** (`process_result_value`) is read on each request too, whatever the limit: the value may depend on who asks. Your log has the WARNING `datatables_cache_unused` once for each table and cause, and names both. Every request also takes the library longer, as it reads the limits and writes each statement out for the key of a cache: with a short limit about a millisecond more for a `SQLTable` and two to three for a `DjangoTable` on a laptop, beside the time of the database. A long limit costs more: with a cache, 5,000 values in one `in_()` took 28 ms for 6 in 2.7.0, and an `or_()` of 400 pairs 110 ms for 17. So write many values as one `in_()`, or as a subquery, `in_(select(...))`. To get the cache back, write the limit with columns and the user's value: `docs.c.tenant == user.tenant`.
 

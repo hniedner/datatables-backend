@@ -2850,6 +2850,7 @@ OWN_HANDLES: dict[str, Callable[[Engine], Any]] = {
     'of a sessionmaker': lambda engine: sessionmaker(engine, class_=OfTenant)(),
     'of a scoped session': lambda engine: scoped_session(sessionmaker(engine, class_=OfTenant)),
     'a mixin behind the session': type('App', (Session, LimitedLast), {}),
+    'of a package named alike': type('Session', (OfTenant,), {'__module__': 'sqlalchemy_tenants.session'}),
     'a connection': ConnectionOfTenant,
     'behind a session': lambda engine: Session(ConnectionOfTenant(engine)),
 }
