@@ -254,8 +254,9 @@ class _Child:
         if not isinstance(self.source, FromClause):  # pyright: ignore[reportUnnecessaryIsInstance]  # an app's mistake
             raise TypeError(
                 f'{name} source must be a table, a join or a subquery, not {type(self.source).__name__}: pass '
-                'the child table, a mapped class as Model.__table__, or as select(Model).subquery() where other '
-                'classes share its table (single-table inheritance), whose rows it would hold too.'
+                'the child table, or a mapped class as select(Model).subquery(). Its Model.__table__ also holds the '
+                'rows of other classes that share the table (single-table inheritance) and those that a '
+                'with_loader_criteria() of the session leaves out.'
             )
         if not isinstance(self.parent_key, str):  # pyright: ignore[reportUnnecessaryIsInstance]  # an app's mistake
             raise TypeError(
@@ -383,7 +384,9 @@ class SQLTable:
     """A DataTables view of a SQL table, join or subquery. Build it once; ``fetch`` answers each request.
 
     Args:
-        source: The rows: a ``Table``, a mapped class's ``__table__``, a join or a subquery.
+        source: The rows: a ``Table``, a join or a subquery; of a mapped class ``select(Model).subquery()``, or its
+            ``__table__``, which holds the rows of every class that shares it and those that a
+            ``with_loader_criteria()`` of the session leaves out.
         columns: The columns the client may see, search and sort on; nothing else is selected.
         unique_key: The name of a declared column, or of several, whose values are unique for every row: the
             tie-breaker of every order, in place of the primary key. Without it, a source must have a primary key,

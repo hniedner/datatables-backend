@@ -35,6 +35,8 @@ _CLOSED = r"""|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\([^()'"`]*\)|\bcase
 _UNREAD = re.compile(r'/\*.*?\*/|--[^\n]*' + _CLOSED, re.IGNORECASE | re.DOTALL)
 #: On MySQL and MariaDB, where ``--`` starts one only before a space, and what ``/*! ... */`` holds is run
 _UNREAD_MYSQL = re.compile(r'/\*(?!M?!).*?\*/|--(?=\s|$)[^\n]*' + _CLOSED, re.IGNORECASE | re.DOTALL)
+#: A column that is called ``case`` or ``end``
+_COLUMN = re.compile(r'\.\s*(?:case|end)\b', re.IGNORECASE)
 #: What may hold a parenthesis in a way that is not read: half a quote, a backslash, a dollar quote, brackets
 _UNSURE = re.compile(r"""['"`\\$\[#]""")
 #: The ``AND`` of a ``BETWEEN``, which joins no conditions
@@ -178,7 +180,7 @@ def _open(sql: str, dialect: Dialect | None) -> str:
     if not sql:  # as for most parts, and a limit may have many
         return sql
     unread = _UNREAD_MYSQL if _is_mysql(dialect) else _UNREAD
-    said, count = sql, 1
+    said, count = _COLUMN.sub('.?', sql), 1
     while count:
         said, count = unread.subn(' ? ', said)
     return _BETWEEN.sub(' ? ', said)

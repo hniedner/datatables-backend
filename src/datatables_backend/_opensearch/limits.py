@@ -118,6 +118,7 @@ _HOLDING = {
     'function_score': 'query',
     'script_score': 'query',
     'hybrid': 'queries',
+    'nested': 'query',
     'pinned': 'organic',
 }
 
@@ -136,7 +137,7 @@ def _held_in(named: Query) -> Iterator[object]:
 def _scores_all(name: str, asked: Query) -> bool:
     """Whether ``asked``, the query ``name`` without one of its own, shows every document: a ``function_score`` leaves
     out those under a ``min_score`` alone."""
-    return name == 'function_score' and 'min_score' not in asked
+    return name == 'function_score' and asked.get('min_score') is None
 
 
 def _asks_nothing(clauses: Query) -> bool:

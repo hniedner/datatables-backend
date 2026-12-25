@@ -74,6 +74,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm import aliased
 from sqlalchemy.orm import mapped_column
 from sqlalchemy.orm import relationship
+from sqlalchemy.orm import scoped_session
+from sqlalchemy.orm import sessionmaker
 from sqlalchemy.orm import with_loader_criteria
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.sql.functions import FunctionElement
@@ -970,9 +972,9 @@ def test_the_message_for_a_mapped_class_names_the_way_to_its_own_rows(db: Databa
     says so, and `select(Manager).subquery()` shows the managers. Catches advice that shows more than the class."""
     db.session.add_all([Worker(id=1), Manager(id=2)])
     db.session.flush()
-    with pytest.raises(TypeError, match=r'select\(Manager\)\.subquery\(\) for its own') as refused:
+    with pytest.raises(TypeError, match=r'pass a mapped class as select\(Manager\)\.subquery\(\) ') as refused:
         SQLTable(typing_cast('Any', Manager), [Column('id')])
-    assert 'Manager.__table__' in str(refused.value)
+    assert 'Manager.__table__ also holds the rows of other classes' in str(refused.value)
     shown = [
         ids(table_of(each).fetch_sync(request('id'), db.session))
         for each in (select(Manager).subquery(), Manager.__table__)
@@ -2445,7 +2447,11 @@ def test_a_construct_with_an_or_beside_another_condition_of_a_match_is_refused(d
         table_of(people, full_text_search=found).fetch_sync(request('id'), db.session, query_text='Ann')
     between = not_(literal_column('people.id BETWEEN 2 AND 3', Boolean))
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=between)) == db.paired(people, between)
-    for crowded in ('people.id = 1OR people.tenant = 1', 'people.id = 1.5or people.tenant = 1'):  # as DuckDB reads it
+    for crowded in (
+        'people.case = 1 OR people.end = 1',
+        'people.id = 1OR people.tenant = 1',
+        'people.id = 1.5or people.tenant = 1',
+    ):  # as DuckDB reads it
         with pytest.raises(SchemaError, match='with an OR beside another condition'):
             table_of(people, base_filter=and_(text(crowded), people.c.id > 0))
     with pytest.raises(SchemaError, match='with an OR beside another condition'):
@@ -2518,6 +2524,32 @@ def test_a_limit_means_the_same_over_a_table_with_child_texts(db: Databases, sco
     assert ids(texted.fetch_sync(request('id'), db.session, scope=scope)) == kept
     found = texted.fetch_sync(request('id'), db.session, scope=scope, query_text='kiwi')
     assert set(ids(found)) <= set(kept)
+
+
+@pytest.mark.parametrize('scoped', [False, True], ids=['a session', 'a scoped session'])
+def test_a_session_whose_listener_changes_statements_shares_no_cache_entry(db: Databases, scoped: bool):
+    """PRD-C15: an app adds each user's rows to every select of a class by `with_loader_criteria()` in a listener of
+    its session, after the library wrote the key. Catches one user's total and list shown to the next."""
+    asking = [1]
+    shared = scoped_session(sessionmaker())
+    shared.registry.set(db.session)
+    session: Any = shared if scoped else db.session
+
+    def limited(state: Any) -> None:
+        state.statement = state.statement.options(with_loader_criteria(Person, Person.id <= asking[0]))
+
+    caches: dict[str, Any] = {'total_cache': TotalCache(60), 'options_cache': OptionsCache(60)}
+    table = SQLTable(select(Person).subquery(), [Column('id'), Column('name', options=True)], **caches)
+    params = request('id', 'name', search={'value': 'zzz'})
+    event.listen(db.session, 'do_orm_execute', limited)
+    shown = []
+    for asking[0] in (1, 3):
+        answer = table.fetch_sync(params, session)
+        held = db.session.connection().scalars(select(people.c.name).where(people.c.id <= asking[0])).all()
+        lists = answer.columnControl or {}
+        assert (answer.recordsTotal, len(lists['name'])) == (len(held), len(set(held)))
+        shown.append(answer.recordsTotal)
+    assert shown[0] != shown[1]
 
 
 @pytest.mark.parametrize(

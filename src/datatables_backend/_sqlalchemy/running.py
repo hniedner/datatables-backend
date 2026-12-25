@@ -236,6 +236,14 @@ async def connected(waits: Waits) -> Dialect:
     return dialect
 
 
+def _is_listened_to(source: object) -> bool:
+    """Whether a session of the app's hands its statements to a listener, as one that adds the user's tenant to each."""
+    scoped = getattr(source, 'registry', None)
+    session = scoped() if callable(scoped) else source
+    dispatch = getattr(getattr(session, 'sync_session', session), 'dispatch', None)
+    return bool(getattr(dispatch, 'do_orm_execute', False))
+
+
 async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, facts: str = '') -> str | None:
     """Whose data (the app's ``cache_namespace``, else the engine's pool) and the statements as this database runs
     them, under the schema map they run under, with every bound value of the table's source, the base filter and the
@@ -243,8 +251,10 @@ async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, f
     share a total, nor a list (PRD-C15, PRD-C19). None for a source whose connection the table does not recognise or a
     bound value that has no exact text, and for a statement that may read the session's state (``asks_the_session``),
     whatever the ``cache_namespace``, which says whose data it is: the request reads and keeps nothing in a cache."""
-    if waits.unknown is not None:  # what a limit holds may ask who the user is (``unknown_part``)
-        note_uncached(called(waits.table), waits.unknown)
+    # what a limit holds may ask who the user is (``unknown_part``), and so may what a listener adds after this key
+    unknown = 'a do_orm_execute listener of the session' if _is_listened_to(waits.source) else waits.unknown
+    if unknown is not None:
+        note_uncached(called(waits.table), unknown)
         return None
     running = await waits.running(statement)
     if running is None:

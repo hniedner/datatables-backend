@@ -121,9 +121,9 @@ def check_source(source: object) -> FromClause:
     given = f'the class {source.__name__}' if isinstance(source, type) else type(source).__name__
     name = source.__name__ if isinstance(source, type) else 'Model'
     raise TypeError(
-        f'source must be a table, a join or a subquery, not {given}: pass a mapped class as {name}.__table__ and a '
-        'select() as select(...).subquery(). The table of a class that shares it with other classes (single-table '
-        f'inheritance) holds their rows too: pass select({name}).subquery() for its own.'
+        f'source must be a table, a join or a subquery, not {given}: pass a mapped class as select({name}).subquery() '
+        f'and a select() as select(...).subquery(). {name}.__table__ also holds the rows of other classes that share '
+        'the table (single-table inheritance) and those that a with_loader_criteria() of the session leaves out.'
     )
 
 

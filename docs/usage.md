@@ -10,7 +10,7 @@ Set a time limit on the database first. The library bounds how large a request i
 ([measured](databases.md#the-largest-request-takes-seconds-to-minutes-on-a-large-table)), and the library cancels nothing. Then put your app's sign-in on the route if you can, and in your proxy limit how many requests one user may send and the size of a body: DataTables sends a few KB for ten columns, so 64 KB leaves room.
 
 The limits below are 5 seconds for each statement. `fetch` then raises SQLAlchemy's `DBAPIError`: [a failure that is not the user's](#a-failure-that-is-not-the-users). A request sends a few statements (the page, its counts,
-two for each option list), so it can take several times as long.
+two for each option list), so it can take several times as long. The limit does not count the time Python takes to write the statements: with 50 option lists, `cascade` and 16 words, a request of about 1 KB took Python 4 seconds. Declare `options=True` on the columns that need a list.
 
 PostgreSQL, through psycopg or psycopg2:
 
@@ -113,14 +113,14 @@ users = SQLTable(users_table, columns, total_cache=cache)
   as neither a session nor a connection reads and keeps nothing in a cache.
   On SQL and on Django the statement may ask the database who the user is: `current_user`, `current_setting('app.tenant')`, or a function of your own. Two users' statements are then the same. So where a limit holds SQL text, a construct of your own, or a function or an operator that the library does not know to answer everybody alike, and where the SQL it
   sends calls a function or an operator it does not know to answer everybody alike, names a variable of the session or a table of the database's own, or holds a comment or a backslash, the total and the
-  option lists are read on every request, whatever the `cache_namespace`; so they are where a limit holds a `bindparam(callable_=...)`. The first time, it logs the WARNING `datatables_cache_unused` with the table and what decided it. (In a QuerySet, SQL text that calls no unknown function or operator keeps its cache.) The same goes for the option list of a column whose
+  option lists are read on every request, whatever the `cache_namespace`; so they are where a limit holds a `bindparam(callable_=...)`, and on a session with a `do_orm_execute` listener, which may add a condition to each statement. The first time, it logs the WARNING `datatables_cache_unused` with the table and what decided it. (In a QuerySet, SQL text that calls no unknown function or operator keeps its cache.) The same goes for the option list of a column whose
   type is a class of yours that changes a value as it is read (`process_result_value`), whatever the limit. To keep the cache, write the limit with the user's value, `docs.c.tenant == user.tenant`.
   **It cannot see** a view that asks, a temporary table of each session, a function that is written as a column (Oracle's `app_ctx.tenant`, PostgreSQL's `docs.visible` for `visible(docs)`), or one of yours that has the name
   of a standard one (`position`): give such a table no cache. Nor does it see the session's time zone, text search configuration or Oracle's `NLS_DATE_FORMAT`, which `created::date`, `to_tsvector(body)` and `to_char(day)` follow: where users' sessions differ in them, name them in a
   `cache_namespace`.
   Rows scoped by anything the key cannot see share a total, so give each such scope a cache of its own: a database
   session's state (row-level security, a role, a schema search path, the current database), an option a listener sets
-  per statement (`do_orm_execute`) or per copy of an engine (an event that reads an option of `execution_options()`;
+  per copy of an engine (an event that reads an option of `execution_options()`;
   the copies share one pool), one pool that reaches several databases (a `creator` that picks one per request;
   `sqlite://`, one in-memory database per thread), or OpenSearch's document-level security under one client.
   [databases.md](databases.md#a-shared-totalcache-cannot-tell-two-scopes-apart-that-the-session-sets) has the case.
@@ -592,7 +592,7 @@ And to get it right:
   for none, and nothing refuses it.** A user with whom one row is shared then sees every row. It is so where the
   `exists()`
     - compares with the table inside the source (`docs.c.id` where the source is `rows`);
-    - is a relationship's `.any()` or `.has()` over such a source, as `Doc.shares.any(...)`: use `in_()` instead;
+    - is a relationship's `.any()` or `.has()` over such a source, as `Doc.shares.any(...)`, or an association proxy over one, as `aliased(Doc, rows).owner_name == 'ann'`: use `in_()` instead;
     - names the source in its `join()` or `select_from()`;
     - compares with the source only in another subquery inside it;
     - reads a `lateral()` and compares none of the lateral's columns with the source.
@@ -610,6 +610,7 @@ And to get it right:
   joined row in place of all and can hide too little: for a table over `docs.join(users)`, `u = users.alias()`, then
   `docs.c.id.not_in(select(shares.c.doc_id).where(shares.c.user_id == u.c.id, u.c.name == 'ann'))`. The chunks of `ChildVectors` and `ChildText` need none, but in a subquery that you
   tie to them yourself, by `correlate(...)` or `correlate_except(...)`: read an alias of the chunks there.
+- `Doc.__table__` holds every row: a tenant or soft-delete filter that your session adds to each `select(Doc)`, by `with_loader_criteria()` in a `do_orm_execute` listener, does not reach it. Build the table on `select(Doc).subquery()`, or write the filter as a `scope`. With such a listener a table keeps nothing in its cache; with a `scope` it does.
 - A scope chooses rows of the table, not chunks. With `ChildVectors` or `ChildText`, a user who may see a document is
   shown its nearest chunk and finds it by the words of every chunk. Where chunks of one document have different readers, make the source and the chunk
   table subqueries over what every user of the table may read, or build a table for each group of readers.

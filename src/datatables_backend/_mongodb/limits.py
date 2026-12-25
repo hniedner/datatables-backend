@@ -68,7 +68,13 @@ def _admits_all(query: object) -> bool:
 def _holds_for_all(name: str, asked: object) -> bool:
     if name in _JOINING:
         return _JOINING[name](map(_admits_all, cast('list[object]', asked)))
-    return name == '$comment' or (name == '$expr' and _is_true(asked))
+    return name == '$comment' or (_is_true(asked) if name == '$expr' else _is_of_any_part(asked))
+
+
+def _is_of_any_part(asked: object) -> bool:
+    """Whether ``asked`` of a field is an ``$elemMatch`` that asks nothing of the part it is to find."""
+    held = cast('Query', asked) if isinstance(asked, dict) else {}
+    return held.keys() == {'$elemMatch'} and _admits_all(held['$elemMatch'])
 
 
 def _is_true(expression: object) -> bool:
