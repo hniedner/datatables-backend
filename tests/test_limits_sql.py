@@ -1235,7 +1235,11 @@ def test_a_comment_at_the_end_is_told_from_one_in_a_quote(leg: Leg):
         filled(connection, store_of(UNFILTERED.rows, SEEDS))
     assert shown(leg, text("s <> ' -- '")) == shown(leg, text("s <> 'nobody'"))
     unsure = SQLTable(docs, [Column('id')], base_filter=text('id > 1 --2'))  # MySQL reads a sum, so it is built
-    if leg.engine.dialect.name not in ('mysql', 'mariadb'):
+    if leg.engine.dialect.name in ('mysql', 'mariadb'):
+        assert shown(leg, text('id > 1 --2')) == shown(leg, text('id > 3'))
+        with pytest.raises(SchemaError, match='ends in a comment'):
+            shown(leg, text('id > 1 # mine'))
+    else:
         with leg.engine.connect() as connection, pytest.raises(SchemaError, match='ends in a comment'):
             unsure.fetch_sync(request('id'), connection)
     for limit in (r"s <> 'a\' -- mine", "s <> 'a$' AND id > $1 -- mine"):
