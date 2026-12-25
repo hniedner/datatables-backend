@@ -1364,11 +1364,20 @@ mistake an app makes by accident. It does not judge the join, which may still ho
 `exists()` tied to nothing of the source passes, and holds for every row or for none; the message of a refusal names the
 source's columns where the condition reads a table the source is made from.
 
+On SQL each limit stands in parentheses of its own, as the app wrote it: the library changes nothing inside it and keeps
+no copy, so that it means beside another limit, the request's conditions and a joined child table what it means to
+SQLAlchemy alone. What would mean something else raises `SchemaError` before a statement runs: SQL text, an operator or
+a construct of the app's with an `OR` outside parentheses beside another condition of a limit or under a `not_()`; a
+name that stands for two values in the limits and the source, for which SQLAlchemy sends one; a named value that is
+given none; a value of a type known to be no boolean in place of a condition. What the app's own SQL means besides, the
+library does not judge.
+
 One of no conditions raises `SchemaError` too, wherever it stands in a scope or a base filter: on SQL an `or_()`, on
 OpenSearch a `bool` query that asks for one of an empty `should` and has no other clause. No row meets it, but the
 database reads it as no condition.
 
-- **Reason:** The database pairs every row with every row of a table that nothing joins, so where that table has one
+- **Reason:** A rewritten limit was found to mean something else than what the app wrote, in six ways, one of which showed
+  a user another's rows. The database pairs every row with every row of a table that nothing joins, so where that table has one
   matching row, every user is shown every row, and SQLAlchemy only warns. Row-level scoping belongs to the server, not the client; a scope that differs per user is passed per
   request so the table can stay shared (PRD-A2). A scope is built by the server from the authenticated user, never from
   the request.
@@ -2090,12 +2099,13 @@ with a `Decimal`, a date, a time, a `UUID`, bytes and an `Enum` member tagged wi
 request with a value that has no exact text reads and keeps nothing in a cache. A `cache_namespace` that is not a `str`
 raises `TypeError`, an empty or blank one `ValueError`.
 
-On SQL a statement may ask the database who the user is, and is then the same for two users. A request whose SQL, as it is
-sent, calls a function or an operator not known to answer everybody alike, names a value of the session or a relation of
-the database's own, or cannot be read (a comment, a backslash) reads and keeps nothing in a cache, whatever its
-`cache_namespace`, which names a data source and no user; the library logs the WARNING `datatables_cache_unused` once for
-each such statement. A view, a temporary table and an Oracle function written without
-parentheses do not show in the SQL (`docs/usage.md`).
+On SQL a statement may ask the database who the user is, and is then the same for two users. A request reads and keeps
+nothing in a cache where a limit holds SQL text, a construct of the app's, or a function or an operator not known to
+answer everybody alike; and where the SQL, as it is sent, calls a function or an operator not known to answer everybody
+alike, names a value of the session or a relation of the database's own, or cannot be read (a comment, a backslash). A
+`cache_namespace` changes nothing in that, as it names a data source and no user. The library logs the WARNING
+`datatables_cache_unused` once for each such part or statement. A view, a temporary table and an Oracle function written
+without parentheses do not show in the SQL (`docs/usage.md`).
 
 Two requests with equal scopes may share a total within the TTL. That is a saving the cache happens to make, not a
 promise: nothing may rely on it.

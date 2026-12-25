@@ -111,9 +111,9 @@ users = SQLTable(users_table, columns, total_cache=cache)
   own included) and the count with every bound value, the request's scope included; on OpenSearch the index's name
   and the query; on MongoDB the database's and the collection's names and the query. A source the table recognises
   as neither a session nor a connection reads and keeps nothing in a cache.
-  On SQL and on Django the statement may ask the database who the user is: `current_user`, `current_setting('app.tenant')`, or a function of your own. Two users' statements are then the same. So the library reads the SQL it
-  sends, and where that calls a function or an operator it does not know to answer everybody alike, names a variable of the session or a table of the database's own, or holds a comment or a backslash, the total and the
-  option lists are read on every request, whatever the `cache_namespace`. The first time, it logs the WARNING `datatables_cache_unused` with the word that decided it. The same goes for the option list of a column whose
+  On SQL and on Django the statement may ask the database who the user is: `current_user`, `current_setting('app.tenant')`, or a function of your own. Two users' statements are then the same. So where a limit holds SQL text, a construct of your own, or a function or an operator that the library does not know to answer everybody alike, and where the SQL it
+  sends calls a function or an operator it does not know to answer everybody alike, names a variable of the session or a table of the database's own, or holds a comment or a backslash, the total and the
+  option lists are read on every request, whatever the `cache_namespace`. The first time, it logs the WARNING `datatables_cache_unused` with what decided it. The same goes for the option list of a column whose
   type is a class of yours that changes a value as it is read. To keep the cache, write the limit with the user's value, `docs.c.tenant == user.tenant`.
   **It cannot see** a view that asks, a temporary table of each session, a function that is written as a column (Oracle's `app_ctx.tenant`, PostgreSQL's `docs.visible` for `visible(docs)`), or one of yours that has the name
   of a standard one (`position`): give such a table no cache. Nor does it see the session's time zone or text search configuration, which `created::date` and `to_tsvector(body)` follow: where users' sessions differ in them, name them in a
@@ -561,6 +561,15 @@ field `term` compares with single words, so a scope of `acme` also shows the row
 mapped by itself has the whole value in `owner.keyword`. `None` is the one way to pass no limit. An empty mapping on OpenSearch and MongoDB, and
 `True` or an `and_()` of nothing on SQL, raise `SchemaError`: each is more often a mistake that shows every row.
 
+**What the library cannot judge is what your own SQL means.** It puts each whole limit in parentheses beside the others and changes nothing inside it, so a limit means what it means to SQLAlchemy alone: `text('tenant = tenant')` limits nothing, and nobody
+is told. Prefer SQLAlchemy's expressions, and try each limit as two users with different rows. What it can see to go wrong, it refuses with `SchemaError`:
+
+- SQL text, an operator or a construct of your own with an `OR` beside another condition, as in `and_(text('a OR b'), c)`, which the database reads as `a OR (b AND c)`: write `text('(a OR b)')`.
+- One name for two values, in two limits or in a limit and the source: SQLAlchemy sends the last value for both. Give each a name of its own, or write the value itself, `docs.c.owner == user.id`. A name without a value is refused too.
+- A value where a condition should be, as `scope=docs.c.tenant`.
+
+And to get it right:
+
 - Give each request a mapping of its own on OpenSearch and MongoDB. A scope is copied when the request starts to run, and `asyncio.gather` starts later than the loop that filled one mapping for each user.
 - Build the scope on the server, from the authenticated user, never from the request's parameters: a scope taken from
   the request lets a client choose another user's rows. A DataTables fixed search (`search.fixed()`) is no scope
@@ -598,8 +607,6 @@ mapped by itself has the whole value in `owner.keyword`. `None` is the one way t
 - A scope chooses rows of the table, not chunks. With `ChildVectors` or `ChildText`, a user who may see a document is
   shown its nearest chunk and finds it by the words of every chunk. Where chunks of one document have different readers, make the source and the chunk
   table subqueries over what every user of the table may read, or build a table for each group of readers.
-- **A limit made of your own SQL text or construct is yours to get right.** The library puts it in parentheses beside other limits and cannot judge what it means. SQL text beside an operator (`text(...) == x`) is written as it is: put
-  your own parentheses in it.
 - The check finds a table that nobody joined. It does not judge the join: `archive.c.tenant == docs.c.id * 0 + 7` passes
   and limits nothing. So test a scope with two users. Python's own `and` between
   two conditions keeps only one of them, unseen: write `and_()`. `text()` and the tables a subquery reads are not checked.
