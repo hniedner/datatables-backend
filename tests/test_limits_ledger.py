@@ -323,9 +323,11 @@ def test_an_or_that_only_mysql_reads_is_refused_there(ledger: Leg, sql: str):
     `OR`. Catches it taken for a comment, as on other databases, and the pinned rows of everybody shown."""
     if ledger.engine.dialect.name not in {'mysql', 'mariadb'}:
         return  # another database's own SQL
-    limit = and_(text(sql), docs.c.tenant == 1)
-    with ledger.engine.connect() as connection, pytest.raises(SchemaError, match='with an OR beside another'):
-        table_of(None, texts=False).fetch_sync(WHOLE, connection, scope=limit)
+    limits = [and_(text(sql), docs.c.tenant == 1), not_(text('tenant = 1 && pinned'))]  # `&&` is an `AND` there
+    with ledger.engine.connect() as connection:
+        for limit in limits:
+            with pytest.raises(SchemaError, match='with an OR beside another'):
+                table_of(None, texts=False).fetch_sync(WHOLE, connection, scope=limit)
 
 
 #: A list of `team` and what `team_1` is compared with, which SQLAlchemy before 2.0.56 and 2.1.6 may name alike
