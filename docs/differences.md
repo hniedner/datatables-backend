@@ -241,7 +241,9 @@ past 9999).
   which search as each database's `LIKE` does; so a value can find other rows than an `icontains` filter
   ([the guide](django.md)).
 - The request orders the rows, not the QuerySet's `order_by` or `Meta.ordering`; with no order they come in the
-  primary key's order, which breaks every tie ([the limits](django.md#limits)).
+  primary key's order, which breaks every tie ([the limits](django.md#limits)). An aggregate counts without that order
+  too: Django groups by an `order_by` over a many-valued relation, so `annotate(n=Count('tags')).filter(n__gt=1)`
+  ordered by `tags__name` finds nothing there, and here the rows with more than one tag.
 - A value is read as the database holds it, since the table's SQL runs no Django converter: a field or an annotation
   Django converts in Python (`from_db_value`, a `JSONField`) is refused, and on SQLite, MySQL and MariaDB a datetime
   comes back naive, in UTC, where the ORM gives it aware ([the limits](django.md#limits)).

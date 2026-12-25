@@ -41,11 +41,14 @@ from .conftest import server_examples
 from .limit_kinds import SIX_ROWS
 from .limit_kinds import Reached
 from .limit_kinds import spread
+from .test_limits_alone import Doc
+from .test_limits_alone import Share
 from .test_limits_sql import Leg
 from .test_limits_sql import chunks
 from .test_limits_sql import docs
 from .test_limits_sql import filled
 from .test_limits_sql import memory_leg
+from .test_limits_sql import shares
 from .test_limits_sql import store_of
 from .test_limits_sql import users
 
@@ -82,6 +85,20 @@ def _by_realm(first: str, value: int) -> Any:
     return docs.c.id.not_in(written)
 
 
+#: The mapped class of the documents
+MAPPED: Any = Doc
+
+
+def _shared_with(name: str) -> Any:
+    return select(shares.c.shared_id).where(shares.c.reader == bindparam(name))
+
+
+def _with_a_default(name: str, value: int) -> Any:
+    twin = docs.alias()
+    kept = select(twin.c.id).where(twin.c.id.in_(_shared_with(name).params(**{name: 0})))
+    return docs.c.id.in_(kept.params(**{name: value}))
+
+
 type Shape = Callable[[str, str, Any, Any], Any]
 #: Each a condition with the names ``a`` and ``b`` for the values ``x`` and ``y``
 SHAPES: dict[str, Shape] = {
@@ -102,6 +119,14 @@ SHAPES: dict[str, Shape] = {
     'not in the chunks and users': lambda a, b, x, y: _by_realm(b, y),
     'chunks in text': lambda a, b, x, y: docs.c.id.in_(
         select(chunks.c.doc_id).where(text(f'author = :{a} OR model = :{b}').bindparams(**{a: x, b: y}))),
+    # what a relationship's `any()` holds, over which SQLAlchemy's own rewriting passes
+    'any of a relationship': lambda a, b, x, y: MAPPED.shares.any(Share.reader == bindparam(b, y)),
+    'text in any of a relationship': lambda a, b, x, y: MAPPED.shares.any(text(f'reader = :{b}').params(**{b: y})),
+    'none of a relationship': lambda a, b, x, y: ~MAPPED.shares.any(Share.reader == bindparam(b, y)),
+    # a value given around the select() whose own is a default
+    'a default': lambda a, b, x, y: _with_a_default(b, y),
+    'a default in a cte': lambda a, b, x, y: docs.c.id.in_(
+        select(_shared_with(b).params(**{b: 0}).cte().c.shared_id).params(**{b: y})),
 }  # fmt: skip
 
 
@@ -159,6 +184,9 @@ def shown(answer: DTResponse) -> tuple[set[int], int, int]:
 @example(Drawn('text'), Drawn('columns', TURNED))
 @example(Drawn('columns, or'), Drawn('columns, or', TURNED, (2, 1)))
 @example(Drawn('not in the chunks and users'), Drawn('exists over the chunks'))
+@example(Drawn('any of a relationship'), Drawn('any of a relationship', values=(1, 1)))
+@example(Drawn('text in any of a relationship'), Drawn('a default', values=(1, 1)))
+@example(Drawn('a default in a cte'), Drawn('none of a relationship', values=(1, 1)))
 @server_examples(200)
 def test_two_limits_that_share_names_keep_what_each_keeps_alone(leg: Leg, base: Drawn, scope: Drawn):
     """PRD-F31, PRD-D26: the rows, both counts and the option lists are those of the rows both keep, also over a table

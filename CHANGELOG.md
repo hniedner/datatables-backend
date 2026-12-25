@@ -23,11 +23,11 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 | any table on a route that strangers can reach | every backend | a small malformed request took gigabytes of memory |
 | up to 2.7.0: a limit on another table than the source; `or_(*...)` or `should` of a list that may be empty; `scope=... and {` | all but `DjangoTable` | every row |
 | `text(`, `literal_column(`, `@compiles`, `.op('OR'` in a limit or in the condition of a `full_text_search`, with an `OR` | `SQLTable` | rows past the other limit, or past the user's search |
-| `:name` or `bindparam('name'` in two limits, or in a limit and the source | `SQLTable` | the value of one was used for both |
+| `:name` or `bindparam('name'` in two limits, or in a limit and the source, or without a value | `SQLTable` | the value of one was used for both |
 | a limit that reads the table of `ChildVectors` or `ChildText` and one more in a `not_in(` | `SQLTable` | hidden rows were counted |
 | a `unique_key` that two tenants' rows can share, with `distance_column` or a chunk's columns | `SQLTable` | the distance or chunk of the other tenant's row |
 | a limit without a comparison, as `scope=docs.c.tenant` | `SQLTable` on SQLite, DuckDB, MySQL | every row whose value is not 0 |
-| `extra(`, `RawSQL` or a `Func(template=...)` that names a joined table | `DjangoTable` | rows of another owner |
+| `extra(`, `RawSQL` or a `Func(template=...)` that names a joined table or orders a `distinct('field')` | `DjangoTable` | rows of another owner |
 | `should`, `range`, `wrapper`, or `None` in place of clauses in a limit | `SearchTable` | a limit that limits nothing |
 | a list or mapping in a limit that your app changes later | `SearchTable`, `MongoTable` | the limit changed too |
 | `total_cache` or `options_cache` | `SQLTable`, `DjangoTable`, `MongoTable` | the total or option lists of another user, in the cases below |
@@ -56,9 +56,12 @@ nothing; an `exists()` that compares with no column of the source; a `unique_key
 - Each limit stands in parentheses. With `base_filter=docs.c.deleted == false()` and `scope=text("tenant = :t OR owner = :u")` a user saw deleted documents they own, in any tenant, as `AND` binds before `OR`. With one
   limit alone, an `OR` let rows of the limit past the user's search, and with a `full_text_search` whose condition has one `recordsFiltered` was too high.
 - SQL text, a construct or an operator of your own with an `OR` is one condition inside your own `and_()`, `not_()` or `where()` too. `and_(text("pinned OR public"), docs.c.tenant == 1)` showed the pinned rows of every tenant.
-- Each limit has its own named values. With `text('level <= :id')` and `text('owner = :id')` the last value was sent for both. Where a construct of your own makes such a value as it is written, two different ones of one name are
+  So is one inside a relationship's `any()` or `has()`: `Doc.shares.any(text("reader = 1 OR reader = 2"))` showed every row that has no share of its own.
+- Each limit has its own named values. With `text('level <= :id')` and `text('owner = :id')` the last value was sent for both, also inside `any()` and `has()`. A value given by `.params()` around a `select()` takes the place of a default inside it, as in SQLAlchemy. Where a construct of your own makes such a value as it is written, two different ones of one name are
   refused with `SchemaError`.
 - A subquery over the chunk table of `ChildVectors` or `ChildText` reads all of it beside a `query_vector` or a `query_text`. Before, a `not_in(select(...))` could hide too little and count too much.
+- A named value that you give no value is refused with `SchemaError`. Before, after a request that had one, `text(":u IS NULL OR owner = :u")` was sent with `NULL` and showed every row.
+- One `select()` that a limit reads twice with two values by `.params()` is refused on SQLAlchemy 2.1, which sends one value for both: build it once for each value.
 - The distance of a row is read under the limits.
 - A value where a condition should stand is refused with `SchemaError`, in the limit, its `and_()`, `or_()` and `not_()` and the `where()` of its subqueries: whatever has a type
   that is known to be no boolean, such as a column, a computation, a `cast()`, a `case()` of numbers or a JSON value. Not refused, as they may be right: SQL text (`text('tenant')`), a function whose type SQLAlchemy does not know
@@ -67,8 +70,9 @@ nothing; an `exists()` that compares with no column of the source; a `unique_key
 **`DjangoTable`**
 
 - A QuerySet that holds SQL text or anything else Django did not write entirely (`extra()`, `RawSQL`, a `Func()`, a `template=` or `function=` you give, an expression or a lookup of your own) is run as Django writes it, with every join it has, and the table reads the rows by the keys it gives. Before, the table left
-  out the joins of `select_related()` and `order_by()`, so a text that names the owner's table could read the creator's, a column of the table, and show the rows of another owner. Name only tables that the QuerySet itself joins: another is
-  an error of the database now, as in Django alone. Such a QuerySet takes the database longer, as it reads the keys first.
+  out the joins of `select_related()` and `order_by()`, so a text that names the owner's table could read the creator's, a column of the table, and show the rows of another owner. A `distinct('field')` whose order is such text kept other rows
+  than Django does. Name only tables that the QuerySet itself joins: another is
+  an error of the database now, as in Django alone. Such a QuerySet takes the database longer, as it reads the keys first. A column that you name `col1`, `col2` and so on beside SQL text is refused, as Django uses these names.
 
 **`SearchTable` and `MongoTable`**
 
@@ -79,7 +83,7 @@ nothing; an `exists()` that compares with no column of the source; a `unique_key
   last user's value.
 
 **`None` is the one way to pass no limit** (PRD-F31). `True` (`user.is_admin or docs.c.tenant == user.tenant`) and an `and_()` of no conditions on `SQLTable`, and on `SearchTable` and `MongoTable` a mapping that asks for nothing
-(`{}`, `{'bool': {}}`, a `$comment` alone) raise `SchemaError`. Before, each showed every row. Write `None if user.is_admin else ...`.
+(`{}`, `{'bool': {}}`, a `$comment` alone, `{'$expr': {'$and': []}}`) raise `SchemaError`. Before, each showed every row. Write `None if user.is_admin else ...`.
 
 **Caches** (PRD-C15, PRD-C19). With a `total_cache` or an `options_cache`, two users could share an entry where
 

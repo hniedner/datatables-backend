@@ -30,6 +30,7 @@ from hypothesis import example
 from hypothesis import given
 from hypothesis import strategies as st
 import pytest
+import sqlalchemy
 from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
@@ -448,7 +449,14 @@ OF_SQLITE: Kinds = {
         lambda c: c('id').in_(_readers(shares.c.reader == func.asking())), lambda row: _reads(row, row['asks'])),
 }  # fmt: skip
 ON_SQLITE = not SQL_URLS[0]
-KINDS: Kinds = {**PORTABLE, **OF_SQLITE} if ON_SQLITE else PORTABLE
+#: SQLAlchemy 2.0 raises an AssertionError for a list of pairs that a statement holds twice, as that of the counted
+#: lists holds each limit; tests/test_limits_alone.py has the kind there too, where a list is not counted
+_TWICE_ONLY_ON_2_1 = {'a pair in a list'} if sqlalchemy.__version__.startswith('2.0.') else set[str]()
+KINDS: Kinds = {
+    name: kind
+    for name, kind in ({**PORTABLE, **OF_SQLITE} if ON_SQLITE else PORTABLE).items()
+    if name not in _TWICE_ONLY_ON_2_1
+}
 
 
 def _not(condition: Any) -> Any:

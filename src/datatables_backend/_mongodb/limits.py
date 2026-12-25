@@ -23,7 +23,7 @@ def filter_limit(limit: object, argument: str) -> Query | None:
 
     Raises:
         TypeError: as ``document_limit``.
-        SchemaError: ``limit`` is empty, or holds nothing but a ``$comment``, an ``$expr`` that reads no field, or an
+        SchemaError: ``limit`` is empty, or holds nothing but a ``$comment``, an ``$expr`` that asks for nothing, or an
             ``$or`` one part of which does.
     """
     query = document_limit(limit, argument)
@@ -40,7 +40,20 @@ def _admits_all(query: object) -> bool:
 def _holds_for_all(name: str, asked: object) -> bool:
     if name in _JOINING:
         return _JOINING[name](map(_admits_all, cast('list[object]', asked)))
-    return name == '$comment' or (name == '$expr' and bool(asked) and not _reads(asked))
+    return name == '$comment' or (name == '$expr' and _is_true(asked))
+
+
+def _is_true(expression: object) -> bool:
+    """Whether ``expression`` is true for every document: one of nothing (``{}``, an ``$and`` of no conditions, as an
+    empty list gives), a value that is no field and not false, and what these make of others."""
+    if not isinstance(expression, dict):
+        return bool(expression) and not _reads(expression)
+    return all(_is_true_by(name, asked) for name, asked in cast('Query', expression).items())
+
+
+def _is_true_by(operator: str, asked: object) -> bool:
+    parts = cast('list[object]', asked) if isinstance(asked, list) else [asked]
+    return operator in _JOINING and _JOINING[operator](map(_is_true, parts))
 
 
 def _reads(expression: object) -> bool:

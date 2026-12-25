@@ -522,12 +522,22 @@ def _of_keys(queryset: QuerySet[Model], keys: object) -> QuerySet[Model]:
     return unfiltered.filter(pk__in=keys).order_by()
 
 
+#: What a QuerySet with SQL text is refused with whose own name for a column is one of those Django makes
+_TWICE = (
+    'The QuerySet holds SQL text, so the table reads its rows by the names Django gives their columns (col1, col2), '
+    'and an annotate() or an extra(select=...) of it uses one of these. Give that column another name.'
+)
+
+
 def _keys_as_it_stands(queryset: QuerySet[Model]) -> RawSQL:
     """The keys of ``queryset``, out of the whole statement Django writes for it: in a subquery of Django's its tables
     would be renamed, and those the app's SQL text names would not."""
     query = cast('DjangoQuery', cast('object', queryset.query.chain()))
     compiler = query.get_compiler(using=queryset.db, elide_empty=False)
     sql, params = compiler.as_sql(with_col_aliases=True)
+    names = [alias for _, _, alias in compiler.select]
+    if len(set(names)) != len(names):
+        raise SchemaError(_TWICE)
     key = next(alias for column, _, alias in compiler.select if _is_the_key(column, query))
     name = cast('str', connections[queryset.db].ops.quote_name(key))  # pyright: ignore[reportAny]  # untyped in the stubs
     return RawSQL(f'SELECT dtb_rows.{name} FROM ({sql}) dtb_rows', params)  # noqa: S608, S611  # Django's own SQL

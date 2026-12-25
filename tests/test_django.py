@@ -715,6 +715,42 @@ def test_sql_text_that_names_a_table_the_queryset_does_not_join_is_an_error_as_i
         table.fetch_sync(every('id', 'by'), _written(deeds.objects.all(), name, 'extra'))
 
 
+@pytest.mark.parametrize('how', ['its order', 'its columns', 'a combined one'])
+def test_sql_text_of_a_subquery_reads_the_joins_of_the_queryset_around_it(deeds: Any, how: str):
+    """PRD-J1: text in a part of a subquery that is no condition of it names the owner of the row around it. Catches a
+    part of a query that is not looked into, where the text reads the creator, a column of the table."""
+    from django.db.models import CharField
+    from django.db.models import Subquery
+
+    owner = app().Author.objects.order_by('id')[0].name
+    for name in ('first', 'second'):
+        app().Tag.objects.create(name=name, book=app().Book.objects.order_by('pk')[0])
+    tags, told = app().Tag.objects.filter(name__in=['first', 'second']), orm().RawSQL(_OWNER, [])
+    turned = orm().RawSQL(f'CASE WHEN {_OWNER} = %s THEN id ELSE -id END', [owner])
+    inner, value = {
+        'its order': (tags.order_by(turned).values('name')[:1], 'first'),
+        'its columns': (tags.extra(select={'told': _OWNER}).values('told')[:1], owner),  # noqa: S610  # the app's own SQL
+        'a combined one': (tags.filter(pk=0).values('name').union(tags.annotate(told=told).values('told')), owner),
+    }[how]
+    rows = deeds.objects.select_related('owner').annotate(told=Subquery(inner, output_field=CharField()))
+    wanted = sorted(deeds.objects.filter(owner__name=owner).values_list('pk', flat=True))
+    table = django_table(deeds, [Column('id'), Column('by', field='creator__name')])
+    answer = table.fetch_sync(every('id', 'by'), rows.filter(told=value))
+    assert sorted(row['id'] for row in answer.data) == wanted
+
+
+def test_a_name_that_django_gives_a_column_is_refused_beside_sql_text(deeds: Any):
+    """PRD-J1: beside SQL text the keys are read by the names Django gives the columns, `col1` first. Catches another
+    column of that name read as the key, which shows other rows. Any other name answers."""
+    owner = app().Author.objects.order_by('id')[0]
+    limited = deeds.objects.select_related('owner').extra(where=[f'{_OWNER} = %s'], params=[owner.name])  # noqa: S610  # the app's own SQL
+    table = django_table(deeds, [Column('id'), Column('by', field='creator__name')])
+    with pytest.raises(SchemaError, match='Give that column another name'):
+        table.fetch_sync(every('id', 'by'), limited.extra(select={'col1': 'dtb_test_dj_deed.owner_id'}))
+    answer = table.fetch_sync(every('id', 'by'), limited.extra(select={'mine': 'dtb_test_dj_deed.owner_id'}))
+    assert answer.recordsTotal == deeds.objects.filter(owner=owner).count() == 2
+
+
 def test_what_django_writes_itself_is_no_sql_text(django_configured: None):
     """PRD-J1: an ordinary QuerySet keeps its plan. Catches one sent the slower way, by its keys."""
     from django.db.models import Case
@@ -2671,6 +2707,23 @@ def test_a_literal_with_a_colon_in_the_querysets_own_sql_finds_what_django_finds
     assert expected
     answer = django_table(book, [Column('title')]).fetch_sync(every('title'), queryset)
     assert sorted(answered(answer)) == expected
+
+
+@ON_POSTGRESQL_ONLY
+@pytest.mark.parametrize('how', ['raw', 'template', 'extra'])
+def test_distinct_on_keeps_the_rows_that_an_order_in_sql_text_picks(books: None, how: str):
+    """PRD-J1: a view of each author's newest book, whose order is SQL text. Catches the QuerySet put into another, where
+    Django renames its table and the text reads the outer one: another book of the author is then shown."""
+    column, books_ = 'dtb_test_dj_book.published', app().Book.objects
+    ordered = {
+        'raw': lambda: books_.order_by('author', orm().RawSQL(column, []).desc()),
+        'template': lambda: books_.order_by('author', orm().Func(template=column).desc()),
+        'extra': lambda: books_.extra(order_by=['author_id', f'-{column}']),
+    }[how]()
+    queryset = ordered.distinct('author')
+    expected = sorted(queryset.values_list('pk', flat=True))
+    assert expected != sorted(books_.order_by('author', 'published').distinct('author').values_list('pk', flat=True))
+    assert sorted(answered(books_table().fetch_sync(every(*NAMES), queryset))) == expected
 
 
 @ON_POSTGRESQL_ONLY

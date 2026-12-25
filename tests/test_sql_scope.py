@@ -13,6 +13,7 @@ import operator
 import re
 import struct
 from typing import Any
+from typing import ClassVar
 from typing import cast as typing_cast
 from typing import override
 import warnings
@@ -1489,6 +1490,19 @@ def _either(element: Either, compiler: Any, **_kw: Any) -> str:
     return _OPEN
 
 
+class OrFirst(ColumnElement[bool]):
+    """A condition of the app's own over the profiles, with an `OR`."""
+
+    type = Boolean()
+    inherit_cache = True
+    _traverse_internals: ClassVar[Any] = []  # which a relationship's `has()` asks for
+
+
+@compiles(OrFirst)
+def _or_first(element: OrFirst, compiler: Any, **_kw: Any) -> str:
+    return f'user = 1 OR user = {USER}'
+
+
 @pytest.mark.parametrize(
     ('scope', 'kept'),
     [
@@ -1510,6 +1524,8 @@ def _either(element: Either, compiler: Any, **_kw: Any) -> str:
         (and_(Either(), people.c.tenant == THEIRS), [2]),
         (people.c.id.in_(select(profiles.c.person_id).where(text('user = 1 OR group_id = 1'), _IS_USERS)), [1]),
         (exists().where(_LINKED, text('group_id = 1 OR group_id = 2'), _IS_USERS), [1]),
+        (Person.profile.has(text(f'user = 1 OR user = {USER}')), [1]),
+        (Person.profile.has(OrFirst()), [1]),
     ],
     ids=[
         'and',
@@ -1524,6 +1540,8 @@ def _either(element: Either, compiler: Any, **_kw: Any) -> str:
         'a-construct',
         'in-a-subquery',
         'in-an-exists',
+        'in-a-relationships-has',
+        'a-construct-in-a-relationships-has',
     ],
 )
 def test_sql_text_inside_a_limit_ends_no_condition_around_it(db: Databases, scope: Any, kept: list[int]):
@@ -1560,6 +1578,52 @@ async def test_a_name_two_limits_give_a_value_has_the_value_of_each(db: Database
         assert ids(inside) == [2, 3]
         both = and_(people.c.id > bindparam('id', 1), people.c.id < bindparam('id', 3))
         assert ids(await db.answer(entry, table_of(people), request('id'), scope=both)) == [2]
+
+
+def test_a_limit_of_a_relationship_is_left_as_the_app_wrote_it(db: Databases):
+    """PRD-F31: an app may keep a limit and use it again, here and in statements of its own. Catches the value of a text
+    inside a `has()` taken out of the app's own object."""
+    limit = Person.profile.has(text('user = :who').params(who=USER))
+    for _ in range(2):
+        assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == [1]
+        assert db.paired(people, limit) == [1]
+
+
+@pytest.mark.parametrize(
+    'limit',
+    [
+        lambda: text(':mine IS NULL OR people.tenant = :mine'),
+        lambda: or_(bindparam('mine', type_=Integer).is_(None), people.c.tenant == bindparam('mine')),
+        lambda: people.c.id.in_(select(profiles.c.person_id).where(text(':mine IS NULL OR user = :mine'))),
+    ],
+    ids=['text', 'binds', 'in-a-subquery'],
+)
+def test_a_value_the_app_forgot_to_give_is_refused_and_spoils_no_later_request(db: Databases, limit: Any):
+    """PRD-F31: SQLAlchemy raises for a named value without one, but not where it kept the statement of a request that
+    had it: NULL was sent, and `:mine IS NULL OR ...` showed every row. Catches that, and the right requests after a
+    forgetful one refused."""
+    table = table_of(people)
+    for _ in range(2):
+        with pytest.raises(SchemaError, match='names the value "mine" and gives none'):
+            table.fetch_sync(request('id'), db.session, scope=limit())
+        given = text(':mine IS NULL OR people.tenant = :mine').params(mine=MINE)
+        assert ids(table.fetch_sync(request('id'), db.session, scope=given)) == OWN
+
+
+def test_one_expression_given_two_values_shows_what_each_keeps_or_is_refused(db: Databases):
+    """PRD-F31: `.params()` of SQLAlchemy 2.1 keeps the value beside the `select()`, so one read twice with two values
+    has one bind for both. Catches one user's value sent for the other. SQLAlchemy 2.0 copies the bind, so there both
+    are read."""
+    seen = select(profiles.c.person_id).where(profiles.c.user == bindparam('who'))
+    both = and_(people.c.id.in_(seen.params(who=USER)), people.c.id.in_(seen.params(who=ANOTHER)))
+    try:
+        shown = ids(table_of(people).fetch_sync(request('id'), db.session, scope=both))
+    except SchemaError as refused:
+        assert 'two values of "who"' in str(refused)
+    else:
+        assert shown == []
+    same = or_(people.c.id.in_(seen.params(who=USER)), people.c.id.in_(seen.params(who=int(str(USER)))))
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=same)) == [1]
 
 
 def _twin(inner: Any) -> Any:
@@ -2024,6 +2088,7 @@ def test_a_cache_that_keeps_nothing_is_told_once(
 ):
     """PRD-C15: an app that passes a cache and finds each total counted again is told why, once and without the SQL,
     whose text may hold a value. Catches no word at all, and one on every request."""
+    monkeypatch.setattr(running, '_uncached_logged', set[int]())  # which other tests may have filled
     raw: Any = db.session.connection().connection.driver_connection
     raw.create_function('of_nobody_known', 0, lambda: MINE)
     table = _cached(base_filter=text("tenant = of_nobody_known() AND name <> 'Zoe'"))
