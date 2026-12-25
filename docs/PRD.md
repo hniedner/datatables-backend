@@ -3072,7 +3072,8 @@ An adapter orders a page by every field it is given, the unique key last, with r
 row as the declared types say.
 
 The order is a sequence of `OrderEntry`, a `SourceField` and whether it is descending. A row is a mapping by the names the database
-reads. A driver's error is raised as it came (PRD-E8).
+reads. A driver's error is raised as it came (PRD-E8), and it may hold a value. More rows than were asked for, a count that is no
+whole number from 0 up and more values than the limit of a list raise.
 
 - **Reason:** without the key last, rows with equal values change place between pages, and one is shown twice or never.
 - **Priority:** should
@@ -3109,8 +3110,9 @@ value (PRD-E4). For a value of a scope or a base filter the mistake is the app's
 What an `AdapterTable` caches belongs to what its adapter reads.
 
 `source` says which rows those are, exactly, such as the file and the table, and is part of every cache key beside the base filter, the
-scope and `cache_namespace` (PRD-C15). A table with a cache and a connection that has no identity raises unless a
-`cache_namespace` is given.
+scope, the adapter's class and `cache_namespace` (PRD-C15). A blank one is refused when the table is built. It is asked without a
+connection, so what depends on that, as a role, a schema or a database for each tenant, belongs in the `cache_namespace`, or
+the table has no cache. A table with a cache and a connection that has no identity raises unless a `cache_namespace` is given.
 
 - **Reason:** two adapters with equal columns on one cache would show one team's total and lists to another.
 - **Priority:** should
@@ -3125,10 +3127,15 @@ fields they may name; it is a required argument, `()` for none, and its fields a
 value is of the field's declared type and not empty. An empty list, and `any_of()` of nothing, match no row; `all_of()` of
 nothing raises. A text given as the list, a field that is not declared, `None` and any other value raise before anything is
 sent, with a message that names the field and never the value. `base_filter` is a `Scope` too, checked when the table is
-built. The table joins scope, base filter and request into one filter, so an adapter cannot forget one.
+built. The table joins scope, base filter and request into one filter, so an adapter cannot forget one, and a `compile` that
+returns `None` raises before anything is sent. It reads the fields of the scope and the base filter with every page and checks each row
+against both itself: a row outside raises, and its message names the field and no value. Nothing checks a count or a
+list so, which hold no row: the contract tests do (PRD-X11).
 
 - **Reason:** the filter's own classes are the wrong tool here: a text match ignores case, so `acme` shows `ACME` its rows, and
-  a text taken for a list matches its letters (MEASURED 2026-12-24 on `sqlite3`). On SQL a scope is free, and one that names a
+  a text taken for a list matches its letters (MEASURED 2026-12-24 on `sqlite3`). An adapter is somebody else's code: of 26 with
+  one plausible mistake each, 15 put another user's row on a scoped page (MEASURED 2026-12-25), and the check of each row stops
+  them all, for 0.1 ms on a page of 1,000. On SQL a scope is free, and one that names a
   table nobody joined showed every row (PRD-F31). A path prefix, a right that follows a relationship and a filter in the
   database's language are left out: the app reads the keys first and passes them.
 - **Priority:** should
@@ -3162,8 +3169,9 @@ The package ships contract tests that an author runs against their own database,
 `AdapterContractTests` (module `datatables_backend.adapters.testing`, extra `adapter-testing`) is a class of pytest tests to derive from. Its
 author gives the adapter, a function that loads given rows, and `DatabaseTraits`, what the database orders or spells its own
 way. In order: the rows, counts and lists of two users and of nobody under every form of scope, with and without a base
-filter and on a shared cache; directed requests; names and values that try to become query text; nothing sent after a
-refusal; generated requests. What is right is the answer of `AdapterTable` over the same rows in a list, whose adapter this
+filter and on a shared cache; tenants and owners that a loose comparison takes for one; a user's filter on the scope's own
+field; a scope of a thousand keys; directed requests; values that try to become query text; generated requests. Its author gives
+the adapter over another table too, whose `source` must differ. That nothing is sent after a refusal, the table decides and this repository tests. What is right is the answer of `AdapterTable` over the same rows in a list, whose adapter this
 repository holds to the reference evaluator. A case of the first part first shows that its right answer
 differs from the one without the scope, and no trait loosens that part. The tests do not prove the collation of a production
 database, speed, or two requests at once, and their guide says so.

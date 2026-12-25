@@ -15,11 +15,14 @@ if TYPE_CHECKING:
 
 
 class _Compiles[Clause](Protocol):
-    """The half of an adapter that sends nothing.
+    """The half of an adapter that sends nothing. One adapter answers every request of an app, at once too: keep nothing
+    of a request on it.
 
-    ``source`` says exactly which rows are read, such as the file and the table: it is part of every cache key,
-    and two adapters that read different rows never give the same (PRD-X7). ``supports`` names what a later version of
-    this package added and the adapter takes; there is nothing to name yet (PRD-X5)."""
+    ``source`` says exactly which rows are read, such as the file and the table, and any option of the adapter that
+    leaves rows out: it is part of every cache key, and two adapters that read different rows never give the same
+    (PRD-X7). It knows no connection, so what depends on one, as a role, a schema or a tenant's own database, belongs in
+    the ``cache_namespace`` of each request, or the table has no cache. ``supports`` names what a later version of this
+    package added and the adapter takes; there is nothing to name yet (PRD-X5)."""
 
     @property
     def source(self) -> str: ...
@@ -28,7 +31,9 @@ class _Compiles[Clause](Protocol):
     def supports(self) -> frozenset[str]: ...
 
     def compile(self, node: FilterNode) -> Clause:
-        """``node`` in the database's own form, with its values bound and never written into the text of a query.
+        """``node`` in the database's own form, with its values bound and never written into the text of a query. Each
+        part of an ``And`` or an ``Or`` stands by itself, in parentheses or a list: two of them may be about one field.
+        Text and numbers are compared exactly but where the node says otherwise, whatever the database's collation is.
 
         Raises:
             RefusedValueError: The database cannot hold or compare one of its values, or not so many of them.
@@ -39,7 +44,8 @@ class _Compiles[Clause](Protocol):
 
 class SyncAdapter[Handle, Clause](_Compiles[Clause], Protocol):
     """An adapter for a connection that answers at once. ``clause`` is the whole filter of a request, the scope and the
-    base filter in it, or None where every row is asked for. A driver's error goes on as it came."""
+    base filter in it, or None where every row is asked for: test ``clause is None`` and never its truth, as an empty
+    mapping may be a filter. A driver's error goes on as it came."""
 
     def page(  # noqa: PLR0913  # what a page is read by, each by its keyword
         self,
