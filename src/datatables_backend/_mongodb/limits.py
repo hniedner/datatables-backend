@@ -11,6 +11,7 @@ from bson import Decimal128
 
 from .._limits import asks_for_nothing
 from .._limits import document_limit
+from ..protocol import SchemaError
 
 if TYPE_CHECKING:
     from .query import Query
@@ -25,12 +26,27 @@ def filter_limit(limit: object, argument: str) -> Query | None:
     Raises:
         TypeError: as ``document_limit``.
         SchemaError: ``limit`` is empty, or holds nothing but a ``$comment``, an ``$expr`` that asks for nothing, or an
-            ``$or`` one part of which does.
+            ``$or`` one part of which does, itself or beside other conditions.
     """
     query = document_limit(limit, argument)
     if query is not None and _admits_all(query):
         raise asks_for_nothing(argument)
+    if _holds_an_open_or(query):
+        raise SchemaError(
+            f'{argument} holds an $or one part of which asks for nothing, so the $or limits nothing. Leave that part '
+            'out, or write what it is to ask for.'
+        )
     return query
+
+
+def _holds_an_open_or(query: object) -> bool:
+    """Whether an ``$or`` in ``query``, beside other conditions too, has a part that every document meets."""
+    joined = cast('Query', query).items() if isinstance(query, dict) else ()
+    return any(_is_an_open_or(name, asked) for name, asked in joined if name in _JOINING)
+
+
+def _is_an_open_or(name: str, asked: object) -> bool:
+    return (name == '$or' and _holds_for_all(name, asked)) or any(map(_holds_an_open_or, cast('list[object]', asked)))
 
 
 def _admits_all(query: object) -> bool:

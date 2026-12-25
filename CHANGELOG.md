@@ -17,12 +17,12 @@ corrected.
 ### What changes for you
 
 Run every table of your app with the new version before users do, in a test or a script, **once as each kind of user**: one with a limit, one who may see all, one of no team or tenant: `table.fetch_sync(params, session, scope=limit_of(user))`. Some refusals below meet only one of them: `{}` the admin, `or_(*[])` the user of no team. A `base_filter` is checked when the table is built, so an app with
-one that is refused does not start; what depends on the database is checked at the first request. A refusal is a `SchemaError` (`TypeError` for a value that is no condition at all), and its message says what to write.
+one that is refused may not start. What the names of values and constructs of your own come to is known with the database: such a limit is refused at the first request. A refusal is a `SchemaError` (`TypeError` for a value that is no condition at all), and its message says what to write.
 
 | Refused now | Why | Write instead |
 | --- | --- | --- |
 | two limits, or a limit and the source or a child table, with one name for two values: `text("owner = :id")` beside `bindparam("id", 7)` ("Two values of the limits and the source are named "id"") | SQLAlchemy sends one value for a name, the last | a name for each, or the value itself: `docs.c.owner == user.id` |
-| one name for one value that columns of two types send in two ways, as a `Date` and a `DateTime`: `from_day <= bindparam("now", now)` beside `expires > bindparam("now", now)` ("compared with columns of two types") | SQLAlchemy sends it as one of the two types writes it | a name for each, or the value itself |
+| one name for one value that columns of two types send in two ways, as a `Date` and a `DateTime`: `from_day <= bindparam("now", now, Date)` beside `expires > bindparam("now", now, DateTime)` ("compared with columns of two types") | SQLAlchemy sends it as one of the two types writes it | a name for each, or the value itself |
 | two names that the driver takes for one: columns `org.id` and `org_id` in one request, on SQLAlchemy 2.0 ("are both sent as") | the value of the user's search was sent for the limit | a key of its own: `Column("org.id", key="organisation")` |
 | SQL text, a construct or an operator of your own with an `OR` beside another condition: `and_(text("a OR b"), c)`, a `not_()` of it, two conditions in a `where()` ("holds SQL text with an OR beside another condition") | `AND` binds first: it is `a OR (b AND c)` | parentheses: `text("(a OR b)")` |
 | a named value that is given none: `text("owner = :u")` ("names the value "u" and gives none") | after a request that had it, `NULL` was sent | `.bindparams(u=user.id)` |
@@ -30,9 +30,10 @@ one that is refused does not start; what depends on the database is checked at t
 | `{}`, `{"bool": {}}`, a `$comment` alone, also inside a `dis_max` or a `function_score`; `{"$expr": {"$and": []}}` ("holds no condition") | every document | `None` |
 | a value in place of a condition: `scope=docs.c.tenant`, a `case()` or a `cast()` of 1 and 0, a JSON value ("a value of type Integer in place of a condition") | SQLite, DuckDB and MySQL show every row whose value is not 0 | a comparison: `docs.c.tenant == user.tenant`, `.as_boolean()`; for a flag that a reflected MySQL table holds as a `TINYINT`, `docs.c.active == 1` |
 | a `should` that limits nothing, an empty one a template always writes, a `range` with `None` for a bound, `None` for clauses | the engine leaves it out, so it limits nothing | `"minimum_should_match": 1`, or `terms`; take out only a clause that is always empty |
+| an `$or`, or a `should`, one part of which asks for nothing: `{"tenant": 1, "$or": [{"owner": 7}, {}]}` ("one part") | the whole tenant | leave the empty part out |
 | a `wrapper` query | it limits, but the library cannot read what it holds | **the query it holds, as a mapping**: `{"term": {"tenant": 1}}`. Do not leave it out |
 | in a `DjangoTable`, SQL text that names a table its QuerySet does not join (an error of the database) | it read another relation's table | join it: `select_related("owner")` |
-| in a `DjangoTable`, a column of your own named `col1`, `col2` and so on beside SQL text | Django uses these names | another name |
+| in a `DjangoTable`, a QuerySet with SQL text whose own `annotate()` or `extra(select=...)` gives a column the name `col1`, `col2` and so on | Django uses these names | another name |
 | from 2.7.0 or older: a limit on another table than the source ("which is not the source of this table") | the database pairs each row with every row of it | `docs.c.id.in_(select(shares.c.doc_id).where(...))` |
 | from 2.7.0 or older: `or_(*[])` or an empty `should` for a user of no team ("an or_() of no conditions") | it is left out | `docs.c.team_id.in_(teams)`, `terms` |
 | SQL text that closes a parenthesis it does not open: `text("a = 1) OR (b = 2")` ("closes a parenthesis it does not open") | the limit stands in parentheses, which the text would end | a pair for each |
@@ -41,7 +42,7 @@ one that is refused does not start; what depends on the database is checked at t
 | two `cte()` of one name in two limits | SQLAlchemy cannot write them | no name: `.cte()` |
 
 **What gets slower:** a total and an option list are read on each request, and kept in no cache, where a limit holds SQL text, a construct of your own, a type of your own that writes SQL, a `bindparam(callable_=...)`, or a function or an operator the library does not know. (`text("1 = 1")` for an admin is SQL text too: pass `None`.) It cannot tell whether that
-asks the database who the user is. In a `DjangoTable` SQL text keeps its cache, unless it calls a function or an operator that is not known. Your log has the WARNING `datatables_cache_unused` once for each table and cause, and names both. To get the cache back, write the limit with columns and the user's value: `docs.c.tenant == user.tenant`.
+asks the database who the user is. In a `DjangoTable` SQL text keeps its cache, unless it calls a function or an operator that is not known. **The option list of a column whose type is a class of yours that changes a value as it is read** (`process_result_value`) is read on each request too, whatever the limit: the value may depend on who asks. Your log has the WARNING `datatables_cache_unused` once for each table and cause, and names both. Every request also takes the library longer, as it reads the limits and writes each statement out for the key of a cache: about half a millisecond more for a `SQLTable` and three for a `DjangoTable` on a laptop, beside the time of the database. To get the cache back, write the limit with columns and the user's value: `docs.c.tenant == user.tenant`.
 
 **Known limits.** What a limit made of your own SQL means, the library cannot judge, before or after this release: `text("tenant = tenant")` limits nothing, and nobody is told. Inside your own `and_()`, `not_()` or `where()`, SQL text means what SQLAlchemy writes:
 the library refuses an `OR` there that it can see, and does not find the others: behind a quote that only your database reads as one (`$$it's$$`), in a construct of your own that can only be written inside a statement, or added by a listener of your session. It also cannot see
@@ -102,7 +103,7 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 - A QuerySet that holds SQL text or anything else Django did not write entirely (`extra()`, `RawSQL`, a `Func()`, a `template=` or `function=` you give, an expression, a lookup or a field with a placeholder of your own) is run as Django writes it, with every join it has, and the table reads the rows by the keys it gives. Before, the table left
   out the joins of `select_related()` and `order_by()`, so a text that names the owner's table could read the creator's, a column of the table, and show the rows of another owner. A `distinct('field')` whose order is such text kept other rows
   than Django does. Name only tables that the QuerySet itself joins: another is
-  an error of the database now, as in Django alone. Such a QuerySet takes the database longer, as it reads the keys first. A column that you name `col1`, `col2` and so on beside SQL text is refused, as Django uses these names. Where an annotation of the table is SQL text too, the database is asked once more on each request, whether the QuerySet names only tables that it joins.
+  an error of the database now, as in Django alone. Such a QuerySet takes the database longer, as it reads the keys first. A QuerySet with SQL text that itself gives a column the name `col1`, `col2` and so on, by `annotate()` or `extra(select=...)`, is refused, as Django uses these names. Where an annotation of the table is SQL text too, the database is asked once more on each request, whether the QuerySet names only tables that it joins.
 
 **`SearchTable` and `MongoTable`**
 
@@ -130,7 +131,6 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 - A `text()` limit that ends in a `--` comment fails at the request with the database's syntax error: take the comment out.
 - The SQL has more parentheses, which matters to a query plan you pinned by its text. Beside a child table (`ChildVectors`, `ChildText`) a limit with a subquery or SQL text stands in a subquery of its own.
 - A total store that returns text or bytes, which raised `TypeError` or was shown as it is, has its totals counted each time.
-- The option list of a column whose type is a class of yours that changes a value as it is read is read each time, without a log line.
 - On OpenSearch and Elasticsearch dates are sorted to the millisecond: `date_nanos` values within one come in the order of the `unique_key`.
 - Validation reports the first mistake of a list in a request, not all of them.
 

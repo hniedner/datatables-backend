@@ -12,6 +12,7 @@ from typing import cast
 
 from sqlalchemy import BindParameter
 from sqlalchemy.exc import CompileError
+from sqlalchemy.exc import UnsupportedCompilationError
 from sqlalchemy.sql.visitors import iterate
 
 from ..protocol import SchemaError
@@ -57,13 +58,7 @@ def refuse_shared_names(
             or for one value that two types send in two ways, as a day and a time; or two names are written alike for
             the driver.
     """
-    try:
-        compiled, key = compiled_once(statement, dialect)
-    except AssertionError as error:  # SQLAlchemy 2.0's own, which says nothing
-        raise _sent_as_one('one name') from error
-    except CompileError as error:
-        _refuse_two_meanings(_all_meant(statement, (), own), dialect)  # one name for a list and for a value
-        raise _unwritable(error) from error
+    compiled, key = _compiled(statement, dialect, own)
     _refuse_names_sent_alike(compiled)
     if all(bind.unique for bind in _written(compiled)):
         return compiled, key  # no name but SQLAlchemy's own
@@ -72,6 +67,23 @@ def refuse_shared_names(
     meant = _all_meant(statement, chain(_written(fresh), listed), own)
     _refuse_two_meanings(meant, dialect)
     return compiled, key
+
+
+def _compiled(statement: ClauseElement, dialect: Dialect, own: frozenset[str]) -> tuple[Compiled, CacheKey | None]:
+    try:
+        return compiled_once(statement, dialect)
+    except AssertionError as error:  # SQLAlchemy 2.0's own, which says nothing
+        raise _sent_as_one('one name') from error
+    except CompileError as error:
+        if not _is_of_names(error):
+            raise  # what the database lacks, or the app's own
+        _refuse_two_meanings(_all_meant(statement, (), own), dialect)  # one name for a list and for a value
+        raise _unwritable(error) from error
+
+
+def _is_of_names(error: CompileError) -> bool:
+    said = str(error).lower()
+    return not isinstance(error, UnsupportedCompilationError) and ('cte' in said or 'bind' in said)
 
 
 def _unwritable(error: CompileError) -> SchemaError:

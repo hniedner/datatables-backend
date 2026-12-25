@@ -40,6 +40,10 @@ _SCORES_ONLY = (
     'a bool query whose should limits nothing: it stands beside a must or a filter without minimum_should_match, or '
     'its minimum_should_match asks for none. Write "minimum_should_match": 1, or take the should out.'
 )
+_OPEN_SHOULD = (
+    'a bool query one part of whose should asks for nothing, so the should limits nothing. Leave that part out, or '
+    'write what it is to ask for.'
+)
 _NO_CLAUSE = 'a bool query with None in place of clauses, which the engine reads as none. ' + _DECIDE
 _NO_BOUND = (
     'a range with None for a bound, or with no bound at all, which every document with the field passes. ' + _DECIDE
@@ -104,7 +108,13 @@ def _admits_all(query: object) -> bool:
 
 
 #: The queries that show what a query they hold does, and where they hold it
-_HOLDING = {'constant_score': 'filter', 'dis_max': 'queries', 'boosting': 'positive', 'function_score': 'query'}
+_HOLDING = {
+    'constant_score': 'filter',
+    'dis_max': 'queries',
+    'boosting': 'positive',
+    'function_score': 'query',
+    'script_score': 'query',
+}
 
 
 #: A query that asks for nothing
@@ -141,6 +151,14 @@ def _in_bool(clauses: Query) -> Iterator[str]:
     if _KEYS.issuperset(clauses):
         yield from _of_should(clauses, asked=next(filter(None, map(clauses.get, _AT_LEAST)), None))
         yield from _none_among(clauses, _CLAUSES, _NO_CLAUSE)
+        if _is_open_beside_others(clauses):
+            yield _OPEN_SHOULD
+
+
+def _is_open_beside_others(clauses: Query) -> bool:
+    """Whether a part of the ``should`` holds for every document; alone, the whole query does (``_admits_all``)."""
+    others = any(map(clauses.get, _CLAUSES - {'should'}))
+    return others and any(map(_admits_all, _listed(clauses.get('should'))))
 
 
 def _of_should(clauses: Query, *, asked: object) -> Iterator[str]:

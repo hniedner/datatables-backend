@@ -100,6 +100,7 @@ from ._sqlalchemy.exact import in_keys
 from ._sqlalchemy.exact import incapable
 from ._sqlalchemy.exact import refuse_unanswered
 from ._sqlalchemy.inside import Probed
+from ._sqlalchemy.inside import called
 from ._sqlalchemy.inside import seen_inside
 from ._sqlalchemy.joined_limits import grouped
 from ._sqlalchemy.joined_limits import set_apart
@@ -130,6 +131,7 @@ from ._sqlalchemy.running import Waits
 from ._sqlalchemy.running import connected
 from ._sqlalchemy.running import dialect_of
 from ._sqlalchemy.running import is_shown_alike
+from ._sqlalchemy.running import note_uncached
 from ._sqlalchemy.running import note_untested
 from ._sqlalchemy.running import statements_key
 from ._sqlalchemy.shared_names import NEAREST_KEYS
@@ -691,7 +693,7 @@ class SQLTable:
         try:
             statements = self._statements(params, dialect, scope, lists, beside)
         except InvalidFilterError as found:
-            plain = self._plain(lists.columns(refused=True), scope, dialect)
+            plain = self._of_refused(lists.columns(refused=True), scope, dialect)
             return await self._with_lists(refused(params, found), waits, lists, plain, {})
         total, counted, drawn = await self._counts(waits, statements)
         filtered, bounded = bounded_count(counted, self._bound, filters=not statements.unfiltered)
@@ -829,7 +831,7 @@ class SQLTable:
         # The panes' counts are built only for a request that asks for them (PRD-R8)
         asked = counts_asked(params, filtered=narrows)
         counts, last_nearest = self._pane_counts(filters, dialect, lists.panes, (vector, text)) if asked else ({}, None)
-        plain = self._plain(lists.columns(refused=False), scope, dialect)
+        plain = self._plain(lists.columns(refused=False), limits, dialect)
         return _Statements(
             total,
             filtered,
@@ -1197,9 +1199,12 @@ class SQLTable:
         _ = refuse_shared_names(select(literal(1)).select_from(self._source).where(*limits, *children), dialect)
         return limits
 
-    def _plain(self, columns: Sequence[Column], scope: Limit | None, dialect: Dialect) -> dict[str, Listed]:
+    def _of_refused(self, columns: Sequence[Column], scope: Limit | None, dialect: Dialect) -> dict[str, Listed]:
+        """The lists that a refused request is answered with (``_plain``)."""
+        return self._plain(columns, self._limits(scope, dialect), dialect) if columns else {}
+
+    def _plain(self, columns: Sequence[Column], limits: list[Limit], dialect: Dialect) -> dict[str, Listed]:
         """The statements of each column's own list under the base filter and the scope, by the column's name."""
-        limits = self._limits(scope, dialect) if columns else []
         return {column.name: (column, *self._list(column, limits, dialect)) for column in columns}
 
     def _list(
@@ -1425,8 +1430,11 @@ class SQLTable:
             return '', None
         column = listed[0]  # how the list's values are read shapes them (PRD-R8)
         facts = repr((column.type, column.fold_case, column.many, self._max_options))
-        alike = is_shown_alike(self._sql(column))
-        key = await statements_key(waits, listed[1], listed[2], facts=facts) if alike else None
+        shown = self._sql(column)
+        if not is_shown_alike(shown):
+            note_uncached(called(self._source), f'the type {type(shown.type).__name__} of the column {column.name}')
+            return '', None
+        key = await statements_key(waits, listed[1], listed[2], facts=facts)
         return ('', None) if key is None else (key, lists_of(cache).get(key))
 
     def _keep(self, key: str, kept: KeptList) -> KeptList:

@@ -101,6 +101,7 @@ _ANY: dict[str, list[dict[str, Any]]] = {
         {'$or': [{'tenant': 1}, {'$and': [{}]}]},
     ],
     'search': [
+        {'script_score': {'query': {'bool': {}}, 'script': {'source': '1'}}},
         {},
         {'bool': {}},
         {'bool': {'must': [], 'filter': []}},
@@ -133,6 +134,23 @@ async def test_a_limit_that_asks_for_nothing_is_refused_before_anything_is_sent(
     assert sent == []
     with pytest.raises(SchemaError, match=r'^base_filter holds no condition'):
         table(kind, base_filter=limit)
+
+
+@pytest.mark.parametrize(
+    'limit',
+    [
+        {'tenant': 1, '$or': [{'owner': 1}, {}]},
+        {'$and': [{'tenant': 1}, {'$or': [{'owner': 1}, {'$comment': 'x'}]}]},
+        {'$or': [{'tenant': 1, '$or': [{'owner': 1}, {}]}, {'owner': 2}]},
+    ],
+    ids=repr,
+)
+async def test_an_or_with_a_part_that_asks_for_nothing_is_refused_beside_another_condition(limit: dict[str, Any]):
+    """PRD-F31: catches the whole tenant shown for "mine, or those of my teams" where the user has no team."""
+    refused, sent = await answer('mongodb', 'fetch', table('mongodb'), scope=limit)
+    assert isinstance(refused, SchemaError), refused
+    assert 'one part of which asks for nothing' in str(refused)
+    assert sent == []
 
 
 @pytest.mark.parametrize(
@@ -313,6 +331,11 @@ NO_LIMIT: list[tuple[dict[str, Any], str]] = [
     ),
     ({'bool': {'must': [_OWNER], 'should': [{'term': {'b': 1}}], 'minimum_should_match': '99%'}}, 'limits nothing'),
     ({'range': {'level': {'format': 'yyyy'}}}, 'no bound at all'),
+    (
+        {'bool': {'filter': [_OWNER], 'should': [_OWNER, {'bool': {}}], 'minimum_should_match': 1}},
+        'one part of whose should',
+    ),
+    ({'bool': {'must_not': [_OWNER], 'should': [_OWNER, {'bool': {}}]}}, 'one part of whose should'),
     ({'bool': {'filter': [{'range': {'level': {'gte': 1, 'lt': None}}}]}}, 'None for a bound'),
     ({'wrapper': {'query': 'eyJtYXRjaF9hbGwiOnt9fQ=='}}, 'wrapper'),
     ({'wrapper': {'query': 'e30=', 'boost': 1}}, 'wrapper'),

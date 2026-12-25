@@ -129,8 +129,11 @@ def check_source(source: object) -> FromClause:
 
 def check_base_filter(base_filter: object) -> Limit | None:
     """``base_filter``, a SQL expression (SQL text in ``text()`` too) or None. SQLAlchemy refuses plain text, a table
-    or a ``select()`` only when a statement runs it, which is a user's request, so they are refused here."""
-    if base_filter is None or isinstance(base_filter, SQLColumnExpression | TextClause):  # an ORM attribute too
+    or a ``select()`` only when a statement runs it, which is a user's request, so they are refused here; ``True`` by
+    ``check_limit``, as a scope."""
+    if (
+        base_filter is None or base_filter is True or isinstance(base_filter, SQLColumnExpression | TextClause)
+    ):  # an ORM attribute too
         return cast('Limit | None', base_filter)
     raise TypeError(
         f'base_filter must be a SQL expression, not {type(base_filter).__name__}: build it from the columns '

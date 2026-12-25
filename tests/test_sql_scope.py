@@ -62,6 +62,7 @@ from sqlalchemy import values
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import SAWarning
+from sqlalchemy.exc import UnsupportedCompilationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.ext.compiler import compiles
@@ -1432,6 +1433,8 @@ def test_a_bound_true_is_no_limit_and_refused(db: Databases):
     for limit in (literal(True), or_(people.c.id == 1, literal(True)), and_(literal(True), literal(True))):
         with pytest.raises(SchemaError, match='bound True'):
             table_of(people).fetch_sync(request('id'), db.session, scope=limit)
+    with pytest.raises(SchemaError, match='base_filter is True, so every row would be shown'):
+        table_of(people, base_filter=True)
     with pytest.raises(SchemaError, match=r'SQL text without a condition.*None for a user who may see'):
         table_of(people).fetch_sync(request('id'), db.session, scope=text(' AND '.join([])))
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=literal(False))) == []
@@ -2185,6 +2188,36 @@ def test_a_value_of_a_callable_is_asked_for_in_every_place_of_a_table(paged: Vec
             table.fetch_sync(_BY_MAIL, session, **given)
         sent.append([[one for one in values if not isinstance(one, memoryview)] for _, values, _ in paged.sent])
     assert sent[0] == sent[1]
+
+
+def test_what_the_database_cannot_write_is_told_as_sqlalchemy_tells_it(db: Databases):
+    """PRD-F31: catches advice about names for a construct that the database lacks."""
+    limit = people.c.tenant == any_(postgresql.array([1, 2]))
+    with pytest.raises(UnsupportedCompilationError):
+        table_of(people).fetch_sync(request('id'), db.session, scope=limit)
+
+
+def test_a_list_that_a_type_of_the_apps_reads_is_told_to_have_no_cache(
+    db: Databases, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    """PRD-C15: catches an options cache that keeps nothing without a word, for limits that are right."""
+    monkeypatch.setattr(running, '_uncached_logged', set[tuple[str, str]]())
+    typed = Table('people', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('name', Shown()))
+    table = SQLTable(typed, [Column('id'), Column('name', options=True)], options_cache=OptionsCache(60))
+    for _ in range(2):
+        table.fetch_sync(request('id', 'name'), db.session)
+    told = [record.__dict__['asked'] for record in caplog.records if 'asked' in record.__dict__]
+    assert told == ['the type Shown of the column name']
+
+
+class Shown(TypeDecorator[str]):
+    """A type that changes a value as it is read."""
+
+    impl = String
+    cache_ok = True
+
+    def process_result_value(self, value: Any, dialect: Any) -> Any:
+        return value
 
 
 class EitherWord(ColumnElement[bool]):
