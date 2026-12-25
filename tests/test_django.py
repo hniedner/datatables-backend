@@ -646,6 +646,7 @@ _OWNER = 'dtb_test_dj_author.name'
 
 def _written(rows: Any, name: str, how: str) -> Any:
     """``rows`` whose owner has ``name``, in each way Django takes a piece of SQL from an app."""
+    from django import VERSION
     from django.db.models import BooleanField
     from django.db.models import Exists
     from django.db.models import Func
@@ -654,7 +655,20 @@ def _written(rows: Any, name: str, how: str) -> Any:
     from django.db.models.expressions import CombinedExpression
     from django.db.models.functions import Coalesce
 
+    class Ours(BooleanField[bool]):
+        """A field class of the app's, which writes SQL around its value."""
+
+        def get_placeholder_sql(self, value: object, compiler: object, connection: object) -> tuple[str, tuple[object]]:
+            return f"(%s = 1 AND {_OWNER} = '{name}')", (value,)
+
+        if VERSION < (6, 1):
+
+            def get_placeholder(self, value: object, compiler: object, connection: object) -> str:
+                return f"(%s = 1 AND {_OWNER} = '{name}')"
+
     m, flag = orm(), BooleanField()
+    alone: Any = Value(1, output_field=flag)
+    alone.as_sql = lambda *_, **__: (f"({_OWNER} = '{name}')", ())
     names = app().Author.objects.filter(name=name)
     # each as `rows` came, never evaluated: an evaluated QuerySet knows its joins, one a view passes does not
     return {
@@ -668,6 +682,8 @@ def _written(rows: Any, name: str, how: str) -> Any:
         'connector': lambda: rows.filter(
             CombinedExpression(Value(1), f'= 1 AND {_OWNER} =', Value(name), output_field=flag)
         ),
+        'a field': lambda: rows.filter(Coalesce(Value(1, output_field=Ours()), Value(0), output_field=flag)),
+        'one instance': lambda: rows.filter(Coalesce(alone, Value(0), output_field=flag)),
         'exists': lambda: rows.filter(
             Exists(names, template=f"({_OWNER} = '{name}' AND EXISTS(%(subquery)s))")  # no quote in a name
         ),
@@ -677,7 +693,9 @@ def _written(rows: Any, name: str, how: str) -> Any:
     }[how]()
 
 
-WRITTEN = ('extra', 'raw', 'template', 'function', 'joiner', 'connector', 'exists', 'subquery')
+WRITTEN = (
+    'extra', 'raw', 'template', 'function', 'joiner', 'connector', 'exists', 'subquery', 'a field', 'one instance'
+)  # fmt: skip
 
 
 @pytest.mark.parametrize('how', WRITTEN)
@@ -2322,6 +2340,21 @@ def test_child_rows_that_name_a_parent_whose_key_the_model_does_not_share_are_re
 
 #: A query text no message may show (PRD-F50)
 UNSAID = 'kiwi-unsaid-678'
+
+
+def test_a_query_that_takes_the_text_for_a_fields_name_raises_without_it(books: None):
+    """PRD-F50: Django's own message would show the user's text and every field of the model."""
+    from django.core.exceptions import FieldError
+
+    def query(text: str) -> tuple[Any, Any]:
+        return orm().Q(title=orm().F('title' if text != UNSAID else text)), orm().F('id')
+
+    table = django_table(app().Book, [Column('id')], full_text_search=words_search(query))
+    with pytest.raises(FieldError, match='names a field that Book does not have') as refused:
+        table.fetch_sync(every('id'), app().Book.objects.all(), query_text=UNSAID)
+    assert refused.value.__suppress_context__
+    assert 'price' not in str(refused.value)
+    assert UNSAID not in str(refused.value)
 
 
 @pytest.mark.parametrize(

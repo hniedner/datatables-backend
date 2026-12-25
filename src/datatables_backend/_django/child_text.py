@@ -56,8 +56,11 @@ def matched_rows(rows: QuerySet[Model], selected: Mapping[str, object]) -> Query
     """
     try:
         return cast('QuerySet[Model]', cast('object', rows.values(**selected)))
-    except FieldError:
-        raise
+    except FieldError:  # Django's message would show the name, which may be the text, and every field of the model
+        raise FieldError(
+            f"full_text_search's query names a field that {rows.model.__name__} does not have: check each F() and Q() "
+            'of it, and give the text as a value, never as a name.'
+        ) from None
     except REFUSED as error:
         raise TypeError(
             f"full_text_search's query gave a condition that Django refuses with {type(error).__name__} for this text: "

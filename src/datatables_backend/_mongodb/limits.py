@@ -7,6 +7,8 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING
 from typing import cast
 
+from bson import Decimal128
+
 from .._limits import asks_for_nothing
 from .._limits import document_limit
 
@@ -49,7 +51,11 @@ def _is_true(expression: object) -> bool:
         return True  # as MongoDB reads any, whatever is in it
     if isinstance(expression, dict):
         return all(_is_true_by(name, asked) for name, asked in cast('Query', expression).items())
-    return expression not in {None, 0} and not str(expression).startswith('$')
+    return not (_is_false(expression) or str(expression).startswith('$'))
+
+
+def _is_false(value: object) -> bool:
+    return value is None or 0 in {value, value.to_decimal() if isinstance(value, Decimal128) else value}
 
 
 def _is_true_by(operator: str, asked: object) -> bool:

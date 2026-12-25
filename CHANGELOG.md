@@ -69,7 +69,7 @@ nothing; an `exists()` that compares with no column of the source; a `unique_key
 
 **`DjangoTable`**
 
-- A QuerySet that holds SQL text or anything else Django did not write entirely (`extra()`, `RawSQL`, a `Func()`, a `template=` or `function=` you give, an expression or a lookup of your own) is run as Django writes it, with every join it has, and the table reads the rows by the keys it gives. Before, the table left
+- A QuerySet that holds SQL text or anything else Django did not write entirely (`extra()`, `RawSQL`, a `Func()`, a `template=` or `function=` you give, an expression, a lookup or a field with a placeholder of your own) is run as Django writes it, with every join it has, and the table reads the rows by the keys it gives. Before, the table left
   out the joins of `select_related()` and `order_by()`, so a text that names the owner's table could read the creator's, a column of the table, and show the rows of another owner. A `distinct('field')` whose order is such text kept other rows
   than Django does. Name only tables that the QuerySet itself joins: another is
   an error of the database now, as in Django alone. Such a QuerySet takes the database longer, as it reads the keys first. A column that you name `col1`, `col2` and so on beside SQL text is refused, as Django uses these names. Where an annotation of the table is SQL text too, the database is asked once more on each request, whether the QuerySet names only tables that it joins.

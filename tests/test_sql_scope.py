@@ -1725,6 +1725,17 @@ def test_a_limit_may_read_the_source_again_where_it_holds_a_named_value(db: Data
         assert ids(table_of(source).fetch_sync(request('id'), db.session, scope=limit)) == kept
 
 
+def test_a_limit_and_the_source_may_name_their_values_alike(db: Databases):
+    """PRD-F31: `:last` in the source and in a limit whose subquery compares with a column of the source. Catches the
+    right limit refused, since the subquery alone reads the source whole."""
+    source = select(people).where(people.c.id < bindparam('last', 4)).subquery('some')
+    noted = select(func.count()).select_from(notes).where(notes.c.person_id == source.c.id).scalar_subquery()
+    limit = and_(noted > 0, source.c.id < bindparam('last', 3))
+    assert ids(table_of(source).fetch_sync(request('id'), db.session, scope=limit)) == [1, 2]
+    table = table_of(source, base_filter=and_(noted > 0, text('some.id > :last').bindparams(last=0).params(last=1)))
+    assert ids(table.fetch_sync(request('id'), db.session, scope=limit)) == [2]
+
+
 def test_an_orm_option_in_a_limits_subquery_is_ignored_as_sqlalchemy_does(db: Databases):
     """PRD-F31: catches an error that names nothing."""
     read = select(Person.id).where(Person.id < 3).options(with_loader_criteria(Person, Person.id == 1))

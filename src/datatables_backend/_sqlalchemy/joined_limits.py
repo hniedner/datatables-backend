@@ -233,7 +233,7 @@ def with_own_binds[Expression](
     owned = _own_binds(found)
     copied = _copied(element, lambda each: owned.get(id(each)), held)
     _refuse_unread({named.key for named, _ in found}, element)
-    _settle(copied, _by_name_of(_valued(found, owned)), dialect)
+    _keep_params(copied, _kept(copied, _by_name_of(_valued(found, owned)), dialect, held))
     return cast('Expression', copied)
 
 
@@ -241,27 +241,38 @@ def _valued(found: list[_Found], owned: Mapping[int, _Named]) -> Iterator[tuple[
     return ((named.key, owned[id(named)].value) for named, _ in found)
 
 
-def _settle(copied: ClauseElement, values: Mapping[str, list[object]], dialect: Dialect) -> None:
-    """Take what ``.params()`` gave from ``copied``, whose own binds have the ``values`` now, but for a name that
-    SQLAlchemy keeps where it stands, by which that gets its value."""
-    kept = {bind.key for bind in _written(compiled_once(copied, dialect)[0])}.intersection(values)
-    if kept:
-        _refuse_other(copied, {name: values[name] for name in kept}, dialect)
-    _keep_params(copied, kept)
+def _kept(limit: ClauseElement, values: Mapping[str, list[object]], dialect: Dialect, held: _Held) -> set[str]:
+    """The names of ``values``, those that the own binds of ``limit`` have now, that SQLAlchemy keeps where they stand.
+
+    Raises:
+        SchemaError: such a name has another value there, which SQLAlchemy may send for it.
+    """
+    if values.keys().isdisjoint(bind.key for bind in _written(compiled_once(limit, dialect)[0])):
+        return set()
+    given = _by_params(limit)
+    written = _by_name(_not_of_the_source(limit.compile(dialect=dialect), held))
+    kept = values.keys() & written.keys()
+    for name in kept:
+        _refuse_several(name, [*values[name], *(given.get(name) or _values(written[name]))])
+    return kept
+
+
+def _refuse_several(name: str, values: list[object]) -> None:
+    if _several(values):
+        raise _two_values(name)
+
+
+def _not_of_the_source(compiled: Compiled, held: _Held) -> list[_Named]:
+    """The binds of ``compiled``, a limit alone, that no table of the source holds, which a limit alone reads whole."""
+    held_there = {id(each) for each in chain.from_iterable(map(iterate, held))}
+    return [bind for bind in _written(compiled) if id(bind) not in held_there]
 
 
 def _keep_params(limit: ClauseElement, kept: set[str]) -> None:
+    """Take what ``.params()`` gave from ``limit``, whose binds have it now, but for the ``kept`` names, by which these
+    get their value."""
     for each in filter(_params_of, iterate(limit)):
         setattr(each, _PARAMS, {name: value for name, value in _params_of(each).items() if name in kept})
-
-
-def _refuse_other(limit: ClauseElement, values: Mapping[str, list[object]], dialect: Dialect) -> None:
-    """Raise ``SchemaError`` where a name that SQLAlchemy keeps as it stands in ``limit`` has another value there than
-    in ``values``, which it may send for it."""
-    given, written = _by_params(limit), _by_name(_written(limit.compile(dialect=dialect)))
-    for name, own in values.items():
-        if _several([*own, *(given.get(name) or _values(written[name]))]):
-            raise _two_values(name)
 
 
 def _two_values(name: str) -> SchemaError:

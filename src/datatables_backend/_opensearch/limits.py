@@ -22,6 +22,7 @@ _AT_LEAST = frozenset(('minimum_should_match', 'minimumShouldMatch'))
 #: Every key of one, which tells it from a field named ``bool``
 _KEYS = _CLAUSES | _AT_LEAST | {'boost', '_name', 'adjust_pure_negative'}
 #: A ``minimum_should_match`` that is a number or a share of the clauses, ``0`` as text among them
+_AROUND = re.compile(r'\s*<\s*')
 _COUNT = re.compile(r'([+-]?\d+)(%?)')
 _BOUNDS = frozenset(('gt', 'gte', 'lt', 'lte', 'from', 'to'))
 
@@ -106,10 +107,21 @@ def _admits_all(query: object) -> bool:
 _HOLDING = {'constant_score': 'filter', 'dis_max': 'queries', 'boosting': 'positive', 'function_score': 'query'}
 
 
+#: A query that asks for nothing
+_EVERY: Query = {'bool': {}}
+
+
 def _held_in(named: Query) -> Iterator[object]:
     for name in _HOLDING.keys() & named.keys():
-        asked = named[name]
-        yield from _listed(cast('Query', asked).get(_HOLDING[name]) if isinstance(asked, dict) else None)
+        asked = cast('Query', named[name]) if isinstance(named[name], dict) else {}
+        held = asked.get(_HOLDING[name])
+        yield from _listed(_EVERY if held is None and _scores_all(name, asked) else held)
+
+
+def _scores_all(name: str, asked: Query) -> bool:
+    """Whether ``asked``, the query ``name`` without one of its own, shows every document: a ``function_score`` leaves
+    out those under a ``min_score`` alone."""
+    return name == 'function_score' and 'min_score' not in asked
 
 
 def _asks_nothing(clauses: Query) -> bool:
@@ -148,7 +160,8 @@ def _of_none(*, empty: bool, asks: bool) -> Iterator[str]:
 
 def _needed(asked: str, among: int) -> int:
     """How many of ``among`` clauses ``asked`` wants, as the engines read it; 1 for what they refuse."""
-    found = _COUNT.fullmatch(_rule_for(among, asked) if '<' in asked else asked.strip())
+    asked = _AROUND.sub('<', asked.strip())
+    found = _COUNT.fullmatch(_rule_for(among, asked) if '<' in asked else asked)
     return 1 if found is None else _counted(int(found[1]), among, share=bool(found[2]))
 
 

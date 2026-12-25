@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 _KNOWN = ('django.', 'pgvector.')
 #: What an expression of Django's writes as it is given, where the app gives it
 _GIVEN = frozenset(('template', 'function', 'arg_joiner'))
+#: What a field writes around a value of its own
+_PLACEHOLDERS = frozenset(('get_placeholder', 'get_placeholder_sql'))
 _CONNECTORS = frozenset(('+', '-', '*', '/', '^', '%%', '&', '|', '<<', '>>', '#'))
 
 
@@ -35,7 +37,7 @@ def holds_sql_text(query: DjangoQuery) -> bool:
 def _is_text(node: object) -> bool:
     if isinstance(node, RawSQL | ExtraWhere) or not type(node).__module__.startswith(_KNOWN):
         return True
-    return type(node) is Func or any(held(node) for held in (_is_given_text, _is_joined_by_text, _has_extra))
+    return type(node) is Func or any(held(node) for held in (_is_given_text, _is_joined_by_text, _has_extra, _by_field))
 
 
 def _has_extra(node: object) -> bool:
@@ -48,6 +50,18 @@ def _is_given_text(node: object) -> bool:
     given = cast('object', getattr(node, 'extra', None))
     own = (name for name in _GIVEN & vars(node).keys() if getattr(node, name) != getattr(type(node), name, None))
     return any(own) or (isinstance(given, dict) and not _GIVEN.isdisjoint(cast('dict[str, object]', given)))
+
+
+def _by_field(node: object) -> bool:
+    """Whether ``node`` is written by an ``as_sql`` put on it alone, or a value of it by a field class of the app's,
+    whose placeholder may be any SQL."""
+    held = vars(node)
+    return 'as_sql' in held or any(map(_writes_placeholders, (held.get('output_field'), held.get('target'))))
+
+
+def _writes_placeholders(field: object) -> bool:
+    written = (each for each in type(field).__mro__ if not each.__module__.startswith(_KNOWN))
+    return any(not _PLACEHOLDERS.isdisjoint(vars(each)) for each in written)
 
 
 def _is_joined_by_text(node: object) -> bool:

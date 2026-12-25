@@ -7,6 +7,7 @@ import json
 from types import MappingProxyType
 from typing import Any
 
+from bson import Decimal128
 import pytest
 
 from datatables_backend import SchemaError
@@ -110,6 +111,8 @@ _ANY: dict[str, list[dict[str, Any]]] = {
         {'dis_max': {'queries': [{'term': {'a': 1}}, {'bool': {}}]}},
         {'boosting': {'positive': {'bool': {}}, 'negative': {'term': {'a': 1}}, 'negative_boost': 0.5}},
         {'function_score': {'query': {'bool': {'filter': []}}, 'boost': 2}},
+        {'function_score': {'query': None}},
+        {'function_score': {'functions': []}},
         {'bool': {'should': [{'term': {'a': 1}}, {'bool': {'filter': []}}]}},
     ],
 }
@@ -140,6 +143,7 @@ async def test_a_limit_that_asks_for_nothing_is_refused_before_anything_is_sent(
         {'$expr': '$visible'},
         {'$expr': {'$or': []}},
         {'$expr': 0},
+        {'$expr': Decimal128('0')},
         {'$expr': None},
         {'$expr': {'$and': [{'$eq': ['$tenant', 1]}, True]}},
         {'$expr': False},
@@ -294,6 +298,10 @@ NO_LIMIT: list[tuple[dict[str, Any], str]] = [
     ),
     (
         {'bool': {'must': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': '3<1 0<-1'}},
+        'limits nothing',
+    ),
+    (
+        {'bool': {'must': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': ' 3 <1 0< 0'}},
         'limits nothing',
     ),
     ({'range': {'level': {'format': 'yyyy'}}}, 'no bound at all'),
