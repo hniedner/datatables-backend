@@ -1483,6 +1483,39 @@ def test_a_construct_for_one_database_is_written_for_it(db: Databases):
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=OnSQLite())) == [2]
 
 
+class EitherOnSQLite(OnSQLite):
+    pass
+
+
+@compiles(EitherOnSQLite, 'sqlite')
+def _either_on_sqlite(_element: EitherOnSQLite, _compiler: Any, **_kw: Any) -> str:
+    return 'people.id = 2 OR people.id = 3'
+
+
+def test_an_or_that_a_construct_writes_for_one_database_is_found_there(db: Databases):
+    """PRD-F31: a construct can be written once the database is known. Catches its `OR` sent beside another condition,
+    and the row of another tenant shown."""
+    with pytest.raises(SchemaError, match='with an OR beside another condition'):
+        limit = and_(EitherOnSQLite(), people.c.tenant == MINE)
+        table_of(people).fetch_sync(request('id'), db.session, scope=limit)
+
+
+def test_sql_text_of_the_source_is_not_taken_for_the_limits(db: Databases):
+    """PRD-F31: a limit reads the columns of a subquery that holds SQL text of its own. Catches the limit refused."""
+    rows = select(people).where(text('people.id = 1 OR people.id = 2'), people.c.id > 0).subquery()
+    assert ids(table_of(rows).fetch_sync(request('id'), db.session, scope=rows.c.id < 2)) == [1]
+
+
+@pytest.mark.parametrize('kept', [lambda c: c.label('x'), lambda c: type_coerce(c, Boolean)], ids=['label', 'type'])
+def test_an_or_of_sqlalchemys_under_a_label_or_a_type_is_answered(db: Databases, kept: Any):
+    """PRD-F31: SQLAlchemy writes these in parentheses beside another condition. Catches a right limit refused; under a
+    `not_()` it writes none around one with a type, `NOT a AND b`, which is refused."""
+    either = kept(or_(people.c.id == 1, people.c.id == 2))
+    read = people.c.id.in_(select(people.c.id).where(either, people.c.tenant == MINE).correlate(None))
+    for limit in (and_(either, people.c.tenant == MINE), and_(people.c.id > 1, either), read):
+        assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == db.paired(people, limit)
+
+
 def test_a_value_only_a_construct_of_the_apps_knows_is_not_sent_for_another(db: Databases):
     """PRD-F31: SQLAlchemy sends one value for a name, so the base filter's 1 would be the scope's 4. Catches rows the
     base filter leaves out. One such construct, or two of one value, answer."""

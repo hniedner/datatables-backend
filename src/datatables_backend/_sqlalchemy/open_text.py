@@ -140,8 +140,8 @@ def _ends(part: object, beside: object, dialect: Dialect | None) -> bool:
     ``AND`` too. A value that SQLAlchemy compares with 1, where a database has no boolean, may have one there: ``a OR
     b = 1`` is ``a OR b``, and what is around that is asked for it."""
     held, negated = _unwrapped(part), _is(beside, operators.inv, operators.is_false)
-    if held is not part and isinstance(held, BooleanClauseList):  # which SQLAlchemy writes without its parentheses
-        return len(held.clauses) > 1 and (negated or held.operator is operators.or_)
+    if negated and held is not part and isinstance(held, BooleanClauseList):
+        return True  # NOT a OR b, for a type_coerce()
     return re.search(_words(dialect, negated=negated), _open(_said(held, dialect), dialect), re.IGNORECASE) is not None
 
 
