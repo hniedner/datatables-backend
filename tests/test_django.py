@@ -890,17 +890,17 @@ def test_a_queryset_that_asks_the_session_shares_no_cache_entry(books: None, kin
     connection.ensure_connection()
     if connection.vendor != 'sqlite':
         pytest.skip('the function of the database is made on SQLite')
-    connection.connection.create_function('asking', -1, lambda *_given: asking[0])
-    asked = Func(function='asking', output_field=IntegerField())
+    connection.connection.create_function('who_asks', -1, lambda *_given: asking[0])
+    asked = Func(function='who_asks', output_field=IntegerField())
     m = orm()
     rows = {
-        'extra': m.Book.objects.extra(where=['id <= asking()']),
-        'raw': m.Book.objects.filter(id__lte=m.RawSQL('asking()', [])),
+        'extra': m.Book.objects.extra(where=['id <= who_asks()']),
+        'raw': m.Book.objects.filter(id__lte=m.RawSQL('who_asks()', [])),
         'func': m.Book.objects.filter(id__lte=asked),
-        'of-a-column': m.Book.objects.filter(id__lte=Func('id', function='asking', output_field=IntegerField())),
+        'of-a-column': m.Book.objects.filter(id__lte=Func('id', function='who_asks', output_field=IntegerField())),
         'in-a-when': m.Book.objects.annotate(mine=Case(When(id__lte=asked, then=1), default=0)).filter(mine=1),
         'in-an-or': m.Book.objects.filter(Q(id__lte=asked) | Q(id__gt=99)),
-        'in-a-subquery': m.Book.objects.filter(pk__in=m.Book.objects.extra(where=['id <= asking()'])),
+        'in-a-subquery': m.Book.objects.filter(pk__in=m.Book.objects.extra(where=['id <= who_asks()'])),
         'now': m.Book.objects.filter(stamped__lte=Now()),
     }[kind]
     table = django_table(
