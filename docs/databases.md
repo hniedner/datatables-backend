@@ -1403,6 +1403,15 @@ documents = SQLTable(documents_table, [Column('id'), Column('title')], full_text
 
 ## Every SQL database
 
+### A list of pairs as a limit fails beside pane counts on an old SQLAlchemy 2.0
+
+- **What you see:** with `base_filter` or `scope` a `tuple_(a, b).in_([(1, 1), (2, 0)])`, a request with SearchPanes'
+  `cascade` or `viewTotal` raises SQLAlchemy's `StatementError`: a statement that holds such a list twice fails there,
+  also without this library. No row is shown. Update SQLAlchemy, or write
+  `or_(and_(a == 1, b == 1), and_(a == 2, b == 0))`.
+- **How it is known:** MEASURED 2026-12-25 on SQLite: 2.0.45 fails, 2.0.59 and 2.1.10 answer.
+- **Requirement:** PRD-F31.
+
 ### What a database folds beyond ASCII letters and accents
 
 - **What you see:** the library asks the database to ignore case and adds no folding or collation of its own, so what
@@ -2586,6 +2595,15 @@ declared. CI's `mongodb` job runs `tests/test_mongodb_live.py` and `tests/test_r
 and 8.0.40; the measurements below are of those releases, MEASURED 2026-12-17 (on dtb-vm with PyMongo 4.20.3, then
 in CI) unless an entry says otherwise.
 
+### An order by 32 columns or more fails
+
+- **What you see:** MongoDB sorts by at most 32 fields, and the unique key is one of them. A request that orders by 32
+  columns or more of a table raises PyMongo's `OperationFailure` ("too many compound keys"), which your app answers as
+  a server error. DataTables sends so many only where a user adds each column to the order; set `orderable=False` on
+  columns nobody sorts by.
+- **How it is known:** MEASURED 2026-12-25 on 8.0.40: 31 columns are answered, 32 are not.
+- **Requirement:** PRD-C17.
+
 ### A search folds letters by simple case folding
 
 - **What you see:** a substring search and an exact match ignore case through the regular expression's `i` option,
@@ -2909,6 +2927,8 @@ in CI) unless an entry says otherwise.
   | 320 words of a letter or two over 3 columns | 11 s | 38 s | 53 s | 0.3 s | 0.6 s |
   | the same, each negated | 31 s | over 50 s | 71 s | refused | over 50 s |
   | 192 values of 255 characters | 0.3 s | 1.4 s | 0.8 s | 36 s | 49 s |
+
+  With option lists it needs far fewer rows, as each list is counted by a query of its own: 16 words over 59 columns with `cascade` and 50 lists, a request of 7 KB, took MongoDB 48 s on 20,000 documents and SQLite 7 s on 2,000 rows.
 
 - **What to do:** where people you do not trust reach the table, set the engine's time limit (the table above) and limit the requests of one user in your proxy or app. A time limit for a statement stops each of a request's statements, of which
   an answer with option lists has a few for each listed column.
