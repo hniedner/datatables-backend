@@ -2785,9 +2785,10 @@ async def test_a_value_that_is_read_when_it_is_sent_is_read_for_every_awaited_re
     """PRD-F31: the same through `fetch`. Catches the value sent as NULL, by the compiled statement of a request that
     gave the same condition a plain one."""
     asking: list[int] = [MINE]
-    limit = people.c.tenant.is_distinct_from(bindparam('me', callable_=lambda: asking[0]))
+    limit = people.c.tenant.is_distinct_from(bindparam('me', callable_=lambda: asking[0], type_=Integer))
     for asking[0] in (MINE, THEIRS, MINE):
-        plain = await db.answer('fetch', _cached(), request('id'), scope=people.c.tenant.is_distinct_from(asking[0]))
+        written = people.c.tenant.is_distinct_from(bindparam('me', asking[0]))
+        plain = await db.answer('fetch', _cached(), request('id'), scope=written)
         assert ids(await db.answer('fetch', _cached(), request('id'), scope=limit)) == ids(plain)
 
 
@@ -3004,6 +3005,17 @@ class Shouted(UserDefinedType[str]):
         return lambda value: value
 
 
+class StandsFor(TypeDecorator[str]):
+    """A type that says once the database is known which one it stands for."""
+
+    impl = String
+    cache_ok = True
+
+    @override
+    def load_dialect_impl(self, dialect: Any) -> Any:
+        return Masked()
+
+
 class Wrapping(TypeDecorator[str]):
     impl = Masked
     cache_ok = True
@@ -3017,6 +3029,7 @@ class Wrapping(TypeDecorator[str]):
         (Masked(), False),
         (Shouted(), False),
         (Wrapping(), False),
+        (StandsFor(), False),
         (ARRAY(Masked()), False),
         (ARRAY(String()), True),
         (String().with_variant(Masked(), 'postgresql'), False),
@@ -3027,6 +3040,7 @@ class Wrapping(TypeDecorator[str]):
         'reads',
         'reads-by-a-processor',
         'over-another',
+        'stands-for-another',
         'in-an-array',
         'array',
         'variant',
@@ -3112,7 +3126,8 @@ def test_a_cache_that_keeps_nothing_is_told_once(
     whose text may hold a value. Catches no word at all, and one on every request."""
     monkeypatch.setattr(running, '_uncached_logged', set[tuple[str, str]]())  # which other tests may have filled
     raw: Any = db.session.connection().connection.driver_connection
-    raw.create_function('of_nobody_known', 0, lambda: MINE)
+    for named in ('of_nobody_known', 'nor_known'):
+        raw.create_function(named, 0, lambda: MINE)
     table = _cached(base_filter=and_(people.c.tenant == func.of_nobody_known(), people.c.name != 'Zoe'))
     for _ in range(3):
         assert _shown(table, db.session)[0] == 2
@@ -3122,7 +3137,7 @@ def test_a_cache_that_keeps_nothing_is_told_once(
     ]
     assert ' of people ' in told[0].getMessage()
     monkeypatch.setattr(running, '_MOST_TOLD', len(running._uncached_logged))  # pyright: ignore[reportPrivateUsage]
-    _ = _shown(_cached(base_filter=people.c.tenant == func.abs(func.of_nobody_known())), db.session)
+    _ = _shown(_cached(base_filter=people.c.tenant == func.nor_known()), db.session)
     assert sum('datatables_cache_unused' in line for line in caplog.text.splitlines()) == len(told)
     assert 'of_nobody_known' in told[0].getMessage()
     assert 'Zoe' not in caplog.text
