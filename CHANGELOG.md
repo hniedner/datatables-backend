@@ -11,6 +11,10 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 found. The advisory [GHSA-5gm9-f46w-397w](https://github.com/hniedner/datatables-backend/security/advisories/GHSA-5gm9-f46w-397w) lists each case with its first version; its fix in 2.8.0 was incomplete. There is no fixed
 0.x or 1.x. Write `datatables-backend>=2.8.2,<3`: an exact pin or a lock file keeps the version it names.
 
+**Upgrade impact:** limits that showed more than they say, or whose meaning the library cannot tell, raise `SchemaError` now, and some totals and option lists are read on each request and kept in no cache. "What changes for you" lists each one and what to write instead.
+
+**Security:** this release fixes [GHSA-5gm9-f46w-397w](https://github.com/hniedner/datatables-backend/security/advisories/GHSA-5gm9-f46w-397w), in every version up to and including 2.8.1.
+
 **`{}` raises `SchemaError` now,** where the notes of 2.8.0 still say it means no limit. **From 2.7.0 or older, read "When you upgrade", "Two more limits that showed everything are refused" and "Upgrade impact" of 2.8.0 too:** what it refuses, this release refuses, and an app may not start until a limit is
 corrected.
 
