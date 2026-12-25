@@ -1414,6 +1414,7 @@ def test_a_value_as_a_limit_is_still_compared_with_true(db: Databases, limit: An
         and_(people.c.tenant, people.c.id > 0),
         or_(people.c.id == 1, and_(people.c.active, people.c.tenant)),
         not_(people.c.tenant),
+        or_(people.c.id == 1, people.c.tenant).label('x'),
         people.c.id.in_(select(notes.c.person_id).where(notes.c.person_id, notes.c.id > 0)),
     ],
     ids=lambda limit: str(limit).replace('\n', ' ')[:40],
@@ -1642,6 +1643,8 @@ def test_sql_text_with_an_or_beside_another_condition_is_refused(db: Databases, 
         (people.c.id.in_(select(profiles.c.person_id).where(text(f'user = {USER} OR person_id = 2'))), [1, 2]),
         (and_(text('people.id BETWEEN 2 AND 3'), people.c.tenant == THEIRS), [2]),
         (people.c.id.in_(select(Profile.person_id).where(text(f'user = {USER} OR person_id = 2'))), [1, 2]),
+        (and_(text('people.id > 1 /* one\nOR two */'), people.c.tenant == THEIRS), [2, 4]),
+        (not_(literal_column('people.id between 2\nAND 3', Boolean)), [1, 4]),
     ],
     ids=[
         'parentheses',
@@ -1653,6 +1656,8 @@ def test_sql_text_with_an_or_beside_another_condition_is_refused(db: Databases, 
         'alone-in-a-where',
         'between',
         'alone-over-a-mapped-class',
+        'a-comment-of-two-lines',
+        'a-between-of-two-lines',
     ],
 )
 def test_what_is_closed_in_itself_is_no_open_text(db: Databases, limit: Any, kept: list[int]):
@@ -2408,6 +2413,17 @@ def test_a_subquery_in_a_construct_of_the_apps_is_refused_beside_a_limit_that_jo
     assert ids(shown) == db.paired(people, joins)
 
 
+def test_a_search_that_reads_a_table_a_limit_joins_is_answered_beside_a_subquery(db: Databases):
+    """PRD-F31, PRD-F50: a pair may read the columns of a table that the base filter joined, whatever the scope is. Catches
+    it taken for a table the pair joins itself, which is refused beside a subquery."""
+    joins = and_(profiles.c.person_id == people.c.id, profiles.c.user == USER)
+    named = words_search(lambda words: (profiles.c.user == USER, people.c.id))
+    scope = people.c.id.in_(select(notes.c.person_id))
+    table = table_of(people, base_filter=joins, full_text_search=named)
+    found = table.fetch_sync(request('id'), db.session, scope=scope, query_text='any')
+    assert sorted(ids(found)) == db.paired(people, joins, scope)
+
+
 def test_a_list_of_two_types_over_one_column_is_kept_apart(db: Databases):
     """PRD-C19: two tables of one app declare a flag as a number and as a boolean, over one cache. Catches the list of
     the first shown by the second."""
@@ -2690,7 +2706,11 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('postgresql', 'tenant = ANY (ARRAY[current_user])', True),
         ('postgresql', "name = 'a\\' || current_user || '\\'", True),
         ('postgresql', "name = $a$'$a$ || current_user || $a$'$a$", True),
-        ('postgresql', "words @@ to_tsquery('simple', $1) AND tags @> $2 AND doc #>> '{a}' = 'current_user'", False),
+        (
+            'postgresql',
+            "words @@ to_tsquery('simple', $1) AND tags @> $2 AND doc #>> '{a}' = 'current_user'",
+            False,
+        ),
         ('postgresql', 'app.now() > made', True),
         ('oracle', "name = q'[']' || USER || q'[']'", True),
         ('oracle', "tenant = SYS_CONTEXT('app', 'tenant')", True),
@@ -2741,6 +2761,26 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('mysql', 'total(tenant)', True),
         ('oracle', 'role IN (SELECT role FROM session_roles)', True),
         ('postgresql', "tenant IN (SELECT setting FROM pg_settings WHERE name = 'app.tenant')", True),
+        ('postgresql', "tenant IN (SELECT setting FROM PG_SETTINGS WHERE name = 'app.tenant')", True),
+        ('oracle', 'id IN (SELECT n FROM USER_INDEXES)', True),
+        ('oracle', 'id IN (SELECT n FROM all_ind_columns)', True),
+        ('oracle', 'id IN (SELECT n FROM all_types)', True),
+        ('mssql', 'id IN (SELECT n FROM SYSDEVICES)', True),
+        ('mssql', 'id IN (SELECT n FROM sysfilegroups)', True),
+        ('mssql', 'id IN (SELECT n FROM sysopentapes)', True),
+        ('mssql', 'id IN (SELECT id FROM [sys].[dm_exec_sessions])', True),
+        ('mssql', 'tenant = @tenant', True),
+        ('mariadb', 'tenant = @tenant', True),
+        ('mariadb', 'SELECT user.id AS uid FROM user', False),
+        ('mariadb', 'match(title) against (?)', False),
+        ('mysql', '`current_user` = ?', False),
+        ('oracle', 'score(1) > 0', False),
+        ('mssql', 'datepart(year, made) = ?', False),
+        ('duckdb', 'list(tenant) = ?', False),
+        ('duckdb', 'tenant IN (SELECT unnest([current_user]))', True),
+        ('postgresql', "decode(name, 'hex') = $1", False),
+        ('postgresql', "st_point(1, 2) = place AND doc -> 'a' = $1", False),
+        ('sqlite', 'tenant=? AND max(id) - 1 > ?', False),
     ],
 )
 def test_sql_that_asks_who_the_user_is_is_told_from_sql_that_does_not(dialect: str, sql: str, asks: bool):
@@ -3069,7 +3109,21 @@ def test_a_list_that_a_type_of_the_apps_reads_is_kept_for_nobody(
     assert found == [['Ann', 'Bob', 'Cy', 'Dee'], ['***'] * 4]
 
 
-@pytest.mark.parametrize('stored', [-3, True, 2.5, -2.0, '5', b'5'], ids=repr)
+def test_a_stored_total_of_no_rows_is_a_total(db: Databases):
+    """PRD-C15: catches 0 taken for nothing stored, so that each request over an empty table counts again."""
+
+    class Empty:
+        def get(self, key: str) -> int:
+            return 0
+
+        def put(self, key: str, total: int) -> None:
+            pass
+
+    table = table_of(people, total_cache=Empty())
+    assert table.fetch_sync(request('id', column={'id': '1'}), db.session).recordsTotal == 0
+
+
+@pytest.mark.parametrize('stored', [-3, -1, True, 2.5, -2.0, '5', b'5'], ids=repr)
 def test_a_stored_total_that_is_no_count_is_counted_again(db: Databases, stored: Any):
     """PRD-C15: a store of the app's own (Redis gives text) hands back what it holds. Catches it shown as the total."""
 

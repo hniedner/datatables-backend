@@ -2378,3 +2378,11 @@ def deep_tree(levels: int, criteria: list[Any]) -> dict[str, Any]:
     for _ in range(levels):
         tree = {'criteria': [tree]}
     return tree
+
+
+def test_an_error_of_an_answer_the_app_builds_holds_no_value_of_it():
+    """PRD-E8: an app that builds a `DTResponse` itself and errs in it. Catches a row's value in the error, which its
+    log keeps."""
+    with pytest.raises(ValidationError) as refused:
+        DTResponse.model_validate({'draw': 1, 'recordsTotal': 1, 'recordsFiltered': 1, 'data': ['kiwi']})
+    assert 'kiwi' not in str(refused.value)
