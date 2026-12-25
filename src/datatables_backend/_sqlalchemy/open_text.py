@@ -29,18 +29,41 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import Dialect
     from sqlalchemy.sql import FromClause
 
+#: Where a word of SQL starts and ends: not in ``:case``, a value of that name, nor in ``docs.end`` or ``end$``
+_WORD, _END = r'(?<![\w$#@:.])', r'(?![\w$#])'
+_CASE, _CASE_END = f'{_WORD}case{_END}', f'{_WORD}end{_END}'
 #: A quoted text or name, a ``CASE`` with no other in it, and the innermost parentheses: what holds its own ``OR``
-_CLOSED = r"""|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\([^()'"`]*\)|\bcase\b(?:(?!\bcase\b)[^'"`()])*?\bend\b"""
+_CLOSED = (
+    r"""|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\([^()'"`]*\)|"""
+    + rf"""{_CASE}(?:(?!{_CASE})[^'"`()])*?{_CASE_END}"""
+)
 #: The same and a comment
 _UNREAD = re.compile(r'/\*.*?\*/|--[^\n]*' + _CLOSED, re.IGNORECASE | re.DOTALL)
 #: On MySQL and MariaDB, where ``--`` starts one only before a space, and what ``/*! ... */`` holds is run
 _UNREAD_MYSQL = re.compile(r'/\*(?!M?!).*?\*/|--(?=\s|$)[^\n]*' + _CLOSED, re.IGNORECASE | re.DOTALL)
-#: A column that is called ``case`` or ``end``
-_COLUMN = re.compile(r'\.\s*(?:case|end)\b', re.IGNORECASE)
+#: A column that is called ``case`` or ``end``, whose point may stand apart
+_COLUMN = re.compile(r'\.\s+(?:case|end)\b', re.IGNORECASE)
 #: What may hold a parenthesis in a way that is not read: half a quote, a backslash, a dollar quote, brackets
 _UNSURE = re.compile(r"""['"`\\$\[#]""")
+#: What a database reads as a quote or a comment besides: ``'it\'s'`` and ``#`` in MySQL, ``$$it's$$`` and ``E'it\'s'``
+#: in PostgreSQL, ``[it's]`` in SQL Server and SQLite, ``q'[it's]'`` in Oracle
+_ESCAPED = r"""'(?:[^'\\]|\\.|'')*'"""
+_MYSQL_QUOTES = _ESCAPED + r"""|"(?:[^"\\]|\\.|"")*"|#[^\n]*"""
+_DOLLARS = r'(?<![\w$])\$(\w*)\$.*?\$\1\$'
+_BRACKETS = r'\[(?:[^\]]|\]\])*\]'
+_ALSO_QUOTED = {
+    'mysql': _MYSQL_QUOTES,
+    'mariadb': _MYSQL_QUOTES,
+    'postgresql': rf'{_DOLLARS}|{_WORD}e{_ESCAPED}',
+    'duckdb': rf'{_DOLLARS}|{_WORD}e{_ESCAPED}',
+    'sqlite': _BRACKETS,
+    'mssql': _BRACKETS,
+    'oracle': _WORD + r"""n?q'(?:\[.*?\]|\(.*?\)|\{.*?\}|<.*?>|([^\s\[({<]).*?\1)'""",
+}
 #: The ``AND`` of a ``BETWEEN``, which joins no conditions
-_BETWEEN = re.compile(r'\bbetween\b(?:(?!\b(?:between|and|x?or)\b).)*\band\b', re.IGNORECASE | re.DOTALL)
+_BETWEEN = re.compile(
+    rf'{_WORD}between{_END}(?:(?!\b(?:between|and|x?or)\b).)*{_WORD}and{_END}', re.IGNORECASE | re.DOTALL
+)
 #: Before a word: its start, or a number, which some databases read apart from it (``1OR``)
 _START = r'(?:\b|(?<![\w$#])\d[\d.]*)'
 _OR = _START + r'x?or\b'
@@ -142,7 +165,8 @@ def _ends(part: object, beside: object, dialect: Dialect | None) -> bool:
     held, negated = _unwrapped(part), _is(beside, operators.inv, operators.is_false)
     if negated and isinstance(held, BooleanClauseList):
         return True  # NOT a OR b, for a type_coerce()
-    return re.search(_words(dialect, negated=negated), _open(_said(held, dialect), dialect), re.IGNORECASE) is not None
+    word = re.compile(_words(dialect, negated=negated), re.IGNORECASE)
+    return any(map(word.search, _readings(_said(held, dialect), dialect)))
 
 
 def _words(dialect: Dialect | None, *, negated: bool) -> str:
@@ -175,11 +199,20 @@ def written_alone(element: ClauseElement, dialect: Dialect) -> str:
         return ''
 
 
-def _open(sql: str, dialect: Dialect | None) -> str:
-    """``sql`` without what is closed in itself."""
+def _readings(sql: str, dialect: Dialect | None) -> Iterator[str]:
+    """What is open in ``sql`` as every database reads it, and as this one may, by its own quotes, which a setting of
+    the server can turn off: an ``OR`` in either is one."""
     if not sql:  # as for most parts, and a limit may have many
-        return sql
-    unread = _UNREAD_MYSQL if _is_mysql(dialect) else _UNREAD
+        return
+    yield _open(sql, dialect)
+    if dialect is not None and dialect.name in _ALSO_QUOTED and _UNSURE.search(sql):
+        yield _open(sql, dialect, _ALSO_QUOTED[dialect.name] + '|')
+
+
+def _open(sql: str, dialect: Dialect | None, quoted: str = '') -> str:
+    """``sql`` without what is closed in itself, and in the quotes of ``quoted``."""
+    read = _UNREAD_MYSQL if _is_mysql(dialect) else _UNREAD
+    unread = re.compile(quoted + read.pattern, read.flags) if quoted else read
     said, count = _COLUMN.sub('.?', sql), 1
     while count:
         said, count = unread.subn(' ? ', said)

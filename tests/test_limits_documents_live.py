@@ -160,6 +160,10 @@ class Store:
         """Fills the store with all documents, and each user's twin with the documents they may see."""
         raise NotImplementedError
 
+    def settle(self) -> None:
+        """Clears the twins of deleted documents, where the store keeps them: OpenSearch 2.19 once found none of a twin's
+        nearest among them, which are approximate."""
+
     def table(self, given: Case, user: int | None, options: dict[str, Any]) -> Any:
         """The table over the store (None) or over a user's twin."""
         raise NotImplementedError
@@ -187,7 +191,11 @@ def check(store: Store, given: Case, reached: Reached) -> None:
         return
     assert not refusable, f'{refusable} was taken for a limit'
     for user, answer in answers:
-        expected = sent(store.answer, store.table(given, user, {}), given)
+        twin = store.table(given, user, {})
+        expected = sent(store.answer, twin, given)
+        if given.search and answer != expected:
+            store.settle()
+            expected = sent(store.answer, twin, given)
         assert answer == expected, f'base filter {given.base}, scope {given.scopes[user]}'
         if len(views[user]) < len(rows) and expected.get('error') is None:
             reached.see('answered with rows left out', *changed_by(given, user, views[user], expected))
@@ -547,6 +555,11 @@ class SearchStore(Store):
         elif actions:
             answer = self.client.bulk(body=actions, params={'refresh': 'true'})
             assert not answer['errors'], answer
+
+    def settle(self) -> None:
+        for name in OWN_INDICES[1:]:
+            self.client.indices.forcemerge(index=name, params={} if ELASTIC else {'max_num_segments': 1})
+            self.client.indices.refresh(index=name)
 
     def _replacing(self, name: str, rows: list[Row]) -> Iterator[dict[str, Any]]:
         keys = {row['id'] for row in rows}

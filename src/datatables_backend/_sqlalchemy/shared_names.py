@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
@@ -187,8 +188,7 @@ def _are_of_a_kind(one: TypeEngine[object], other: TypeEngine[object]) -> bool:
 
 def _refuse_names_sent_alike(compiled: Compiled) -> None:
     """Raise ``SchemaError`` where a driver's own signs in names (``org.id``) make two of them one (``org_id``)."""
-    escaped = cast('Mapping[str, str]', getattr(compiled, 'escaped_bind_names', {}))
-    twice = next(_written_twice(compiled, escaped), None) if escaped else None
+    twice = next(_written_twice(compiled), None)
     if twice is not None:
         raise _sent_as_one(f'"{twice}"')
 
@@ -197,7 +197,8 @@ def _refuse_a_list_over_a_value(statement: ClauseElement, compiled: Compiled) ->
     """The same where SQLAlchemy gives a value of a list the name of another value (``named_apart``)."""
     binds = cast('Mapping[_Named, str]', getattr(compiled, 'bind_names', {}))
     lists = {name for bind, name in binds.items() if bind.expanding}
-    if lists.isdisjoint(chain.from_iterable(map(_stems, set(binds.values())))):
+    sent = _as_sent(compiled)
+    if set(map(sent, lists)).isdisjoint(chain.from_iterable(map(_stems, map(sent, set(binds.values()))))):
         return
     if _loses_a_value(cast('SQLCompiler', statement.compile(dialect=compiled.dialect)), lists):
         raise _sent_as_one('one name')
@@ -209,16 +210,25 @@ def _loses_a_value(fresh: SQLCompiler, lists: set[str]) -> bool:
     given = {name: [None] if name in lists else None for name in LIBRARY_NAMES & names}
     try:
         state = fresh.construct_expanded_state(given, escape_names=False)
-    except TypeError:  # a number that took the place of a list
+    except (TypeError, KeyError):  # a number that took the place of a list, or a list whose name another took
         return True
-    listed = list(chain.from_iterable(state.parameter_expansion.values()))
-    return len(cast('Mapping[str, object]', state.parameters)) < len(_sent_alone(fresh)) + len(listed)
+    listed = chain.from_iterable(state.parameter_expansion.values())
+    every = [*map(_as_sent(fresh), _sent_or_expanded(fresh)), *listed]
+    return len(set(every)) < len(every)
 
 
-def _sent_alone(fresh: SQLCompiler) -> set[str]:
-    """The names but those of lists and of values written into the SQL, as Oracle's numbers of a page."""
+def _as_sent(compiled: Compiled) -> Callable[[str], str]:
+    """What the driver gets for a name, of which SQLAlchemy 2.0 replaces some signs, as the point of ``org.id_1``; the
+    names of a list's values are made of the replaced one."""
+    escaped = cast('Mapping[str, str]', getattr(compiled, 'escaped_bind_names', {}))
+    return lambda name: escaped.get(name, name)
+
+
+def _sent_or_expanded(fresh: SQLCompiler) -> set[str]:
+    """The names but those of values written into the SQL, as Oracle's numbers of a page; also of lists, by which
+    SQLAlchemy asks for the list once the values of another are there."""
     binds = cast('Mapping[_Named, str]', fresh.bind_names).items()
-    return {name for bind, name in binds if not bind.expanding and bind not in fresh.literal_execute_params}
+    return {name for bind, name in binds if bind not in fresh.literal_execute_params}
 
 
 def _stems(name: str) -> Iterator[str]:
@@ -238,9 +248,9 @@ def _sent_as_one(name: str) -> SchemaError:
     )
 
 
-def _written_twice(compiled: Compiled, escaped: Mapping[str, str]) -> Iterator[str]:
+def _written_twice(compiled: Compiled) -> Iterator[str]:
     names = set(cast('Mapping[_Named, str]', getattr(compiled, 'bind_names', {})).values())
-    written = Counter(escaped.get(name, name) for name in names)
+    written = Counter(map(_as_sent(compiled), names))
     return (name for name, times in written.items() if times > 1)
 
 

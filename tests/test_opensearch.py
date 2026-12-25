@@ -3566,10 +3566,9 @@ async def test_a_search_the_cluster_finds_too_large_is_the_users_mistake(through
         params = request('title', search={'value': 'ann'})
         return await table.fetch(params, client) if through == 'async' else table.fetch_sync(params, client)
 
-    told = refused(
-        await fetched(fails('Query contains too many nested clauses; maxClauseCount is set to 1024')),
-        'request_too_large',
-    )
+    reason = 'Query contains too many nested clauses; maxClauseCount is set to 1024'
+    told = refused(await fetched(fails(reason)), 'request_too_large')
+    assert refused(await fetched(fails(reason, status=500)), 'request_too_large') == told  # OpenSearch 2.19
     assert 'more conditions than the search cluster takes' in told  # not the library's own number, which it is within
     with pytest.raises(TransportError):
         await fetched(fails('failed to parse'))

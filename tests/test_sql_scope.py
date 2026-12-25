@@ -1495,6 +1495,38 @@ def _either_on_sqlite(_element: EitherOnSQLite, _compiler: Any, **_kw: Any) -> s
     return 'people.id = 2 OR people.id = 3'
 
 
+def _named_as_words(sql: str) -> Any:
+    values = {'case': MINE, 'end': 3, 'between': 1}
+    return and_(text(sql).bindparams(**{n: v for n, v in values.items() if f':{n}' in sql}), people.c.id < 5)
+
+
+@pytest.mark.parametrize(
+    'limit',
+    [
+        _named_as_words('people.tenant = :case OR people.id = :end'),
+        _named_as_words('people.id = :end OR people.id = :case OR people.id = :end'),
+        _named_as_words('people.tenant = @case OR people.id = @end'),
+        _named_as_words('CASE WHEN people.id = 1 THEN 1 END = 1 OR people.id = :end'),
+        _named_as_words('people.id = :between OR people.id BETWEEN 2 AND 3'),
+        not_(literal_column('people.tenant = @between AND people.id > 0', Boolean)),
+    ],
+    ids=['both', 'the-end-first', 'of-another-database', 'after-a-case', 'before-a-between', 'not-a-between'],
+)
+def test_a_value_is_not_read_as_a_word_of_sql(db: Databases, limit: Any):
+    """PRD-F31: `text('owner = :case OR pinned = :end')`. Catches what stands between the two taken for a `CASE`, which holds
+    its own `OR`, and the rows of another tenant shown."""
+    with pytest.raises(SchemaError, match='with an OR beside another condition'):
+        table_of(people).fetch_sync(request('id'), db.session, scope=limit)
+
+
+def test_a_value_named_as_the_end_of_a_case_is_answered_inside_one(db: Databases):
+    """PRD-F31: catches a right limit refused, whose `CASE` was taken to end at `:end`."""
+    chosen = text('CASE WHEN people.id = :end OR people.id = 1 THEN 1 ELSE 0 END = 1').bindparams(end=3)
+    limit = and_(chosen, people.c.id < 5)
+    assert db.paired(people, limit) == [1, 3]
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == [1, 3]
+
+
 def test_an_or_that_a_construct_writes_for_one_database_is_found_there(db: Databases):
     """PRD-F31: a construct can be written once the database is known. Catches its `OR` sent beside another condition,
     and the row of another tenant shown."""
@@ -2282,6 +2314,31 @@ def test_two_limits_whose_names_the_driver_takes_for_one(db: Databases, named: b
         assert ids(answer) == [1]
 
 
+def test_a_list_and_a_value_whose_names_the_driver_takes_for_one(db: Databases):
+    """PRD-F31: SQLAlchemy 2.0 names the values of a list of `org.id` `org_id_1_1`, and that of a column `org_id_1` the
+    same, also inside one limit. Catches the row of another tenant shown, 3 for 1, and Python's own error."""
+    owned = Table('owned', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('org.id', Integer),
+                  SQLColumn('org_id_1', Integer), SQLColumn('org.id_1', Integer))  # fmt: skip
+    owned.create(db.session.connection())
+    db.session.execute(text('INSERT INTO owned VALUES (1, 3, 1, 1), (2, 2, 1, 1), (3, 3, 3, 3), (4, 1, 2, 2)'))
+    of = owned.c
+    listed = of['org.id'].in_([3])
+    for one, other, kept in (
+        (listed, of.org_id_1 == 1, [1]),
+        (listed, of['org.id_1'] == 1, [1]),
+        (of['org.id'].in_([3, 2]), of['org.id_1'].in_([1]), [1, 2]),
+        (listed, of.org_id_1.in_([1]), [1]),
+    ):
+        table = SQLTable(owned, [Column('id')], base_filter=one, total_cache=TotalCache(60))
+        for asked, scope in ((table, other), (SQLTable(owned, [Column('id')]), and_(one, other))):
+            try:
+                answer = asked.fetch_sync(request('id'), db.session, scope=scope)
+            except SchemaError as refused:
+                assert 'both sent as' in str(refused)
+            else:
+                assert ids(answer) == kept
+
+
 #: Two columns, the second named as SQLAlchemy names a value of the first
 numbered = Table(
     'numbered', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('team', String(20)),
@@ -2691,6 +2748,29 @@ async def test_a_session_whose_listener_changes_statements_shares_no_cache_entry
     for asking[0], names in ((1, 1), (3, 3)):
         answer = await db.answer(entry, table, params)
         assert (answer.recordsTotal, len((answer.columnControl or {})['name'])) == (asking[0], names)
+
+
+def test_a_session_inside_a_class_of_the_apps_shares_no_cache_entry(db: Databases):
+    """PRD-C15: a class of the app's that hands calls on to a session does not show its listeners. Catches one user's
+    total shown to the next."""
+
+    class Around:
+        def __init__(self, session: Session) -> None:
+            self._session = session
+            self.execute, self.scalar, self.connection = session.execute, session.scalar, session.connection
+            self.get_bind = session.get_bind
+
+    asking = [1]
+
+    def limited(state: Any) -> None:
+        state.statement = state.statement.options(with_loader_criteria(Person, Person.id <= asking[0]))
+
+    event.listen(db.session, 'do_orm_execute', limited)
+    table = SQLTable(select(Person).subquery(), [Column('id')], total_cache=TotalCache(60))
+    totals = []
+    for asking[0] in (1, 3):
+        totals.append(table.fetch_sync(request('id'), typing_cast('Any', Around(db.session))).recordsTotal)
+    assert totals == [1, 3]
 
 
 def test_an_engine_whose_listener_changes_statements_shares_no_cache_entry(

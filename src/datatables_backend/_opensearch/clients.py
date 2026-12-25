@@ -207,8 +207,10 @@ def bad_request(error: Exception) -> bool:
 
 def too_many_clauses(error: Exception) -> bool:
     """Whether the engine refused the search for the number of its clauses (``maxClauseCount``), of which it counts more
-    than the budget does (PRD-C17): two for a word on a ``text+keyword`` column, one for each word of a phrase."""
-    return bad_request(error) and 'maxClauseCount' in repr(error)
+    than the budget does (PRD-C17): two for a word on a ``text+keyword`` column, one for each word of a phrase.
+    OpenSearch 2 says so with a 500."""
+    told = repr(error)
+    return 'too many nested clauses' in told or (bad_request(error) and 'maxClauseCount' in told)
 
 
 def sorts_dates_as_text(error: Exception) -> bool:

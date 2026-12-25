@@ -1105,6 +1105,26 @@ def test_a_wrapped_condition_with_an_or_ends_no_condition_around_it(leg: Leg, na
     refused_for_text(lambda: shown(leg, WRAPPED[name].write(lambda column: docs.c[column])))
 
 
+#: Text with a quote in it as each database alone writes it, twice, so that the two quotes are not a pair for the others
+QUOTED = {
+    'mysql': (r"s <> 'it\'s' OR t <> 'a\'b'", "tenant = 1 # it's\n OR tenant = 2 # it's\n"),
+    'mariadb': (r"s <> 'it\'s' OR t <> 'a\'b'", "tenant = 1 # it's\n OR tenant = 2 # it's\n"),
+    'postgresql': ("s <> $$it's$$ OR t <> $a$it's$a$", r"s <> E'it\'s' OR t <> e'a\'b'"),
+    'duckdb': ("s <> $$it's$$ OR t <> $a$it's$a$",),
+    'oracle': ("s <> q'[it's]' OR t <> q'!it's!'",),
+    'sqlite': ("tenant = 1 AS [it's] OR tenant = 2 AS [it's]",),
+    'mssql': ("tenant = [it's] OR tenant = [it's]",),
+}
+
+
+def test_an_or_between_quotes_that_only_one_database_reads_is_found_there(leg: Leg):
+    """PRD-F31: catches an `OR` that stands outside the quotes taken for a part of one, as the rest of the databases would
+    read it, and every tenant's rows shown."""
+    for sql in QUOTED[leg.engine.dialect.name]:
+        crowded = and_(literal_column(sql, Boolean), docs.c.id > 0)
+        refused_for_text(lambda limit=crowded: shown(leg, limit))
+
+
 def test_a_value_given_by_a_callable_is_read_after_a_plain_one(leg: Leg):
     """PRD-F31: `bindparam('id', callable_=...)` limits as the value it gives, also where the same condition with a plain
     value was sent before. Catches SQLAlchemy's kept statement used for it: NULL is sent, and `is_distinct_from` shows

@@ -43,7 +43,7 @@ def filter_limit(limit: object, argument: str) -> Query | None:
 
 def _joins_no_list(query: object) -> bool:
     joined = cast('Query', query).items() if isinstance(query, dict) else ()
-    return any(_is_no_list(asked) for name, asked in joined if name in _JOINING)
+    return any(_is_no_list(asked) if name in _JOINING else _joins_no_list(_part_of(asked)) for name, asked in joined)
 
 
 def _is_no_list(asked: object) -> bool:
@@ -53,11 +53,28 @@ def _is_no_list(asked: object) -> bool:
 def _holds_an_open_or(query: object) -> bool:
     """Whether an ``$or`` in ``query``, beside other conditions too, has a part that every document meets."""
     joined = cast('Query', query).items() if isinstance(query, dict) else ()
-    return any(_is_an_open_or(name, asked) for name, asked in joined if name in _JOINING)
+    return any(_is_an_open_or(name, asked) for name, asked in joined)
 
 
 def _is_an_open_or(name: str, asked: object) -> bool:
+    if name not in _JOINING:
+        return _computes_an_open_or(asked) if name == '$expr' else _holds_an_open_or(_part_of(asked))
     return (name == '$or' and _holds_for_all(name, asked)) or any(map(_holds_an_open_or, cast('list[object]', asked)))
+
+
+def _computes_an_open_or(expression: object) -> bool:
+    """The same in the expression of an ``$expr``."""
+    joined = cast('Query', expression).items() if isinstance(expression, dict) else ()
+    return any(_is_an_open_or_of(name, asked) for name, asked in joined if name in _JOINING)
+
+
+def _is_an_open_or_of(operator: str, asked: object) -> bool:
+    return (operator == '$or' and _is_true_by(operator, asked)) or any(map(_computes_an_open_or, _each(asked)))
+
+
+def _part_of(asked: object) -> object:
+    """The filter that an ``$elemMatch`` of a field has for a part of it; None where ``asked`` holds none."""
+    return cast('Query', asked).get('$elemMatch') if isinstance(asked, dict) else None
 
 
 def _admits_all(query: object) -> bool:
@@ -92,5 +109,9 @@ def _is_false(value: object) -> bool:
 
 
 def _is_true_by(operator: str, asked: object) -> bool:
-    parts = cast('list[object]', asked) if isinstance(asked, list) else [asked]
-    return operator in _JOINING and _JOINING[operator](map(_is_true, parts))
+    return operator in _JOINING and _JOINING[operator](map(_is_true, _each(asked)))
+
+
+def _each(asked: object) -> list[object]:
+    """What an operator of an expression takes: MongoDB reads one thing as a list of one."""
+    return cast('list[object]', asked) if isinstance(asked, list) else [asked]

@@ -142,7 +142,11 @@ async def test_a_limit_that_asks_for_nothing_is_refused_before_anything_is_sent(
         table(kind, base_filter=limit)
 
 
-@pytest.mark.parametrize('limit', [{'$or': None}, {'$and': None}, {'$or': [{'$and': {'tenant': 1}}]}], ids=repr)
+@pytest.mark.parametrize(
+    'limit',
+    [{'$or': None}, {'$and': None}, {'$or': [{'$and': {'tenant': 1}}]}, {'readers': {'$elemMatch': {'$or': None}}}],
+    ids=repr,
+)
 async def test_an_or_of_no_list_is_refused_with_the_argument_named(limit: dict[str, Any]):
     """PRD-F31: `{'$or': teams}` where the user's teams are None. Catches Python's own error, which names nothing."""
     refused, sent = await answer('mongodb', 'fetch', table('mongodb'), scope=limit)
@@ -156,6 +160,11 @@ async def test_an_or_of_no_list_is_refused_with_the_argument_named(limit: dict[s
         {'tenant': 1, '$or': [{'owner': 1}, {}]},
         {'$and': [{'tenant': 1}, {'$or': [{'owner': 1}, {'$comment': 'x'}]}]},
         {'$or': [{'tenant': 1, '$or': [{'owner': 1}, {}]}, {'owner': 2}]},
+        {'tenant': 1, '$expr': {'$or': [{'$eq': ['$owner', 2]}, {'$and': []}]}},
+        {'tenant': 1, '$expr': {'$and': [{'$eq': ['$owner', 2]}, {'$or': [{'$eq': ['$level', 2]}, True]}]}},
+        {'tenant': 1, '$expr': {'$or': True}},
+        {'readers': {'$elemMatch': {'level': 1, '$or': [{'user': 1}, {}]}}},
+        {'tenant': 1, 'readers': {'$elemMatch': {'parts': {'$elemMatch': {'level': 1, '$or': [{}, {'user': 1}]}}}}},
     ],
     ids=repr,
 )
@@ -175,6 +184,9 @@ async def test_an_or_with_a_part_that_asks_for_nothing_is_refused_beside_another
         {'$expr': '$visible'},
         {'readers': {'$elemMatch': {'user': 1}}},
         {'levels': {'$elemMatch': {'$gt': 1}}},
+        {'readers': {'$elemMatch': {'level': 1, '$or': [{'user': 1}, {'user': 2}]}}},
+        {'tenant': 1, '$expr': {'$or': [{'$eq': ['$owner', 1]}, {'$eq': ['$owner', 2]}, False]}},
+        {'tenant': 1, '$expr': {'$and': {'$or': [{'$eq': ['$owner', 1]}, 0]}}},
         {'readers': {'$elemMatch': {}, '$size': 2}},
         {'tenant': 1, '$and': [{}]},
         {'$expr': {'$or': []}},
