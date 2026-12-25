@@ -195,7 +195,10 @@ def _loses_a_value(fresh: SQLCompiler, lists: set[str]) -> bool:
     names = set(cast('Mapping[_Named, str]', fresh.bind_names).values())
     # the library's own names have their values when the statement runs
     given = {name: [None] if name in lists else None for name in LIBRARY_NAMES & names}
-    state = fresh.construct_expanded_state(given, escape_names=False)
+    try:
+        state = fresh.construct_expanded_state(given, escape_names=False)
+    except TypeError:  # a number that took the place of a list
+        return True
     listed = list(chain.from_iterable(state.parameter_expansion.values()))
     return len(cast('Mapping[str, object]', state.parameters)) < len(names - lists) + len(listed)
 

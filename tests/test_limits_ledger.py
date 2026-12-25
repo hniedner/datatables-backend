@@ -194,6 +194,8 @@ FOUND: dict[str, Found] = {
     'wave 1 A: a subquery in a subquery': Found(_pinned, _tied_to_nothing),
     'S5: not exists over the chunks': Found(
         _pinned, lambda u: ~exists().where(chunks.c.doc_id == _OF.id, chunks.c.author == u)),
+    'round 4: a subquery over the table that a search joins': Found(_pinned, lambda u: ~exists().where(
+        shares.c.shared_id == _OF.id, shares.c.reader == users.c.user_id, users.c.realm == u)),
     # what is no condition
     'wave 1 C: a value for a condition': Found(_pinned, lambda u: _OF.tenant, refused=True),
     'wave 1 D: a not_() of nothing': Found(_pinned, lambda u: not_(and_(true(), _OF.id < 0)) if u == 1 else true()),
@@ -229,6 +231,15 @@ def table_of(base: Any, *, texts: bool, **caches: Any) -> SQLTable:
     return SQLTable(docs, COLUMNS, unique_key='id', base_filter=base, **(ranked if texts else {}), **caches)
 
 
+def by_owner(words: Any) -> tuple[Any, Any]:
+    """A full-text pair that joins the owner of each document, for a word in the document."""
+    return and_(users.c.user_id == docs.c.owner, docs.c.s.contains(words)), func.length(docs.c.s)
+
+
+def joining(base: Any) -> SQLTable:
+    return SQLTable(docs, COLUMNS, unique_key='id', base_filter=base, full_text_search=FullTextSearch(by_owner))
+
+
 def shown(answer: DTResponse) -> tuple[set[int], int, int]:
     return {int(row['id']) for row in answer.data}, answer.recordsTotal, answer.recordsFiltered
 
@@ -259,6 +270,9 @@ def test_no_find_shows_a_row_again(ledger: Leg, name: str, turned: bool):
             assert shown(whole) == (both, len(both), len(both))
             ranked = texted.fetch_sync(WHOLE, connection, scope=scope(u), query_text='red')
             assert shown(ranked) == (both & red, len(both), len(both & red))
+            matched = both & alone(connection, by_owner('e')[0])
+            joined = joining(base(u)).fetch_sync(WHOLE, connection, scope=scope(u), query_text='e')
+            assert shown(joined) == (matched, len(both), len(matched))
 
 
 def test_a_lateral_over_the_chunks_is_not_read_beside_them(ledger: Leg):

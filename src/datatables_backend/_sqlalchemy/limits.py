@@ -85,7 +85,10 @@ _JOINING = frozenset(
 #: What a message calls a table SQLAlchemy names only in the statement
 UNNAMED = 'an unnamed subquery or alias'
 #: What a message adds to a table named as the source is, as one made from another ``MetaData``
-_ANOTHER = ' (another table object of that name than the source)'
+_ANOTHER = (
+    ' (another table object of that name than the source; .params() copies a subquery, so give a value of a limit by '
+    'bindparam(name, value) or write the value itself)'
+)
 #: What it adds to a ``lateral()``. In an ``exists()`` SQLAlchemy writes one without its tie to the source, so it
 #: holds for every row or for none, and nothing refuses that
 _LATERAL = (

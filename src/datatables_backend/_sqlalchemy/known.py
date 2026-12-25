@@ -48,7 +48,7 @@ _CLASSES = frozenset(
         (
             selectable,
             'TableClause Alias Subquery CTE Join Select CompoundSelect ScalarSelect Exists SelectStatementGrouping '
-            'FromGrouping TableSample Values ScalarValues Lateral TableValuedAlias',
+            'FromGrouping TableSample Values ScalarValues Lateral TableValuedAlias _OffsetLimitParam',
         ),
     )
     for name in names.split()

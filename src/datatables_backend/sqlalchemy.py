@@ -106,6 +106,7 @@ from ._sqlalchemy.joined_limits import grouped
 from ._sqlalchemy.joined_limits import set_apart
 from ._sqlalchemy.known import unknown_part
 from ._sqlalchemy.limits import check_limit
+from ._sqlalchemy.limits import joined_by
 from ._sqlalchemy.limits import own_tables
 from ._sqlalchemy.limits import plain_element
 from ._sqlalchemy.limits import refuse_a_table_tied
@@ -1124,10 +1125,7 @@ class SQLTable:
         child = self._child if child is None else child
         if child is None:
             return rows
-        key, conditions = self._tie_breakers[0], rows._where_criteria  # pyright: ignore[reportPrivateUsage]
-        alone = cast('RowsSelect', cast('object', select(key).select_from(self._source)))
-        alone = alone.where(*set_apart(conditions, key, self._source))
-        return alone.join(child.source, child.source.columns[child.parent_key] == key)
+        return self._apart(rows).join(child.source, child.source.columns[child.parent_key] == self._tie_breakers[0])
 
     def _drawn_key(self, dialect: Dialect) -> Expr:
         """The key column as a draw reads it and the page reads it back: as the driver reads it on SQLite, where the
@@ -1148,6 +1146,7 @@ class SQLTable:
         match = _beside_others(match, "full_text_search's query", own, dialect)
         key = self._drawn_key(dialect)
         if self._child_text is None:
+            rows = self._beside_a_search(rows, cast('tuple[ClauseElement, ...]', (match, score)))
             # best first, a NULL score last, written as each database takes it (MySQL and SQL Server have no NULLS LAST)
             matched = rows.with_only_columns(key.label('k')).where(match).order_by(self._by(score, True, dialect), key)
             matched = matched.limit(nearest.top_k)
@@ -1156,6 +1155,19 @@ class SQLTable:
             best_first = partial(self._by, descending=True, dialect=dialect)
             matched = best_children(scored.where(match), nearest.top_k, best_first, unflattened=_unflattened(dialect))
         return replace(nearest, text=matched, words=text)
+
+    def _beside_a_search(self, rows: RowsSelect, pair: tuple[ClauseElement, ...]) -> RowsSelect:
+        """``rows`` as they stand beside a full-text ``pair``: where it joins a table that no limit joins, a subquery of
+        a limit over that table would look at the one joined row (``set_apart``)."""
+        conditions = rows._where_criteria  # pyright: ignore[reportPrivateUsage]
+        reads_more = joined_by(pair, self._source) - joined_by(conditions, self._source)
+        return self._apart(rows) if reads_more else rows
+
+    def _apart(self, rows: RowsSelect) -> RowsSelect:
+        """The keys of ``rows``, whose conditions stand as they do beside a table that is joined (``set_apart``)."""
+        key, conditions = self._tie_breakers[0], rows._where_criteria  # pyright: ignore[reportPrivateUsage]
+        alone = cast('RowsSelect', cast('object', select(key).select_from(self._source)))
+        return alone.where(*set_apart(conditions, key, self._source))
 
     def _in_draw(self, dialect: Dialect, *, by_vector: bool) -> ColumnElement[bool]:
         """The rows whose key is among a draw's keys, a query vector's (``by_vector``) or a query text alone's, bound as

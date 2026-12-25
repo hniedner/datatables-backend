@@ -969,6 +969,16 @@ time and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the ru
   `DTB_SQL_ASYNC_URL` unset, and the async tests skip there with the reason.
 - **Requirement:** PRD-A12.
 
+### A text search fails with SQLAlchemy 2.0
+
+- **What you see:** a word in the search box, or a "contains" filter, raises DuckDB's "Invalid escape string". Use
+  SQLAlchemy 2.1.
+- **Example:** `select(docs).where(docs.c.title.like('a%', escape='\\'))` fails too, without this library: SQLAlchemy 2.0
+  writes the escape as two backslashes, and DuckDB takes one character.
+- **How it is known:** MEASURED 2026-12-25 with SQLAlchemy 2.0.45, DuckDB 2.0.1 and duckdb-engine 0.17.0; 2.1.10 answers it.
+  CI's `duckdb` job runs 2.1.
+- **Requirement:** PRD-F23.
+
 ### A number wider than DuckDB compares with the column is refused
 
 - **What you see:** DuckDB compares two decimals in one type of at most 38 digits, with the more digits before the

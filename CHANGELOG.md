@@ -41,11 +41,12 @@ one that is refused may not start. What the names of values and constructs of yo
 | from 2.7.0 or older: a limit on another table than the source ("which is not the source of this table") | the database pairs each row with every row of it | `docs.c.id.in_(select(shares.c.doc_id).where(...))` |
 | from 2.7.0 or older: `or_(*[])` or an empty `should` for a user of no team ("an or_() of no conditions") | it is left out | `docs.c.team_id.in_(teams)`, `terms` |
 | SQL text that closes a parenthesis it does not open: `text("a = 1) OR (b = 2")` ("closes a parenthesis it does not open") | the limit stands in parentheses, which the text would end | a pair for each |
-| beside `ChildVectors` or `ChildText`, a limit that joins a table to the source, as `shares.c.doc_id == docs.c.id`, and a subquery or SQL text in any limit, or one that joins a `lateral()` ("Beside child_vectors or child_text the library cannot keep both together") | the joined table's rows would stand under one limit and not the other | read it in a subquery, `docs.c.id.in_(select(shares.c.doc_id).where(...))` |
+| beside `ChildVectors`, `ChildText` or a `full_text_search` that joins a table itself, a limit that joins a table to the source, as `shares.c.doc_id == docs.c.id`, and a subquery or SQL text in any limit, or one that joins a `lateral()` ("the library cannot keep both together") | the joined table's rows would stand under one limit and not the other | read it in a subquery, `docs.c.id.in_(select(shares.c.doc_id).where(...))` |
 | in a `DjangoTable`, SQL text with a column that two of its tables have, without its table, beside `select_related()` or an order by a relation: `extra(where=["tenant = 1"])` (an error of the database: ambiguous) | the join was left out before; now the QuerySet is run as Django writes it, which has it | name the table: `app_order.tenant = 1` |
+| `.params()` on a limit over a subquery source: `(rows.c.tenant == bindparam("t")).params(t=1)` ("another table object of that name than the source") | `.params()` copies the subquery, and the copy is another table | `bindparam("t", 1)`, or the value itself |
 | two `cte()` of one name in two limits | SQLAlchemy cannot write them | no name: `.cte()` |
 
-**What gets slower:** a total and an option list are read on each request, and kept in no cache, where a limit holds SQL text, a construct of your own, a type of your own that writes SQL, a `bindparam(callable_=...)`, or a function or an operator the library does not know. (`text("1 = 1")` for an admin is SQL text too: pass `None`.) It cannot tell whether that
+**What gets slower:** a total and an option list are read on each request, and kept in no cache, where a limit holds SQL text, a construct of your own, a type of your own that writes SQL, a `bindparam(callable_=...)` (SQLAlchemy writes one for `Doc.owner == user`, `Doc.readers.contains(user)` and `with_parent()`: compare the keys, `Doc.owner_id == user.id`), or a function or an operator the library does not know. (`text("1 = 1")` for an admin is SQL text too: pass `None`.) It cannot tell whether that
 asks the database who the user is. In a `DjangoTable` SQL text keeps its cache, unless it calls a function or an operator that is not known. **The option list of a column whose type is a class of yours that changes a value as it is read** (`process_result_value`) is read on each request too, whatever the limit: the value may depend on who asks. Your log has the WARNING `datatables_cache_unused` once for each table and cause, and names both. Every request also takes the library longer, as it reads the limits and writes each statement out for the key of a cache: with a short limit about a millisecond more for a `SQLTable` and two to three for a `DjangoTable` on a laptop, beside the time of the database. A long limit costs more: with a cache, 5,000 values in one `in_()` took 28 ms for 6 in 2.7.0, and an `or_()` of 400 pairs 110 ms for 17. So write many values as one `in_()`, or as a subquery, `in_(select(...))`. To get the cache back, write the limit with columns and the user's value: `docs.c.tenant == user.tenant`.
 
 **Known limits.** What a limit made of your own SQL means, the library cannot judge, before or after this release: `text("tenant = tenant")` limits nothing, and nobody is told. Inside your own `and_()`, `not_()` or `where()`, SQL text means what SQLAlchemy writes:
@@ -54,6 +55,7 @@ the library refuses an `OR` there that it can see, and does not find the others:
 - `scope=user.tenant and {...}`, which is `None` for a user whose tenant is `None`, and shows every row;
 - a view, row-level security, a temporary table, a role or a search path that decides by user: use no cache on such a table;
 - an `exists()` that compares with no column of the source: it holds for every row or for none;
+- two limits that join the same table, as `shares.c.doc_id == docs.c.id` in both: they look at one row of it, and leave out a document that two rows of it let through. Use `docs.c.id.in_(select(...))` in one;
 - a `unique_key` that two tenants share, by which a chunk table finds the other tenant's chunks;
 - a fault of the database: Oracle leaves out rows of `(a OR b) IS NULL` ([the form that works](docs/databases.md#a-or-b-is-null-leaves-out-rows-on-oracle)).
 
@@ -71,6 +73,7 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 | `:name` or `bindparam('name'` in two limits, or in a limit and the source, or without a value | `SQLTable` | the value of one was used for both |
 | two columns of which one is named as the other with `_` and a number (`team`, `team_1`), and SQLAlchemy before 2.0.56 or 2.1.6 | `SQLTable` | **a user's choice in a filter shows them another tenant's rows** |
 | a `not_in(` or `~exists(` in one limit over a table that the other limit joins | `SQLTable` | rows that the first is to hide |
+| a `full_text_search` whose condition joins a table that a subquery of a limit reads beside one more | `SQLTable` | hidden rows were counted: a user could guess words of theirs |
 | a limit that reads the table of `ChildVectors` or `ChildText` and one more in a `not_in(` | `SQLTable` | hidden rows were counted |
 | a `unique_key` that two tenants' rows can share, with `distance_column` or a chunk's columns | `SQLTable` | the distance or chunk of the other tenant's row |
 | a limit without a comparison, as `scope=docs.c.tenant` | `SQLTable` on SQLite, DuckDB, MySQL | every row whose value is not 0 |
@@ -100,6 +103,8 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 - What a user chooses in a filter takes no value of a limit. SQLAlchemy before 2.0.56 and 2.1.6 names the values of a list of `team` as the value of a column `team_1`, and sent one for both: with `scope=docs.c.team_1 == 'mine'` the choice of a `team` in SearchPanes
   showed that team's rows. The library's values have names of their own now.
 - A table that one limit joins is not read in a subquery of the other: a `~exists()` over it and one more table found only the joined row, and a document blocked for somebody was shown.
+- A `full_text_search` that joins a table reads the rows under the limits first. With a match that joins the owner of each document, a scope as `~exists().where(shares.c.doc_id == docs.c.id, shares.c.person_id == people.c.id, people.c.external)`
+  looked at the joined owner alone: `recordsFiltered` counted hidden documents that a user's word is in, so their text could be guessed.
 - A `bindparam(callable_=...)` is asked on each request. Where the same limit had come with a plain value before, `NULL` was sent for it.
 - A subquery over the chunk table of `ChildVectors` or `ChildText` reads all of it beside a `query_vector` or a `query_text`, unless you tie it to that table yourself (`correlate(...)`): use an alias then. Before, a `not_in(select(...))` could hide too little and count too much.
 - The distance of a row is read under the limits.

@@ -1731,6 +1731,15 @@ def nearest_noted(children: Sequence[Noted], distance: Distance) -> dict[int, tu
     return best
 
 
+async def test_a_scope_that_is_false_shows_nothing_beside_a_distance_of_the_nearest_child(sqlite_vec: VecEngines):
+    """PRD-F31: `scope=False`, as `user.is_admin` gives it, beside child vectors and a distance. Catches an error."""
+    noted_family(sqlite_vec, OWN_KEY, NOTED_PARENTS, NOTED_CHILDREN, [0.0, 0.0, 0.0])
+    for response in await answered(
+        by_nearest_child(OWN_KEY), sqlite_vec, request(*NAMES), scope=False, **nearest(QUERY)
+    ):
+        assert (response.data, response.recordsTotal, response.recordsFiltered) == ([], 0, 0)
+
+
 def close_to(gap: float | None) -> object:
     """``gap`` as a distance sqlite-vec computes in float32 equals it, None as None."""
     return None if gap is None else pytest.approx(gap, rel=1e-6, abs=1e-6)

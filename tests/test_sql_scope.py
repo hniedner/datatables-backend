@@ -2300,6 +2300,7 @@ def test_a_list_of_one_limit_takes_no_value_of_the_other(teams_of_two: Session):
     for base, scope, kept in (
         (one, numbered.c.team_1 == 'blue', [3]),
         (named, numbered.c.team == bindparam('mine_1', 'blue'), [2, 4]),
+        (type_coerce(numbered.c.team, Integer).in_([5, 6]), type_coerce(numbered.c.team_1, Integer).in_([7]), []),
     ):
         try:
             answer = SQLTable(numbered, [Column('id')], base_filter=base).fetch_sync(
@@ -2916,9 +2917,10 @@ def test_a_stored_total_that_is_no_count_is_counted_again(db: Databases, stored:
     [
         func.to_tsvector('simple', people.c.name).bool_op('@@')(func.to_tsquery('ann')),
         people.c.tenant == any_(postgresql.array([1, 2])),
+        people.c.id.in_(select(people.c.id).order_by(people.c.id).limit(3)),
         func.current_date() > people.c.tenant,
     ],
-    ids=['full text', 'an array', 'the day'],
+    ids=['full text', 'an array', 'a number of rows', 'the day'],
 )
 def test_a_common_limit_that_answers_everybody_alike_keeps_its_cache(limit: Any):
     """PRD-C15: catches a total counted again on each request without a reason, where 2.7.0 kept it. Not through the
