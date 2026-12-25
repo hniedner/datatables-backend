@@ -29,6 +29,7 @@ from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import ColumnElement
+from sqlalchemy import Connection
 from sqlalchemy import Date
 from sqlalchemy import DateTime
 from sqlalchemy import Engine
@@ -1646,6 +1647,7 @@ def test_sql_text_with_an_or_beside_another_condition_is_refused(db: Databases, 
         (people.c.id.in_(select(Profile.person_id).where(text(f'user = {USER} OR person_id = 2'))), [1, 2]),
         (and_(text('people.id > 1 /* one\nOR two */'), people.c.tenant == THEIRS), [2, 4]),
         (not_(literal_column('people.id between 2\nAND 3', Boolean)), [1, 4]),
+        (not_((people.c.id == 1).label('one')), [2, 3, 4]),
     ],
     ids=[
         'parentheses',
@@ -1659,6 +1661,7 @@ def test_sql_text_with_an_or_beside_another_condition_is_refused(db: Databases, 
         'alone-over-a-mapped-class',
         'a-comment-of-two-lines',
         'a-between-of-two-lines',
+        'not-a-label',
     ],
 )
 def test_what_is_closed_in_itself_is_no_open_text(db: Databases, limit: Any, kept: list[int]):
@@ -1719,8 +1722,13 @@ def test_a_callable_under_one_name_beside_columns_of_two_types_is_refused(db: Da
         assert ids(kept) == [1, 2]
     with pytest.raises(SchemaError, match='compared with columns of two types'):
         table_of(people).fetch_sync(request('id'), db.session, scope=limit(cast(people.c.id, Numeric)))
-    with pytest.raises(SchemaError, match='compared with columns of two types'):
-        table_of(people).fetch_sync(request('id'), db.session, scope=limit(type_coerce(people.c.tenant, Mine())))
+    whole = type('Whole', (Integer,), {'cache_ok': True})  # a type of the app's that is no decorator
+    for own_type in (Mine(), whole()):
+        with pytest.raises(SchemaError, match='compared with columns of two types'):
+            table_of(people).fetch_sync(request('id'), db.session, scope=limit(type_coerce(people.c.tenant, own_type)))
+    given: dict[str, Any] = {'callable_': lambda: 0}
+    own = [type_coerce(each, Mine()) == bindparam('me', **given) for each in (people.c.tenant, people.c.team_id)]
+    _ = table_of(people).fetch_sync(request('id'), db.session, scope=or_(*own))
 
 
 @pytest.mark.parametrize('name', ['dtb_nearest_keys', 'dtb_request', 'dtb_query_text', 'dtb_query_vector'])
@@ -2427,9 +2435,13 @@ def test_a_subquery_in_a_construct_of_the_apps_is_refused_beside_a_limit_that_jo
     for base, scope in ((Hidden(~group), joins), (joins, Hidden(~group))):
         with pytest.raises(SchemaError, match='joins profiles to the source, and a subquery of'):
             table_of(people, base_filter=base).fetch_sync(request('id'), db.session, scope=scope)
-    simple = Hidden(people.c.id > 0)
-    shown = table_of(people, base_filter=joins).fetch_sync(request('id'), db.session, scope=simple)
-    assert ids(shown) == db.paired(people, joins)
+    with pytest.raises(SchemaError, match='joins profiles to the source, and a subquery of'):
+        table_of(people, base_filter=joins).fetch_sync(
+            request('id'), db.session, scope=InAStatement()
+        )  # nobody can tell
+    for scope in (Hidden(people.c.id > 0), and_(joins, Hidden(~group)), and_(joins, ~group)):
+        shown = table_of(people, base_filter=joins).fetch_sync(request('id'), db.session, scope=scope)
+        assert ids(shown) == db.paired(people, joins, scope)
 
 
 def test_a_search_that_reads_a_table_a_limit_joins_is_answered_beside_a_subquery(db: Databases):
@@ -2653,9 +2665,14 @@ async def test_a_session_whose_listener_changes_statements_shares_no_cache_entry
         assert (answer.recordsTotal, len((answer.columnControl or {})['name'])) == (asking[0], names)
 
 
-def test_an_engine_whose_listener_changes_statements_shares_no_cache_entry(db: Databases):
+def test_an_engine_whose_listener_changes_statements_shares_no_cache_entry(
+    db: Databases, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
     """PRD-C15: the same by `before_execute` of an engine. Catches one user's total shown to the next."""
+    monkeypatch.setattr(running, '_uncached_logged', set[tuple[str, str]]())  # which other tests may have filled
     asking, engine = [1], db.session.connection().engine
+    _ = SQLTable(people, [Column('id')], total_cache=TotalCache(60)).fetch_sync(request('id'), db.session)
+    assert 'datatables_cache_unused' not in caplog.text
 
     def limited(_connection: Any, statement: Any, values: Any, given: Any, _options: Any) -> Any:
         of_people = isinstance(statement, Select) and people in statement.get_final_froms()
@@ -2668,6 +2685,7 @@ def test_an_engine_whose_listener_changes_statements_shares_no_cache_entry(db: D
         totals.append(table.fetch_sync(request('id'), db.session).recordsTotal)
     event.remove(engine, 'before_execute', limited)
     assert totals == [1, 3]
+    assert 'by a before_execute listener of the engine' in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -3128,6 +3146,22 @@ def test_a_list_that_a_type_of_the_apps_reads_is_kept_for_nobody(
     assert found == [['Ann', 'Bob', 'Cy', 'Dee'], ['***'] * 4]
 
 
+def test_a_source_of_another_kind_keeps_nothing(db: Databases):
+    """PRD-C15: an object of the app's around a connection, which does not say whose data it reads. Catches a total kept
+    for it, and an error."""
+
+    class Around:
+        def __init__(self, connection: Connection) -> None:
+            self.execute, self.dialect = connection.execute, connection.dialect
+
+    table = table_of(people, total_cache=TotalCache(60))
+    source = typing_cast('Any', Around(db.session.connection()))
+    for _ in range(2):
+        db.sent.clear()
+        assert table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), source).recordsTotal == len(EVERY)
+        assert sum('count(' in each for each in db.sent) == 2
+
+
 def test_a_stored_total_of_no_rows_is_a_total(db: Databases):
     """PRD-C15: catches 0 taken for nothing stored, so that each request over an empty table counts again."""
 
@@ -3139,7 +3173,7 @@ def test_a_stored_total_of_no_rows_is_a_total(db: Databases):
             pass
 
     table = table_of(people, total_cache=Empty())
-    assert table.fetch_sync(request('id', column={'id': '1'}), db.session).recordsTotal == 0
+    assert table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session).recordsTotal == 0
 
 
 @pytest.mark.parametrize('stored', [-3, -1, True, 2.5, -2.0, '5', b'5'], ids=repr)
@@ -3154,7 +3188,7 @@ def test_a_stored_total_that_is_no_count_is_counted_again(db: Databases, stored:
             pass
 
     table = table_of(people, total_cache=Wrong())
-    assert table.fetch_sync(request('id', column={'id': '1'}), db.session).recordsTotal == len(EVERY)
+    assert table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session).recordsTotal == len(EVERY)
 
 
 @pytest.mark.parametrize(
