@@ -268,8 +268,8 @@ type Sent = list[tuple[str, tuple[Any, ...]]]
 
 
 def _unnumbered(sql: str) -> str:
-    """``sql`` without the numbers SQLAlchemy gives names, which count from the statement's start."""
-    return re.sub(r'(?<=\w)_\d+\b', '_', sql)
+    """``sql`` without the numbers SQLAlchemy gives names and DuckDB its values, which count from the statement's start."""
+    return re.sub(r'\$\d+', '$', re.sub(r'(?<=\w)_\d+\b', '_', sql))
 
 
 def _values(given: Any) -> tuple[Any, ...]:

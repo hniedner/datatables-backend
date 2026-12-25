@@ -36,11 +36,10 @@ from .._plan import check_name
 from .._plan import declared_key
 from .._plan import one_backend
 from ..protocol import SchemaError
+from .shared_names import QUERY_TEXT
 from .stored import Expr
 from .stored import sql_type_name
 from .stored import stored_type
-from .vector import QUERY_TEXT
-from .vector import TextQuery
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -50,6 +49,7 @@ if TYPE_CHECKING:
     from ..columns import Column
     from ..columns import ColumnType
     from ..columns import VectorSearch
+    from .vector import TextQuery
 
 #: A base filter or a scope: an expression (a mapped class's attribute too), or SQL text in ``text()``, which
 #: SQLAlchemy reads as a condition

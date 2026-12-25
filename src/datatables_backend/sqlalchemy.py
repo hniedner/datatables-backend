@@ -102,7 +102,6 @@ from ._sqlalchemy.exact import refuse_unanswered
 from ._sqlalchemy.inside import Probed
 from ._sqlalchemy.inside import seen_inside
 from ._sqlalchemy.joined_limits import grouped
-from ._sqlalchemy.joined_limits import refuse_shared_names
 from ._sqlalchemy.joined_limits import set_apart
 from ._sqlalchemy.known import asks_when_sent
 from ._sqlalchemy.known import unknown_part
@@ -135,6 +134,9 @@ from ._sqlalchemy.running import dialect_of
 from ._sqlalchemy.running import is_shown_alike
 from ._sqlalchemy.running import note_untested
 from ._sqlalchemy.running import statements_key
+from ._sqlalchemy.shared_names import NEAREST_KEYS
+from ._sqlalchemy.shared_names import QUERY_TEXT
+from ._sqlalchemy.shared_names import refuse_shared_names
 from ._sqlalchemy.stored import Expr
 from ._sqlalchemy.stored import RowsSelect
 from ._sqlalchemy.stored import as_stored
@@ -142,11 +144,8 @@ from ._sqlalchemy.stored import as_variant
 from ._sqlalchemy.stored import impl_of
 from ._sqlalchemy.stored import sql_type_name
 from ._sqlalchemy.stored import stored_type
-from ._sqlalchemy.vector import LIBRARY_NAMES
 from ._sqlalchemy.vector import LOST_ROWS
-from ._sqlalchemy.vector import NEAREST_KEYS
 from ._sqlalchemy.vector import PROBE_ROWS
-from ._sqlalchemy.vector import QUERY_TEXT
 from ._sqlalchemy.vector import Filtered
 from ._sqlalchemy.vector import Indexed
 from ._sqlalchemy.vector import Nearest
@@ -1161,7 +1160,6 @@ class SQLTable:
             scored = self._with_children(rows, self._child_text).with_only_columns(key.label('k'), score.label('s'))
             best_first = partial(self._by, descending=True, dialect=dialect)
             matched = best_children(scored.where(match), nearest.top_k, best_first, unflattened=_unflattened(dialect))
-        refuse_shared_names(matched, dialect, LIBRARY_NAMES)
         return replace(nearest, text=matched, words=text)
 
     def _in_draw(self, dialect: Dialect, *, by_vector: bool) -> ColumnElement[bool]:

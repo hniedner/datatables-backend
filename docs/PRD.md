@@ -1366,9 +1366,11 @@ source's columns where the condition reads a table the source is made from.
 
 On SQL each limit stands in parentheses of its own, as the app wrote it: the library changes nothing inside it and keeps
 no copy, so that it means beside another limit, the request's conditions and a joined child table what it means to
-SQLAlchemy alone. What would mean something else raises `SchemaError` before a statement runs: SQL text, an operator or
+SQLAlchemy alone. What would mean something else raises `SchemaError` before the statement that holds it runs, of the
+limits before any: SQL text, an operator or
 a construct of the app's with an `OR` outside parentheses beside another condition of a limit or under a `not_()`; a
-name that stands for two values in the limits and the source, for which SQLAlchemy sends one; a named value that is
+name that stands for two values in one statement, whatever place of a table the app wrote it in, for which SQLAlchemy
+sends one; a named value that is
 given none; a value of a type known to be no boolean in place of a condition; SQL text that closes a parenthesis it
 does not open; beside a joined child table, a table that a limit joins to the source where any limit holds a subquery,
 SQL text or a construct of the app's. A type or a construct of the app's is asked for its SQL for the request's own

@@ -81,6 +81,7 @@ from datatables_backend import SchemaError
 from datatables_backend import TotalCache
 from datatables_backend import VectorSearch
 from datatables_backend._sqlalchemy import running
+from datatables_backend._sqlalchemy.compiled import COMPILED
 from datatables_backend._sqlalchemy.joined_limits import grouped
 from datatables_backend._sqlalchemy.session import asks_the_session
 from datatables_backend.sqlalchemy import ChildText
@@ -1954,7 +1955,13 @@ async def test_a_type_of_the_apps_is_asked_for_the_connected_database_alone(
 
 
 #: A row and its two pages, each with a text and a vector
-readers = Table('readers', MetaData(), SQLColumn('id', Integer, primary_key=True))
+readers = Table(
+    'readers',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True),
+    SQLColumn('name', String(20)),
+    SQLColumn('mail', String(20)),
+)
 pages = Table(
     'pages',
     readers.metadata,
@@ -1969,7 +1976,7 @@ pages = Table(
 def paged(sqlite_vec: VecEngines) -> VecEngines:
     with sqlite_vec.engine.begin() as connection:
         readers.metadata.create_all(connection)
-        connection.execute(readers.insert(), [{'id': 1}, {'id': 2}])
+        connection.execute(readers.insert(), [{'id': n, 'name': 'ann', 'mail': 'a'} for n in (1, 2)])
         rows = [
             {'id': n, 'reader_id': 1 + n % 2, 'body': f'kiwi {n}', 'embedding': struct.pack('<3f', n, 1, 0)}
             for n in range(1, 5)
@@ -1984,24 +1991,62 @@ def _named(value: int) -> Any:
 
 #: Each place of a table where an app writes SQL, by what it is given: a condition that holds for every row
 WRITTEN: dict[str, Callable[[Any], dict[str, Any]]] = {
-    'the source': lambda held: {'source': select(readers).where(held).subquery('readers')},
+    'the source': lambda held: {'source': held},
     'the base filter': lambda held: {'base_filter': held},
     'the scope': lambda held: {'scope': held},
     'the child table of the vectors': lambda held: {'vectors': select(pages).where(held).subquery('pages')},
     'the child table of the texts': lambda held: {'texts': select(pages).where(held).subquery('pages')},
     'the match': lambda held: {'match': held},
     'the score': lambda held: {'score': case((held, 1), else_=0)},
+    'the type of a shown column': lambda held: {'shown': held},
+    'the type of a searched value': lambda held: {'searched': held},
 }
-#: Two that no statement of the library holds together
-_APART = [{'the child table of the vectors', one} for one in ('the match', 'the score')]
+#: Of the places below, each stands in one statement of the library, with the source and the limits alone
+_TOGETHER = [
+    {'the match', 'the score', 'the child table of the texts'},
+    {'the type of a shown column', 'the type of a searched value'},
+]
+_LIMITS = {'the source', 'the base filter', 'the scope'}
+#: The two child tables, which the check of the limits reads together
+_CHILDREN = {'the child table of the vectors', 'the child table of the texts'}
+
+
+def _meet(one: str, other: str) -> bool:
+    pair = {one, other}
+    return len(pair) == 2 and (bool(pair & _LIMITS) or any(pair <= each for each in (*_TOGETHER, _CHILDREN)))
+
+
+class Sealed(String):
+    """What a database compares by SQL with a value of its own, as a key that opens it."""
+
+    def __init__(self, held: Any) -> None:
+        super().__init__(20)
+        self.held = held
+
+    def bind_expression(self, bindvalue: Any) -> Any:
+        return case((self.held, bindvalue), else_=None)
+
+
+class Opened(String):
+    """What a database reads so."""
+
+    def __init__(self, held: Any) -> None:
+        super().__init__(20)
+        self.held = held
+
+    def column_expression(self, colexpr: Any) -> Any:
+        return case((self.held, colexpr), else_=None)
 
 
 def _written(places: dict[str, Any]) -> tuple[SQLTable, dict[str, Any]]:
     given = {name: value for place, held in places.items() for name, value in WRITTEN[place](held).items()}
-    source, texts, vectors = given.get('source', readers), given.get('texts', pages), given.get('vectors', pages)
+    typed = Table('readers', MetaData(), SQLColumn('id', Integer, primary_key=True),
+                  SQLColumn('name', Opened(given['shown']) if 'shown' in given else String(20)), SQLColumn('mail', Sealed(given['searched']) if 'searched' in given else String(20)))  # fmt: skip
+    source = select(typed).where(given['source']).subquery('readers') if 'source' in given else typed
+    texts, vectors = given.get('texts', pages), given.get('vectors', pages)
     table = SQLTable(
         source,
-        [Column('id')],
+        [Column('id'), Column('name'), Column('mail', fold_case=False)],
         unique_key='id',
         base_filter=given.get('base_filter'),
         full_text_search=words_search(
@@ -2014,7 +2059,12 @@ def _written(places: dict[str, Any]) -> tuple[SQLTable, dict[str, Any]]:
         vector_search=VectorSearch('embedding', 3),
         child_vectors=ChildVectors(vectors, 'reader_id'),
     )
-    return table, {'scope': given.get('scope')}
+    return table, {'scope': given.get('scope'), 'query_text': 'kiwi', **nearest([1.0, 0.0, 0.0])}
+
+
+#: A search that compares a value of the column's own type
+_BY_MAIL = request('id', 'name', 'mail', searchBuilder={'logic': 'AND', 'criteria': [
+    {'condition': '=', 'origData': 'mail', 'type': 'string', 'value1': 'a', 'value': ['a']}]})  # fmt: skip
 
 
 @pytest.mark.parametrize('one', WRITTEN)
@@ -2023,31 +2073,27 @@ def test_a_name_in_any_two_places_of_a_table_stands_for_one_value(paged: VecEngi
     """PRD-F31: SQLAlchemy sends one value for a name of a statement, wherever the app wrote it. Catches a place that the
     check leaves out, as the child table of a query vector was: the scope's value then chose the chunks, and hidden
     ones were shown; and one value under one name refused."""
-    beside = {'query_text': 'kiwi', **nearest([1.0, 0.0, 0.0])}
-    alike = {place: _named(0) < 1 for place in (one, other)}
     with Session(paged.engine) as session:
-        table, scope = _written(alike)
-        assert ids(table.fetch_sync(request('id'), session, **scope, **beside)) != []
-        if one == other or {one, other} in _APART:
-            return
-        table, scope = _written({one: _named(0) < 1, other: _named(-1) < 1})
-        with pytest.raises(SchemaError, match='are named "lvl"'):
-            table.fetch_sync(request('id'), session, **scope, **beside)
+        table, given = _written({place: _named(0) < 1 for place in (one, other)})
+        assert ids(table.fetch_sync(_BY_MAIL, session, **given)) == [1, 2]
+        assert any(0 in values for _, values, _ in paged.sent)
+        table, given = _written({one: _named(0) < 1, other: _named(-1) < 1})
+        if _meet(one, other):
+            with pytest.raises(SchemaError, match='are named "lvl"'):
+                table.fetch_sync(_BY_MAIL, session, **given)
 
 
-@pytest.mark.parametrize('place', WRITTEN)
+@pytest.mark.parametrize('place', [place for place in WRITTEN if 'type' not in place])  # SQLAlchemy keeps a type's SQL
 def test_a_value_of_a_callable_is_asked_for_in_every_place_of_a_table(paged: VecEngines, place: str):
     """PRD-F31: SQLAlchemy sends NULL for a `callable_` where it kept the same statement with a plain value. Catches a
     place whose statements still come from there: `:lvl IS NULL OR ...` then holds for everybody."""
-    beside = {'query_text': 'kiwi', **nearest([1.0, 0.0, 0.0])}
     sent = []
     for value in (_named(5), bindparam('lvl', callable_=lambda: 5, type_=Integer)):
-        held = or_(value.is_(None), value < 1)  # for no row
-        table, scope = _written({place: held})
+        table, given = _written({place: or_(value.is_(None), value < 1)})  # for no row
         paged.sent.clear()
         with Session(paged.engine) as session:
-            table.fetch_sync(request('id'), session, **scope, **beside)
-        sent.append([[one for one in given if not isinstance(one, memoryview)] for _, given, _ in paged.sent])
+            table.fetch_sync(_BY_MAIL, session, **given)
+        sent.append([[one for one in values if not isinstance(one, memoryview)] for _, values, _ in paged.sent])
     assert sent[0] == sent[1]
 
 
@@ -2275,7 +2321,7 @@ def test_two_limits_that_give_two_names_their_values_the_other_way_round_share_n
 
     table = _cached()
     for order in (('me', 'other'), ('other', 'me'), ('me', 'other')):
-        running._COMPILED.clear()  # pyright: ignore[reportPrivateUsage]  # as after many other statements
+        COMPILED.clear()  # as after many other statements
         fresh = _shown(_cached(), db.session, scope=between(*order))
         assert _shown(table, db.session, scope=between(*order)) == fresh
 

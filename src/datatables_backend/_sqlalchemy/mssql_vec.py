@@ -36,7 +36,7 @@ from sqlalchemy.types import UserDefinedType
 from ..protocol import SchemaError
 from .ranked import key_kind
 from .running import translated_schema
-from .vector import NEAREST_KEYS
+from .shared_names import NEAREST_KEYS
 from .vector import table_names
 
 if TYPE_CHECKING:

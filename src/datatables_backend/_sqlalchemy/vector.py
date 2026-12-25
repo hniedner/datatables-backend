@@ -22,6 +22,7 @@ from sqlalchemy import true
 from sqlalchemy.sql.elements import ColumnElement
 
 from ..columns import VectorSearch
+from .shared_names import NEAREST_KEYS
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
@@ -41,13 +42,6 @@ log = logging.getLogger('datatables_backend')
 
 #: A query vector as floats, with the table's declaration of its vector column (PRD-F49)
 type Query = tuple[VectorSearch, tuple[float, ...]]
-#: The bound parameter of the keys of a query vector's draw that the page reads (PRD-F49); the vector's own is
-#: ``pgvector.QUERY_VECTOR``
-NEAREST_KEYS = 'dtb_nearest_keys'
-#: The bind parameter the full-text query is built over, in place of the text (PRD-F50)
-QUERY_TEXT = 'dtb_query_text'
-#: The names of the library's own values, which no limit may use: these, the vector's and that of a draw's number
-LIBRARY_NAMES = frozenset((NEAREST_KEYS, QUERY_TEXT, 'dtb_query_vector', 'dtb_request'))
 #: A full-text query as SQL: its match condition and its score, a higher score ranking better (PRD-F50)
 type TextQuery = tuple[ColumnElement[bool], ColumnElement[object]]
 #: The most rows with a vector a filtered draw above the bound is answered exactly for (PRD-C21); child rows under child

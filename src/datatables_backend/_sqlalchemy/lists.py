@@ -11,7 +11,7 @@ from .._lists import Counted
 from .._lists import kept_list
 from ..cache import KeptList
 from ..columns import Column
-from .vector import NEAREST_KEYS
+from .shared_names import NEAREST_KEYS
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

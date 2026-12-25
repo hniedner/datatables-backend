@@ -18,7 +18,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.sql.functions import Function
 
 from ..protocol import SchemaError
-from .vector import NEAREST_KEYS
+from .shared_names import NEAREST_KEYS
 
 if TYPE_CHECKING:
     from collections.abc import Callable

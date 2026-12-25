@@ -32,7 +32,7 @@ from datatables_backend import FullTextSearch
 from datatables_backend import OptionsCache
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
-from datatables_backend._sqlalchemy import running
+from datatables_backend._sqlalchemy.compiled import COMPILED
 from datatables_backend._sqlalchemy.joined_limits import grouped
 from datatables_backend.sqlalchemy import ChildText
 from datatables_backend.sqlalchemy import SQLTable
@@ -281,7 +281,7 @@ def test_a_sequence_of_limits_and_users_is_answered_as_without_a_cache(leg: Leg,
         for step in [*steps, *steps]:
             leg.asks[0] = step.user
             if step.forgets:
-                running._COMPILED.clear()  # pyright: ignore[reportPrivateUsage]  # as after many other statements
+                COMPILED.clear()  # as after many other statements
             options: dict[str, Any] = {'cache_namespace': 'crm-primary'} if step.named else {}
             for params in (SEARCHED, WHOLE):
                 uncached = plain.fetch_sync(params, connection, scope=_of(step))
