@@ -1228,6 +1228,16 @@ def test_what_ends_a_condition_in_another_way_is_refused(leg: Leg):
             shown(leg, and_(limit, docs.c.tenant == 1))
 
 
+def test_a_not_behind_a_comparison_is_refused_on_oracle_alone(leg: Leg):
+    """PRD-F31: SQLite reads `b = NOT (...)` as it stands. Catches a right limit refused there."""
+    if leg.engine.dialect.name != 'sqlite':
+        pytest.skip('MySQL has no such form, and Oracle reads another')
+    with leg.engine.begin() as connection:
+        filled(connection, store_of(UNFILTERED.rows, SEEDS))
+    plain, inner = shown(leg, text('b = NOT (tenant = 2)'), text('b = (NOT (tenant = 2))'))
+    assert plain == inner != []
+
+
 def test_a_construct_that_a_later_sqlalchemy_brings_is_read_by_the_sql_it_gives(leg: Leg):
     """PRD-F31: a class of SQLAlchemy's that the library does not know may hold SQL text of the app's, as `tstring()`
     did when it came. Catches it taken for one that writes none, and shown beside another condition."""
