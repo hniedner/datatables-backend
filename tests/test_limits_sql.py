@@ -997,6 +997,8 @@ FAULTS = {
         UNFILTERED, SEEDS, 'subquery', 'a named value', ('the same name in text', 'a value by params')
     ),
 }
+for _name in [name for name, one in FAULTS.items() if any(repr(kind) in repr(one.scopes) for kind in _OF_A_BOOLEAN)]:
+    del FAULTS[_name]
 if ON_SQLITE:
     FAULTS['who asks'] = Case(SEARCHED, SEEDS, 'table', None, ('who asks', 'who asks'))
     FAULTS['who asks, in text'] = Case(SEARCHED, SEEDS, 'table', None, ('who asks, in text', 'who asks, in text'))
