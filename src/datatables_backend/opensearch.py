@@ -131,7 +131,7 @@ from ._opensearch.vector_check import scripts_answered
 from ._opensearch.vector_check import scripts_answered_async
 from ._opensearch.vector_check import vector_fits
 from ._opensearch.vector_check import vector_not_checked
-from ._plan import REQUEST_TOO_LARGE
+from ._plan import TOO_LARGE_FOR_THE_CLUSTER
 from ._plan import Filter
 from ._plan import Group
 from ._plan import Mistakes
@@ -622,7 +622,7 @@ class SearchTable:
         except Exception as error:
             if not too_many_clauses(error):
                 raise
-            too_large = mistake('datatables_request_too_large', REQUEST_TOO_LARGE)
+            too_large = mistake('datatables_request_too_large', TOO_LARGE_FOR_THE_CLUSTER)
             return await self._refused(params, too_large, (lists, scope), waits)
 
     async def _refused(

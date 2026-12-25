@@ -50,6 +50,7 @@ from datatables_backend._sqlalchemy.sent import written_out
 from datatables_backend.sqlalchemy import ChildText
 from datatables_backend.sqlalchemy import SQLTable
 
+from .conftest import OLD_NAMES
 from .conftest import request
 from .limit_kinds import SIX_ROWS
 from .test_limits_sql import EitherOwner
@@ -300,6 +301,31 @@ def test_an_or_that_only_mysql_reads_is_refused_there(ledger: Leg, sql: str):
     limit = and_(text(sql), docs.c.tenant == 1)
     with ledger.engine.connect() as connection, pytest.raises(SchemaError, match='with an OR beside another'):
         table_of(None, texts=False).fetch_sync(WHOLE, connection, scope=limit)
+
+
+@pytest.mark.parametrize('turned', [False, True], ids=['as-found', 'turned'])
+def test_a_list_beside_a_value_of_a_column_named_after_it(ledger: Leg, turned: bool):
+    """PRD-F31: SQLAlchemy before 2.0.56 and 2.1.6 names two values of `team` and `team_1` alike. Catches the wrong
+    rows there, and with a newer one the limit refused where the page's own numbers are written into the SQL (Oracle)."""
+    table = Table('dtb_test_limits_numbered', MetaData(), SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+                  SQLColumn('team', Integer), SQLColumn('team_1', Integer))  # fmt: skip
+    limits = table.c.team.in_([1, 2]), table.c.team_1 == 2
+    base, scope = reversed(limits) if turned else limits
+    with ledger.engine.connect() as connection:
+        table.drop(connection, checkfirst=True)
+        table.create(connection)
+        connection.execute(table.insert(), [{'id': n, 'team': n % 3, 'team_1': n % 4} for n in range(1, 13)])
+        try:
+            answer = SQLTable(table, [Column('id')], base_filter=base).fetch_sync(
+                request('id'), connection, scope=scope
+            )
+        except SchemaError:
+            assert OLD_NAMES
+        else:
+            assert shown(answer) == ({2, 10}, 2, 2)
+        connection.rollback()
+        table.drop(connection, checkfirst=True)
+        connection.commit()
 
 
 # -- the library changes nothing of the app's ---

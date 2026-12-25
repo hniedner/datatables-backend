@@ -20,6 +20,7 @@ FOR_ALL = frozenset(
             'json_group_array max_by min_by arg_min arg_max any_value row_number rank dense_rank',
             'percent_rank cume_dist ntile lag lead first_value last_value nth_value now getdate sysutcdatetime',
             'current_date current_time current_timestamp localtime localtimestamp sysdate',
+            'statement_timestamp',
             'sysdatetime curdate curtime utc_timestamp julianday unixepoch strftime date_trunc date_part extract',
             'to_char to_date to_timestamp to_number make_interval make_date age datediff dateadd date_add',
             'date_sub timestampdiff trunc year month day hour minute second dayofweek last_day lower upper trim',

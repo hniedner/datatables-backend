@@ -24,7 +24,7 @@ one that is refused may not start. What the names of values and constructs of yo
 
 | Refused now | Why | Write instead |
 | --- | --- | --- |
-| two limits, or a limit and the source or a child table, with one name for two values: `text("owner = :id")` beside `bindparam("id", 7)` ("Two values of the limits and the source are named "id"") | SQLAlchemy sends one value for a name, the last | a name for each, or the value itself: `docs.c.owner == user.id` |
+| two limits, or a limit and the source or a child table, with one name for two values: `text("owner = :id").bindparams(id=1)` beside `docs.c.team == bindparam("id", 7)` ("Two values of the limits and the source are named "id"") | SQLAlchemy sends one value for a name, the last | a name for each, or the value itself: `docs.c.owner == user.id` |
 | one name for one value that columns of two types send in two ways, as a `Date` and a `DateTime`: `from_day <= bindparam("now", now, Date)` beside `expires > bindparam("now", now, DateTime)` ("compared with columns of two types") | SQLAlchemy sends it as one of the two types writes it | a name for each, or the value itself |
 | two names that the driver takes for one: columns `org.id` and `org_id` in one request, on SQLAlchemy 2.0; before 2.0.56 and 2.1.6 also two limits as `docs.c.team.in_([...])` and `docs.c.team_1 == 1` ("are both sent as") | one value was sent for both | update SQLAlchemy, or give a column a key of its own: `Column("org.id", key="organisation")` |
 | SQL text, a construct or an operator of your own with an `OR` beside another condition: `and_(text("a OR b"), c)`, an `AND` or `OR` in a `not_()` as `not_(and_(text("a OR b"), c))`, two conditions in a `where()` ("holds SQL text with an OR beside another condition") | `AND` binds first: it is `a OR (b AND c)` | parentheses: `text("(a OR b)")` |
@@ -43,7 +43,8 @@ one that is refused may not start. What the names of values and constructs of yo
 | SQL text that closes a parenthesis it does not open: `text("a = 1) OR (b = 2")` ("closes a parenthesis it does not open") | the limit stands in parentheses, which the text would end | a pair for each |
 | beside `ChildVectors`, `ChildText` or a `full_text_search` that joins a table itself, a limit that joins a table to the source, as `shares.c.doc_id == docs.c.id`, and a subquery or SQL text in any limit, or one that joins a `lateral()` ("the library cannot keep both together") | the joined table's rows would stand under one limit and not the other | read it in a subquery, `docs.c.id.in_(select(shares.c.doc_id).where(...))` |
 | in a `DjangoTable`, SQL text with a column that two of its tables have, without its table, beside `select_related()` or an order by a relation: `extra(where=["tenant = 1"])` (an error of the database: ambiguous) | the join was left out before; now the QuerySet is run as Django writes it, which has it | name the table: `app_order.tenant = 1` |
-| `.params()` on a limit over a subquery source: `(rows.c.tenant == bindparam("t")).params(t=1)` ("another table object of that name than the source") | `.params()` copies the subquery, and the copy is another table | `bindparam("t", 1)`, or the value itself |
+| `.params()` on a limit over a subquery source: `(rows.c.tenant == bindparam("t")).params(t=1)` ("another table object of that name than the source", or "reads an unnamed subquery") | `.params()` copies the subquery, and the copy is another table | `bindparam("t", 1)`, or the value itself |
+| a value of your own named `dtb_request`, `dtb_nearest_keys`, `dtb_query_text` or `dtb_query_vector` ("a name of the library") | the library's own values have these names | another name |
 | two `cte()` of one name in two limits | SQLAlchemy cannot write them | no name: `.cte()` |
 
 **What gets slower:** a total and an option list are read on each request, and kept in no cache, where a limit holds SQL text, a construct of your own, a type of your own that writes SQL, a `bindparam(callable_=...)` (SQLAlchemy writes one for `Doc.owner == user`, `Doc.readers.contains(user)` and `with_parent()`: compare the keys, `Doc.owner_id == user.id`), or a function or an operator the library does not know. (`text("1 = 1")` for an admin is SQL text too: pass `None`.) It cannot tell whether that
@@ -55,7 +56,7 @@ the library refuses an `OR` there that it can see, and does not find the others:
 - `scope=user.tenant and {...}`, which is `None` for a user whose tenant is `None`, and shows every row;
 - a view, row-level security, a temporary table, a role or a search path that decides by user: use no cache on such a table;
 - an `exists()` that compares with no column of the source: it holds for every row or for none;
-- two limits that join the same table, as `shares.c.doc_id == docs.c.id` in both: they look at one row of it, and leave out a document that two rows of it let through. Use `docs.c.id.in_(select(...))` in one;
+- two limits that join the same table, as `shares.c.doc_id == docs.c.id` in both: they look at one row of it, and leave out a document that two rows of it let through. Use `docs.c.id.in_(select(...))` in one. The same holds for a limit and the condition of a `full_text_search`: a search then finds less;
 - a `unique_key` that two tenants share, by which a chunk table finds the other tenant's chunks;
 - a fault of the database: Oracle leaves out rows of `(a OR b) IS NULL` ([the form that works](docs/databases.md#a-or-b-is-null-leaves-out-rows-on-oracle)).
 

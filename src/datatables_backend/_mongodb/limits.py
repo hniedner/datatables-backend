@@ -29,6 +29,8 @@ def filter_limit(limit: object, argument: str) -> Query | None:
             ``$or`` one part of which does, itself or beside other conditions.
     """
     query = document_limit(limit, argument)
+    if _joins_no_list(query):
+        raise SchemaError(f'{argument} holds an $and or an $or of something else than a list of filters.')
     if query is not None and _admits_all(query):
         raise asks_for_nothing(argument)
     if _holds_an_open_or(query):
@@ -37,6 +39,15 @@ def filter_limit(limit: object, argument: str) -> Query | None:
             'out, or write what it is to ask for.'
         )
     return query
+
+
+def _joins_no_list(query: object) -> bool:
+    joined = cast('Query', query).items() if isinstance(query, dict) else ()
+    return any(_is_no_list(asked) for name, asked in joined if name in _JOINING)
+
+
+def _is_no_list(asked: object) -> bool:
+    return not isinstance(asked, list) or any(map(_joins_no_list, cast('list[object]', asked)))
 
 
 def _holds_an_open_or(query: object) -> bool:

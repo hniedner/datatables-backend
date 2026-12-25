@@ -99,6 +99,7 @@ from datatables_backend.sqlalchemy import ChildText
 from datatables_backend.sqlalchemy import ChildVectors
 from datatables_backend.sqlalchemy import SQLTable
 
+from .conftest import OLD_NAMES
 from .conftest import AsyncStore
 from .conftest import Store
 from .conftest import VecEngines
@@ -2312,6 +2313,16 @@ def test_a_list_of_one_limit_takes_no_value_of_the_other(teams_of_two: Session):
             assert ids(answer) == kept
 
 
+@pytest.mark.skipif(OLD_NAMES, reason='this SQLAlchemy gives the two values one name')
+def test_a_list_beside_a_value_that_is_written_into_the_sql_is_answered(teams_of_two: Session):
+    """PRD-F31: `team` and `team_1` with a value written out, as SQLAlchemy writes Oracle's page. Catches a right limit
+    refused, and the advice to update a SQLAlchemy that is new enough."""
+    top = numbered.c.id < bindparam('top', 4, literal_execute=True)
+    scope = and_(numbered.c.team.in_(['red', 'blue']), numbered.c.team_1 == 'blue', top)
+    answer = SQLTable(numbered, [Column('id')]).fetch_sync(request('id'), teams_of_two, scope=scope)
+    assert ids(answer) == [3]
+
+
 def test_a_table_that_one_limit_joins_is_not_read_in_a_subquery_of_the_other(db: Databases):
     """PRD-F31: SQLAlchemy ties the subquery to the one joined row, so that a `~exists()` over the profiles and another
     table finds less. Catches a blocked person shown as soon as the scope joins the profiles, and an alias, which the
@@ -2571,6 +2582,7 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('postgresql', 'tenant OPERATOR("app".=~) 1', True),
         ('postgresql', 'tenant =~ 1', True),
         ('postgresql', 'tenant=-1 AND made::date <= $1::DATE AND a <-> $2 < 1', False),
+        ('postgresql', 'made < STATEMENT_TIMESTAMP()', False),  # Django's Now()
         ('postgresql', 'tenant IN (__[POSTCOMPILE_t_1~~~~~~REPL~~::INTEGER~~])', False),
         ('postgresql', 'tenant IN (__[POSTCOMPILE_t_1~~app_read(~~REPL~~)~~])', True),
         ('postgresql', 'may_réad(id)', True),

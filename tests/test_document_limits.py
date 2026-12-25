@@ -113,6 +113,8 @@ _ANY: dict[str, list[dict[str, Any]]] = {
         {'boosting': {'positive': {'bool': {}}, 'negative': {'term': {'a': 1}}, 'negative_boost': 0.5}},
         {'function_score': {'query': {'bool': {'filter': []}}, 'boost': 2}},
         {'function_score': {'query': None}},
+        {'hybrid': {'queries': [{'term': {'a': 1}}, {'bool': {}}]}},
+        {'pinned': {'ids': ['1'], 'organic': {'bool': {}}}},
         {'function_score': {'functions': []}},
         {'bool': {'should': [{'term': {'a': 1}}, {'bool': {'filter': []}}]}},
     ],
@@ -134,6 +136,14 @@ async def test_a_limit_that_asks_for_nothing_is_refused_before_anything_is_sent(
     assert sent == []
     with pytest.raises(SchemaError, match=r'^base_filter holds no condition'):
         table(kind, base_filter=limit)
+
+
+@pytest.mark.parametrize('limit', [{'$or': None}, {'$and': None}, {'$or': [{'$and': {'tenant': 1}}]}], ids=repr)
+async def test_an_or_of_no_list_is_refused_with_the_argument_named(limit: dict[str, Any]):
+    """PRD-F31: `{'$or': teams}` where the user's teams are None. Catches Python's own error, which names nothing."""
+    refused, sent = await answer('mongodb', 'fetch', table('mongodb'), scope=limit)
+    assert (type(refused), sent) == (SchemaError, [])
+    assert str(refused).startswith('scope holds an $and or an $or of something else')
 
 
 @pytest.mark.parametrize(
@@ -317,11 +327,11 @@ NO_LIMIT: list[tuple[dict[str, Any], str]] = [
         'limits nothing',
     ),
     (
-        {'bool': {'must': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': '3<1 0<-1'}},
+        {'bool': {'must': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': '0<-1 3<1'}},
         'limits nothing',
     ),
     (
-        {'bool': {'must': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': ' 3 <1 0< 0'}},
+        {'bool': {'must': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': ' 0 <0 3< 1'}},
         'limits nothing',
     ),
     ({'bool': {'must': [_OWNER], 'should': [{'term': {'b': 1}}, {'term': {'c': 1}}]}}, 'limits nothing'),

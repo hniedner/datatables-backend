@@ -97,10 +97,13 @@ SEARCH_TOO_LONG = (
 SEARCH_TOO_MANY_WORDS = (
     f'The search text holds more than {MAX_SEARCH_WORDS} words. Search for at most {MAX_SEARCH_WORDS} words.'
 )
+_FEWER = 'Search for fewer words, search fewer columns, or select fewer values.'
 REQUEST_TOO_LARGE = (
     f'The request is too large: it holds more than {MAX_CONDITIONS} conditions (each search word counts once per '
-    'column searched, each selected value and each range once). Search for fewer words, search fewer columns, or '
-    'select fewer values.'
+    f'column searched, each selected value and each range once). {_FEWER}'
+)
+TOO_LARGE_FOR_THE_CLUSTER = (
+    f'The request is too large: it holds more conditions than the search cluster takes. {_FEWER}'
 )
 SORT_NOT_OFFERED = 'The table was asked to sort by a column the server does not offer. Sort by another column.'
 FILTER_NOT_OFFERED = 'A filter is on a column the server does not offer. Remove that filter.'

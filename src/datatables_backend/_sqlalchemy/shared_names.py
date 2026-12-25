@@ -7,8 +7,6 @@ from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from itertools import chain
-from itertools import product
-from itertools import starmap
 import re
 from typing import TYPE_CHECKING
 from typing import cast
@@ -49,6 +47,7 @@ _NOTHING: _Given = {}
 
 #: Where SQLAlchemy 2.1 keeps the values ``.params()`` gives a ``text()`` or a ``select()``, for the whole statement
 _PARAMS = '_params'
+_NUMBERED = re.compile(r'(.+)_\d+', re.DOTALL)
 
 
 def named_apart[Condition: ClauseElement](condition: Condition) -> Condition:
@@ -185,7 +184,7 @@ def _refuse_a_list_over_a_value(statement: ClauseElement, compiled: Compiled) ->
     """The same where SQLAlchemy gives a value of a list the name of another value (``named_apart``)."""
     binds = cast('Mapping[_Named, str]', getattr(compiled, 'bind_names', {}))
     lists = {name for bind, name in binds.items() if bind.expanding}
-    if not any(starmap(_may_name, product(lists, binds.values()))):
+    if lists.isdisjoint(chain.from_iterable(map(_stems, set(binds.values())))):
         return
     if _loses_a_value(cast('SQLCompiler', statement.compile(dialect=compiled.dialect)), lists):
         raise _sent_as_one('one name')
@@ -200,11 +199,20 @@ def _loses_a_value(fresh: SQLCompiler, lists: set[str]) -> bool:
     except TypeError:  # a number that took the place of a list
         return True
     listed = list(chain.from_iterable(state.parameter_expansion.values()))
-    return len(cast('Mapping[str, object]', state.parameters)) < len(names - lists) + len(listed)
+    return len(cast('Mapping[str, object]', state.parameters)) < len(_sent_alone(fresh)) + len(listed)
 
 
-def _may_name(listed: str, name: str) -> bool:
-    return re.fullmatch(rf'{re.escape(listed)}(?:_\d+)+', name) is not None
+def _sent_alone(fresh: SQLCompiler) -> set[str]:
+    """The names but those of lists and of values written into the SQL, as Oracle's numbers of a page."""
+    binds = cast('Mapping[_Named, str]', fresh.bind_names).items()
+    return {name for bind, name in binds if not bind.expanding and bind not in fresh.literal_execute_params}
+
+
+def _stems(name: str) -> Iterator[str]:
+    """The lists whose values SQLAlchemy may call ``name``: ``a_1`` and ``a`` for ``a_1_2``."""
+    while (stem := _NUMBERED.fullmatch(name)) is not None:
+        name = stem[1]
+        yield name
 
 
 def _sent_as_one(name: str) -> SchemaError:

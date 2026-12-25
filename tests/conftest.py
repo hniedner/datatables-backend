@@ -15,6 +15,7 @@ from datetime import timezone
 from decimal import Decimal
 from enum import Enum
 import gc
+from importlib.metadata import version
 import json
 import math
 import os
@@ -139,6 +140,10 @@ def checked_database(url: str) -> str:
 #: DTB_SQL_URL alone, and each async test skips with NO_ASYNC_DRIVER as its reason.
 SYNC_ONLY = frozenset({'duckdb'})
 NO_ASYNC_DRIVER = "this leg's database has no async driver, so fetch() cannot run on it"
+
+_SQLALCHEMY = tuple(int(part) for part in version('sqlalchemy').split('.')[:3] if part.isdigit())
+#: Whether this SQLAlchemy names the values of a list of `team` as the value of a column `team_1`
+OLD_NAMES = _SQLALCHEMY < (2, 0, 56) or (2, 1, 0) <= _SQLALCHEMY < (2, 1, 6)
 
 #: A real database instead of SQLite: a sync URL and an async URL for the same database, both or neither, or the sync
 #: URL alone for a database of SYNC_ONLY (the container and DuckDB jobs in CI set them). Each must name a database the

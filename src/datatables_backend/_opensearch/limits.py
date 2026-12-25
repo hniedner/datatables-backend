@@ -6,6 +6,7 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
 from itertools import chain
+from itertools import takewhile
 import re
 from typing import cast
 
@@ -23,6 +24,7 @@ _AT_LEAST = frozenset(('minimum_should_match', 'minimumShouldMatch'))
 _KEYS = _CLAUSES | _AT_LEAST | {'boost', '_name', 'adjust_pure_negative'}
 #: A ``minimum_should_match`` that is a number or a share of the clauses, ``0`` as text among them
 _AROUND = re.compile(r'\s*<\s*')
+_WHOLE = re.compile(r'[+-]?\d+')
 _COUNT = re.compile(r'([+-]?\d+)(%?)')
 _BOUNDS = frozenset(('gt', 'gte', 'lt', 'lte', 'from', 'to'))
 
@@ -115,6 +117,8 @@ _HOLDING = {
     'boosting': 'positive',
     'function_score': 'query',
     'script_score': 'query',
+    'hybrid': 'queries',
+    'pinned': 'organic',
 }
 
 
@@ -185,13 +189,15 @@ def _needed(asked: str, among: int) -> int:
 
 
 def _rule_for(among: int, asked: str) -> str:
-    """What ``asked``, rules by the number of clauses (``2<75% 9<-3``), wants of ``among``: by the last rule that they
-    are over, and all of them where they are over none."""
-    wanted = str(among)
-    for over, _, rule in (each.partition('<') for each in asked.split()):
-        if over.isdigit() and among > int(over):
-            wanted = rule
-    return wanted
+    """What ``asked``, rules by the number of clauses (``2<75% 9<-3``), wants of ``among``: the rule before the first
+    whose number they are not over, whatever comes after it, and all of them where that is the first."""
+    rules = (each.partition('<') for each in asked.split())
+    passed = takewhile(lambda rule: _is_over(among, rule[0]), rules)
+    return [str(among), *(rule for _, _, rule in passed)][-1]
+
+
+def _is_over(among: int, number: str) -> bool:
+    return _WHOLE.fullmatch(number) is not None and among > int(number)
 
 
 def _counted(number: int, among: int, *, share: bool) -> int:

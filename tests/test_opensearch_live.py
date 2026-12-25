@@ -390,7 +390,10 @@ def test_the_cluster_reads_a_bool_of_an_empty_should_as_every_document(client: S
 
 SHOULD = 'dtb-test-docs-should'
 #: `minimum_should_match` as nobody writes it, as a number, a share and a rule by the number of clauses
-LEAST = [None, 0, '0', 1, 3, -1, -3, '50%', '-50%', '-100%', '34%', '0<0', '1<0', '2<75%', '1<-1 2<50%', '0<-1']
+LEAST = [
+    None, 0, '0', 1, 3, -1, -3, '50%', '-50%', '-100%', '34%', '0<0', '1<0', '2<75%', '1<-1 2<50%', '0<-1',
+    '3<1 1<0', '1<0 5<1 1<2', '-1<0', '-1<0 2<1', '+1<0', ' 3 <1 0< 0', '0<1 1<0',
+]  # fmt: skip
 
 
 @pytest.fixture
