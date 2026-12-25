@@ -10,6 +10,7 @@ from datetime import datetime
 from datetime import time
 from datetime import timedelta
 import hashlib
+import re
 import threading
 from typing import TYPE_CHECKING
 from typing import Protocol
@@ -44,7 +45,7 @@ _LOCK = threading.Lock()
 #: The settings of a Django database that decide which rows its connections see; never its password
 _IDENTITY = ('ENGINE', 'HOST', 'PORT', 'NAME', 'USER', 'OPTIONS')
 #: The ``OPTIONS`` that hold no secret. With any other, ``_PROCESS`` is in the digest too: a shared store then gives
-#: nobody a digest by which to try a guess at the secret, and processes share nothing
+#: nobody a digest by which to try a guess at the secret, and processes share nothing. So it is of a database in memory
 _PLAIN = frozenset({
     'timeout', 'transaction_mode', 'isolation_level', 'charset', 'collation', 'sql_mode', 'use_unicode', 'sslmode',
     'ssl_mode', 'connect_timeout', 'client_encoding', 'application_name', 'server_side_binding', 'pool', 'service',
@@ -83,9 +84,7 @@ def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[URL, dict[str, object]]:
     """
     settings_dict = cast('Mapping[str, object]', wrapper.settings_dict)
     # The alias too: two aliases of equal settings can be two databases (SQLite's `:memory:`, one per connection)
-    plain = _PLAIN.issuperset(cast('Mapping[str, object]', settings_dict.get('OPTIONS') or {}))
-    of_process = '' if plain else _PROCESS
-    identity = repr([wrapper.alias, of_process, *(settings_dict.get(name) for name in _IDENTITY)])
+    identity = repr([wrapper.alias, _of_process(settings_dict), *(settings_dict.get(name) for name in _IDENTITY)])
     database = hashlib.sha256(identity.encode()).hexdigest()
     vendor = _VENDORS.get(wrapper.vendor)
     if vendor is None:
@@ -95,6 +94,11 @@ def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[URL, dict[str, object]]:
         )
     driver, options = vendor(wrapper)
     return URL.create(driver, database=database), options
+
+
+def _of_process(settings: Mapping[str, object]) -> str:
+    plain = _PLAIN.issuperset(cast('Mapping[str, object]', settings.get('OPTIONS') or {}))
+    return '' if plain and not re.search(':memory:|mode=memory', str(settings.get('NAME'))) else _PROCESS
 
 
 def _sqlite(_: BaseDatabaseWrapper) -> tuple[str, dict[str, object]]:

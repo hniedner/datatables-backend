@@ -596,6 +596,33 @@ SINGLE_ROW_QUERYSETS: list[Any] = [
 ]
 
 
+GROUPED_BY_MORE: dict[str, Callable[[Any], Any]] = {
+    'a value across': lambda m: m.Book.objects.annotate(tag=m.F('tags__name'), n=m.Count('tags')).filter(n__gt=1),
+    'one of one': lambda m: m.Book.objects.annotate(tag=m.F('tags__name'), n=m.Count('tags')).filter(n=1),
+    'in a subquery': lambda m: m.Book.objects.annotate(
+        named=m.Exists(m.Tag.objects.filter(name=m.OuterRef('tags__name'), name__gt='t1')), n=m.Count('tags')
+    ).filter(n=1),
+    'beside a limit': lambda m: m.Book.objects.annotate(tag=m.F('tags__name'), n=m.Count('shelves')).filter(
+        m.Q(tag='t1') | m.Q(title='Plain'), n__gt=1
+    ),
+    'by its author': lambda m: m.Book.objects.annotate(who=m.F('author__name'), n=m.Count('tags')).filter(n__gt=1),
+}
+
+
+@pytest.mark.parametrize('name', GROUPED_BY_MORE)
+def test_a_grouped_queryset_shows_the_rows_that_django_gives(relations: None, name: str):
+    """PRD-F31, PRD-J1: a limit on an aggregate counts within the groups that the QuerySet's own annotations make.
+    Catches these left out of the groups, so that the table shows and counts rows the QuerySet hides."""
+    book = app().Book
+    queryset = GROUPED_BY_MORE[name](orm())
+    given = {each.pk for each in queryset}
+    answer = django_table(book, [Column('id')]).fetch_sync(every('id'), queryset)
+    assert ({row['id'] for row in answer.data}, answer.recordsTotal) == (given, len(given))
+    assert len(given) < book.objects.count()
+    advised = book.objects.filter(pk__in=[each.pk for each in queryset])  # what the advisory says for older versions
+    assert books_table().fetch_sync(every(*NAMES), advised).recordsTotal == len(given)
+
+
 def test_sql_text_in_a_queryset_reads_the_tables_of_that_queryset(relations: None):
     """PRD-J1 #523: the view filters across the tags and names their table in `extra(where=...)` or `RawSQL`, and the table
     counts the tags, so the rows are found by the QuerySet's keys. Catches those in a subquery whose tables Django
@@ -2538,13 +2565,20 @@ def test_an_alias_whose_database_changes_is_answered_and_cached_as_the_database_
 
 
 @pytest.mark.parametrize(
-    ('options', 'shared'), [({}, True), ({'timeout': 9}, True), ({'init_command': "SET @pin = 'hunter2'"}, False)]
+    ('name', 'options', 'shared'),
+    [
+        ('books', {}, True),
+        ('books', {'timeout': 9}, True),
+        ('books', {'init_command': "SET @pin = 'hunter2'"}, False),
+        (':memory:', {}, False),
+        ('file:books?mode=memory&cache=shared', {}, False),
+    ],
 )
-def test_the_options_of_an_alias_stand_in_a_shared_key_only_where_they_are_plain(
-    books: None, monkeypatch: pytest.MonkeyPatch, options: dict[str, Any], shared: bool
+def test_the_settings_of_an_alias_stand_in_a_shared_key_only_where_they_are_plain(
+    books: None, monkeypatch: pytest.MonkeyPatch, name: str, options: dict[str, Any], shared: bool
 ):
     """PRD-C15: catches a digest of a secret in a key that a store shares, by which a guess at it can be tried: two
-    processes then make one key of it. Those with plain options share."""
+    processes then make one key of it. Or two databases in memory taken for one. Those with plain settings share."""
     from django.db import connections
 
     from datatables_backend._django import connection
@@ -2553,6 +2587,7 @@ def test_the_options_of_an_alias_stand_in_a_shared_key_only_where_they_are_plain
     table = django_table(book, [Column('id')], total_cache=store)
     searched = every('id', column_search={'id': {'value': '1'}})
     monkeypatch.setitem(connections['default'].settings_dict, 'OPTIONS', options)
+    monkeypatch.setitem(connections['default'].settings_dict, 'NAME', name)  # the open connection stays
     for process in ('one', 'two'):
         monkeypatch.setattr(connection, '_ENGINES', {})
         monkeypatch.setattr(connection, '_PROCESS', process, raising=False)

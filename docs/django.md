@@ -129,7 +129,8 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   `.distinct()`, or filter by the keys: `filter(pk__in=Tag.objects.filter(name='x').values('book'))`, whose `values()` names the field that leads to this model
   (without it the tags' own keys are compared). An `Exists()` does the same only where it compares with
   the outer row, `Exists(Tag.objects.filter(book=OuterRef('pk'), name='x'))`; without `OuterRef` it holds for every row or for none, and nothing refuses it. A QuerySet grouped by an aggregate
-  (`annotate(n=Count('tags')).filter(n__gt=0)`) gives each row once and is answered as it is. The QuerySet only selects
+  (`annotate(n=Count('tags')).filter(n__gt=0)`) gives each row once and is answered as it is, also where an annotation of
+  its own makes the groups smaller (`annotate(tag=F('tags__name'), n=Count('tags'))` counts within each tag, as in Django). The QuerySet only selects
   the rows: an aggregate in the table's `annotations` counts each row's own related values, whatever relation the
   QuerySet filters across, and a `distinct('author')` QuerySet (PostgreSQL's `DISTINCT ON`) answers the row its
   `order_by` picks. A window function in `annotations` beside a filter on another one numbers the rows before that filter, as Django does, so its numbers can have gaps. A model
@@ -197,7 +198,7 @@ mistake in its declaration, and when a request is answered for one in the QueryS
   primary key is not unique in its rows (an unmanaged model over a view) is not supported: declare a `unique_key`
   whose values are.
 - **The caches.** A `cache_namespace` names one database for each alias, so two aliases share nothing. While an `execute_wrapper` is on the connection nothing is kept in a cache, as it may add a condition to each statement. A shared `TotalCache` or `OptionsCache` tells two databases apart by the alias's settings (its
-  engine, host, port, name, user and options; never its password). Processes share under a `cache_namespace` while its `OPTIONS` hold plain settings, as `sslmode`, `charset` or `isolation_level`; with another, as an `init_command`, which may hold a secret, each process keeps its own. Where the same settings see other rows from one request to the next (a
+  engine, host, port, name, user and options; never its password). Processes share under a `cache_namespace` while its `OPTIONS` hold plain settings, as `sslmode`, `charset` or `isolation_level`; with another, as an `init_command`, which may hold a secret, and with a database in memory each process keeps its own. Where the same settings see other rows from one request to the next (a
   schema search path or row-level-security variables set per request), give each such scope a cache of its own, as
   [the usage guide](usage.md) says for `SQLTable`.
 

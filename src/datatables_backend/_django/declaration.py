@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
 import inspect
@@ -507,10 +508,19 @@ def queryset_rows(queryset: QuerySet[Model], *, grouped: bool, windowed: bool) -
     query = cast('DjangoQuery', cast('object', queryset.query))
     if query.is_empty():
         return _of_keys(queryset, [])  # as Django, which runs no SQL for it, whatever its text names
-    if query.distinct_fields or holds_sql_text(query):
+    if _is_as_it_stands(query):
         return _of_keys(queryset, _keys_as_it_stands(queryset))
     rows = queryset.order_by()
     return _of_keys(queryset, rows.values('pk')) if _changes(query, grouped=grouped, windowed=windowed) else rows
+
+
+def _is_as_it_stands(query: DjangoQuery) -> bool:
+    """Whether ``query`` says by its whole SQL alone which rows it has: beside ``DISTINCT ON`` and SQL text, where it
+    counts within groups that an annotation of its own makes smaller, as a tag's name does. The table selects none of
+    these annotations, so its groups would be larger."""
+    grouped = query.group_by is not None
+    smaller = grouped and any(reads_across(query, each) for each in query.annotations.values())
+    return smaller or bool(query.distinct_fields) or holds_sql_text(query)
 
 
 def _changes(query: DjangoQuery, *, grouped: bool, windowed: bool) -> bool:
@@ -523,10 +533,11 @@ def _of_keys(queryset: QuerySet[Model], keys: object) -> QuerySet[Model]:
     return unfiltered.filter(pk__in=keys).order_by()
 
 
-#: What a QuerySet with SQL text is refused with whose own name for a column is one of those Django makes
+#: What a QuerySet that is run as it stands is refused with whose own name for a column is one of those Django makes
 _TWICE = (
-    'The QuerySet holds SQL text, so the table reads its rows by the names Django gives their columns (col1, col2), '
-    'and an annotate() or an extra(select=...) of it uses one of these. Give that column another name.'
+    'The QuerySet holds SQL text, or groups by a value across a many-valued relation, so the table reads its rows by '
+    'the names Django gives their columns (col1, col2), and an annotate() or an extra(select=...) of it uses one of '
+    'these. Give that column another name.'
 )
 
 
@@ -625,14 +636,19 @@ def repeats_rows(query: DjangoQuery) -> bool:
 
 
 def reads_across(query: DjangoQuery, expression: object) -> bool:
-    """Whether ``expression`` reads, outside an aggregate or a subquery, a column of a table that ``query`` reaches
-    over a many-valued relation: the column's table, or one on the way to it, is joined over one."""
-    if isinstance(expression, Aggregate | Subquery):
+    """Whether ``expression`` reads, outside an aggregate, a column of a table that ``query`` reaches over a many-valued
+    relation: the column's table, or one on the way to it, is joined over one. A subquery reads one by ``OuterRef``."""
+    if isinstance(expression, Aggregate):
         return False
-    if _column_across(query, expression):
-        return True
-    sources = cast('Selected', expression).get_source_expressions()
-    return any(reads_across(query, source) for source in sources if source is not None)
+    return _column_across(query, expression) or any(reads_across(query, source) for source in _read_by(expression))
+
+
+def _read_by(expression: object) -> Iterable[object]:
+    """What ``expression`` is made of; of a subquery, the columns it reads of the query around it."""
+    read = cast('Selected', expression)
+    if isinstance(expression, Subquery):
+        return read.get_external_cols()
+    return [source for source in read.get_source_expressions() if source is not None]
 
 
 def _column_across(query: DjangoQuery, expression: object) -> bool:

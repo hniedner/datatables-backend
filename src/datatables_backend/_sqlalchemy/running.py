@@ -193,6 +193,8 @@ _PLAIN = frozenset({
     'client_encoding', 'use_unicode', 'application_name', 'connect_timeout', 'timeout', 'target_session_attrs', 'uri',
     'mode', 'cache', 'check_same_thread',
 })  # fmt: skip
+#: Under which a URL may name its database behind the ``?``
+_DATABASES = ('dbname', 'service_name', 'sid')
 
 
 def _address(bind: Engine | Connection | AsyncConnection) -> str | None:
@@ -208,8 +210,10 @@ def _address(bind: Engine | Connection | AsyncConnection) -> str | None:
 
 
 def _names_a_database(url: URL) -> bool:
-    """Whether ``url`` names one, and nothing beside it: DuckDB's may hold a token, ``md:db?motherduck_token=...``."""
-    return bool(url.host or url.database) and not re.search('[?=;]', url.database or '')
+    """Whether ``url`` names one that another engine of it reaches too, and nothing beside it: each engine has a
+    ``:memory:`` of its own, and DuckDB's may hold a token, ``md:db?motherduck_token=...``."""
+    named = ' '.join(str(name) for name in (url.database, *map(url.query.get, _DATABASES)) if name)
+    return bool(named) and not re.search('[?=;]|:memory:', named) and url.query.get('mode') != 'memory'
 
 
 def translated_schema(schema: str | None, running: Engine | Connection | AsyncConnection | None) -> str | None:

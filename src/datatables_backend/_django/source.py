@@ -228,6 +228,7 @@ class Selected(Protocol):
     contains_over_clause: bool
 
     def get_source_expressions(self) -> Sequence[object | None]: ...
+    def get_external_cols(self) -> Sequence[object]: ...  # of a subquery alone
     def flatten(self) -> Iterator[object]: ...
 
 
