@@ -238,7 +238,7 @@ def _refuse_a_bare_value(limit: ClauseElement, argument: str, own: frozenset[Fro
             raise SchemaError(
                 f'{argument} is or holds a value of type {type(kind).__name__} in place of a condition: a database may '
                 'show every row whose value is not 0. Compare it with what it must be, as in people.c.tenant == 7, '
-                'and a number that stands for true or false with 1.'
+                'and a number that stands for true or false with 1, or with 0 in place of a not_().'
             )
 
 

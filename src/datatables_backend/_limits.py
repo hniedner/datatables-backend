@@ -31,8 +31,9 @@ def document_limit(limit: object, argument: str) -> dict[str, object] | None:
 
 def asks_for_nothing(argument: str) -> SchemaError:
     return SchemaError(
-        f'{argument} holds no condition, so every document would be shown. Pass None for a user who may see every '
-        'document, and for one who may see none write what matches none.'
+        f'{argument} holds no condition, or an empty one as a part of its $or or should, so every document would be '
+        'shown. Leave an empty part out. Pass None for a user who may see every document, and for one who may see '
+        'none write what matches none.'
     )
 
 

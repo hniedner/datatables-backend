@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Collection
 from collections.abc import Coroutine
-from collections.abc import Iterable
 from dataclasses import dataclass
 import datetime
 from decimal import Decimal
@@ -385,18 +385,21 @@ def exact_json(value: object) -> str | None:
 def _check_keys(value: object) -> None:
     """Raises ``_InexactError`` for a mapping key JSON would write as another's text (``1`` and ``'1'``, ``True`` and
     ``'true'``) or as a tagged value (``_TAG``), at any depth."""
-    match value:
-        case dict():
-            mapping = cast('dict[object, object]', value)
-            if _inexact_keys(mapping):
-                raise _InexactError
-            items: Iterable[object] = mapping.values()
-        case list() | tuple():
-            items = cast('Iterable[object]', value)
-        case _:
-            return
-    for item in items:
-        _check_keys(item)
+    if isinstance(value, dict):
+        mapping = cast('dict[object, object]', value)
+        if _inexact_keys(mapping):
+            raise _InexactError
+        _check_each(mapping.values())
+    elif isinstance(value, list | tuple):
+        _check_each(cast('Collection[object]', value))
+
+
+def _check_each(items: Collection[object]) -> None:
+    """``_check_keys`` of each of ``items``, where one of them holds others: a list of values may be long, and its few
+    types are told faster than its items."""
+    if any(issubclass(kind, dict | list | tuple) for kind in set(map(type, items))):
+        for item in items:
+            _check_keys(item)
 
 
 def _inexact_keys(mapping: dict[object, object]) -> bool:

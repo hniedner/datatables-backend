@@ -53,12 +53,13 @@ def refuse_open_text(
     """Raise ``SchemaError`` where SQL text or an operator of the app's in ``limit`` ends the condition around it, and
     with a ``dialect``, for which it can be written, a construct of the app's too. Also where the text closes a
     parenthesis it did not open, which would be the library's."""
-    if any(map(_closes_another, parts_of(limit, own))):
+    held = tuple(parts_of(limit, own))  # walked once, as a limit may be long
+    if any(map(_closes_another, held)):
         raise SchemaError(
             f'{argument} holds SQL text that closes a parenthesis it does not open, and so would end the ones around '
             'the limit: rows past the other conditions would be shown. Give each parenthesis its pair.'
         )
-    if any(_ends(part, beside, dialect) for beside, part in _parts(limit, own)):
+    if any(_ends(part, beside, dialect) for beside, part in _parts(held)):
         raise SchemaError(
             f'{argument} holds SQL text with an OR beside another condition, or in a not_() or an operator: a text(), '
             'an operator or a construct of your own. SQLAlchemy writes it as it is, so the OR ends the condition '
@@ -96,9 +97,9 @@ def conditions_read(read: Select[tuple[object]]) -> tuple[Iterable[ClauseElement
     return read._where_criteria, read._having_criteria  # pyright: ignore[reportPrivateUsage]
 
 
-def _parts(limit: ClauseElement, own: frozenset[FromClause]) -> Iterator[tuple[object, object]]:
-    """Each part of ``limit`` that SQLAlchemy writes beside something else, after what it is a part of."""
-    for element in parts_of(limit, own):
+def _parts(held: Iterable[ClauseElement]) -> Iterator[tuple[object, object]]:
+    """Each part of ``held``, a limit's elements, that SQLAlchemy writes beside something else, after what it is of."""
+    for element in held:
         yield from ((element, part) for part in _beside_others(element))
 
 
@@ -174,6 +175,8 @@ def _written_alone(element: ClauseElement, dialect: Dialect) -> str:
 
 def _open(sql: str, dialect: Dialect | None) -> str:
     """``sql`` without what is closed in itself."""
+    if not sql:  # as for most parts, and a limit may have many
+        return sql
     unread = _UNREAD_MYSQL if _is_mysql(dialect) else _UNREAD
     said, count = sql, 1
     while count:

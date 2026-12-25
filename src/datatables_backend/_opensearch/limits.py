@@ -27,8 +27,8 @@ _COUNT = re.compile(r'([+-]?\d+)(%?)')
 _BOUNDS = frozenset(('gt', 'gte', 'lt', 'lte', 'from', 'to'))
 
 _DECIDE = (
-    'Decide what a user without this value may see: for no document write {"terms": {"tenant": []}}, and for all of '
-    'them pass None as the limit.'
+    'Decide what a user without this value may see. For no document write {"terms": {"tenant": []}}. For what the rest '
+    'of the limit lets through, take only this bound or clause out, and the range too where no bound is left.'
 )
 _TERMS = (
     'For a list that may be empty use a terms query, {"terms": {"tenant": [...]}}: an empty list then matches no '
@@ -46,7 +46,8 @@ _OPEN_SHOULD = (
 )
 _NO_CLAUSE = 'a bool query with None in place of clauses, which the engine reads as none. ' + _DECIDE
 _NO_BOUND = (
-    'a range with None for a bound, or with no bound at all, which every document with the field passes. ' + _DECIDE
+    'a range with None for a bound, or with no bound at all. The engine leaves such a bound out, so documents that it '
+    'reads as leaving out are shown. ' + _DECIDE
 )
 _UNREADABLE = 'a wrapper query, which this check cannot read. Pass the query it holds as a mapping.'
 

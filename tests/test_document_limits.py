@@ -130,7 +130,7 @@ async def test_a_limit_that_asks_for_nothing_is_refused_before_anything_is_sent(
     taken for no limit, as a scope and as a base filter. The message says that None means so."""
     refused, sent = await answer(kind, entry, table(kind), scope=limit)
     assert isinstance(refused, SchemaError), refused
-    assert 'every document would be shown. Pass None' in str(refused)
+    assert 'every document would be shown. Leave an empty part out. Pass None' in str(refused)
     assert sent == []
     with pytest.raises(SchemaError, match=r'^base_filter holds no condition'):
         table(kind, base_filter=limit)
@@ -351,6 +351,7 @@ async def test_a_query_that_only_reads_as_a_limit_is_refused(entry: str, limit: 
     assert isinstance(refused, SchemaError), refused
     assert str(refused).startswith('scope holds a ')
     assert word in str(refused)
+    assert 'pass None as the limit' not in str(refused)  # which would take the rest of the limit away too
     assert sent == []
     with pytest.raises(SchemaError, match=r'^base_filter holds a '):
         table('search', base_filter=limit)

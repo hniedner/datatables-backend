@@ -58,6 +58,8 @@ _CLASSES = frozenset(
 
 #: The methods by which a type writes SQL, or stands for another that may
 _WRITERS = frozenset(('bind_expression', 'column_expression', 'load_dialect_impl'))
+#: The types of a limit seen so far, by ``id``, each with whether it is a writer
+_Writers = dict[int, tuple[TypeEngine[object], bool]]
 #: What SQLAlchemy writes as text itself, in an ``exists()`` and a ``count()``
 _WRITTEN = frozenset(('*', '1'))
 
@@ -67,31 +69,38 @@ def unknown_part(limits: Iterable[object], own: frozenset[FromClause]) -> str | 
     are the tables of the source, which ``session.py`` reads."""
     elements = (part for part in map(plain_element, limits) if isinstance(part, ClauseElement))
     parts = chain.from_iterable(parts_of(each, own) for each in elements)
-    return next(filter(None, map(_unknown, parts)), None)
+    writers = _Writers()
+    return next(filter(None, (_unknown(part, writers) for part in parts)), None)
 
 
-def _unknown(part: object) -> str | None:
+def _unknown(part: object, writers: _Writers) -> str | None:
     if is_text(part):
         return None if text_of(part) in _WRITTEN else 'SQL text in a limit'
     if isinstance(part, functions.FunctionElement):
         return _unknown_function(cast('object', part))
-    return _unknown_element(part)
+    return _unknown_element(part, writers)
 
 
-def _unknown_element(part: object) -> str | None:
+def _unknown_element(part: object, writers: _Writers) -> str | None:
     kind, operator, written = class_of(part), own_operator(part), cast('object', getattr(part, 'type', None))
     if kind not in _CLASSES:
         return f'a limit with a {kind.__name__}'
-    if _writes_sql(written):
+    if _writes_sql(written, writers):
         return f'a limit with a value or column of the type {type(written).__name__}'
     return None if operator is None or _is_known(operator) else f'the operator {operator}'
 
 
-def _writes_sql(kind: object) -> bool:
+def _writes_sql(kind: object, writers: _Writers) -> bool:
     """Whether a type of the app's may write SQL around a value. It is read from the classes alone: SQLAlchemy keeps
     what a type answers, and one asked before it met a database gives its values other SQL ever after, in the app's own
-    statements too."""
-    return isinstance(kind, TypeEngine) and defines(cast('TypeEngine[object]', kind), _WRITERS)
+    statements too. ``writers`` keeps each answer for this limit, whose many conditions may share one type, and the
+    type itself, so that no other gets its ``id``."""
+    if not isinstance(kind, TypeEngine):
+        return False
+    held = cast('TypeEngine[object]', kind)
+    if id(held) not in writers:
+        writers[id(held)] = held, defines(held, _WRITERS)
+    return writers[id(held)][1]
 
 
 def _is_known(operator: str) -> bool:

@@ -31,7 +31,8 @@ def written_out(compiled: Compiled) -> tuple[str, str | None]:
     # escaped names fail on SQLAlchemy 2.0, where a list's has a sign the driver reads (``org.id``)
     state = cast('SQLCompiler', compiled).construct_expanded_state(escape_names=False)
     given = cast('Mapping[str, object]', state.parameters)
-    return state.statement, exact_json([state.positiontup, sorted(given.items()), _by_type(compiled)])
+    names = sorted(given)
+    return state.statement, exact_json([state.positiontup, names, [given[name] for name in names], _by_type(compiled)])
 
 
 def _by_type(compiled: Compiled) -> list[object]:
@@ -52,34 +53,39 @@ def _made(bind: BindParameter[object], value: object, dialect: Dialect) -> objec
 def sent_as(bind: BindParameter[object], value: object, dialect: Dialect) -> object:
     """What the database is sent for ``value`` by the type of ``bind``."""
     if not bind.expanding:
-        return _processed(bind.type, value, dialect)
+        return _processed(bind.type, [value], dialect)
     listed = cast('Sequence[Sequence[object]]', value or ())
     kinds = cast('Sequence[TypeEngine[object]] | None', getattr(bind.type, 'types', None))
-    return [_row(kinds, each, dialect) if kinds else _processed(bind.type, each, dialect) for each in listed]
+    return [_row(kinds, each, dialect) for each in listed] if kinds else _processed(bind.type, listed, dialect)
 
 
 def _row(kinds: Sequence[TypeEngine[object]], row: Sequence[object], dialect: Dialect) -> list[object]:
-    return [_processed(kind, part, dialect) for kind, part in zip(kinds, row, strict=False)]
+    return [_processed(kind, [part], dialect) for kind, part in zip(kinds, row, strict=False)]
 
 
-def _processed(kind: TypeEngine[object], value: object, dialect: Dialect) -> object:
-    """``value`` as ``kind`` sends it. What SQLAlchemy's or a driver's own type makes of one is the same for everybody
-    and may have no exact text (psycopg's ``Jsonb``): the value itself then stands for it, beside the type's name."""
+def _processed(kind: TypeEngine[object], values: Sequence[object], dialect: Dialect) -> object:
+    """``values`` as ``kind`` sends them, asked for a list as a whole, which may be long. What SQLAlchemy's or a
+    driver's own type makes of them is the same for everybody and may have no exact text (psycopg's ``Jsonb``): the
+    values themselves then stand for it, beside the type's name."""
     here = kind.dialect_impl(dialect)
     if isinstance(here, TypeDecorator) and type(here).bind_processor is TypeDecorator.bind_processor:  # pyright: ignore[reportUnknownMemberType]
-        return _decorated(here, value, dialect)
-    process = cast('Callable[[object], object] | None', here.bind_processor(dialect))
-    sent = value if process is None else process(value)
-    return sent if _is_told_by(sent, here) else [type(here).__name__, value]
+        return _decorated(here, values, dialect)
+    sent = _by_its_processor(here, values, dialect)
+    return sent if _is_told_by(sent, here) else [type(here).__name__, values]
+
+
+def _by_its_processor(kind: TypeEngine[object], values: Sequence[object], dialect: Dialect) -> Sequence[object]:
+    process = cast('Callable[[object], object] | None', kind.bind_processor(dialect))
+    return values if process is None else [process(value) for value in values]
 
 
 def _is_told_by(sent: object, kind: TypeEngine[object]) -> bool:
-    return exact_json([sent]) is not None or any(map(is_of_the_app, types_within(kind)))
+    return exact_json(sent) is not None or any(map(is_of_the_app, types_within(kind)))
 
 
-def _decorated(kind: TypeDecorator[object], value: object, dialect: Dialect) -> object:
+def _decorated(kind: TypeDecorator[object], values: Sequence[object], dialect: Dialect) -> object:
     own = type(kind).process_bind_param is not TypeDecorator.process_bind_param  # pyright: ignore[reportUnknownMemberType]
-    held = cast('object', kind.process_bind_param(value, dialect)) if own else value
+    held = [cast('object', kind.process_bind_param(value, dialect)) for value in values] if own else values
     return _processed(kind.load_dialect_impl(dialect), held, dialect)
 
 
