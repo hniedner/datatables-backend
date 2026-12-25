@@ -2102,7 +2102,9 @@ count's statement or query exactly, with its bound values, and whose data it is.
 
 Whose data it is: the `cache_namespace` that `fetch` or `fetch_sync` is given, else the engine's pool (SQL) or the
 client (OpenSearch, MongoDB) for as long as it lives, so without a namespace no two engines, clients or processes
-share a total. The key also holds, on SQL, the dialect and the `schema_translate_map` of the connection that runs the
+share a total. Beside a namespace the key holds, on SQL, the user, host, port and database of the engine's URL, and no
+password or token; where the URL names no database, or adds more than plain settings, the engine's pool stands for it,
+and processes share nothing. The key also holds, on SQL, the dialect and the `schema_translate_map` of the connection that runs the
 count, on OpenSearch the index, and on MongoDB the database and the collection. A bound value is written exactly (JSON
 with a `Decimal`, a date, a time, a `UUID`, bytes and an `Enum` member tagged with their type; on MongoDB the BSON); a
 request with a value that has no exact text reads and keeps nothing in a cache. A `cache_namespace` that is not a `str`

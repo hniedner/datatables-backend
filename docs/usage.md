@@ -124,7 +124,7 @@ users = SQLTable(users_table, columns, total_cache=cache)
   - what is added below the statement: a `before_cursor_execute` or `do_execute` listener, an option that a listener sets for a copy of an engine, a dialect, a Django database backend or a search client's `connection_class`, `node_class` or serializer of your own, or a method replaced on a driver's class itself;
   - one pool that reaches several databases: a `creator` that picks one for each request, or `sqlite://`, one in-memory database for each thread;
   - OpenSearch's document-level security under one client or one `cache_namespace`.
-- **A `cache_namespace` names one data source.** On SQL the engine's user, host, port and database, and what its URL adds behind a `?`, are in the key beside it (no password or token is, and a key is a digest), and on Django the alias, so two of them share nothing. On MongoDB and the search engines two clients under one namespace share: give each cluster a name of its own.
+- **A `cache_namespace` names one data source.** On SQL the user, host, port and database of the engine's URL are in the key beside it, and on Django the alias, so two of them share nothing. No password or token is in a key. Only the URL is read: give two engines that differ in their `connect_args` or their `creator` a namespace each. **Processes share nothing**, and each engine keeps its own, where the URL names neither a host nor a database, or adds more behind its `?` than plain settings as `sslmode`, `charset` or `driver`: with `options`, `odbc_connect`, `init_command` or a token. Write the database into the URL, `mssql+pyodbc://user:password@host/database?driver=...`, and settings into `connect_args`. On MongoDB and the search engines two clients under one namespace share: give each cluster a name of its own.
 - A bound value enters the key by an exact text: JSON, with a `Decimal`, a date or time, a `UUID`, bytes and an
   `Enum` member written with their type (MongoDB: the query's BSON). A value with no exact text (a set, a numpy array,
   any other object) keeps that request out of the cache: it is counted each time. A store is handed only a SHA-256
@@ -598,7 +598,7 @@ And to get it right:
   for none, and nothing refuses it.** A user with whom one row is shared then sees every row. It is so where the
   `exists()`
     - compares with the table inside the source (`docs.c.id` where the source is `rows`);
-    - is a relationship's `.any()` or `.has()` over such a source, as `Doc.shares.any(...)`, or an association proxy over one, as `aliased(Doc, rows).owner_name == 'ann'`: use `in_()` instead;
+    - is a relationship's `.any()` or `.has()` over such a source, as `Doc.shares.any(...)`, or an association proxy over one, as `aliased(Doc, rows).owner_name == 'ann'`, or over a plain `aliased(Doc)`: use `in_()` instead;
     - names the source in its `join()` or `select_from()`;
     - compares with the source only in another subquery inside it;
     - reads a `lateral()` and compares none of the lateral's columns with the source.
@@ -616,7 +616,7 @@ And to get it right:
   joined row in place of all and can hide too little: for a table over `docs.join(users)`, `u = users.alias()`, then
   `docs.c.id.not_in(select(shares.c.doc_id).where(shares.c.user_id == u.c.id, u.c.name == 'ann'))`. The chunks of `ChildVectors` and `ChildText` need none, but in a subquery that you
   tie to them yourself, by `correlate(...)` or `correlate_except(...)`: read an alias of the chunks there.
-- `Doc.__table__` holds every row: a tenant or soft-delete filter that your session adds to each `select(Doc)`, by `with_loader_criteria()` in a `do_orm_execute` listener, does not reach it. Build the table on `select(Doc).subquery()`, or write the filter as a `scope`. With such a listener a table keeps nothing in its cache; with a `scope` it does.
+- `Doc.__table__` holds every row: a tenant or soft-delete filter that your session adds to each `select(Doc)`, by `with_loader_criteria()` in a `do_orm_execute` listener, does not reach it. Build the table on `select(Doc).subquery()`, or write the filter as a `scope`. The option on the subquery itself, `select(Doc).options(with_loader_criteria(...)).subquery()`, does nothing: SQLAlchemy reads options of the outermost statement alone. A `before_execute` listener that changes only a statement's outer `WHERE` misses the counts and the lists, which read a subquery. With such a listener a table keeps nothing in its cache; with a `scope` it does.
 - A scope chooses rows of the table, not chunks. With `ChildVectors` or `ChildText`, a user who may see a document is
   shown its nearest chunk and finds it by the words of every chunk. Where chunks of one document have different readers, make the source and the chunk
   table subqueries over what every user of the table may read, or build a table for each group of readers.

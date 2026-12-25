@@ -33,6 +33,7 @@ from .shared_names import refuse_shared_names
 from .stored import defines
 
 if TYPE_CHECKING:
+    from sqlalchemy.engine import URL
     from sqlalchemy.engine import Result
     from sqlalchemy.ext.asyncio import AsyncConnection
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -185,20 +186,30 @@ def pool_of(bind: Engine | Connection | AsyncConnection) -> object:
     return synced_bind(bind).engine.pool
 
 
-#: What names a secret in a URL's query
-_SECRET = re.compile(r'\w*(?:pass|pwd|secret|token|key|credential)\w*', re.IGNORECASE)
-#: The same with its value in a text of settings that stands there: ``odbc_connect``, where ``{}`` quote a ``;``, and
-#: libpq's ``options``, where the next ``-c`` ends it
-_SECRET_SET = re.compile(_SECRET.pattern + r'\s*=\s*(?:\{(?:[^}]|\}\})*\}|.*?(?=;|\s-c|$))', re.IGNORECASE | re.DOTALL)
+#: What a URL may add behind its ``?`` that is neither a secret nor a text of several settings, in which one may stand
+_PLAIN = frozenset({
+    'host', 'hostaddr', 'port', 'user', 'dbname', 'service_name', 'sid', 'schema', 'role', 'warehouse', 'unix_socket',
+    'driver', 'sslmode', 'ssl_mode', 'encrypt', 'trustservercertificate', 'trusted_connection', 'charset', 'collation',
+    'client_encoding', 'use_unicode', 'application_name', 'connect_timeout', 'timeout', 'target_session_attrs', 'uri',
+    'mode', 'cache', 'check_same_thread',
+})  # fmt: skip
 
 
-def _address(bind: Engine | Connection | AsyncConnection) -> str:
+def _address(bind: Engine | Connection | AsyncConnection) -> str | None:
     """Which database ``bind`` reaches and as whom, as its URL names them: two binds of one session are two databases
-    also under one ``cache_namespace``, which stands for the same database in several processes. No secret of the URL is
-    in it, whose digest in a shared store could tell one that is easily guessed."""
-    url = synced_bind(bind).engine.url
-    named = [(name, _SECRET_SET.sub('', str(value))) for name, value in url.query.items() if not _SECRET.search(name)]
-    return repr((url.username, url.host, url.port, url.database, sorted(named)))
+    also under one ``cache_namespace``, which stands for the same database in several processes. Where the URL names
+    none (a ``creator``), or holds what may be a secret or tell two databases apart (``options``, ``odbc_connect``, a
+    token), the engine's pool stands for it, which no other process shares: no part of a URL is taken out of a key."""
+    engine = synced_bind(bind).engine
+    url = engine.url
+    if not _names_a_database(url) or {name.lower() for name in url.query} - _PLAIN:
+        return cache_identity(None, engine.pool)
+    return repr((url.username, url.host, url.port, url.database, sorted(url.query.items())))
+
+
+def _names_a_database(url: URL) -> bool:
+    """Whether ``url`` names one, and nothing beside it: DuckDB's may hold a token, ``md:db?motherduck_token=...``."""
+    return bool(url.host or url.database) and not re.search('[?=;]', url.database or '')
 
 
 def translated_schema(schema: str | None, running: Engine | Connection | AsyncConnection | None) -> str | None:
@@ -308,12 +319,13 @@ def _statements_key(
     dialect = synced_bind(running).dialect
     written = [_key_text(each, dialect, called(waits.table)) for each in statements]
     identity = cache_identity(waits.namespace, pool_of(running))
-    if identity is None or None in written:
+    address = _address(running)
+    if identity is None or address is None or None in written:
         return None
     return cache_key(
         'sql',
         identity,
-        _address(running),
+        address,
         dialect.name,
         schema_map(running, waits.source),
         facts,

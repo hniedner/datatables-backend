@@ -15,6 +15,7 @@ from itertools import product
 import operator
 from pathlib import Path
 import re
+import sqlite3
 import struct
 from types import SimpleNamespace
 from typing import Any
@@ -2898,7 +2899,7 @@ def test_two_databases_under_one_namespace_share_no_total(tmp_path: Path):
 
 def test_no_secret_of_a_url_is_in_a_key_or_a_log_line(tmp_path: Path, caplog: pytest.LogCaptureFixture):
     """PRD-C15: a store that several apps read holds the keys. Catches a password in one, as itself or as a part of what
-    its digest is of: a total kept under one password is found under the next."""
+    its digest is of, by which a guess at it can be tried."""
 
     class Mine(Session):
         pass
@@ -2914,33 +2915,52 @@ def test_no_secret_of_a_url_is_in_a_key_or_a_log_line(tmp_path: Path, caplog: py
                 searched = request('id', column_search={'id': {'value': '0'}})
                 cached.fetch_sync(searched, session, cache_namespace='crm')
         engine.dispose()
-    assert store.puts == 1
+    assert store.puts == 2  # each engine keeps its own
     assert 'hunter' not in f'{store.keys}{caplog.text}'
 
 
 @pytest.mark.parametrize(
-    ('one', 'other', 'alike'),
+    ('url', 'told'),
     [
-        ('postgresql+psycopg://me:a@h/d', 'postgresql+psycopg://me:b@h/d?sslpassword=c', True),
-        ('postgresql+psycopg://me@h/d', 'postgresql+psycopg://you@h/d', False),
-        ('postgresql+psycopg://me@h/?dbname=a', 'postgresql+psycopg://me@h/?dbname=b', False),
-        (
-            'mssql+pyodbc:///?odbc_connect=Server=s;Database=a;Pwd=a',
-            'mssql+pyodbc:///?odbc_connect=Server=s;Database=a;PWD=b',
-            True,
-        ),
-        ('mssql+pyodbc:///?odbc_connect=Database=a;Pwd=a', 'mssql+pyodbc:///?odbc_connect=Database=b;Pwd=a', False),
-        ('mssql+pyodbc:///?odbc_connect=Pwd={a}};b}', 'mssql+pyodbc:///?odbc_connect=Pwd={a}};c}', True),
-        ('mssql+pyodbc:///?odbc_connect=Database=tokens', 'mssql+pyodbc:///?odbc_connect=Database=token', False),
-        ('postgresql:///?options=-c a.token=x -c b=c', 'postgresql:///?options=-c a.token=y -c b=c', True),
-        ('postgresql:///?options=-c a.token=x -c b=c', 'postgresql:///?options=-c a.token=x -c b=d', False),
+        ('postgresql+psycopg://me:hunter2@h:1/d?sslmode=require', "('me', 'h', 1, 'd', [('sslmode', 'require')])"),
+        ('postgresql+psycopg://me@/?dbname=a&host=h', None),
+        ('mssql+pyodbc://me:hunter2@h/d?Driver=x', "('me', 'h', None, 'd', [('Driver', 'x')])"),
+        ('sqlite:////srv/a.db', "(None, None, None, '/srv/a.db', [])"),
+        ('sqlite://', None),
+        ('postgresql+psycopg://', None),
+        ('postgresql+psycopg://me@h/d?options=-c app.token=hunter2 --search_path=a', None),
+        ('mssql+pyodbc:///?odbc_connect=Server=s;Database=a;Pwd=hunter2', None),
+        ('mysql+pymysql://me@h/d?init_command=SET @pin=hunter2', None),
+        ('duckdb:///md:db%3Fmotherduck_token=hunter2', None),
+        ('duckdb:///md:db?motherduck_token=hunter2', None),
     ],
 )
-def test_an_address_tells_databases_and_users_apart_and_no_secrets(one: str, other: str, alike: bool):
-    """PRD-C15: catches two databases or two users of one taken for one under a `cache_namespace`, and a secret told."""
-    engines: list[Any] = [SimpleNamespace(engine=SimpleNamespace(url=make_url(url))) for url in (one, other)]
+def test_a_url_stands_in_a_key_only_where_it_names_a_database_and_no_secret(url: str, told: str | None):
+    """PRD-C15: catches a secret in a key, and one address for two databases that a part left out of it tells apart. Any
+    other engine is known by its pool, as without a `cache_namespace`."""
+    engines: list[Any] = [
+        SimpleNamespace(engine=SimpleNamespace(url=make_url(url), pool=type('Pool', (), {})())) for _ in range(2)
+    ]
     first, second = map(running._address, engines)  # pyright: ignore[reportPrivateUsage]
-    assert (first == second) == alike
+    if told is not None:
+        assert first == second == told
+    else:
+        assert first != second
+        assert 'hunter' not in f'{first}'
+
+
+def test_two_engines_without_a_database_in_their_url_share_nothing_under_one_namespace():
+    """PRD-C15: catches the total of one database shown for another where a `creator` for each engine opens them."""
+    table, totals = SQLTable(numbered, [Column('id')], total_cache=TotalCache(60)), []
+    for rows in (1, 2):
+        engine = create_engine('sqlite://', creator=lambda: sqlite3.connect(':memory:'), poolclass=StaticPool)
+        with Session(engine) as session:
+            numbered.create(session.connection())
+            session.execute(numbered.insert(), [{'id': n} for n in range(rows)])
+            searched = request('id', column_search={'id': {'value': '0'}})
+            totals.append(table.fetch_sync(searched, session, cache_namespace='crm').recordsTotal)
+        engine.dispose()
+    assert totals == [1, 2]
 
 
 @pytest.mark.parametrize(
