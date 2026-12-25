@@ -9533,8 +9533,8 @@ LIMITED_BY = {
 
 
 def _endless() -> SQLTable:
-    """A table over every pairing of the people twelve times over, which no server counts in a minute."""
-    twins = [people.alias(f'p{number}') for number in range(12)]
+    """A table over every pairing of the people eighteen times over, which no server counts in a minute."""
+    twins = [people.alias(f'p{number}') for number in range(18)]
     paired: Any = twins[0]
     for twin in twins[1:]:
         paired = paired.join(twin, twin.c.id + twins[0].c.id > 0)

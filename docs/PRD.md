@@ -1365,9 +1365,12 @@ source's columns where the condition reads a table the source is made from.
 
 On SQL each limit stands in parentheses of its own, as the app wrote it: the library changes nothing inside it and keeps
 no copy, so that it means beside another limit, the request's conditions and a joined child table what it means to
-SQLAlchemy alone. What would mean something else raises `SchemaError` before the statement that holds it runs, of the
+SQLAlchemy alone. That is the promise: what the library puts together (two limits, the request's conditions, counts, lists,
+the values it sends, what it keeps in a cache) shows no row and no count that one of the limits hides. What the app
+joins itself, in its own `and_()`, `not_()` or `where()`, SQLAlchemy and the database decide: the library refuses there
+what it can see to go wrong and promises to find no more. What would mean something else raises `SchemaError` before the statement that holds it runs, of the
 limits before any: SQL text, an operator or a construct of the app's with an `OR` outside parentheses beside another
-condition of a limit or under a `not_()`; a name that stands for two values in one statement, whatever place of a table
+condition of a limit or under a `not_()`, a `lambda`, SQL text that ends in a comment; a name that stands for two values in one statement, whatever place of a table
 the app wrote it in, for which SQLAlchemy sends one; a named value that is given none; a value of a type known to be no
 boolean in place of a condition; SQL text that closes a parenthesis it does not open; a subquery of one limit over a
 table that the other joins to the source, or any subquery in a construct of the app's beside such a join; beside a

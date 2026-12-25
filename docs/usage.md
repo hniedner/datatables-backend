@@ -564,8 +564,11 @@ field `term` compares with single words, so a scope of `acme` also shows the row
 mapped by itself has the whole value in `owner.keyword`. `None` is the way to pass no limit. An empty mapping on OpenSearch and MongoDB, and
 `True` or an `and_()` of nothing on SQL, raise `SchemaError`: each is more often a mistake that shows every row. What says so outright passes: `true()`, `{'match_all': {}}`.
 
-**What the library cannot judge is what your own SQL means.** It puts each whole limit in parentheses beside the others and changes nothing inside it, so a limit means what it means to SQLAlchemy alone: `text('tenant = tenant')` limits nothing, and nobody
-is told. Prefer SQLAlchemy's expressions, and try each limit as two users with different rows. What it can see to go wrong, it refuses with `SchemaError`:
+**What is guaranteed.** The library puts each whole limit in parentheses beside the other limit, the user's search and the filters, and changes nothing inside it. No row, count, list, cached entry or value that it puts together gets past one of the two limits.
+
+**What is not: what you join yourself.** Inside your own `and_()`, `not_()` or `where()`, SQLAlchemy and your database decide what the pieces mean, and `text('tenant = tenant')` limits nothing, and nobody is told. So write one `text()` for each limit and pass it alone, or use SQLAlchemy's columns, and try each limit as two users with different rows.
+
+**Also refused, where the library can see it,** with `SchemaError`. It does not find every such mistake:
 
 - SQL text, an operator or a construct of your own with an `OR` beside another condition, as in `and_(text('a OR b'), c)`, which the database reads as `a OR (b AND c)`: write `text('(a OR b)')`. An `OR` in a `CASE` counts too, and any behind a quote or a comment that databases read in different ways (a backslash, `$$`, `#`). It does not find one in a construct that can only be written inside a statement, or one that a listener of your session adds.
 - In a `MongoTable`, an `$expr` that is always true: an object (`{'$expr': {'owner': 7}}`) or a list (`$setIntersection`, `$filter`), which MongoDB takes for true also when it is empty. It cannot tell of a field: `{'$expr': '$teams'}` is true for every document that has the list. Compare: `{'$gt': [{'$size': ...}, 0]}`.
