@@ -575,10 +575,17 @@ ON_SQLITE = not SQL_URLS[0]
 #: SQLAlchemy 2.0 raises an AssertionError for a list of pairs that a statement holds twice, as that of the counted
 #: lists holds each limit; tests/test_limits_alone.py has the kind there too, where a list is not counted
 _TWICE_ONLY_ON_2_1 = {'a pair in a list'} if sqlalchemy.__version__.startswith('2.0.') else set[str]()
+#: SQL text and constructs of the app's typed as a Boolean: SQL Server has none, so SQLAlchemy writes `= 1` behind them,
+#: `(a OR b = 1)`, which is an error there with this library or without (docs/databases.md)
+_OF_A_BOOLEAN = (
+    {'a literal column', 'a literal column with a label', 'a literal column with a type', 'an own construct'}
+    if SQL_URLS[0].startswith('mssql')
+    else set[str]()
+)
 KINDS: Kinds = {
     name: kind
     for name, kind in ({**PORTABLE, **OF_SQLITE} if ON_SQLITE else PORTABLE).items()
-    if name not in _TWICE_ONLY_ON_2_1
+    if name not in _TWICE_ONLY_ON_2_1 | _OF_A_BOOLEAN
 }
 
 

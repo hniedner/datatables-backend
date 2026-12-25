@@ -38,6 +38,7 @@ from sqlalchemy import select
 from sqlalchemy import text
 from sqlalchemy import true
 from sqlalchemy import type_coerce
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import aliased
 
 from datatables_backend import Column
@@ -225,6 +226,24 @@ def alone(connection: Connection, limit: Any) -> set[int]:
     return set(connection.scalars(select(docs.c.id).where(limit), execution_options={'compiled_cache': None}))
 
 
+#: What SQLAlchemy writes `= 1` behind on SQL Server, which has no boolean: an error there
+OF_A_BOOLEAN = {
+    'S1: a literal column',
+    'S1: an own construct',
+    'reader: a construct that shows nothing of its subquery',
+}
+
+
+def is_an_error_alone(connection: Connection, name: str) -> bool:
+    """Whether the find's scope is no SQL of the database's, with this library or without."""
+    if connection.dialect.name != 'mssql' or name not in OF_A_BOOLEAN:
+        return False
+    with pytest.raises(ProgrammingError):
+        alone(connection, FOUND[name].scope(1))
+    connection.rollback()
+    return True
+
+
 def table_of(base: Any, *, texts: bool, **caches: Any) -> SQLTable:
     """A table over the documents, which ranks them by their chunks' texts where ``texts``, so that it joins these."""
     ranked: dict[str, Any] = {
@@ -257,6 +276,8 @@ def test_no_find_shows_a_row_again(ledger: Leg, name: str, turned: bool):
     base, scope = (found.scope, found.base) if turned else (found.base, found.scope)
     caches: dict[str, Any] = {'total_cache': TotalCache(600), 'options_cache': OptionsCache(600)}
     with ledger.engine.connect() as connection:
+        if is_an_error_alone(connection, name):
+            return
         red = set(connection.scalars(select(chunks.c.doc_id).where(chunks.c.body.contains('red'))))
         for u in (1, 2, 1, 2):
             if found.refused:
@@ -376,6 +397,8 @@ def test_a_limit_is_sent_as_sqlalchemy_writes_it_and_stays_as_it_was(ledger: Leg
     limit = FOUND[name].scope(1)
     caches: dict[str, Any] = {'total_cache': TotalCache(600), 'options_cache': OptionsCache(600)}
     with ledger.engine.connect() as connection:
+        if is_an_error_alone(connection, name):
+            return
         before = sql, values = written(connection, limit)
         for texts in (False, True):
             words: dict[str, Any] = {'query_text': 'red'} if texts else {}
@@ -392,6 +415,8 @@ def test_a_cache_key_holds_the_sql_and_the_values_that_the_driver_gets(ledger: L
     """PRD-C15: catches a key made of anything but what is sent: a value left out, or read as another. Not through the
     public API, which shows no key."""
     with ledger.engine.connect() as connection:
+        if is_an_error_alone(connection, name):
+            return
         keys = []
         for u in (1, 2):
             asked = select(docs.c.id).where(FOUND[name].scope(u))

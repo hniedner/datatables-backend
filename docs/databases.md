@@ -591,6 +591,15 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 ## SQL Server
 
+### SQL text typed as a Boolean is an error
+
+- **What you see:** `literal_column('tenant = 1 OR public = 1', Boolean)`, or a construct of your own of that type, as a limit
+  raises "Incorrect syntax near '='". SQL Server has no boolean, so SQLAlchemy writes ` = 1` behind it, with this library or without.
+- **What to do:** use `text('tenant = 1 OR public = 1')`, which has no type.
+- **How it is known:** MEASURED 2026-12-25 on SQL Server 2022 and 2025 with SQLAlchemy 2.1.10; `tests/test_limits_ledger.py` holds it in
+  CI's `sqlserver` job.
+- **Requirement:** PRD-F31.
+
 ### An exact match ignores trailing spaces
 
 - **What you see:** `=`, a categorical filter and a `multi_values` list treat `'a '` and `'a'` as the same value,
