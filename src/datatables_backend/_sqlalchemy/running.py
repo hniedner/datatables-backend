@@ -126,6 +126,8 @@ _COMPILED = _CompiledStatements(_COMPILED_TEXT)
 #: How every statement of the library runs: with its own cache of compiled statements, which an execution's options
 #: may name without changing the caller's connection
 _OWN_CACHE: Mapping[str, object] = {'compiled_cache': _COMPILED}
+#: The same without a cache, for a request whose limits ask a function for a value (``asks_when_sent``)
+ANEW: Mapping[str, object] = {'compiled_cache': None}
 
 
 class SyncSQL(SyncWaits):
@@ -140,6 +142,10 @@ class SyncSQL(SyncWaits):
         self.table: FromClause = table
         #: The app's name for the data source, which a cache key holds in place of the engine's pool (PRD-C15)
         self.namespace: str | None = namespace
+        #: What of the request's limits may ask who the user is (``unknown_part``), so that nothing is kept
+        self.unknown: str | None = None
+        #: How its statements run (``asks_when_sent``)
+        self.options: Mapping[str, object] = _OWN_CACHE
 
     async def running(self, statement: ClauseElement) -> Engine | Connection | AsyncConnection | None:
         """What ``statement`` runs on, whose options the cache key reads, asked for only when a cache is read: a
@@ -149,11 +155,15 @@ class SyncSQL(SyncWaits):
             return cast('Session', self.source).connection(bind_arguments=bound_by(statement))
         return _running(self.source)
 
-    async def execute[*Ts](self, statement: TypedReturnsRows[*Ts], *, beside: bool = False) -> Result[*Ts]:
+    async def execute[*Ts](
+        self, statement: TypedReturnsRows[*Ts], values: Mapping[str, object] | None = None, *, beside: bool = False
+    ) -> Result[*Ts]:
         if beside and callable(getattr(self.source, 'get_bind', None)):
             session = cast('Session', self.source)
-            return session.execute(statement, execution_options=_OWN_CACHE, bind_arguments=_beside(self.table))
-        return self.source.execute(statement, execution_options=_OWN_CACHE)
+            return session.execute(
+                statement, _own(values), execution_options=self.options, bind_arguments=_beside(self.table)
+            )
+        return self.source.execute(statement, _own(values), execution_options=self.options)
 
 
 class AsyncSQL(AsyncWaits):
@@ -165,6 +175,10 @@ class AsyncSQL(AsyncWaits):
         self.table: FromClause = table
         #: As ``SyncSQL.namespace``
         self.namespace: str | None = namespace
+        #: As ``SyncSQL.unknown``
+        self.unknown: str | None = None
+        #: As ``SyncSQL.options``
+        self.options: Mapping[str, object] = _OWN_CACHE
 
     async def running(self, statement: ClauseElement) -> Engine | Connection | AsyncConnection | None:
         """As ``SyncSQL.running``, the session's connection awaited."""
@@ -172,11 +186,21 @@ class AsyncSQL(AsyncWaits):
             return await cast('AsyncSession', self.source).connection(bind_arguments=bound_by(statement))
         return _running(self.source)
 
-    async def execute[*Ts](self, statement: TypedReturnsRows[*Ts], *, beside: bool = False) -> Result[*Ts]:
+    async def execute[*Ts](
+        self, statement: TypedReturnsRows[*Ts], values: Mapping[str, object] | None = None, *, beside: bool = False
+    ) -> Result[*Ts]:
         if beside and callable(getattr(self.source, 'get_bind', None)):
             session = cast('AsyncSession', self.source)
-            return await session.execute(statement, execution_options=_OWN_CACHE, bind_arguments=_beside(self.table))
-        return await self.source.execute(statement, execution_options=_OWN_CACHE)
+            return await session.execute(
+                statement, _own(values), execution_options=self.options, bind_arguments=_beside(self.table)
+            )
+        return await self.source.execute(statement, _own(values), execution_options=self.options)
+
+
+def _own(values: Mapping[str, object] | None) -> dict[str, object] | None:
+    """The library's own ``values`` by name, given as the statement runs: ``.params()`` of SQLAlchemy 2.0 would copy the
+    app's limits, and a copy of some means something else (``joined_limits``)."""
+    return None if values is None else dict(values)
 
 
 def _beside(table: FromClause) -> dict[str, object]:
@@ -252,11 +276,20 @@ async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, f
     share a total, nor a list (PRD-C15, PRD-C19). None for a source whose connection the table does not recognise or a
     bound value that has no exact text, and for a statement that may read the session's state (``asks_the_session``),
     whatever the ``cache_namespace``, which says whose data it is: the request reads and keeps nothing in a cache."""
+    if waits.unknown is not None:  # what a limit holds may ask who the user is (``unknown_part``)
+        note_uncached(waits.unknown, waits.unknown)
+        return None
     running = await waits.running(statement)
     if running is None:
         return None
+    return _statements_key(waits, running, (statement, *others), facts)
+
+
+def _statements_key(
+    waits: Waits, running: Engine | Connection | AsyncConnection, statements: tuple[_Counted, ...], facts: str
+) -> str | None:
     dialect = synced_bind(running).dialect
-    written = [_key_text(each, dialect) for each in (statement, *others)]
+    written = [_key_text(each, dialect) for each in statements]
     identity = cache_identity(waits.namespace, pool_of(running))
     if identity is None or None in written:
         return None

@@ -6,7 +6,7 @@ import re
 #: The words that may stand before a parenthesis: SQL's own, the types a cast names, and the functions known to answer
 #: everybody alike. Any other is a function of the database or the app and may read a setting of the session, whatever
 #: it is given: ``may_read(docs.tenant)`` as ``current_setting('app.tenant')``
-_FOR_ALL = frozenset(
+FOR_ALL = frozenset(
     ' '.join(
         (
             'select from where and or not in exists any some all as on using by over filter within having when',
@@ -53,7 +53,7 @@ _FOR_ALL_ON = {
     'duckdb': 'contains list first last total array_value',
     'postgresql': 'decode',
 }
-_KNOWN_ON = {dialect: _FOR_ALL.union(names.split()) for dialect, names in _FOR_ALL_ON.items()}
+_KNOWN_ON = {dialect: FOR_ALL.union(names.split()) for dialect, names in _FOR_ALL_ON.items()}
 _KNOWN_ON['mariadb'] = _KNOWN_ON['mysql']
 #: A quoted text or name, which is no word of the statement. Before a parenthesis it is a function's name
 _QUOTES = r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`"""
@@ -101,7 +101,7 @@ _PLACE = re.compile(r'%\([^)]*\)s|%s|(?<!:):\w+|\$\d+|(?<![\w"?@])\?(?![|&?])')
 #: The operators known to compare and compute for everybody alike. Another may be one the app made, or a variable of the
 #: session (``@tenant``)
 _OPERATOR = re.compile(r'[-+*/<>=~!@#%^&|?:]+')
-_OPERATORS = frozenset(
+OPERATORS = frozenset(
     ' '.join(
         (
             '= == <> != < > <= >= <=> + - * / // % %% ^ ** & | || # ~ << >> ~* !~ !~* ~~ ~~* !~~ !~~* :: : := => ^@ *=',
@@ -151,7 +151,7 @@ def _named(said: str, dialect: str) -> str | None:
 
 def _unknown(said: str, dialect: str) -> str | None:
     """The first function or operator of ``said`` that is not known."""
-    return _unknown_function(said, _KNOWN_ON.get(dialect, _FOR_ALL)) or _unknown_operator(said)
+    return _unknown_function(said, _KNOWN_ON.get(dialect, FOR_ALL)) or _unknown_operator(said)
 
 
 def _unknown_function(said: str, known: frozenset[str]) -> str | None:
@@ -168,17 +168,4 @@ def _unknown_operator(said: str) -> str | None:
 
 def _is_known(mark: str) -> bool:
     """Whether ``mark`` is an operator known, also with a sign after it (``=-1``)."""
-    return mark in _OPERATORS or mark.rstrip('-+') in _OPERATORS
-
-
-#: The innermost parentheses of a text
-_PARENTHESES = re.compile(r'\([^()]*\)')
-_OR = re.compile(r'\bx?or\b', re.IGNORECASE)
-
-
-def has_or(sql: str) -> bool:
-    """Whether ``sql`` has an ``OR`` outside its parentheses and quoted texts."""
-    said, inner = _QUOTED.sub(_NAME, sql), 1
-    while inner:
-        said, inner = _PARENTHESES.subn(_NAME, said)
-    return _OR.search(said) is not None
+    return mark in OPERATORS or mark.rstrip('-+') in OPERATORS

@@ -19,6 +19,7 @@ from contextlib import AbstractContextManager
 from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import replace
+from functools import partial
 from itertools import product
 import os
 import sqlite3
@@ -61,11 +62,16 @@ from sqlalchemy import true
 from sqlalchemy import tuple_
 from sqlalchemy import type_coerce
 from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import aliased
+from sqlalchemy.orm import foreign
+from sqlalchemy.orm import registry
+from sqlalchemy.orm import relationship
 from sqlalchemy.sql.functions import FunctionElement
 
 from datatables_backend import Column
 from datatables_backend import FullTextSearch
 from datatables_backend import OptionsCache
+from datatables_backend import SchemaError
 from datatables_backend import TotalCache
 from datatables_backend import VectorSearch
 from datatables_backend.sqlalchemy import ChildText
@@ -98,7 +104,6 @@ from .limit_kinds import spread
 from .limit_kinds import with_likes
 from .limit_kinds import written
 from .test_reference_properties import M_TYPE
-from .test_sql_vector import precondition
 from .test_sql_vector_sqlite import blob
 
 # -- the store ---
@@ -231,6 +236,51 @@ def filled(connection: Connection, rows: list[Row]) -> None:
 type Reach = Callable[[str], Any]
 
 
+class Sharing:
+    reader: Any = None
+    shared_id: Any = None
+    user: Any = None
+
+
+class Reader:
+    user_id: Any = None
+
+
+mapped = registry()
+mapped.map_imperatively(Reader, users)
+mapped.map_imperatively(
+    Sharing,
+    shares,
+    properties={'user': relationship(Reader, primaryjoin=foreign(shares.c.reader) == users.c.user_id, viewonly=True)},
+)
+
+
+def _only(reader: Any) -> Any:
+    """The class of one reader: SQLAlchemy keeps its subquery where a copy of a limit does not reach it."""
+    return aliased(Reader, select(Reader).where(Reader.user_id == reader).subquery())
+
+
+def _shared_with(reader: Any, how: str) -> Any:
+    """The rows shared with ``reader``, in the ways of the ORM."""
+    read = select(Sharing.shared_id)
+    return {
+        'class': lambda: read.join(only := _only(reader), only.user_id == Sharing.reader),
+        'type': lambda: read.join(Sharing.user.of_type(_only(reader))),
+        'condition': lambda: read.join(Sharing.user.and_(Reader.user_id == reader)),
+        'cte': lambda: select(aliased(Sharing, select(Sharing).where(Sharing.reader == reader).cte()).shared_id),
+    }[how]()
+
+
+def _exists_for(c: Reach, reader: int) -> Any:
+    only = _only(reader)
+    return (
+        select(Sharing.shared_id)
+        .join(only, only.user_id == Sharing.reader)
+        .where(Sharing.shared_id == c('id'))
+        .exists()
+    )
+
+
 class EitherOwner(FunctionElement[bool]):
     """A construct of the app's own that writes an OR, without parentheses."""
 
@@ -272,7 +322,7 @@ def _unlike_the_first(c: Reach, correlate: Callable[[Any], Any]) -> Any:
 
 
 def _in_a_cte(c: Reach) -> Any:
-    read = _authors(chunks.c.author == 2).cte('dtb_test_read')
+    read = _authors(chunks.c.author == 2).cte()
     return c('id').in_(select(read.c.doc_id))
 
 
@@ -394,6 +444,21 @@ PORTABLE: Kinds = {
         lambda c: c('tenant') == select(users.c.realm).where(users.c.user_id == 3).scalar_subquery(),
         lambda row: equal(row['tenant'], 2),
     ),
+    # the ORM, for two readers each: the second must not be shown the first one's rows
+    **{f'a joined class, {u}': LimitKind(
+        lambda c, u=u: c('id').in_(_shared_with(u, 'class')), lambda row, u=u: _reads(row, u)) for u in (1, 2)},
+    **{f'a joined type, {u}': LimitKind(
+        lambda c, u=u: c('id').in_(_shared_with(u, 'type')), lambda row, u=u: _reads(row, u)) for u in (1, 2)},
+    **{f'a condition of a join, {u}': LimitKind(
+        lambda c, u=u: c('id').in_(_shared_with(u, 'condition')), lambda row, u=u: _reads(row, u)) for u in (1, 2)},
+    **{f'a class of a cte, {u}': LimitKind(
+        lambda c, u=u: c('id').in_(_shared_with(u, 'cte')), lambda row, u=u: _reads(row, u)) for u in (1, 2)},
+    **{f'exists with a joined class, {u}': LimitKind(
+        lambda c, u=u: _exists_for(c, u), lambda row, u=u: _reads(row, u)) for u in (1, 2)},
+    'a joined class by name': LimitKind(
+        lambda c: c('id').in_(_shared_with(bindparam('id', 3), 'class')), lambda row: _reads(row, 3)),
+    'a condition of a join by name': LimitKind(
+        lambda c: c('id').in_(_shared_with(bindparam('id', 1), 'condition')), lambda row: _reads(row, 1)),
     # subqueries over the chunks, which a search by meaning joins
     'exists over chunks': LimitKind(
         lambda c: exists().where(chunks.c.doc_id == c('id'), chunks.c.author == 2), lambda row: _wrote(row, 2)),
@@ -448,6 +513,37 @@ OF_SQLITE: Kinds = {
     'who asks, in a subquery': LimitKind(
         lambda c: c('id').in_(_readers(shares.c.reader == func.asking())), lambda row: _reads(row, row['asks'])),
 }  # fmt: skip
+#: What SQLAlchemy writes with an OR and no parentheses, so that it is refused beside another condition of the app's
+OPEN = {
+    'text with an or', 'a literal column', 'a literal column with a label', 'a literal column with a type',
+    'who asks, in text', 'an own construct',
+}  # fmt: skip
+#: What holds such a text beside another condition itself
+OPEN_INSIDE = {'text in a subquery'}
+#: The value each kind gives the name `id`; two values of it in one statement are refused
+NAMED: dict[str, Any] = {
+    'a named value': 2, 'the same name in text': 2, 'a value by params': 1, 'a list by name': [2, 3],
+    'a value in a subquery': 3, 'a joined class by name': 3, 'a condition of a join by name': 1,
+}  # fmt: skip
+
+
+def opens(limit: Limit | None) -> bool:
+    """Whether ``limit`` holds an OR in text beside another condition, or in a `not_()`."""
+    if limit is None or isinstance(limit, str):
+        return limit in OPEN_INSIDE
+    wide = OPEN | ({'a type'} if limit[0] == 'not' else set[str]())  # which an `and_()` puts in parentheses itself
+    inside = limit[0] in {'and', 'not'} and any(isinstance(each, str) and each in wide for each in limit[1:])
+    return inside or any(map(opens, limit[1:]))
+
+
+def share_a_name(given: 'Case', *limits: Limit | None) -> bool:
+    """Whether the name `id` has two values in a statement under ``limits``."""
+    values = [NAMED[name] for limit in limits for name in names_of(limit) if name in NAMED]
+    if given.source == 'subquery':
+        values.append(1000)
+    return any(value != values[0] for value in values)
+
+
 ON_SQLITE = not SQL_URLS[0]
 #: SQLAlchemy 2.0 raises an AssertionError for a list of pairs that a statement holds twice, as that of the counted
 #: lists holds each limit; tests/test_limits_alone.py has the kind there too, where a list is not counted
@@ -529,12 +625,11 @@ def _children(kind: Children) -> tuple[Any, str]:
 
 
 def _pair(body: Any, other: Any) -> FullTextSearch[Any]:
-    """A match written with an OR and no parentheses, by an operator of the app's own, and a score with a value named as
-    the limits' are."""
+    """A match written with an OR and no parentheses, by an operator of the app's own, and a score with a named value."""
 
     def query(words: Any) -> tuple[Any, Any]:
         found = func.instr(func.lower(body), words)
-        return (found > 0).op('OR', precedence=20, return_type=Boolean())(other == 2), bindparam('id', 30) - found
+        return (found > 0).op('OR', precedence=20, return_type=Boolean())(other == 2), bindparam('most', 30) - found
 
     return FullTextSearch(query)
 
@@ -716,16 +811,37 @@ def limited_answers(leg: Leg, given: Case, views: list[View], *, by_ref: bool) -
     caches: dict[str, Any] = {'total_cache': TotalCache(600), 'options_cache': OptionsCache(600)}
     table, reach = built(given, given.base, by_ref=by_ref, caches=caches)
     first, second = views
+    asking = [(table, reach, first), (table, reach, second), (table, reach, first)]
     swapped = second._replace(base=second.scope, scope=second.base)
-    turned = built(given, swapped.base, by_ref=by_ref, caches=caches)
+    if opens(swapped.base):
+        refuses_base(leg, given, swapped.base, by_ref=by_ref)
+    else:
+        asking.insert(2, (*built(given, swapped.base, by_ref=by_ref, caches=caches), swapped))
     answers: list[tuple[View, dict[str, Any]]] = []
-    asking = ((table, reach, first), (table, reach, second), (*turned, swapped), (table, reach, first))
     for on, named, view in asking:
         leg.asks[0] = view.asks
         scope = written(view.scope, KINDS, JOINS, named)
         with leg.engine.connect() as connection:
-            answers.append((view, sent(on, connection, given, scope=scope)))
+            ask_it = partial(sent, on, connection, given, scope=scope)
+            if opens(view.scope):
+                refused_for_text(ask_it)
+            elif share_a_name(given, view.base, view.scope):
+                with pytest.raises(SchemaError, match='are named "id"'):
+                    ask_it()
+            else:
+                answers.append((view, ask_it()))
     return answers
+
+
+def refuses_base(leg: Leg, given: Case, base: Limit | None, *, by_ref: bool) -> None:
+    """A base filter is refused when the table is built, and for a construct of the app's at the request."""
+    with leg.engine.connect() as connection:
+        refused_for_text(lambda: sent(built(given, base, by_ref=by_ref, caches={})[0], connection, given))
+
+
+def refused_for_text(ask_it: Callable[[], object]) -> None:
+    with pytest.raises(SchemaError, match='holds SQL text with an OR beside another condition'):
+        ask_it()
 
 
 def sent(table: SQLTable, connection: Connection, given: Case, **options: Any) -> dict[str, Any]:
@@ -753,11 +869,22 @@ def check(leg: Leg, given: Case, reached: Reached) -> None:
         filled(connection, rows)
     views = views_of(given, rows)
     by_ref = shared_key(given, views)
+    if opens(given.base):
+        refuses_base(leg, given, given.base, by_ref=by_ref)
+        return
     expected = oracle_answers(leg, given, views, by_ref=by_ref)
     for view, answer in limited_answers(leg, given, views, by_ref=by_ref):
         assert answer == expected[view.asks], f'base filter {view.base}, scope {view.scope}, asked by {view.asks}'
+    noted(given, views, expected, reached)
+
+
+def noted(given: Case, views: list[View], expected: dict[int, dict[str, Any]], reached: Reached) -> None:
+    """Tells ``reached`` what the answers were made of."""
+    by_ref, rows = shared_key(given, views), store_of(given.asked.rows, given.seeds)
     for view in views:
-        if expected[view.asks].get('error') is None and len(view.rows) < len(rows):
+        if opens(view.scope) or share_a_name(given, view.base, view.scope):
+            reached.see('refused')
+        elif expected[view.asks].get('error') is None and len(view.rows) < len(rows):
             reached.see('answered with rows left out')
             reached.see(*changed_by(given, view, expected[view.asks], by_ref=by_ref))
 
@@ -794,8 +921,8 @@ def _asked_for(asked_for: Asked, answer: dict[str, Any]) -> Iterator[str]:
 #: What each property must have reached, in an answer that the limits changed
 ASKED = ['a filter', 'pages', 'all rows', 'a tree', 'panes', 'cascade', 'the last pane', 'lists', 'a bound']
 KEEP_NONE = {'false', 'in nothing'}
-CHANGED_BY = [*(f'limit: {name}' for name in KINDS if name not in KEEP_NONE), *(f'source: {name}' for name in SOURCES),
-              *(f'asked: {name}' for name in ASKED)]  # fmt: skip
+CHANGED_BY = [*(f'limit: {name}' for name in KINDS if name not in KEEP_NONE | OPEN_INSIDE), *(f'source: {name}' for name in SOURCES),
+              *(f'asked: {name}' for name in ASKED), 'refused']  # fmt: skip
 
 
 def pinned(cases: Iterable[Case]) -> Callable[[Callable[..., None]], Callable[..., None]]:
@@ -834,7 +961,7 @@ def each_kind(*, searches: bool) -> Iterator[Case]:
     places, wanted = list(SOURCES), [([1, 2, 0], None), (None, 'red'), ([1, 2, 0], 'red')]
     for turn, name in enumerate(KINDS):
         search = Search(CHILDREN[turn % 4], *wanted[turn % 3]) if searches else None
-        scopes = (None, ('or', 'not tenant 1', 'text in a subquery'))
+        scopes = (None, ('or', 'not tenant 1', 'in a joined select'))
         yield Case(UNFILTERED if searches else SEARCHED, SEEDS, places[turn % len(places)], name, scopes, search)
     for part in EACH_PART:
         if part.ranked is None or not searches:
@@ -882,9 +1009,6 @@ SEARCH_FAULTS = {
     'a match with an or': Case(
         UNFILTERED, SEEDS, 'table', 'tenant 1', ('a boolean', 'between'), Search('none', None, 'red', top_k=30)
     ),
-    'a name in the score and in a limit': Case(
-        UNFILTERED, SEEDS, 'table', 'a named value', ('the same name in text', None), Search('none', None, 'red')
-    ),
     'a distance by a key of two tenants': Case(
         UNFILTERED, SEEDS, 'table', 'tenant 1', ('a boolean', 'between'),
         Search('none', [1, 2, 0], None, top_k=30), by_ref=True,
@@ -926,24 +1050,20 @@ def shown(leg: Leg, *scopes: Any) -> list[list[int]]:
 
 @pytest.mark.parametrize('name', WRAPPED)
 def test_a_wrapped_condition_with_an_or_ends_no_condition_around_it(leg: Leg, name: str):
-    """PRD-F31: the condition means inside `not_()`, `where()` and `having()` what it reads as. Catches rows shown that
-    the limit leaves out."""
-    rows = store_of(UNFILTERED.rows, SEEDS)
-    with leg.engine.begin() as connection:
-        filled(connection, rows)
-    kept = [row['id'] for row in allowed(rows, (name,), WRAPPED)]
-    precondition(0 < len(kept) < len(rows), 'the limit leaves out every row or none')
-    assert shown(leg, WRAPPED[name].write(lambda column: docs.c[column])) == [kept]
+    """PRD-F31: SQLAlchemy writes it as `NOT a OR b` or `a OR b AND c`, and shows rows that the limit leaves out. Catches
+    it answered."""
+    refused_for_text(lambda: shown(leg, WRAPPED[name].write(lambda column: docs.c[column])))
 
 
 def test_a_value_given_by_a_callable_is_read_after_a_plain_one(leg: Leg):
     """PRD-F31: `bindparam('id', callable_=...)` limits as the value it gives, also where the same condition with a plain
-    value was sent before. Catches the callable passed on: SQLAlchemy then sends NULL for it, and `is_distinct_from`
-    shows every tenant's rows."""
+    value was sent before. Catches SQLAlchemy's kept statement used for it: NULL is sent, and `is_distinct_from` shows
+    every tenant's rows. The same without a name."""
     rows = store_of(UNFILTERED.rows, SEEDS)
     with leg.engine.begin() as connection:
         filled(connection, rows)
     kept = [row['id'] for row in rows if row['tenant'] != 1]
-    plain = docs.c.tenant.is_distinct_from(bindparam('id', 1))
-    called = docs.c.tenant.is_distinct_from(bindparam('id', callable_=lambda: 1, type_=Integer))
-    assert shown(leg, plain, called) == [kept, kept]
+    for name in ('id', None):
+        plain = docs.c.tenant.is_distinct_from(bindparam(name, 1))
+        called = docs.c.tenant.is_distinct_from(bindparam(name, callable_=lambda: 1, type_=Integer))
+        assert shown(leg, plain, called, plain) == [kept, kept, kept]

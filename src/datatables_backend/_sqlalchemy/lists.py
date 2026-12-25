@@ -54,13 +54,12 @@ async def read_counted(
     """A column's list and its counts under the request, read in one statement (PRD-R8); the caller keeps the list
     in the options cache in place of the one it holds. With a query vector the counts take ``keys``, a draw's."""
     column, empty, grouped = counts
-    if keys is not None:
-        empty, grouped = empty.params({NEAREST_KEYS: list(keys)}), grouped.params({NEAREST_KEYS: list(keys)})
-    rows = [tuple(row) for row in await waits.execute(grouped)]
+    drawn = None if keys is None else {NEAREST_KEYS: list(keys)}
+    rows = [tuple(row) for row in await waits.execute(grouped, drawn)]
     over = _over(column, rows, max_options)
     if over is not None:
         return over, over
-    return _both(column, rows, tuple((await waits.execute(empty)).one()), max_options)
+    return _both(column, rows, tuple((await waits.execute(empty, drawn)).one()), max_options)
 
 
 def _both(

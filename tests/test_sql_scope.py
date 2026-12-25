@@ -80,7 +80,7 @@ from datatables_backend import SchemaError
 from datatables_backend import TotalCache
 from datatables_backend import VectorSearch
 from datatables_backend._sqlalchemy import running
-from datatables_backend._sqlalchemy.joined_limits import joined_limit
+from datatables_backend._sqlalchemy.joined_limits import grouped
 from datatables_backend._sqlalchemy.session import asks_the_session
 from datatables_backend.sqlalchemy import ChildText
 from datatables_backend.sqlalchemy import ChildVectors
@@ -1304,10 +1304,6 @@ WITH_AN_OR: dict[str, Any] = {
     'a-literal-column': literal_column(_OPEN, Boolean),
     'a-typed-text': type_coerce(literal_column(_OPEN), Boolean),
     'a-label': literal_column(_OPEN, Boolean).label('open'),
-    'text-in-an-and': and_(text(_OPEN), people.c.id > 0),
-    # which SQLAlchemy writes on SQLite as `people.id = 1 OR NOT people.active = 0`
-    'text-in-a-not': not_(literal_column('people.id = 1 OR NOT people.active', Boolean)),
-    'a-comparison-of-it-with-true': literal_column(_OPEN, Boolean).is_(True),
     'an-operator-of-the-apps-own': (people.c.id == 1).op('OR', precedence=10, return_type=Boolean())(people.c.active),
     'a-construct-of-the-apps-own': Open(),
     'columns': or_(people.c.id == 1, people.c.active),
@@ -1506,28 +1502,27 @@ def _or_first(element: OrFirst, compiler: Any, **_kw: Any) -> str:
 
 
 @pytest.mark.parametrize(
-    ('scope', 'kept'),
+    'limit',
     [
-        (and_(text(_OPEN), people.c.tenant == THEIRS), [2]),
-        (or_(and_(text(_OPEN), people.c.tenant == THEIRS), people.c.id == 3), [2, 3]),
-        (and_(not_(literal_column(_OPEN, Boolean)), people.c.tenant == THEIRS), [4]),
-        (not_(literal_column('people.active AND people.id = 1', Boolean)), [2, 3, 4]),
-        (
-            and_(
-                (people.c.id == 1).op('OR', precedence=10, return_type=Boolean())(people.c.active),
-                people.c.tenant == THEIRS,
-            ),
-            [2],
+        and_(text(_OPEN), people.c.tenant == THEIRS),
+        or_(and_(text(_OPEN), people.c.tenant == THEIRS), people.c.id == 3),
+        not_(literal_column(_OPEN, Boolean)),
+        not_(literal_column('people.active AND people.id = 1', Boolean)),
+        and_(
+            (people.c.id == 1).op('OR', precedence=10, return_type=Boolean())(people.c.active),
+            people.c.tenant == THEIRS,
         ),
-        (and_(and_(text(_OPEN), people.c.tenant == THEIRS).label('theirs'), people.c.id > 0), [2]),
-        (and_(type_coerce(and_(text(_OPEN), people.c.tenant == THEIRS), Boolean), people.c.id > 0), [2]),
-        (and_(literal_column(_OPEN, Boolean).label('open').is_(true()), people.c.tenant == THEIRS), [2]),
-        (and_(Either().is_(true()), people.c.tenant == THEIRS), [2]),
-        (and_(Either(), people.c.tenant == THEIRS), [2]),
-        (people.c.id.in_(select(profiles.c.person_id).where(text('user = 1 OR group_id = 1'), _IS_USERS)), [1]),
-        (exists().where(_LINKED, text('group_id = 1 OR group_id = 2'), _IS_USERS), [1]),
-        (Person.profile.has(text(f'user = 1 OR user = {USER}')), [1]),
-        (Person.profile.has(OrFirst()), [1]),
+        not_(type_coerce(or_(people.c.active, people.c.id == 1), Boolean)),
+        and_(type_coerce(literal_column(_OPEN), Boolean), people.c.tenant == THEIRS),
+        literal_column(_OPEN, Boolean).is_not_distinct_from(true()),
+        and_(Either(), people.c.tenant == THEIRS),
+        and_(Either().is_(true()), people.c.tenant == THEIRS),
+        people.c.id.in_(select(profiles.c.person_id).where(text('user = 1 OR group_id = 1'), _IS_USERS)),
+        exists().where(_LINKED, text('group_id = 1 XOR group_id = 2')),
+        Person.profile.has(text(f'user = 1 OR user = {USER}')),
+        Person.profile.has(OrFirst()),
+        people.c.id.in_(select(Person.id).join(Person.profile.and_(text(f'user = 1 OR user = {USER}')))),
+        people.c.id.in_(select(Manager.id).where(text('id = 1 OR id = 2'))),  # beside `kind IN ('manager')`
     ],
     ids=[
         'and',
@@ -1535,22 +1530,57 @@ def _or_first(element: OrFirst, compiler: Any, **_kw: Any) -> str:
         'not',
         'not-of-an-and',
         'an-own-operator',
-        'under-a-label',
+        'columns-under-a-type',
         'under-a-type',
         'compared',
-        'a-construct-compared',
         'a-construct',
+        'a-construct-compared',
         'in-a-subquery',
         'in-an-exists',
         'in-a-relationships-has',
         'a-construct-in-a-relationships-has',
+        'in-a-relationships-join',
+        'of-a-class-that-shares-its-table',
     ],
 )
-def test_sql_text_inside_a_limit_ends_no_condition_around_it(db: Databases, scope: Any, kept: list[int]):
-    """PRD-F31: text with an OR inside an `and_()`, a `not_()` or a subquery of the app's is one condition of it. Catches
-    it written as it is, where `a OR b AND c` shows another tenant's rows."""
-    answer = table_of(people).fetch_sync(request('id'), db.session, scope=scope)
-    assert (ids(answer), answer.recordsTotal) == (kept, len(kept))
+def test_sql_text_with_an_or_beside_another_condition_is_refused(db: Databases, limit: Any):
+    """PRD-F31: SQLAlchemy writes `and_(text('a OR b'), c)` as `a OR b AND c`, which shows another tenant's rows. The
+    message says to put the text in parentheses; `test_what_is_closed_in_itself_is_no_open_text` has these taken.
+    Catches it sent, as a scope and as a base filter."""
+    for given in ({'scope': limit}, {'base_filter': limit}):
+        with pytest.raises(SchemaError, match=f'^{next(iter(given))} holds SQL text with an OR beside'):
+            base = given.get('base_filter')
+            table_of(people, base_filter=base).fetch_sync(request('id'), db.session, scope=given.get('scope'))
+
+
+@pytest.mark.parametrize(
+    ('limit', 'kept'),
+    [
+        (and_(text(f'({_OPEN})'), people.c.tenant == THEIRS), [2]),
+        (and_(text("people.name <> 'a OR b'"), people.c.tenant == THEIRS), [2, 4]),
+        (and_(text('CASE WHEN people.id = 1 OR people.active THEN 1 ELSE 0 END = 1'), people.c.tenant == THEIRS), [2]),
+        (or_(text('people.active AND people.id > 1'), people.c.id == 1), [1, 2]),
+        (or_(text(_OPEN), people.c.id == 4), [1, 2, 4]),
+        (and_(or_(people.c.active, people.c.id == 1).label('open'), people.c.tenant == THEIRS), [2]),
+        (people.c.id.in_(select(profiles.c.person_id).where(text(f'user = {USER} OR person_id = 2'))), [1, 2]),
+        (and_(text('people.id BETWEEN 2 AND 3'), people.c.tenant == THEIRS), [2]),
+    ],
+    ids=[
+        'parentheses',
+        'a-quoted-or',
+        'a-case',
+        'an-and-in-an-or',
+        'in-an-or',
+        'a-label',
+        'alone-in-a-where',
+        'between',
+    ],
+)
+def test_what_is_closed_in_itself_is_no_open_text(db: Databases, limit: Any, kept: list[int]):
+    """PRD-F31: what the message says to write, and what is right as it is. Catches a right limit refused, and one whose
+    rows are others than SQLAlchemy reads."""
+    assert db.paired(people, limit) == kept
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == kept
 
 
 def _up_to(key: int) -> Any:
@@ -1567,19 +1597,35 @@ def _up_to(key: int) -> Any:
     ],
     ids=['text', 'a-bind', 'given-by-params', 'given-to-a-select'],
 )
-async def test_a_name_two_limits_give_a_value_has_the_value_of_each(db: Databases, beyond: Any):
-    """PRD-F31: `:id` in the base filter, in the scope and in the source is the value each was given. Catches the last one
-    sent for all, by which a scope widens the base filter; and a total kept for one value and shown for another."""
+async def test_a_name_with_two_values_is_refused_and_two_names_are_answered(db: Databases, beyond: Any):
+    """PRD-F31: `:id` in two limits, in one limit twice, or in a limit and the source. SQLAlchemy sends the last value for
+    all, by which a scope widens the base filter. Catches that, and one name for one value refused."""
     few = select(people).where(people.c.id < bindparam('id', 4)).subquery('people')
+    both = and_(people.c.id > bindparam('id', 1), people.c.id < bindparam('id', 3))
     for entry in ('fetch_sync', 'fetch'):
-        for base, scope in ((_up_to(3), beyond), (beyond, _up_to(3))):
-            table = table_of(people, base_filter=base, total_cache=TotalCache(60) if entry == 'fetch_sync' else None)
-            answer = await db.answer(entry, table, request('id'), scope=scope)
-            assert (ids(answer), answer.recordsTotal, answer.recordsFiltered) == ([2, 3], 2, 2)
-        inside = await db.answer(entry, table_of(few), request('id'), scope=few.c.id > bindparam('id', 1))
-        assert ids(inside) == [2, 3]
-        both = and_(people.c.id > bindparam('id', 1), people.c.id < bindparam('id', 3))
-        assert ids(await db.answer(entry, table_of(people), request('id'), scope=both)) == [2]
+        for source, base, scope in (
+            (people, _up_to(3), beyond),
+            (people, beyond, _up_to(3)),
+            (people, None, both),
+            (few, None, few.c.id > bindparam('id', 1)),
+        ):
+            with pytest.raises(SchemaError, match='Two values of the limits and the source are named "id"'):
+                await db.answer(entry, table_of(source, base_filter=base), request('id'), scope=scope)
+        cache = TotalCache(60) if entry == 'fetch_sync' else None
+        for last, kept in ((3, [2, 3]), (2, [2]), (3, [2, 3])):
+            until = people.c.id <= bindparam('last', last)
+            table = table_of(people, base_filter=until, total_cache=cache)
+            answer = await db.answer(entry, table, request('id'), scope=beyond)
+            assert (ids(answer), answer.recordsTotal, answer.recordsFiltered) == (kept, len(kept), len(kept))
+        same = await db.answer(entry, table_of(people, base_filter=_up_to(1)), request('id'), scope=_up_to(1))
+        assert ids(same) == [1]
+
+
+def test_a_name_of_the_librarys_own_is_refused(db: Databases):
+    """PRD-F31: a draw binds its keys as `dtb_nearest_keys`, and a limit that uses the name would get them."""
+    with pytest.raises(SchemaError, match='a name of the library'):
+        scope = people.c.id == bindparam('dtb_nearest_keys', 1)
+        table_of(people).fetch_sync(request('id'), db.session, scope=scope)
 
 
 def test_a_limit_of_a_relationship_is_left_as_the_app_wrote_it(db: Databases):
@@ -1684,8 +1730,8 @@ def test_the_lists_of_a_refused_request_stand_under_both_limits_too(db: Database
 @pytest.mark.parametrize('limit', _KEPT)
 def test_a_value_by_params_reaches_a_name_sqlalchemy_keeps(db: Databases, limit: Any):
     """PRD-F31: `.params(who=user.id)` around a query whose own value is a default. Catches the default sent, by which
-    each user sees the rows of the default's, and a name that a limit does not hold given a value and not told.
-    SQLAlchemy 2.0 itself sends the default of a name it keeps."""
+    each user sees the rows of the default's. SQLAlchemy 2.0 itself sends the default for some; these are refused or
+    answered as it does."""
     old, table = sqlalchemy.__version__.startswith('2.0.'), table_of(people)
     for user, kept in ((USER, [1]), (ANOTHER, [2, 3, 4])):
         given = people.c.id.in_(limit('who', 0).right.element.params(who=user))
@@ -1696,10 +1742,18 @@ def test_a_value_by_params_reaches_a_name_sqlalchemy_keeps(db: Databases, limit:
             assert 'are named "who"' in str(refused)
         else:
             assert shown == kept or (old and shown == [] and limit is _by_join)
-    if not old:  # which gives a value to the binds it finds, and forgets the rest
-        unread = people.c.id.in_(select(notes.c.person_id).params(nobody=1))
-        with pytest.raises(SchemaError, match='gives "nobody" a value'):
-            table.fetch_sync(request('id'), db.session, scope=unread)
+
+
+def test_a_later_user_is_not_shown_the_first_ones_rows(db: Databases):
+    """PRD-F31: `aliased()` over a subquery with the user's id in it, joined in a limit. SQLAlchemy keeps the subquery
+    where a copy of the limit does not reach it. Catches a limit that the library copies: the second user was shown the
+    rows of the first, without a cache and without a second limit."""
+    for table in (table_of(people), table_of(people, total_cache=TotalCache(60))):
+        for user, kept in ((USER, [1]), (ANOTHER, [2, 3, 4]), (USER, [1]), (ANOTHER, [2, 3, 4])):
+            theirs = aliased(Profile, select(Profile).where(Profile.user == user).subquery())
+            scope = people.c.id.in_(select(Person.id).join(theirs, theirs.person_id == Person.id))
+            answer = table.fetch_sync(request('id'), db.session, scope=scope)
+            assert (ids(answer), answer.recordsTotal) == (kept, len(kept))
 
 
 def test_a_forgotten_value_of_a_relationships_join_is_refused(db: Databases):
@@ -1725,15 +1779,23 @@ def test_a_limit_may_read_the_source_again_where_it_holds_a_named_value(db: Data
         assert ids(table_of(source).fetch_sync(request('id'), db.session, scope=limit)) == kept
 
 
-def test_a_limit_and_the_source_may_name_their_values_alike(db: Databases):
-    """PRD-F31: `:last` in the source and in a limit whose subquery compares with a column of the source. Catches the
-    right limit refused, since the subquery alone reads the source whole."""
-    source = select(people).where(people.c.id < bindparam('last', 4)).subquery('some')
-    noted = select(func.count()).select_from(notes).where(notes.c.person_id == source.c.id).scalar_subquery()
-    limit = and_(noted > 0, source.c.id < bindparam('last', 3))
-    assert ids(table_of(source).fetch_sync(request('id'), db.session, scope=limit)) == [1, 2]
-    table = table_of(source, base_filter=and_(noted > 0, text('some.id > :last').bindparams(last=0).params(last=1)))
-    assert ids(table.fetch_sync(request('id'), db.session, scope=limit)) == [2]
+def test_two_ctes_of_one_name_are_refused(db: Databases):
+    """PRD-F31: a helper that builds a named `cte()` gives the base filter and the scope one each. Catches SQLAlchemy's
+    error passed on without what to write, and one user's `WITH` taken for the other's."""
+
+    def seen_by(user: int, name: str | None) -> Any:
+        read = select(profiles.c.person_id).where(profiles.c.user == user).cte(name)
+        return people.c.id.in_(select(read.c.person_id))
+
+    for _ in range(2):
+        for user in (USER, ANOTHER):
+            with pytest.raises(SchemaError, match=r"same name: 'seen'.*Give each cte\(\) a name"):
+                table_of(people, base_filter=seen_by(USER, 'seen')).fetch_sync(
+                    request('id'), db.session, scope=seen_by(user, 'seen')
+                )
+            table = table_of(people, base_filter=seen_by(USER, None))
+            shown = ids(table.fetch_sync(request('id'), db.session, scope=seen_by(user, None)))
+            assert shown == ([1] if user == USER else [])
 
 
 def test_an_orm_option_in_a_limits_subquery_is_ignored_as_sqlalchemy_does(db: Databases):
@@ -1953,22 +2015,12 @@ def test_two_limits_that_give_two_names_their_values_the_other_way_round_share_n
 
 def test_a_value_a_limit_names_twice_is_sent_as_one():
     """PRD-F31: `$1 IS NULL OR tenant = $1`, a filter that a value of None turns off, tells PostgreSQL the type of the
-    value by its second place. Catches a value for each place, for which it "could not determine data type of $1"; and
-    a callable asked twice in one request, which may answer twice."""
-    asked: list[int] = []
-
-    def now() -> int:
-        asked.append(MINE)
-        return MINE
-
+    value by its second place. Catches a value for each place, for which it "could not determine data type of $1"."""
     tenant = bindparam('tenant', None)
     once = or_(tenant.is_(None), people.c.tenant == tenant)
-    called = bindparam('called', callable_=now)
-    twice = or_(people.c.tenant == called, people.c.id == called)
-    for limit in (once, twice, text(':t IS NULL OR people.tenant = :t').bindparams(t=1)):
-        compiled = joined_limit(limit, postgresql.asyncpg.dialect()).compile(dialect=postgresql.asyncpg.dialect())
+    for limit in (once, text(':t IS NULL OR people.tenant = :t').bindparams(t=1)):
+        compiled = grouped(limit).compile(dialect=postgresql.asyncpg.dialect())
         assert len(compiled.params) == 1, str(compiled)
-    assert len(asked) == 1
 
 
 class Place(TypeDecorator[tuple[int, int]]):
@@ -2208,14 +2260,14 @@ def test_a_cache_that_keeps_nothing_is_told_once(
     monkeypatch.setattr(running, '_uncached_logged', set[int]())  # which other tests may have filled
     raw: Any = db.session.connection().connection.driver_connection
     raw.create_function('of_nobody_known', 0, lambda: MINE)
-    table = _cached(base_filter=text("tenant = of_nobody_known() AND name <> 'Zoe'"))
+    table = _cached(base_filter=and_(people.c.tenant == func.of_nobody_known(), people.c.name != 'Zoe'))
     for _ in range(3):
         assert _shown(table, db.session)[0] == 2
     told = [record for record in caplog.records if record.getMessage().startswith('datatables_cache_unused')]
     assert 1 <= len(told) <= 3  # the total's statement and the list's two
     assert {record.__dict__['asked'] for record in told} == {'the function of_nobody_known'}
     monkeypatch.setattr(running, '_MOST_TOLD', len(running._uncached_logged))  # pyright: ignore[reportPrivateUsage]
-    _ = _shown(_cached(base_filter=text('tenant = of_nobody_known() AND id > 0')), db.session)
+    _ = _shown(_cached(base_filter=people.c.tenant == func.abs(func.of_nobody_known())), db.session)
     assert sum('datatables_cache_unused' in line for line in caplog.text.splitlines()) == len(told)
     assert 'of_nobody_known' in told[0].getMessage()
     assert 'Zoe' not in caplog.text

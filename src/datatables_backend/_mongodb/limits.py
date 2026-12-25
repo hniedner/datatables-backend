@@ -55,7 +55,7 @@ def _is_true(expression: object) -> bool:
 
 
 def _is_false(value: object) -> bool:
-    return value is None or 0 in {value, value.to_decimal() if isinstance(value, Decimal128) else value}
+    return value is None or (value.to_decimal() if isinstance(value, Decimal128) else value) == 0
 
 
 def _is_true_by(operator: str, asked: object) -> bool:

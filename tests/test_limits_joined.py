@@ -30,9 +30,10 @@ from datatables_backend import Column
 from datatables_backend import DTResponse
 from datatables_backend import FullTextSearch
 from datatables_backend import OptionsCache
+from datatables_backend import SchemaError
 from datatables_backend import TotalCache
 from datatables_backend._sqlalchemy import running
-from datatables_backend._sqlalchemy.joined_limits import joined_limit
+from datatables_backend._sqlalchemy.joined_limits import grouped
 from datatables_backend.sqlalchemy import ChildText
 from datatables_backend.sqlalchemy import SQLTable
 
@@ -64,6 +65,13 @@ class Drawn(NamedTuple):
     shape: str
     names: tuple[str, str] = NAMES
     values: tuple[int | None, int] = (1, 2)
+
+    def meant(self) -> dict[str, Any]:
+        """The value of each name in the limit."""
+        (first, second), (one, two), named = self.names, self.values, NAMED[self.shape]
+        return {
+            name: value for name, value in ((first, one), (second, two)) if name in {self.names[at] for at in named}
+        }
 
     def written(self) -> Any:
         (first, second), (one, two) = self.names, self.values
@@ -110,7 +118,6 @@ SHAPES: dict[str, Shape] = {
         docs.c.owner != bindparam(b, y), or_(text(f'tenant = :{a}').bindparams(**{a: x}), docs.c.pinned)),
     'one value twice': lambda a, b, x, y: _twice(a, x),
     'one value twice in text': lambda a, b, x, y: text(f':{a} IS NULL OR owner = :{a}').bindparams(**{a: x}),
-    'one value of a callable twice': lambda a, b, x, y: _called_twice(a, y),
     'a list': lambda a, b, x, y: docs.c.owner.in_(bindparam(a, [x, y], expanding=True)),
     'a negation': lambda a, b, x, y: not_(or_(docs.c.owner == bindparam(a, x), docs.c.tenant == bindparam(b, y))),
     'exists over the chunks': lambda a, b, x, y: exists().where(
@@ -130,9 +137,22 @@ SHAPES: dict[str, Shape] = {
 }  # fmt: skip
 
 
-def _called_twice(name: str, value: int) -> Any:
-    given = bindparam(name, callable_=lambda: value)
-    return or_(docs.c.tenant == given, docs.c.owner == given)
+#: Which of its two names a shape gives a value: the first, the second, or both
+NAMED: dict[str, tuple[int, ...]] = {
+    'columns': (0, 1), 'columns, or': (0, 1), 'columns without a name': (), 'text': (0, 1), 'text in an and': (0, 1),
+    'one value twice': (0,), 'one value twice in text': (0,), 'a list': (0,), 'a negation': (0, 1),
+    'exists over the chunks': (1,), 'not in the chunks': (1,), 'not in the chunks and users': (1,),
+    'chunks in text': (0, 1), 'any of a relationship': (1,), 'text in any of a relationship': (1,),
+    'none of a relationship': (1,), 'a default': (1,), 'a default in a cte': (1,),
+}  # fmt: skip
+
+
+def share_a_name(one: Drawn, other: Drawn) -> bool:
+    """Whether a name has two values in the two limits, or is a list in one of them alone: these are refused."""
+    ours, theirs = one.meant(), other.meant()
+    lists = {limit.names[0] for limit in (one, other) if limit.shape == 'a list'}
+    same = ours.keys() & theirs.keys()
+    return any(ours[name] != theirs[name] for name in same) or bool(same & lists and one != other)
 
 
 DRAWN = st.builds(
@@ -193,6 +213,10 @@ def test_two_limits_that_share_names_keep_what_each_keeps_alone(leg: Leg, base: 
     that joins the chunks and ranks by their texts. Catches an OR in one limit that lets rows past the other, a name
     whose value the other limit gives, a value given twice that becomes two or the other's, and a subquery over the
     chunks that is tied to the joined one."""
+    if share_a_name(base, scope):
+        with leg.engine.connect() as connection, pytest.raises(SchemaError, match='are named "'):
+            table_of(base.written()).fetch_sync(WHOLE, connection, scope=scope.written())
+        return
     with leg.engine.connect() as connection:
         both = alone(connection, base.written()) & alone(connection, scope.written())
         red = set(connection.scalars(select(chunks.c.doc_id).where(chunks.c.body.contains('red'))))
@@ -265,7 +289,9 @@ def test_a_sequence_of_limits_and_users_is_answered_as_without_a_cache(leg: Leg,
 
 def _of(step: Step) -> Any:
     limit = step.limit.written()
-    return and_(limit, docs.c.tenant == func.asking()) if step.asks else limit
+    # its OR is refused beside another condition of the app's
+    asks = step.asks and step.limit.shape != 'text'
+    return and_(limit, docs.c.tenant == func.asking()) if asks else limit
 
 
 # -- the values as PostgreSQL is sent them ---
@@ -284,11 +310,9 @@ def places(limits: list[Any]) -> int:
 @server_examples(200)
 def test_a_limit_sends_as_many_values_as_alone(base: Drawn, scope: Drawn):
     """PRD-F31: PostgreSQL tells `$1 IS NULL OR tenant = $1` from two values, of which the first has no type. Catches one
-    value sent as two, and two limits' values of one name sent as one."""
+    value sent as two."""
     counts = [places([limit.written()]) for limit in (base, scope)]
-    joined = [joined_limit(limit.written(), asyncpg.dialect(), [chunks]) for limit in (base, scope)]
-    assert [places([limit]) for limit in joined] == counts
-    assert places(joined) == sum(counts)
+    assert [places([grouped(limit.written())]) for limit in (base, scope)] == counts
 
 
 def test_every_shape_of_limit_leaves_out_some_rows_and_keeps_some(leg: Leg):

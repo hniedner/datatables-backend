@@ -130,8 +130,10 @@ class Canned:
         self.dialect = dialect
         self.statements: list[str] = []
 
-    def execute(self, statement: Any, **_: Any) -> Rows:
-        sql = str(statement.compile(dialect=self.dialect, compile_kwargs={'render_postcompile': True}))
+    def execute(self, statement: Any, values: Any = None, **_: Any) -> Rows:
+        sql = str(
+            statement.params(values or {}).compile(dialect=self.dialect, compile_kwargs={'render_postcompile': True})
+        )
         self.statements.append(sql)
         if 'dtb_rank' in sql and 'VECTOR_DISTANCE' in sql:  # the nearest child's columns
             return Rows([(1, 0.1, 'x'), (2, 0.2, 'y')])

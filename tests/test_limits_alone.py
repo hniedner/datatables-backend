@@ -202,8 +202,6 @@ FORMS: dict[str, Callable[[On, int], Any]] = {
     'tuples by name': lambda on, u: tuple_(on('tenant'), on('owner')).in_(bindparam('id', [(u, 1), (u, 2)], expanding=True)),
     'tuples of a select': lambda on, u: tuple_(on('id'), literal(u)).in_(select(shares.c.shared_id, shares.c.reader)),
     'a tuple': lambda on, u: tuple_(on('tenant'), on('owner')) == tuple_(literal(u), literal(3)),
-    'a callable': lambda on, u: on('tenant') == bindparam('id', callable_=lambda: u, type_=Integer),
-    'a callable in a select': lambda on, u: on('id').in_(_shared(shares.c.reader == bindparam('id', callable_=lambda: u))),
     'params of a text': lambda on, u: text('tenant = :id').bindparams(id=0).params(id=u),
     'params of a select': lambda on, u: on('id').in_(_shared(shares.c.reader == bindparam('id')).params(id=u)),
     'params of a condition': lambda on, u: and_(on('tenant') == bindparam('id', 0), on('owner') > 1).params(id=u),

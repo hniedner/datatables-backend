@@ -46,6 +46,8 @@ type Query = tuple[VectorSearch, tuple[float, ...]]
 NEAREST_KEYS = 'dtb_nearest_keys'
 #: The bind parameter the full-text query is built over, in place of the text (PRD-F50)
 QUERY_TEXT = 'dtb_query_text'
+#: The names of the library's own values, which no limit may use: these, the vector's and that of a draw's number
+LIBRARY_NAMES = frozenset((NEAREST_KEYS, QUERY_TEXT, 'dtb_query_vector', 'dtb_request'))
 #: A full-text query as SQL: its match condition and its score, a higher score ranking better (PRD-F50)
 type TextQuery = tuple[ColumnElement[bool], ColumnElement[object]]
 #: The most rows with a vector a filtered draw above the bound is answered exactly for (PRD-C21); child rows under child
@@ -120,6 +122,8 @@ class Nearest:
     #: With a query text, the keys of the rows its full-text query matches, best first, which are fused with the
     #: draw's (PRD-F50); None without one
     text: Select[object] | None = None
+    #: The query text, which ``text`` binds as ``QUERY_TEXT`` when it runs
+    words: str | None = None
     #: Under child vectors (PRD-D26), the child rows the ``index`` draw takes, ``exact_up_to``, whose keys come each
     #: with the number of child rows drawn; None for the table's own column
     capped_at: int | None = None

@@ -44,7 +44,8 @@ from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import FromClause
 from sqlalchemy.sql import Select
-from sqlalchemy.sql.elements import TextClause  # noqa: TC002  # run time, as Column
+from sqlalchemy.sql.elements import ClauseElement
+from sqlalchemy.sql.elements import TextClause  # run time, as Column
 
 from ._lists import MAX_OPTIONS
 from ._lists import Listing
@@ -101,12 +102,13 @@ from ._sqlalchemy.exact import unanswered
 from ._sqlalchemy.inside import Probed
 from ._sqlalchemy.inside import seen_inside
 from ._sqlalchemy.joined_limits import grouped
-from ._sqlalchemy.joined_limits import held_by
-from ._sqlalchemy.joined_limits import joined_limit
 from ._sqlalchemy.joined_limits import refuse_shared_names
-from ._sqlalchemy.joined_limits import with_own_binds
+from ._sqlalchemy.joined_limits import set_apart
+from ._sqlalchemy.known import asks_when_sent
+from ._sqlalchemy.known import unknown_part
 from ._sqlalchemy.limits import check_limit
 from ._sqlalchemy.limits import own_tables
+from ._sqlalchemy.limits import plain_element
 from ._sqlalchemy.lists import Counts
 from ._sqlalchemy.lists import Held
 from ._sqlalchemy.lists import Listed
@@ -117,12 +119,14 @@ from ._sqlalchemy.nearest import Shown
 from ._sqlalchemy.nearest import check_child_key
 from ._sqlalchemy.nearest import fields_statement
 from ._sqlalchemy.nearest import shown_fields
+from ._sqlalchemy.open_text import refuse_open_text
 from ._sqlalchemy.pgvector import check_scans
 from ._sqlalchemy.pgvector import distance
 from ._sqlalchemy.pgvector import fresh_condition
 from ._sqlalchemy.ranked import RankedKey
 from ._sqlalchemy.ranked import key_kind
 from ._sqlalchemy.ranked import ranked_key
+from ._sqlalchemy.running import ANEW
 from ._sqlalchemy.running import AsyncSQL
 from ._sqlalchemy.running import SyncSQL
 from ._sqlalchemy.running import Waits
@@ -137,6 +141,7 @@ from ._sqlalchemy.stored import as_variant
 from ._sqlalchemy.stored import impl_of
 from ._sqlalchemy.stored import sql_type_name
 from ._sqlalchemy.stored import stored_type
+from ._sqlalchemy.vector import LIBRARY_NAMES
 from ._sqlalchemy.vector import LOST_ROWS
 from ._sqlalchemy.vector import NEAREST_KEYS
 from ._sqlalchemy.vector import PROBE_ROWS
@@ -480,9 +485,6 @@ class SQLTable:
         self._child_text: ChildText | None = _check_child_text(child_text, full_text_search, self._tie_breakers[0])
         _check_text_limits(self._joined, self._child_text, self._full_text)
         #: The tables a draw joins, which the app's limits are kept apart from
-        self._children: tuple[FromClause, ...] = _sources(self._child, self._child_text)
-        #: What a limit may read of the source and leaves as it is
-        self._own: frozenset[FromClause] = held_by(source)
         #: The row fields of a search by meaning, the distance and the nearest child's columns (#602), None for none
         self._shown: Shown | None = _shown_of(self._columns, self._vector_search, self._child)
 
@@ -692,6 +694,14 @@ class SQLTable:
         column = ranked_key_column(self._tie_breakers)
         return ranked_keys(ranked, ranked_key(column, dialect_of(source, self._source)).key)
 
+    def _judge(self, waits: Waits, scope: Limit | None) -> None:
+        """Tell ``waits`` what the limits hold that no cache may keep an answer for (``unknown_part``), or for which
+        each request's statements are compiled anew (``asks_when_sent``)."""
+        limits = (self._base_filter, scope)
+        waits.unknown = unknown_part(limits)
+        if asks_when_sent((self._source, *limits)):
+            waits.options, waits.unknown = ANEW, 'a bindparam() with callable_'
+
     async def _fetch(self, params: DTParams, waits: Waits, scope: Limit | None, beside: _Beside) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each statement runs through ``waits``. Beside the request come
         the app's ranked list, its query vector and its query text."""
@@ -701,6 +711,7 @@ class SQLTable:
         if beside[1] is not None and (refusal := await incapable(waits, dialect, subject='query_vector')) is not None:
             raise SchemaError(refusal)
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
+        self._judge(waits, scope)
         try:
             statements = self._statements(params, dialect, scope, lists, beside)
         except InvalidFilterError as found:
@@ -773,7 +784,7 @@ class SQLTable:
         nearest = cast('Nearest', statements.nearest)
         window = draw_window(drawn, nearest.window, by_rank=True)
         taken = draw_window(drawn, nearest.window, by_rank=nearest.by_rank)
-        result = await waits.execute(page.params({NEAREST_KEYS: self._bound_keys(waits, taken)}))
+        result = await waits.execute(page, {NEAREST_KEYS: self._bound_keys(waits, taken)})
         read = result.all()
         if nearest.by_rank:
             read = ranked_rows(read, window, lambda row: row[-1])
@@ -791,7 +802,7 @@ class SQLTable:
         if fields is None or not rows:
             return rows
         keys = [row[-1] for row in read]
-        found = (await waits.execute(fields.params({NEAREST_KEYS: self._bound_keys(waits, keys)}))).all()
+        found = (await waits.execute(fields, {NEAREST_KEYS: self._bound_keys(waits, keys)})).all()
         return cast('Shown', self._shown).filled_all(rows, keys, found)
 
     def _bound_keys(self, waits: Waits, keys: Sequence[object]) -> list[object]:
@@ -914,9 +925,13 @@ class SQLTable:
             computed, fresh, usable, kept = distance(vector, vectors, dialect)[0], [fresh_condition()], a_number, None
         rows = (self._source, self._tie_breakers[0], self._drawn_key(dialect))
         with_vector = vectors.is_not(None) if exact is None else exact.has_vector(declaration, vectors)
-        limiting = cast('list[ColumnElement[bool]]', limits)
-        conditions = [*limiting, self._in_draw(dialect, by_vector=True), with_vector, *fresh]
+        conditions = [*self._beside_children(limits), self._in_draw(dialect, by_vector=True), with_vector, *fresh]
         return fields_statement(self._shown, rows, computed, (conditions, usable), kept=kept)
+
+    def _beside_children(self, limits: list[Limit]) -> list[ColumnElement[bool]]:
+        """``limits`` as they stand where the child vectors are joined to the rows (``set_apart``), else as they are."""
+        limiting = cast('list[ColumnElement[bool]]', limits)
+        return limiting if self._child is None else set_apart(limiting, self._tie_breakers[0], self._source)
 
     def _pane_counts(
         self,
@@ -1129,7 +1144,10 @@ class SQLTable:
         child = self._child if child is None else child
         if child is None:
             return rows
-        return rows.join(child.source, child.source.columns[child.parent_key] == self._tie_breakers[0])
+        key, conditions = self._tie_breakers[0], rows._where_criteria  # pyright: ignore[reportPrivateUsage]
+        alone = cast('RowsSelect', cast('object', select(key).select_from(self._source)))
+        alone = alone.where(*set_apart(conditions, key, self._source))
+        return alone.join(child.source, child.source.columns[child.parent_key] == key)
 
     def _drawn_key(self, dialect: Dialect) -> Expr:
         """The key column as a draw reads it and the page reads it back: as the driver reads it on SQLite, where the
@@ -1146,7 +1164,7 @@ class SQLTable:
         if text is None or self._full_text is None:
             return nearest
         match, score = self._full_text
-        match, score = grouped(with_own_binds(match, dialect, QUERY_TEXT)), with_own_binds(score, dialect, QUERY_TEXT)
+        match = grouped(match)
         key = self._drawn_key(dialect)
         if self._child_text is None:
             # best first, a NULL score last, written as each database takes it (MySQL and SQL Server have no NULLS LAST)
@@ -1156,7 +1174,8 @@ class SQLTable:
             scored = self._with_children(rows, self._child_text).with_only_columns(key.label('k'), score.label('s'))
             best_first = partial(self._by, descending=True, dialect=dialect)
             matched = best_children(scored.where(match), nearest.top_k, best_first, unflattened=_unflattened(dialect))
-        return replace(nearest, text=matched.params({QUERY_TEXT: text}))
+        refuse_shared_names(matched, dialect, LIBRARY_NAMES)
+        return replace(nearest, text=matched, words=text)
 
     def _in_draw(self, dialect: Dialect, *, by_vector: bool) -> ColumnElement[bool]:
         """The rows whose key is among a draw's keys, a query vector's (``by_vector``) or a query text alone's, bound as
@@ -1194,8 +1213,8 @@ class SQLTable:
         Raises:
             SchemaError: SQLAlchemy would send the value of one for the other's (``refuse_shared_names``).
         """
-        given = (limit for limit in (self._base_filter, scope) if limit is not None)
-        limits = [joined_limit(limit, dialect, self._children, self._own) for limit in given]
+        given = {'base_filter': self._base_filter, 'scope': scope}
+        limits = [_beside_others(limit, name, dialect) for name, limit in given.items() if limit is not None]
         refuse_shared_names(select(literal(1)).select_from(self._source).where(*limits), dialect)
         return limits
 
@@ -1478,7 +1497,7 @@ async def _drawn_keys(waits: Waits, nearest: Nearest) -> Sequence[object]:
     drawn = () if exact is None or index is None else await _nearest_keys(waits, nearest, (exact, index))
     if nearest.text is None:
         return drawn
-    return fused(drawn, (await waits.execute(nearest.text)).scalars().all(), nearest.top_k)
+    return fused(drawn, (await waits.execute(nearest.text, {QUERY_TEXT: nearest.words})).scalars().all(), nearest.top_k)
 
 
 async def _nearest_keys(
@@ -1580,6 +1599,15 @@ async def _short(waits: Waits, nearest: Nearest, found: int, drawn: int | None) 
 # -- SQL helpers ---
 
 
+def _beside_others(limit: Limit, argument: str, dialect: Dialect) -> Limit:
+    """``limit`` in its parentheses (``grouped``), refused for an ``OR`` that ends a condition in it: what a
+    construct of the app's writes, and which operators are one, is known with the database (``refuse_open_text``)."""
+    element = plain_element(limit)
+    if isinstance(element, ClauseElement):  # not False
+        refuse_open_text(element, argument, dialect)
+    return grouped(limit)
+
+
 def _refuse(dialect: Dialect, vector: Query) -> None:
     """``SchemaError`` where the database cannot answer ``vector`` (PRD-D25, ``unanswered``)."""
     refusal = unanswered(dialect, vector[0], subject='query_vector')
@@ -1627,10 +1655,6 @@ def _check_child_vectors(child_vectors: object, vector_search: object, key: Expr
         )
     _check_parent_key(child_vectors, key)
     return child_vectors
-
-
-def _sources(*children: _Child | None) -> tuple[FromClause, ...]:
-    return tuple(child.source for child in children if child is not None)
 
 
 def _check_text_limits(

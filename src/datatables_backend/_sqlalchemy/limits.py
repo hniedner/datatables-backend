@@ -43,6 +43,8 @@ from sqlalchemy.types import NullType
 from sqlalchemy.types import TypeEngine
 
 from ..protocol import SchemaError
+from .open_text import conditions_read
+from .open_text import refuse_open_text
 from .stored import impl_of
 
 #: A table, after those that join it once they are joined themselves: the other side of a comparison, or the tables a
@@ -112,6 +114,7 @@ def check_limit(own: frozenset[FromClause], limit: object, argument: str, *besid
     read = frozenset(chain(_tables(condition), *(_tables(_element(each, argument)) for each in beside)))
     _refuse_one_of_none((condition, *(read - own)), argument)
     _refuse_not_of_nothing(condition, argument)
+    refuse_open_text(condition, argument)
     apart = _apart(read - own, [*_links(condition), *map(_called, read)])
     if apart:
         raise SchemaError(_told(apart, own, argument))
@@ -197,7 +200,7 @@ def _refuse_a_bare_value(limit: ClauseElement, argument: str) -> None:
                 'show every row whose value is not 0. Compare it with what it must be, as in people.c.tenant == 7, '
                 'and a number that stands for true or false with 1.'
             )
-        if isinstance(part, BindParameter) and cast('object', part.effective_value) is True:
+        if isinstance(part, BindParameter) and cast('object', part.value) is True:
             raise _shows_all(argument, 'is or holds a bound True')
 
 
@@ -212,13 +215,9 @@ def _may_be_a_flag(part: ClauseElement) -> bool:
 
 
 def _all_conditions(limit: ClauseElement) -> Iterator[ClauseElement]:
-    read = (conditions_read(cast('Select[tuple[object]]', each)) for each in iterate(limit) if isinstance(each, Select))
-    return chain.from_iterable(map(_conditions, chain((limit,), *read)))
-
-
-def conditions_read(read: Select[tuple[object]]) -> Iterable[ClauseElement]:
-    """The conditions of a ``select()``'s ``where()`` and ``having()``."""
-    return (*read._where_criteria, *read._having_criteria)  # pyright: ignore[reportPrivateUsage]
+    selects = (cast('Select[tuple[object]]', each) for each in iterate(limit) if isinstance(each, Select))
+    read = chain.from_iterable(chain.from_iterable(map(conditions_read, selects)))
+    return chain.from_iterable(map(_conditions, chain((limit,), read)))
 
 
 def _conditions(limit: ClauseElement) -> Iterator[ClauseElement]:

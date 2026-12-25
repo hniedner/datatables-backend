@@ -655,7 +655,7 @@ def _written(rows: Any, name: str, how: str) -> Any:
     from django.db.models.expressions import CombinedExpression
     from django.db.models.functions import Coalesce
 
-    class Ours(BooleanField[bool]):
+    class Ours(BooleanField):  # pyright: ignore[reportMissingTypeArgument]  # no generic when it runs
         """A field class of the app's, which writes SQL around its value."""
 
         def get_placeholder_sql(self, value: object, compiler: object, connection: object) -> tuple[str, tuple[object]]:

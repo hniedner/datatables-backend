@@ -4605,7 +4605,7 @@ class Compiling:
         self.values: list[Any] = []
         self.statements: list[str] = []
 
-    def execute(self, statement: Any, **_: Any) -> Any:  # execution_options, as a Session takes them
+    def execute(self, statement: Any, *_params: Any, **_: Any) -> Any:  # execution_options, as a Session takes them
         compiled = statement.compile(dialect=self.dialect, compile_kwargs={'render_postcompile': True})
         binds = [bind for bind in compiled.binds.values() if isinstance(bind.value, Decimal)]
         self.decimals += [bind.value for bind in binds]
@@ -6087,7 +6087,7 @@ class ParameterRecorder:
         self.dialect = dialect
         self.sent = sent
 
-    def execute(self, statement: Any, **_: Any) -> Any:  # execution_options, as a Session takes them
+    def execute(self, statement: Any, *_params: Any, **_: Any) -> Any:  # execution_options, as a Session takes them
         compiled = statement.compile(dialect=self.dialect, compile_kwargs={'render_postcompile': True})
         self.sent.append(len(compiled.params))
         return self
