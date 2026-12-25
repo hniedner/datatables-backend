@@ -1646,6 +1646,7 @@ def test_sql_text_with_an_or_beside_another_condition_is_refused(db: Databases, 
         (and_(text('people.id BETWEEN 2 AND 3'), people.c.tenant == THEIRS), [2]),
         (people.c.id.in_(select(Profile.person_id).where(text(f'user = {USER} OR person_id = 2'))), [1, 2]),
         (and_(text('people.id > 1 /* one\nOR two */'), people.c.tenant == THEIRS), [2, 4]),
+        (and_(text('people.id > 1 -- one OR two\n'), people.c.tenant == THEIRS), [2, 4]),
         (not_(literal_column('people.id between 2\nAND 3', Boolean)), [1, 4]),
         (not_((people.c.id == 1).label('one')), [2, 3, 4]),
     ],
@@ -1660,6 +1661,7 @@ def test_sql_text_with_an_or_beside_another_condition_is_refused(db: Databases, 
         'between',
         'alone-over-a-mapped-class',
         'a-comment-of-two-lines',
+        'a-comment-to-the-end-of-its-line',
         'a-between-of-two-lines',
         'not-a-label',
     ],
@@ -1669,6 +1671,14 @@ def test_what_is_closed_in_itself_is_no_open_text(db: Databases, limit: Any, kep
     rows are others than SQLAlchemy reads."""
     assert db.paired(people, limit) == kept
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == kept
+
+
+@pytest.mark.parametrize('sql', ['name <> $$a)$$', "name <> 'a\\')'", 'name <> E[1)]'])
+def test_text_that_cannot_be_read_is_not_said_to_close_a_parenthesis(db: Databases, sql: str):
+    """PRD-F31: a parenthesis in a dollar quote, after a backslash or in brackets, which another database reads. Catches a
+    right limit of its refused with a reason that is not so; SQLite itself knows none of these."""
+    with pytest.raises(OperationalError):
+        table_of(people).fetch_sync(request('id'), db.session, scope=text(sql))
 
 
 def _up_to(key: int) -> Any:
