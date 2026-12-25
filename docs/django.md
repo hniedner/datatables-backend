@@ -130,7 +130,7 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   (without it the tags' own keys are compared). An `Exists()` does the same only where it compares with
   the outer row, `Exists(Tag.objects.filter(book=OuterRef('pk'), name='x'))`; without `OuterRef` it holds for every row or for none, and nothing refuses it. A QuerySet grouped by an aggregate
   (`annotate(n=Count('tags')).filter(n__gt=0)`) gives each row once and is answered as it is, also where an annotation of
-  its own makes the groups smaller (`annotate(tag=F('tags__name'), n=Count('tags'))` counts within each tag, as in Django). The QuerySet only selects
+  its own makes the groups smaller (`annotate(tag=F('tags__name'), n=Count('tags'))` counts within each tag, as in Django). Its keys are read first, in a subquery. A filter on a window function joined by `|` to another fails in Django (`NotImplementedError`) where the table's `annotations` aggregate. The QuerySet only selects
   the rows: an aggregate in the table's `annotations` counts each row's own related values, whatever relation the
   QuerySet filters across, and a `distinct('author')` QuerySet (PostgreSQL's `DISTINCT ON`) answers the row its
   `order_by` picks. A window function in `annotations` beside a filter on another one numbers the rows before that filter, as Django does, so its numbers can have gaps. A model
@@ -184,6 +184,7 @@ mistake in its declaration, and when a request is answered for one in the QueryS
 - When a request is answered:
   - an argument that is no QuerySet (`TypeError`), or a QuerySet of another model;
   - a sliced, combined or `values()` QuerySet, and one that joins over a many-valued relation without `.distinct()`;
+  - on MariaDB, a QuerySet that filters on an aggregate and has a window function too: MariaDB 12.3 can leave that filter out, in Django alone too. Filter by the keys, `pk__in=[row.pk for row in counted]`;
   - a database other than SQLite, PostgreSQL, MySQL and MariaDB: answer the table from SQLAlchemy as below.
 
 ## Limits

@@ -48,7 +48,8 @@ one that is refused may not start. What the names of values and constructs of yo
 | a `wrapper` query | it limits, but the library cannot read what it holds | **the query it holds, as a mapping**: `{"term": {"tenant": 1}}`. Do not leave it out |
 | a limit that joins a table to the source, as `shares.c.doc_id == docs.c.id`, beside a subquery of the other limit that reads the same table, as `~exists().where(shares.c.doc_id == docs.c.id, ...)` ("reads the same table"); so is any subquery in a construct of your own beside such a join | SQLAlchemy ties the subquery to the one joined row, so it hides less | an alias in the subquery: `other = shares.alias()` |
 | in a `DjangoTable`, SQL text that names a table its QuerySet does not join (an error of the database) | it read another relation's table | join it: `select_related("owner")` |
-| in a `DjangoTable`, a QuerySet with SQL text whose own `annotate()` or `extra(select=...)` gives a column the name `col1`, `col2` and so on | Django uses these names | another name |
+| in a `DjangoTable` on MariaDB, a QuerySet that filters on an aggregate and has a window function ("MariaDB can leave out that filter") | MariaDB 12.3 shows rows that the filter hides, in Django alone too | the keys: `pk__in=[row.pk for row in counted]` |
+| in a `DjangoTable`, a QuerySet with SQL text or an aggregate whose own `annotate()` or `extra(select=...)` gives a column the name `col1`, `col2` and so on | Django uses these names | another name |
 | from 2.7.0 or older: a limit on another table than the source ("which is not the source of this table") | the database pairs each row with every row of it | `docs.c.id.in_(select(shares.c.doc_id).where(...))` |
 | from 2.7.0 or older: `or_(*[])` or an empty `should` for a user of no team ("an or_() of no conditions") | it is left out | `docs.c.team_id.in_(teams)`, `terms` |
 | a `lambda` in a `where()` or an `and_()`: `where(lambda: docs.c.owner == me)` ("holds a lambda") | the library cannot see into it | the condition itself |
@@ -105,7 +106,7 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
 | a `unique_key` that two tenants' rows can share, with `distance_column` or a chunk's columns | `SQLTable` | the distance or chunk of the other tenant's row |
 | a limit without a comparison, as `scope=docs.c.tenant` | `SQLTable` on SQLite, DuckDB, MySQL | every row whose value is not 0 |
 | `extra(`, `RawSQL` or a `Func(template=...)` that names a joined table or orders a `distinct('field')` | `DjangoTable` | rows of another owner |
-| `annotate(` of a `Count()` or another aggregate beside a value of a many-valued relation, as `annotate(tag=F("tags__name"), n=Count("tags")).filter(n__gt=1)` | `DjangoTable` | rows that the QuerySet hides |
+| a QuerySet with an aggregate, as `annotate(n=Count("tags")).filter(n__gt=1)`, and beside it a value of a many-valued relation (`annotate(tag=F("tags__name"))`), or an aggregate or a window function in the table's `annotations` | `DjangoTable` | rows that the QuerySet hides |
 | `should`, `range` or `None` in place of clauses in a limit | `SearchTable` | a limit that limits nothing |
 | a list or mapping in a limit that your app changes later | `SearchTable`, `MongoTable` | the limit changed too |
 | `total_cache` or `options_cache` | `SQLTable`, `DjangoTable`, `MongoTable` | the total or option lists of another user, in the cases below |
@@ -147,8 +148,10 @@ Search your code for the words in the first column. A *limit* is a `base_filter`
   than Django does. Name only tables that the QuerySet itself joins: another is
   an error of the database now, as in Django alone. Such a QuerySet takes the database longer, as it reads the keys first. A QuerySet with SQL text that itself gives a column the name `col1`, `col2` and so on, by `annotate()` or `extra(select=...)`, is refused, as Django uses these names. Where an annotation of the table is SQL text too, the database is asked once more on each request, whether the QuerySet names only tables that it joins.
 
-- A QuerySet that filters on an aggregate and also annotates a value across a many-valued relation, as `annotate(tag=F('tags__name'), n=Count('tags')).filter(n__gt=1)`, is run as Django writes it. It counts within each tag; the table left the tag out and counted
-  over all of them, so it showed rows that the QuerySet hides, and hid others.
+- A QuerySet that filters on an aggregate, as `annotate(n=Count('tags')).filter(n__gt=1)`, is run as Django writes it, and the table reads the rows by the keys it gives. Before, the table put its own columns into that statement, and showed rows the QuerySet hides, or hid others:
+  - where it also annotates or compares a value across a many-valued relation, as `annotate(tag=F('tags__name'), n=Count('tags'))`: Django counts within each tag, the table counted over all of them;
+  - on MySQL 8.4, where the table's `annotations` aggregate and the QuerySet has an `exclude()` across a many-valued relation, which the database then left out;
+  - on MariaDB 12.3, where the table's `annotations` have a window function: the database left out the filter on the aggregate.
 
 **`SearchTable` and `MongoTable`**
 

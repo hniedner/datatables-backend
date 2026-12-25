@@ -514,6 +514,7 @@ def orm() -> Any:
     names: dict[str, Any] = {name: getattr(models, name) for name in RELATED_MODELS}
     names |= {
         'Q': db.Q, 'F': db.F, 'Count': db.Count, 'Exists': db.Exists, 'OuterRef': db.OuterRef,
+        'Subquery': db.Subquery,
         'FilteredRelation': db.FilteredRelation, 'Length': Length, 'RawSQL': RawSQL,
         'english_match': staticmethod(english_match),
     }  # fmt: skip
@@ -605,6 +606,16 @@ GROUPED_BY_MORE: dict[str, Callable[[Any], Any]] = {
     'beside a limit': lambda m: m.Book.objects.annotate(tag=m.F('tags__name'), n=m.Count('shelves')).filter(
         m.Q(tag='t1') | m.Q(title='Plain'), n__gt=1
     ),
+    'in a subquery alone': lambda m: m.Book.objects.annotate(
+        named=m.Subquery(m.Tag.objects.filter(pk=m.OuterRef('tags__pk')).values('name')[:1]), n=m.Count('tags')
+    ).filter(n__gt=1),
+    'in a query alone': lambda m: m.Book.objects.annotate(
+        named=m.Tag.objects.filter(pk=m.OuterRef('tags__pk')).values('name')[:1], n=m.Count('tags')
+    ).filter(n__gt=1),
+    'in the filter': lambda m: m.Book.objects.annotate(n=m.Count('tags')).filter(
+        m.Q(n__gt=2) | m.Q(shelves__name__startswith='s')
+    ),
+    'compared in the filter': lambda m: m.Book.objects.annotate(n=m.Count('tags')).filter(n__gt=m.F('shelves__pk')),
     'by its author': lambda m: m.Book.objects.annotate(who=m.F('author__name'), n=m.Count('tags')).filter(n__gt=1),
 }
 
@@ -617,10 +628,59 @@ def test_a_grouped_queryset_shows_the_rows_that_django_gives(relations: None, na
     queryset = GROUPED_BY_MORE[name](orm())
     given = {each.pk for each in queryset}
     answer = django_table(book, [Column('id')]).fetch_sync(every('id'), queryset)
-    assert ({row['id'] for row in answer.data}, answer.recordsTotal) == (given, len(given))
+    assert ([row['id'] for row in answer.data], answer.recordsTotal) == (sorted(given), len(given))
     assert len(given) < book.objects.count()
     advised = book.objects.filter(pk__in=[each.pk for each in queryset])  # what the advisory says for older versions
     assert books_table().fetch_sync(every(*NAMES), advised).recordsTotal == len(given)
+
+
+@pytest.mark.parametrize('shown', ['an aggregate', 'a window function'])
+def test_a_grouped_queryset_keeps_its_filters_beside_what_the_table_computes(relations: None, shown: str):
+    """PRD-F31: catches an `exclude()` that MySQL 8.4 loses in a subquery that groups, where the table's annotations
+    aggregate, and a filter on an aggregate that MariaDB 12.3 loses beside a window function of the table's."""
+    from django.db.models import Count
+    from django.db.models import F
+    from django.db.models import Window
+    from django.db.models.functions import RowNumber
+
+    book = app().Book
+    for number in range(40):  # MySQL's semijoin needs some rows
+        made = book.objects.create(title=f'b{number}', author=app().Author.objects.order_by('pk')[number % 2])
+        made.tags.set(app().Tag.objects.order_by('pk')[: number % 4])
+    computed = Count('tags') if shown == 'an aggregate' else Window(RowNumber(), order_by=F('id').asc())
+    table = django_table(
+        book, [Column('id'), Column('who', field='author__name'), Column('n')], annotations={'n': computed}
+    )
+    limited = book.objects.annotate(c=Count('tags'))
+    for queryset in (
+        limited.filter(c__gt=1),
+        limited.exclude(tags__name__startswith='t2').filter(author__book__title__contains='b'),
+    ):
+        given = sorted({each.pk for each in queryset})
+        answer = table.fetch_sync(every('id', 'who', 'n', length=-1), queryset)
+        assert ([row['id'] for row in answer.data], answer.recordsTotal) == (given, len(given))
+        assert 0 < len(given) < book.objects.count()
+
+
+@pytest.mark.parametrize('mariadb', [False, True])
+def test_a_filter_on_an_aggregate_beside_a_window_function_is_refused_on_mariadb(
+    relations: None, monkeypatch: pytest.MonkeyPatch, mariadb: bool
+):
+    """PRD-F31: MariaDB 12.3 can leave the filter out of a QuerySet that has both, and which rows it then gives turns on
+    the order. Catches these rows shown, and the QuerySet refused on the others."""
+    from datatables_backend._django import connection
+
+    if DJANGO_ON_MYSQL and connection.is_mariadb('default'):
+        mariadb = True
+    monkeypatch.setattr('datatables_backend._django.declaration.is_mariadb', lambda _alias: mariadb)
+    counted = app().Book.objects.annotate(n=count_of('tags')).filter(n__gt=1)
+    answers_as_django(counted)
+    placed = counted.annotate(place=place_of_each_author())
+    if mariadb:
+        with pytest.raises(SchemaError, match='MariaDB can leave out that filter'):
+            books_table().fetch_sync(every(*NAMES), placed)
+    else:
+        answers_as_django(placed)
 
 
 def test_sql_text_in_a_queryset_reads_the_tables_of_that_queryset(relations: None):
@@ -1571,15 +1631,20 @@ def test_an_annotation_across_a_many_valued_relation_is_refused_and_an_aggregate
     book) is refused too."""
     from django.db.models import Count
     from django.db.models import F
+    from django.db.models import OuterRef
+    from django.db.models import Subquery
     from django.db.models.functions import Upper
 
     book = app().Book
     assert book.objects.annotate(tag=F('tags__name')).count() > book.objects.count()  # the case is real
-    for declared in (
+    refused: list[dict[str, Any]] = [
         {'tag': F('tags__name')},
         {'n': Count('tags'), 'tag': F('tags__name')},  # beside an aggregate, which groups by the tag
         {'n': Count('tags'), 'tag': Upper('tags__name')},  # inside an expression
-    ):
+        {'n': Count('tags'), 'tag': Subquery(app().Tag.objects.filter(pk=OuterRef('tags__pk')).values('name')[:1])},
+        {'n': Count('tags'), 'tag': app().Tag.objects.filter(pk=OuterRef('tags__pk')).values('name')[:1]},
+    ]
+    for declared in refused:
         with pytest.raises(SchemaError, match='tags'):
             tagged = django_table(book, [Column('id'), Column('tag')], annotations=declared)
             tagged.fetch_sync(every('id', 'tag'), book.objects.all())

@@ -72,9 +72,10 @@ type StoredVector = tuple[str, KeyedColumnElement[object], KeyedColumnElement[ob
 
 
 class _Where(Sized, Protocol):
-    """A query's conditions, and whether one reads a window function."""
+    """A query's conditions, and whether one reads a window function or an aggregate."""
 
     contains_over_clause: bool
+    contains_aggregate: bool
 
 
 class DjangoQuery(Protocol):
@@ -91,6 +92,7 @@ class DjangoQuery(Protocol):
     alias_map: Mapping[str, object]
     alias_refcount: Mapping[str, int]
     annotations: Mapping[str, object]
+    annotation_select: Mapping[str, object]
     group_by: Sequence[object] | bool | None
 
     def chain(self) -> DjangoQuery: ...

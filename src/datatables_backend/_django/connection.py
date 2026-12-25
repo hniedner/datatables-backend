@@ -117,9 +117,15 @@ def _postgresql(wrapper: BaseDatabaseWrapper) -> tuple[str, dict[str, object]]:
 def _mysql(wrapper: BaseDatabaseWrapper) -> tuple[str, dict[str, object]]:
     """MySQL and MariaDB, which Django's MySQL backend serves through mysqlclient alone, use ``_DjangoMySQLdb`` under
     the dialect of the server Django connected to."""
+    return f'{"mariadb" if is_mariadb(wrapper.alias) else "mysql"}+{_MYSQLDB}', {}
+
+
+def is_mariadb(alias: str) -> bool:
+    wrapper = connections[alias]
+    if wrapper.vendor != 'mysql':
+        return False
     wrapper.ensure_connection()  # `mysql_is_mariadb` reads the open connection, else opens one of its own
-    name = 'mariadb' if cast('_MySQLBackend', cast('object', wrapper)).mysql_is_mariadb else 'mysql'
-    return f'{name}+{_MYSQLDB}', {}
+    return cast('_MySQLBackend', cast('object', wrapper)).mysql_is_mariadb
 
 
 #: Each Django database vendor the table answers from, and how it names the SQLAlchemy driver and its engine options
