@@ -13,8 +13,8 @@ import enum
 import hashlib
 import inspect
 from itertools import chain
-from itertools import takewhile
 import json
+import logging
 import threading
 import time
 from typing import Protocol
@@ -352,14 +352,37 @@ def cache_identity(namespace: str | None, owner: object) -> str | None:
     return f'process {entry[1]}'
 
 
+log = logging.getLogger('datatables_backend')
+
+#: What was told of which table, and how much at most: an app that writes a new text each time is told no more
+_uncached_logged: set[tuple[str, str]] = set()
+_MOST_TOLD = 100
+
+
+def note_uncached(table: str, asked: str) -> None:
+    """Log ``datatables_cache_unused`` the first time this process keeps nothing of ``table`` in a cache for what its
+    SQL may ask (PRD-C15), and which word of it ``asked``: the answers stay right, and only their number of statements
+    shows it. The SQL is not told, as a text of the app's may hold a value."""
+    if (key := (table, asked)) in _uncached_logged or len(_uncached_logged) >= _MOST_TOLD:
+        return
+    _uncached_logged.add(key)
+    log.warning(
+        'datatables_cache_unused: a total or an option list of %s is read on every request and kept in no cache, since '
+        'it may answer two users differently, by %s',
+        table,
+        asked,
+        extra={'table': table, 'asked': asked},
+    )
+
+
 def sends_as_written(handle: object, packages: tuple[str, ...], methods: frozenset[str]) -> bool:
     """Whether ``handle``, through which a table sends its statements, hands them on as they are: it is of a class of
     ``packages`` (``'sqlalchemy.'``), or of one made from it that has none of ``methods`` of its own. A class of the
     app's may add each user's tenant to a statement after the key of a cache was made of it (PRD-C15)."""
-    classes = type(handle).__mro__
-    own = [*takewhile(lambda each: not f'{each.__module__}.'.startswith(packages), classes)]
+    own = [each for each in type(handle).__mro__ if not f'{each.__module__}.'.startswith((*packages, 'builtins.'))]
+    from_them = any(f'{each.__module__}.'.startswith(packages) for each in type(handle).__mro__)
     named = chain(getattr(handle, '__dict__', ()), chain.from_iterable(map(vars, own)))
-    return len(own) < len(classes) and methods.isdisjoint(named)
+    return from_them and methods.isdisjoint(named)
 
 
 def _forget(owner: int) -> None:

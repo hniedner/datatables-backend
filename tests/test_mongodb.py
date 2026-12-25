@@ -479,6 +479,20 @@ async def test_a_database_inside_a_class_of_the_apps_shares_no_cache_entry(
     assert 'datatables_cache_unused' in caplog.text
 
 
+@MODES
+async def test_a_limit_by_the_roles_of_the_clients_user_shares_no_total_under_a_namespace(mode: str):
+    """PRD-C15: `$$USER_ROLES` is another for each client's user, and a `cache_namespace` stands for several clients.
+    Catches one user's total shown to the next; without a namespace each client has its own."""
+    cached = MongoTable('by_role', COLUMNS, total_cache=TotalCache(60))
+    mine = {'$expr': {'$in': ['$tenant', '$$USER_ROLES.role']}}
+    totals = []
+    for rows in (1, 3):
+        db = database(mode, counter=lambda _query, rows=rows: rows)
+        searched = request(*NAMES, column_search={'name': {'value': 'ann'}})
+        totals.append((await fetch(cached, searched, db, mine, cache_namespace='people-db')).recordsTotal)
+    assert totals == [1, 3]
+
+
 class Around:
     """A class of the app's that hands on what it lacks."""
 

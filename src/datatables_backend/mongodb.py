@@ -16,7 +16,6 @@ from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
-import logging
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Protocol
@@ -93,6 +92,7 @@ from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import drive
 from .cache import lists_of
+from .cache import note_uncached
 from .cache import require_sync_store
 from .cache import sends_as_written
 from .cache import stored_total
@@ -155,15 +155,12 @@ class _Waits(Protocol):
 _NATURAL: Query = {'$natural': 1}
 
 
-log = logging.getLogger('datatables_backend')
 #: PyMongo's classes
 _PACKAGES = ('pymongo.',)
 #: The methods by which a database or a client leads to a query
 _SENDING = frozenset(
     ('aggregate', 'command', 'get_collection', 'get_database', 'with_options', '__getitem__', '__getattr__')
 ) | {'__getattribute__'}
-#: The collections and classes of ``datatables_cache_unused`` told already
-_unkept_logged: set[tuple[str, str]] = set()
 
 
 class _Mongo[DB: Database[Any] | AsyncDatabase[Any]]:
@@ -181,28 +178,25 @@ class _Mongo[DB: Database[Any] | AsyncDatabase[Any]]:
         share one. The document is encoded with the database's own codec options, as PyMongo sends it: a value only
         they encode (a UUID under a ``uuidRepresentation``, a type of a ``TypeRegistry``) is keyed, never refused; and
         the options say how a list's values are read, so two of them share none."""
-        client = getattr(self.database, 'client', self.database)
-        if not all(sends_as_written(each, _PACKAGES, _SENDING) for each in (self.database, client)):
-            return self._unkept(collection)
-        identity = cache_identity(self.namespace, client)
-        if identity is None:
-            return None
         options = self.database.codec_options
         encoded = bson.encode(document, codec_options=options)
+        if asked := self._changes(encoded):
+            return note_uncached(collection, asked)
+        identity = cache_identity(self.namespace, self._client)
+        if identity is None:
+            return None
         return cache_key('mongodb', identity, self.database.name, collection, encoded.hex(), read_as(options))
 
-    def _unkept(self, collection: str) -> None:
-        """Nothing is kept for a class of the app's around the database, which may add the user's tenant to each query
-        after the key was made; the log says so once for a collection and a class."""
-        told = collection, type(self.database).__name__
-        if told not in _unkept_logged:
-            _unkept_logged.add(told)
-            log.warning(
-                'datatables_cache_unused: a total or an option list of %s is read on every request and kept in no '
-                'cache, since it may answer two users differently, by the class %s of your own around the database',
-                *told,
-                extra={'table': told[0], 'asked': told[1]},
-            )
+    @property
+    def _client(self) -> object:
+        return getattr(self.database, 'client', self.database)
+
+    def _changes(self, encoded: bytes) -> str | None:
+        """What may answer two users of one key differently, in words for the log: a class of the app's around the
+        database, or the roles of the client's own user, where the ``cache_namespace`` stands for several clients."""
+        if not all(sends_as_written(each, _PACKAGES, _SENDING) for each in (self.database, self._client)):
+            return f'the class {type(self.database).__name__} of your own'
+        return '$$USER_ROLES' if self.namespace is not None and b'$$USER_ROLES' in encoded else None
 
 
 class _SyncMongo[D: Mapping[str, object]](_Mongo['Database[D]'], SyncWaits):

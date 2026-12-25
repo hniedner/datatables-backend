@@ -258,10 +258,15 @@ class DjangoTable:
             _ = checked_query_vector(query_vector, self._vector_search, ranked=ranked is not None)
             _check_vector_database(queryset.db)
         with django_engine(queryset.db).connect() as opened:
-            wrapped = bool(connections[queryset.db].execute_wrappers)  # which may add the user's tenant to a statement
-            connection = opened.execution_options(**{UNKEPT: 'an execute_wrapper of the connection'} if wrapped else {})
+            wrapped = connections[queryset.db].execute_wrappers  # which may add the user's tenant to a statement
+            unkept = {UNKEPT: 'an execute_wrapper of the connection, as a tracing tool may set too'} if wrapped else {}
             return table.fetch_sync(
-                params, connection, cache_namespace=namespace, ranked=ranked, query_vector=query_vector, query_text=text
+                params,
+                opened.execution_options(**unkept),
+                cache_namespace=namespace and f'{namespace} of {queryset.db}',  # two aliases may be two databases
+                ranked=ranked,
+                query_vector=query_vector,
+                query_text=text,
             )
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default

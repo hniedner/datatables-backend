@@ -7004,3 +7004,36 @@ def test_two_ranked_lists_share_the_cached_option_lists():
     assert (read, len(list_searches(client))) == (1, 1)
     assert other.searchPanes == first.searchPanes
     assert pane_lists(first)
+
+
+# The stand-ins count as the clients' own classes, since a cache serves no other (`sends_as_written`)
+for stands_in in [each for each in globals().values() if isinstance(each, type) and each.__module__ == __name__]:
+    stands_in.__module__ = 'opensearchpy.stand_in'
+
+
+class OfOneTenant:
+    """A client of the app's that adds the user's documents to each query, by who asks."""
+
+    def __init__(self, client: Client) -> None:
+        self._client = client
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+
+@pytest.mark.parametrize('namespace', [None, 'docs'])
+def test_a_client_inside_a_class_of_the_apps_shares_no_cache_entry(
+    namespace: str | None, caplog: pytest.LogCaptureFixture
+):
+    """PRD-C15: catches one user's total shown to the next where a class of the app's stands before the client, and the
+    cache unused in silence."""
+    client = Client(count=1)
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(60))
+    around: Any = OfOneTenant(client)
+    totals = []
+    for rows in (1, 3):
+        client.count_answer = {'count': rows, '_shards': SHARDS}
+        searched = request(*NAMES, search={'value': 'ann'})
+        totals.append(cached.fetch_sync(searched, around, cache_namespace=namespace).recordsTotal)
+    assert totals == [1, 3]
+    assert namespace is not None or 'the class OfOneTenant of your own' in caplog.text

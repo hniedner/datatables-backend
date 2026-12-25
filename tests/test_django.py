@@ -2521,6 +2521,20 @@ def test_an_alias_whose_database_changes_is_answered_and_cached_as_the_database_
     assert answer.recordsTotal == book.objects.count()
 
 
+def test_two_aliases_under_one_namespace_share_no_total(other_books: None):
+    """PRD-C15: an app with a database for each tenant, chosen by a router or `using()`, that names one `cache_namespace`.
+    Catches one tenant's total shown to the next."""
+    book = app().Book
+    table = django_table(book, [Column('id')], total_cache=TotalCache(ttl=60))
+    searched = every('id', column_search={'id': {'value': '1'}})
+    totals = [
+        table.fetch_sync(searched, book.objects.using(alias).all(), cache_namespace='books').recordsTotal
+        for alias in ('default', 'other')
+    ]
+    assert totals == [book.objects.count(), 2]
+    assert totals[0] != 2
+
+
 def test_the_log_of_an_unused_cache_names_the_models_table(books: None, caplog: pytest.LogCaptureFixture):
     """PRD-C15: catches one name for every model, so that only the first of an app's tables is ever told of."""
     book = app().Book

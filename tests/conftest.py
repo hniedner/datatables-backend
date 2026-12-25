@@ -492,7 +492,10 @@ def no_full_collection() -> Iterator[None]:
 class Awaitable:
     """A sync ``Session`` or ``Connection`` behind the awaitable methods the tests call on an ``AsyncSession``, for a leg
     whose database has no async driver (SYNC_ONLY): `fetch`'s flow then runs its statements on the database, though no
-    async driver does. Everything else is the wrapped object's own."""
+    async driver does. Everything else is the wrapped object's own. It counts as SQLAlchemy's, as a cache serves no other
+    class (`sends_as_written`)."""
+
+    __module__ = 'sqlalchemy.stand_in'
 
     def __init__(self, wrapped: Session | Connection) -> None:
         self.wrapped = wrapped

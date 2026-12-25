@@ -133,7 +133,6 @@ from ._sqlalchemy.running import Waits
 from ._sqlalchemy.running import connected
 from ._sqlalchemy.running import dialect_of
 from ._sqlalchemy.running import is_shown_alike
-from ._sqlalchemy.running import note_uncached
 from ._sqlalchemy.running import note_untested
 from ._sqlalchemy.running import statements_key
 from ._sqlalchemy.shared_names import NEAREST_KEYS
@@ -177,6 +176,7 @@ from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import drive
 from .cache import lists_of
+from .cache import note_uncached
 from .cache import require_sync_store
 from .cache import stored_total
 from .columns import Column  # noqa: TC001  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it

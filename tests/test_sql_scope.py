@@ -95,6 +95,7 @@ from datatables_backend import RowHooks
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
 from datatables_backend import VectorSearch
+from datatables_backend import cache
 from datatables_backend._sqlalchemy import running
 from datatables_backend._sqlalchemy.compiled import COMPILED
 from datatables_backend._sqlalchemy.joined_limits import grouped
@@ -2646,7 +2647,7 @@ def test_a_list_that_a_type_of_the_apps_reads_is_told_to_have_no_cache(
     db: Databases, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ):
     """PRD-C15: catches an options cache that keeps nothing without a word, for limits that are right."""
-    monkeypatch.setattr(running, '_uncached_logged', set[tuple[str, str]]())
+    monkeypatch.setattr(cache, '_uncached_logged', set[tuple[str, str]]())
     typed = Table('people', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('name', Shown()))
     table = SQLTable(typed, [Column('id'), Column('name', options=True)], options_cache=OptionsCache(60))
     for _ in range(2):
@@ -2839,21 +2840,51 @@ class ConnectionOfTenant(Connection):
         return super().execute(limited, *args, **given)
 
 
-def test_a_class_made_from_sqlalchemys_that_sends_statements_itself_shares_no_cache_entry(db: Databases):
-    """PRD-C15: catches one user's total shown to the next where a session, a connection, or a connection behind a
-    session has an `execute()` of its own; and the cache unused for a class that only has another `close()`."""
+class LimitedLast:
+    """A mixin of the app's, which SQLAlchemy's class stands before."""
+
+    def __getattribute__(self, name: str) -> Any:
+        found = object.__getattribute__(self, name)
+        if name != 'execute':
+            return found
+        mine = with_loader_criteria(Person, Person.id <= OfTenant.last)
+        return lambda statement, *args, **given: found(statement.options(mine), *args, **given)
+
+
+#: What an app passes as its handle, made for one user, whose last person is ``last``
+OWN_HANDLES: dict[str, Callable[[Engine], Any]] = {
+    'a session': OfTenant,
+    'of a sessionmaker': lambda engine: sessionmaker(engine, class_=OfTenant)(),
+    'of a scoped session': lambda engine: scoped_session(sessionmaker(engine, class_=OfTenant)),
+    'a mixin behind the session': type('App', (Session, LimitedLast), {}),
+    'a connection': ConnectionOfTenant,
+    'behind a session': lambda engine: Session(ConnectionOfTenant(engine)),
+}
+
+
+@pytest.mark.parametrize('kind', OWN_HANDLES)
+@pytest.mark.parametrize('namespace', [None, 'people'])
+def test_a_class_made_from_sqlalchemys_that_sends_statements_itself_shares_no_cache_entry(
+    db: Databases, kind: str, namespace: str | None, monkeypatch: pytest.MonkeyPatch
+):
+    """PRD-C15: catches one user's total shown to the next where a class of the app's among those of the session or the
+    connection has an `execute()` of its own, also where SQLAlchemy makes a class from it (`sessionmaker(class_=...)`)."""
     engine = db.session.connection().engine
-    source = select(Person).subquery()
-    for kind in ('a session', 'a connection', 'a connection behind a session'):
-        table = SQLTable(source if kind == 'a session' else people, [Column('id')], total_cache=TotalCache(60))
-        totals = []
-        for last in (1, 3):
-            with OfTenant(engine) as session, ConnectionOfTenant(engine) as connection, Session(connection) as over:
-                session.last = last
-                typing_cast('Any', connection).last = last
-                handle = {'a session': session, 'a connection': connection}.get(kind, over)
-                totals.append(table.fetch_sync(request('id'), handle).recordsTotal)
-        assert totals == [1, 3], kind
+    source = people if kind in ('a connection', 'behind a session') else select(Person).subquery()
+    table = SQLTable(source, [Column('id')], total_cache=TotalCache(60))
+    totals = []
+    for last in (1, 3):
+        monkeypatch.setattr(OfTenant, 'last', last)
+        monkeypatch.setattr(ConnectionOfTenant, 'last', last)
+        handle = OWN_HANDLES[kind](engine)
+        totals.append(table.fetch_sync(request('id'), handle, cache_namespace=namespace).recordsTotal)
+        handle.close()
+    assert totals == [1, 3]
+
+
+def test_a_session_class_that_sends_each_statement_as_it_is_keeps_its_cache(db: Databases):
+    """PRD-C15: catches the cache unused for a class of the app's that only has another `close()`."""
+    engine = db.session.connection().engine
     table = SQLTable(people, [Column('id')], total_cache=TotalCache(60))
     searched = request('id', column_search={'id': {'value': '1'}})
     totals = []
@@ -2890,7 +2921,7 @@ def test_an_engine_whose_listener_changes_statements_shares_no_cache_entry(
     db: Databases, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ):
     """PRD-C15: the same by `before_execute` of an engine. Catches one user's total shown to the next."""
-    monkeypatch.setattr(running, '_uncached_logged', set[tuple[str, str]]())  # which other tests may have filled
+    monkeypatch.setattr(cache, '_uncached_logged', set[tuple[str, str]]())  # which other tests may have filled
     asking, engine = [1], db.session.connection().engine
     _ = SQLTable(people, [Column('id')], total_cache=TotalCache(60)).fetch_sync(request('id'), db.session)
     assert 'datatables_cache_unused' not in caplog.text
@@ -3468,7 +3499,7 @@ def test_the_log_of_an_unused_cache_names_a_table_the_app_knows(
     db: Databases, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, source: Any, named: str
 ):
     """PRD-C15: catches one line for every table without a name of its own, so that the second is never told."""
-    monkeypatch.setattr(running, '_uncached_logged', set[tuple[str, str]]())
+    monkeypatch.setattr(cache, '_uncached_logged', set[tuple[str, str]]())
     table = SQLTable(source, [Column('id')], unique_key='id', total_cache=TotalCache(60))
     table.fetch_sync(request('id'), db.session, scope=text('1 = 1'))
     assert [record.__dict__['table'] for record in caplog.records if 'asked' in record.__dict__] == [named]
@@ -3479,7 +3510,7 @@ def test_a_cache_that_keeps_nothing_is_told_once(
 ):
     """PRD-C15: an app that passes a cache and finds each total counted again is told why, once and without the SQL,
     whose text may hold a value. Catches no word at all, and one on every request."""
-    monkeypatch.setattr(running, '_uncached_logged', set[tuple[str, str]]())  # which other tests may have filled
+    monkeypatch.setattr(cache, '_uncached_logged', set[tuple[str, str]]())  # which other tests may have filled
     raw: Any = db.session.connection().connection.driver_connection
     for named in ('of_nobody_known', 'nor_known'):
         raw.create_function(named, 0, lambda: MINE)
@@ -3491,7 +3522,7 @@ def test_a_cache_that_keeps_nothing_is_told_once(
         ('people', 'the function of_nobody_known')
     ]
     assert ' of people ' in told[0].getMessage()
-    monkeypatch.setattr(running, '_MOST_TOLD', len(running._uncached_logged))  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(cache, '_MOST_TOLD', len(cache._uncached_logged))  # pyright: ignore[reportPrivateUsage]
     _ = _shown(_cached(base_filter=people.c.tenant == func.nor_known()), db.session)
     assert sum('datatables_cache_unused' in line for line in caplog.text.splitlines()) == len(told)
     assert 'of_nobody_known' in told[0].getMessage()

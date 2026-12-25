@@ -20,6 +20,7 @@ from ..cache import AsyncWaits
 from ..cache import SyncWaits
 from ..cache import cache_identity
 from ..cache import cache_key
+from ..cache import note_uncached
 from ..cache import sends_as_written
 from .compiled import COMPILED
 from .compiled import asks_a_function
@@ -240,9 +241,10 @@ async def connected(waits: Waits) -> Dialect:
 #: SQLAlchemy's classes, and SQLModel's session, whose ``execute()`` only hands on
 _PACKAGES = ('sqlalchemy.', 'sqlmodel.')
 #: The methods by which a session or a connection sends a statement
-_SENDING = frozenset(
-    ('execute', 'scalar', 'scalars', 'stream', 'stream_scalars', 'connection', 'exec_driver_sql', '__getattribute__')
-)
+_SENDING = frozenset({
+    'execute', 'scalar', 'scalars', 'stream', 'stream_scalars', 'connection', 'exec_driver_sql', '__getattribute__',
+    '_execute_internal', '_execute_20', '_execute_clauseelement', '_connection_for_bind',
+})  # fmt: skip
 #: The execution option by which a table over this one says why nothing may be kept (``DjangoTable``)
 UNKEPT = 'datatables_unkept'
 
@@ -328,27 +330,6 @@ def is_shown_alike(column: Expr) -> bool:
     """Whether every user reads the same from ``column``'s values, so that a cache may keep its option list: not where a
     type of the app's, at any depth, changes them in Python, which may read who asks (a mask)."""
     return not defines(column.type, _READERS)
-
-
-#: What was told of which table, and how much at most: an app that writes a new text each time is told no more
-_uncached_logged: set[tuple[str, str]] = set()
-_MOST_TOLD = 100
-
-
-def note_uncached(table: str, asked: str) -> None:
-    """Log ``datatables_cache_unused`` the first time this process keeps nothing of ``table`` in a cache for what its
-    SQL may ask (PRD-C15), and which word of it ``asked``: the answers stay right, and only their number of statements
-    shows it. The SQL is not told, as a text of the app's may hold a value."""
-    if (key := (table, asked)) in _uncached_logged or len(_uncached_logged) >= _MOST_TOLD:
-        return
-    _uncached_logged.add(key)
-    log.warning(
-        'datatables_cache_unused: a total or an option list of %s is read on every request and kept in no cache, since '
-        'its SQL may answer two users differently, by %s',
-        table,
-        asked,
-        extra={'table': table, 'asked': asked},
-    )
 
 
 def note_untested(dialect: Dialect) -> None:

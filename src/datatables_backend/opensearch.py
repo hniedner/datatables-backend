@@ -159,7 +159,9 @@ from .cache import check_total_cache
 from .cache import drive
 from .cache import exact_json
 from .cache import lists_of
+from .cache import note_uncached
 from .cache import require_sync_store
+from .cache import sends_as_written
 from .cache import stored_total
 from .protocol import ALL_ROWS
 from .protocol import DTParams
@@ -242,6 +244,11 @@ class AsyncVectorMappingClient(Protocol):
 
     @property
     def indices(self) -> AsyncPlainMappings | AsyncDefaultsMappings: ...
+
+
+#: The clients' own classes, and the methods by which one sends a search
+_PACKAGES = ('opensearchpy.', 'elasticsearch.')
+_SENDING = frozenset(('search', 'count', 'perform_request', '__getattribute__'))
 
 
 class _SyncOS(SyncWaits):
@@ -1086,8 +1093,12 @@ class SearchTable:
     def _key(self, waits: _Waits, sent: str | None, facts: str = '') -> str | None:
         """The cache key of what is ``sent`` (its exact JSON), whose documents (``waits.identity``) and from which
         index, with ``facts`` that shape the answer; None where it has no exact text, which is then not cached."""
+        if sent is None:
+            return None
+        if not sends_as_written(waits.client, _PACKAGES, _SENDING):
+            return note_uncached(self._index, f'the class {type(waits.client).__name__} of your own')
         identity = waits.identity
-        return None if sent is None or identity is None else cache_key('opensearch', identity, self._index, facts, sent)
+        return None if identity is None else cache_key('opensearch', identity, self._index, facts, sent)
 
     def _count(self, answer: Mapping[str, object]) -> int:
         if partial_answer(answer, index=self._index):

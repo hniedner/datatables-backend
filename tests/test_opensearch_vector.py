@@ -488,6 +488,8 @@ class Cluster:
     every body it was sent. The row fields' search (#681) is answered by `fields`; ``canned`` gives a document's
     `_score` there by its `_id` instead of the script's, and ``partial`` answers it from one shard of two."""
 
+    __module__ = 'opensearchpy.stand_in'  # a cache serves the clients' own classes alone
+
     #: The client is Elasticsearch's: the fields search's script takes its form
     elastic = False
 

@@ -67,7 +67,8 @@ def read_as(options: CodecOptions[Mapping[str, object]]) -> str:
     registry = options.type_registry
     decoders = _decoders(registry)
     settings = [each for each in cast('tuple[object, ...]', options) if each is not registry]
-    return repr((settings, cache_identity(None, registry) if decoders else ''))
+    document = cache_identity(None, options.document_class)  # two classes of the app's may have one name
+    return repr((settings, document, cache_identity(None, registry) if decoders else ''))
 
 
 def _decoders(registry: TypeRegistry) -> object:
