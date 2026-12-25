@@ -188,7 +188,7 @@ def _in_range(fields: Query) -> Iterator[str]:
 
 
 def _in_wrapper(query: Query) -> Iterator[str]:
-    if set(query) == {'query'}:
+    if 'query' in query:
         yield _UNREADABLE
 
 

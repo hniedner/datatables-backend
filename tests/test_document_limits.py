@@ -150,6 +150,8 @@ async def test_a_limit_that_asks_for_nothing_is_refused_before_anything_is_sent(
         {'$or': [{'tenant': 1}, {'$and': [{}, {'tenant': 2}]}]},
         {'$nor': [{}]},
         {'$jsonSchema': {}},
+        {'$alwaysFalse': 1},
+        {'$and': ['no filter, which MongoDB refuses']},
     ],
     ids=repr,
 )
@@ -304,9 +306,16 @@ NO_LIMIT: list[tuple[dict[str, Any], str]] = [
         {'bool': {'must': [{'term': {'a': 1}}], 'should': [{'term': {'b': 1}}], 'minimum_should_match': ' 3 <1 0< 0'}},
         'limits nothing',
     ),
+    ({'bool': {'must': [_OWNER], 'should': [{'term': {'b': 1}}, {'term': {'c': 1}}]}}, 'limits nothing'),
+    (
+        {'bool': {'must': [_OWNER], 'should': [{'term': {'b': 1}}, {'term': {'c': 1}}], 'minimum_should_match': -5}},
+        'limits nothing',
+    ),
+    ({'bool': {'must': [_OWNER], 'should': [{'term': {'b': 1}}], 'minimum_should_match': '99%'}}, 'limits nothing'),
     ({'range': {'level': {'format': 'yyyy'}}}, 'no bound at all'),
     ({'bool': {'filter': [{'range': {'level': {'gte': 1, 'lt': None}}}]}}, 'None for a bound'),
     ({'wrapper': {'query': 'eyJtYXRjaF9hbGwiOnt9fQ=='}}, 'wrapper'),
+    ({'wrapper': {'query': 'e30=', 'boost': 1}}, 'wrapper'),
 ]
 
 
@@ -347,6 +356,29 @@ async def test_a_query_that_only_reads_as_a_limit_is_refused(entry: str, limit: 
         {'bool': {'should': [{'term': {'b': 1}}], 'minimum_should_match': 0}},
         {'bool': {'should': [{'term': {'b': 1}}], 'must_not': [{'term': {'c': 1}}], 'minimum_should_match': '50%'}},
         {'bool': {'filter': [{'term': {'a': 1}}, {'bool': {}}]}},
+        # of two clauses all but one, half, all as neither rule is for so few, and what the engine reads or refuses itself
+        *(
+            {
+                'bool': {
+                    'must': [_OWNER],
+                    'should': [{'term': {'b': 1}}, {'term': {'c': 1}}],
+                    'minimum_should_match': wanted,
+                }
+            }
+            for wanted in (-1, '50%', '3<0', 'x<0', 'most')
+        ),
+        {'bool': {'must': [_OWNER], 'should': [{'term': {'b': 1}}], 'minimum_should_match': '-30%'}},
+        {'bool': {'must_not': [_OWNER]}},
+        {'bool': {'mustNot': [_OWNER]}},
+        # what limits, or is the engine's to refuse
+        {'function_score': {'query': _OWNER, 'boost': 2}},
+        {'function_score': {'functions': [], 'min_score': 1}},
+        {'constant_score': {'boost': 1}},
+        {'dis_max': {'tie_breaker': 1}},
+        {'bool': {'another': 1}},
+        {'bool': {}, 'term': {'a': 1}},
+        {'bool': []},
+        {'wrapper': {}},
         {'match_all': {}},
         {'rank_feature': {'field': 'range', 'range': {}}},
         {'bool': {'should': [{'term': {'b': 1}}, {'match_all': {}}]}},

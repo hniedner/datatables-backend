@@ -9,7 +9,6 @@ from itertools import filterfalse
 from typing import TYPE_CHECKING
 from typing import cast
 
-from django.db.models import Func
 from django.db.models.expressions import CombinedExpression
 from django.db.models.expressions import RawSQL
 from django.db.models.sql import Query
@@ -37,7 +36,7 @@ def holds_sql_text(query: DjangoQuery) -> bool:
 def _is_text(node: object) -> bool:
     if isinstance(node, RawSQL | ExtraWhere) or not type(node).__module__.startswith(_KNOWN):
         return True
-    return type(node) is Func or any(held(node) for held in (_is_given_text, _is_joined_by_text, _has_extra, _by_field))
+    return any(held(node) for held in (_is_given_text, _is_joined_by_text, _has_extra, _by_field))
 
 
 def _has_extra(node: object) -> bool:
@@ -56,7 +55,7 @@ def _by_field(node: object) -> bool:
     """Whether ``node`` is written by an ``as_sql`` put on it alone, or a value of it by a field class of the app's,
     whose placeholder may be any SQL."""
     held = vars(node)
-    return 'as_sql' in held or any(map(_writes_placeholders, (held.get('output_field'), held.get('target'))))
+    return 'as_sql' in held or _writes_placeholders(held.get('output_field'))
 
 
 def _writes_placeholders(field: object) -> bool:
@@ -86,8 +85,7 @@ def _within(node: object) -> Iterator[object]:
 def _held(node: object) -> Iterable[object]:
     """What ``node`` holds: a condition its parts, an expression its sources and its query."""
     held = chain(
-        cast('Iterable[object]', getattr(node, 'children', ())),
-        (getattr(node, name, None) for name in ('where', 'query', 'resolved_condition')),
+        (getattr(node, name, None) for name in ('where', 'resolved_condition')),
         cast('Iterable[object]', getattr(node, 'get_source_expressions', tuple)()),
         _held_by_a_query(node) if isinstance(node, Query) else (),
     )

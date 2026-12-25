@@ -34,6 +34,7 @@ import uuid
 from elastic_transport import ObjectApiResponse
 from opensearchpy.exceptions import ConnectionError as NoConnection
 from opensearchpy.exceptions import RequestError
+from opensearchpy.exceptions import TransportError
 import pytest
 
 from datatables_backend import Column
@@ -3522,18 +3523,40 @@ async def test_dates_held_as_text_are_sorted_without_a_numeric_type(through: str
     assert second == first
 
 
+@pytest.mark.parametrize(
+    ('status', 'reason'), [(400, 'failed to parse'), (500, '[numeric_type] option cannot be set on this shard')]
+)
+def test_another_failure_of_a_search_sorted_by_a_date_is_raised_at_once(status: int, reason: str):
+    """PRD-O2: catches each failure of the cluster answered with a second search."""
+    asked: list[Any] = []
+
+    def fails(**given: Any) -> Any:
+        asked.append(given)
+        raise TransportError(status, 'search_phase_execution_exception', {'error': {'reason': reason}})
+
+    client: Any = Client(total=3)
+    client.search = fails
+    with pytest.raises(TransportError):
+        table.fetch_sync(request('id', 'created', order=[{'column': 1, 'dir': 'desc'}]), client)
+    assert len(asked) == 1
+
+
 @pytest.mark.parametrize('through', ['sync', 'async'])
 async def test_a_search_the_cluster_finds_too_large_is_the_users_mistake(through: str):
     """PRD-C17, PRD-E2: OpenSearch counts more clauses than the budget does (two for a word on a text+keyword column)
     and answers a request within it with a 400, by the reason it was MEASURED to give. Catches it raised, which the
     user sees as a failure of the server. Any other 400 raises."""
 
-    def fails(reason: str) -> Any:
+    def fails(reason: str, status: int = 400) -> Any:
+        error = TransportError(
+            status, 'search_phase_execution_exception', {'error': {'root_cause': [{'reason': reason}]}}
+        )
+
         async def later(**_kw: Any) -> Any:
-            raise RequestError(400, 'search_phase_execution_exception', {'error': {'root_cause': [{'reason': reason}]}})
+            raise error
 
         def now(**_kw: Any) -> Any:
-            raise RequestError(400, 'search_phase_execution_exception', {'error': {'root_cause': [{'reason': reason}]}})
+            raise error
 
         client: Any = AsyncClient() if through == 'async' else Client()
         client.search = later if through == 'async' else now
@@ -3547,8 +3570,10 @@ async def test_a_search_the_cluster_finds_too_large_is_the_users_mistake(through
         await fetched(fails('Query contains too many nested clauses; maxClauseCount is set to 1024')),
         'request_too_large',
     )
-    with pytest.raises(RequestError):
+    with pytest.raises(TransportError):
         await fetched(fails('failed to parse'))
+    with pytest.raises(TransportError):
+        await fetched(fails('the query cache holds a maxClauseCount that it cannot read', status=500))
 
 
 class Unreachable(Client):

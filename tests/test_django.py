@@ -654,6 +654,7 @@ def _written(rows: Any, name: str, how: str) -> Any:
     from django.db.models import Value
     from django.db.models.expressions import CombinedExpression
     from django.db.models.functions import Coalesce
+    from django.db.models.functions import Lower
 
     class Ours(BooleanField):  # pyright: ignore[reportMissingTypeArgument]  # no generic when it runs
         """A field class of the app's, which writes SQL around its value."""
@@ -665,6 +666,12 @@ def _written(rows: Any, name: str, how: str) -> Any:
 
             def get_placeholder(self, value: object, compiler: object, connection: object) -> str:
                 return f"(%s AND {_OWNER} = '{name}')"
+
+    class IsOwner(Lower):
+        """An expression of the app's, which needs to give Django nothing."""
+
+        def as_sql(self, *_how: Any, **_kw: Any) -> tuple[str, list[Any]]:
+            return f"({_OWNER} = '{name}')", []
 
     m, flag = orm(), BooleanField()
     alone: Any = Value(True, output_field=flag)
@@ -679,6 +686,13 @@ def _written(rows: Any, name: str, how: str) -> Any:
         'joiner': lambda: rows.filter(
             Coalesce(Value(1), Value(name), function='', arg_joiner=f' = 1 AND {_OWNER} = ', output_field=flag)
         ),
+        'function alone': lambda: rows.filter(
+            Coalesce(Value(name), Value(name), function=f'{_OWNER} = COALESCE', output_field=flag)
+        ),
+        'joiner alone': lambda: rows.filter(
+            Coalesce(Value(None), Value(name), arg_joiner=f', {_OWNER} = ', output_field=flag)
+        ),
+        'a class': lambda: rows.filter(IsOwner(Value(name), output_field=flag)),
         'connector': lambda: rows.filter(
             CombinedExpression(Value(1), f'= 1 AND {_OWNER} =', Value(name), output_field=flag)
         ),
@@ -694,7 +708,8 @@ def _written(rows: Any, name: str, how: str) -> Any:
 
 
 WRITTEN = (
-    'extra', 'raw', 'template', 'function', 'joiner', 'connector', 'exists', 'subquery', 'a field', 'one instance'
+    'extra', 'raw', 'template', 'function', 'joiner', 'connector', 'exists', 'subquery', 'a field', 'one instance',
+    'function alone', 'joiner alone', 'a class',
 )  # fmt: skip
 
 
@@ -788,20 +803,25 @@ def test_what_django_writes_itself_is_no_sql_text(django_configured: None):
     from django.db.models import Count
     from django.db.models import Exists
     from django.db.models import F
+    from django.db.models import FilteredRelation
+    from django.db.models import IntegerField
     from django.db.models import OuterRef
     from django.db.models import Q
     from django.db.models import Value
     from django.db.models import When
     from django.db.models import Window
+    from django.db.models.expressions import Col
     from django.db.models.functions import Coalesce
     from django.db.models.functions import Concat
     from django.db.models.functions import Lower
     from django.db.models.functions import RowNumber
     from django.db.models.functions import TruncDate
 
+    from datatables_backend._django.sql_text import expression_holds_text
     from datatables_backend._django.sql_text import holds_sql_text
 
     books, tags = app().Book.objects, app().Tag.objects
+    number: Any = F('id')
     ordinary = [
         books.select_related('author').filter(Q(title__icontains='a') | ~Q(price__gt=1)),
         books.filter(pk__in=books.filter(author__name='x').values('pk')).order_by(Lower('title').desc()),
@@ -811,9 +831,20 @@ def test_what_django_writes_itself_is_no_sql_text(django_configured: None):
         books.annotate(twice=F('price') * 2 + 1, bits=F('id').bitand(3)).filter(twice__gt=3),
         books.annotate(rank=Window(RowNumber(), order_by=F('title').asc())).filter(rank__lt=3),
         books.annotate(kind=Case(When(price=None, then=Value('free')), default=Coalesce('title', Value('')))),
-        books.filter(stamped__date='2024-01-01', stamped__year=2024, title__regex='a'),
+        books.filter(stamped__date='2024-01-01', stamped__year=2024, title__regex='a').order_by('title', '-id'),
+        books.annotate(less=F('price') - 1, part=F('price') / 2, power=F('id') ** 2, rest=F('id') % 2).filter(less=1),
+        books.annotate(other=number.bitxor(1)).filter(other=1),
+        books.annotate(one=F('id').bitor(1), two=F('id').bitleftshift(1), half=F('id').bitrightshift(1)).filter(one=1),
     ]
     assert [str(rows.query) for rows in ordinary if holds_sql_text(rows.query)] == []
+    joined = FilteredRelation('author', condition=Q(author__name=orm().RawSQL('%s', ['x'])))
+    assert holds_sql_text(books.annotate(of=joined).filter(of__isnull=False).query)
+
+    class Ours(IntegerField):  # pyright: ignore[reportMissingTypeArgument]  # no generic when it runs
+        def get_placeholder(self, *_given: Any) -> str:
+            return '%s'
+
+    assert expression_holds_text(Col('book', cast('Any', Ours())))
 
 
 def test_what_the_advisory_says_to_write_for_sql_text_on_an_older_version_is_right(books: None):
