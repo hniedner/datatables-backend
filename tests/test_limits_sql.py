@@ -1228,6 +1228,21 @@ def test_what_ends_a_condition_in_another_way_is_refused(leg: Leg):
             shown(leg, and_(limit, docs.c.tenant == 1))
 
 
+def test_a_comment_at_the_end_is_told_from_one_in_a_quote(leg: Leg):
+    """PRD-F31: catches a limit refused for a `--` in a quoted value, and one answered whose comment, behind a sign that
+    databases read in different ways or without a blank, takes in what stands behind the limit."""
+    with leg.engine.begin() as connection:
+        filled(connection, store_of(UNFILTERED.rows, SEEDS))
+    assert shown(leg, text("s <> ' -- '")) == shown(leg, text("s <> 'nobody'"))
+    unsure = SQLTable(docs, [Column('id')], base_filter=text('id > 1 --2'))  # MySQL reads a sum, so it is built
+    if leg.engine.dialect.name not in ('mysql', 'mariadb'):
+        with leg.engine.connect() as connection, pytest.raises(SchemaError, match='ends in a comment'):
+            unsure.fetch_sync(request('id'), connection)
+    for limit in (r"s <> 'a\' -- mine", "s <> 'a$' AND id > $1 -- mine"):
+        with pytest.raises(SchemaError, match='ends in a comment'):
+            shown(leg, text(limit))
+
+
 def test_a_not_behind_a_comparison_is_refused_on_oracle_alone(leg: Leg):
     """PRD-F31: SQLite reads `b = NOT (...)` as it stands. Catches a right limit refused there."""
     if leg.engine.dialect.name != 'sqlite':
