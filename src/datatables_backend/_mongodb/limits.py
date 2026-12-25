@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Iterable
+from itertools import chain
 from typing import TYPE_CHECKING
 from typing import cast
 
@@ -43,7 +44,9 @@ def filter_limit(limit: object, argument: str) -> Query | None:
 
 def _joins_no_list(query: object) -> bool:
     joined = cast('Query', query).items() if isinstance(query, dict) else ()
-    return any(_is_no_list(asked) if name in _JOINING else _joins_no_list(_part_of(asked)) for name, asked in joined)
+    return any(
+        _is_no_list(asked) if name in _JOINING else any(map(_joins_no_list, _parts_of(asked))) for name, asked in joined
+    )
 
 
 def _is_no_list(asked: object) -> bool:
@@ -58,7 +61,7 @@ def _holds_an_open_or(query: object) -> bool:
 
 def _is_an_open_or(name: str, asked: object) -> bool:
     if name not in _JOINING:
-        return _computes_an_open_or(asked) if name == '$expr' else _holds_an_open_or(_part_of(asked))
+        return _computes_an_open_or(asked) if name == '$expr' else any(map(_holds_an_open_or, _parts_of(asked)))
     return (name == '$or' and _holds_for_all(name, asked)) or any(map(_holds_an_open_or, cast('list[object]', asked)))
 
 
@@ -72,9 +75,10 @@ def _is_an_open_or_of(operator: str, asked: object) -> bool:
     return (operator == '$or' and _is_true_by(operator, asked)) or any(map(_computes_an_open_or, _each(asked)))
 
 
-def _part_of(asked: object) -> object:
-    """The filter that an ``$elemMatch`` of a field has for a part of it; None where ``asked`` holds none."""
-    return cast('Query', asked).get('$elemMatch') if isinstance(asked, dict) else None
+def _parts_of(asked: object) -> list[object]:
+    """The filters that a field's ``$elemMatch`` has for a part of it, those in an ``$all`` too."""
+    held = cast('Query', asked) if isinstance(asked, dict) else {}
+    return [held.get('$elemMatch'), *chain.from_iterable(map(_parts_of, _each(held.get('$all', []))))]
 
 
 def _admits_all(query: object) -> bool:
@@ -96,20 +100,41 @@ def _is_of_any_part(asked: object) -> bool:
 
 def _is_true(expression: object) -> bool:
     """Whether ``expression`` is true for every document: one of nothing (``{}``, an ``$and`` of no conditions, as an
-    empty list gives), a value that is not false and no field (``$tenant``), and what these make of others."""
-    if isinstance(expression, list):
-        return True  # as MongoDB reads any, whatever is in it
+    empty list gives), a value that is not false and no field (``$tenant``), what these make of others, and what an
+    operator makes of values alone, which is not worked out here."""
     if isinstance(expression, dict):
-        return all(_is_true_by(name, asked) for name, asked in cast('Query', expression).items())
-    return not (_is_false(expression) or str(expression).startswith('$'))
+        return _is_object(cast('Query', expression)) or _is_true_by(*next(iter(cast('Query', expression).items())))
+    return isinstance(expression, list) or _is_a_true_value(expression)  # a list is true, whatever is in it
+
+
+def _is_a_true_value(value: object) -> bool:
+    return value in ('$$ROOT', '$$CURRENT') or not (_is_false(value) or _is_read(value))
+
+
+def _is_object(expression: Query) -> bool:
+    """Whether MongoDB reads ``expression`` as an object and not as an operator: ``{'owner': 7}``, a filter in the place
+    of an expression, is true."""
+    return len(expression) != 1 or not next(iter(expression)).startswith('$')
+
+
+def _is_read(expression: object) -> bool:
+    """Whether a document, or a variable, is read by ``expression``."""
+    if isinstance(expression, dict):
+        read = (asked for name, asked in cast('Query', expression).items() if name != '$literal')
+        return any(map(_is_read, read))
+    if isinstance(expression, list):
+        return any(map(_is_read, cast('list[object]', expression)))
+    return str(expression).startswith('$')
 
 
 def _is_false(value: object) -> bool:
-    return value is None or (value.to_decimal() if isinstance(value, Decimal128) else value) == 0
+    return value is None or (value.to_decimal().is_zero() if isinstance(value, Decimal128) else value == 0)
 
 
 def _is_true_by(operator: str, asked: object) -> bool:
-    return operator in _JOINING and _JOINING[operator](map(_is_true, _each(asked)))
+    if operator in _JOINING:
+        return _JOINING[operator](map(_is_true, _each(asked)))
+    return not (_is_false(asked) if operator == '$literal' else _is_read(asked))
 
 
 def _each(asked: object) -> list[object]:

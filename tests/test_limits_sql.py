@@ -575,11 +575,13 @@ ON_SQLITE = not SQL_URLS[0]
 #: SQLAlchemy 2.0 raises an AssertionError for a list of pairs that a statement holds twice, as that of the counted
 #: lists holds each limit; tests/test_limits_alone.py has the kind there too, where a list is not counted
 _TWICE_ONLY_ON_2_1 = {'a pair in a list'} if sqlalchemy.__version__.startswith('2.0.') else set[str]()
-#: SQL text and constructs of the app's typed as a Boolean: SQL Server has none, so SQLAlchemy writes `= 1` behind them,
+#: SQL text and constructs of the app's typed as a Boolean: SQL Server has none, nor has Oracle for SQLAlchemy 2.0, which
+#: then writes `= 1` behind them,
 #: `(a OR b = 1)`, which is an error there with this library or without (docs/databases.md)
 _OF_A_BOOLEAN = (
     {'a literal column', 'a literal column with a label', 'a literal column with a type', 'an own construct'}
     if SQL_URLS[0].startswith('mssql')
+    or (SQL_URLS[0].startswith('oracle') and sqlalchemy.__version__.startswith('2.0.'))
     else set[str]()
 )
 KINDS: Kinds = {
@@ -1105,24 +1107,83 @@ def test_a_wrapped_condition_with_an_or_ends_no_condition_around_it(leg: Leg, na
     refused_for_text(lambda: shown(leg, WRAPPED[name].write(lambda column: docs.c[column])))
 
 
-#: Text with a quote in it as each database alone writes it, twice, so that the two quotes are not a pair for the others
-QUOTED = {
-    'mysql': (r"s <> 'it\'s' OR t <> 'a\'b'", "tenant = 1 # it's\n OR tenant = 2 # it's\n"),
-    'mariadb': (r"s <> 'it\'s' OR t <> 'a\'b'", "tenant = 1 # it's\n OR tenant = 2 # it's\n"),
-    'postgresql': ("s <> $$it's$$ OR t <> $a$it's$a$", r"s <> E'it\'s' OR t <> e'a\'b'"),
-    'duckdb': ("s <> $$it's$$ OR t <> $a$it's$a$",),
-    'oracle': ("s <> q'[it's]' OR t <> q'!it's!'",),
-    'sqlite': ("tenant = 1 AS [it's] OR tenant = 2 AS [it's]",),
-    'mssql': ("tenant = [it's] OR tenant = [it's]",),
+#: What an app may write around an `OR` or beside one, each a condition of the documents or a piece between two of them
+CONDITIONS = [
+    'tenant = 1', 'id > 5', 'owner = :case', 'owner = :end', 'id BETWEEN 4 AND 9', "s <> ')'", "s <> '('",
+    "s <> 'x OR y'", "s <> 'it''s'", "(s <> ')' AND id > 4)", "s NOT IN ('(', ')', '--', '/*', '*/')",
+]  # fmt: skip
+JOINING = [
+    ' OR ',
+    ' AND ',
+    '\nor\n',
+    ' /* ( */ OR ',
+    ' OR /* ) */ ',
+    ' -- (\n OR ',
+    " OR -- it's )\n ",
+    '\tOr ',
+    ' /*OR*/ AND ',
+]
+AROUND = ['{}', '{}', '({})', 'NOT ({})', 'CASE WHEN {} THEN 1 ELSE 0 END = 1', '(CASE WHEN {} THEN 1 ELSE 0 END) = 1']
+#: The same as one database alone reads it
+_BACKSLASHES = [r"s <> 'it\'s'", r"s <> 'a\'('", r"s <> 'a\')'", "id > 6 # it's (\n", 'id > 6 # )\n']
+OF_ONE = {
+    'mysql': _BACKSLASHES,
+    'mariadb': _BACKSLASHES,
+    'postgresql': [
+        "s <> $$it's ($$",
+        's <> $a$)$a$',
+        r"s <> E'it\'s ('",
+        'id > 6 /* /* */ ( */',
+        'id > 6 /* /* */ ) */',
+    ],
+    'duckdb': ["s <> $$it's ($$", 's <> $$)$$'],
+    'oracle': ["s <> q'[it's (]'", "s <> q'!)!'"],
+    'sqlite': ['"s" <> \'(\'', "`s` <> ')'", "[s] <> ')'"],
+    'mssql': ["[s] <> 'it''s'", '"s" <> \')\''],
 }
 
 
-def test_an_or_between_quotes_that_only_one_database_reads_is_found_there(leg: Leg):
-    """PRD-F31: catches an `OR` that stands outside the quotes taken for a part of one, as the rest of the databases would
-    read it, and every tenant's rows shown."""
-    for sql in QUOTED[leg.engine.dialect.name]:
-        crowded = and_(literal_column(sql, Boolean), docs.c.id > 0)
-        refused_for_text(lambda limit=crowded: shown(leg, limit))
+@st.composite
+def _written_by_an_app(draw: st.DrawFn, conditions: list[str], depth: int = 2) -> str:
+    pieces = [
+        draw(_written_by_an_app(conditions, depth - 1))
+        if depth and draw(st.booleans())
+        else draw(st.sampled_from(conditions))
+        for _ in range(draw(st.integers(1, 3)))
+    ]
+    joined = pieces[0] + ''.join(draw(st.sampled_from(JOINING)) + piece for piece in pieces[1:])
+    return draw(st.sampled_from(AROUND)).format(joined)
+
+
+def test_an_or_in_sql_text_ends_no_condition_around_it(leg: Leg):
+    """PRD-F31: SQL text at random beside a condition, with quotes, comments, parentheses, `CASE` and names that some
+    database reads in another way. Catches rows that the condition leaves out, which a reader of the text let through four
+    times; the judge is the database, which reads the same text in parentheses. And catches text in one pair of
+    parentheses, as the message advises, answered wrongly."""
+    rows = store_of(UNFILTERED.rows, SEEDS)
+    with leg.engine.begin() as connection:
+        filled(connection, rows)
+    seen = {'answered': 0, 'answered with an or': 0, 'refused': 0}
+
+    @server_examples(300)
+    @given(_written_by_an_app(CONDITIONS + OF_ONE[leg.engine.dialect.name]))
+    def holds(sql: str) -> None:
+        values = {name: value for name, value in (('case', 1), ('end', 2)) if f':{name}' in sql}
+        beside = docs.c.id > 3
+        with leg.engine.connect() as connection:
+            alone = select(docs.c.id).where(text(f'({sql}\n)').bindparams(**values))
+            kept = sorted(key for key in connection.scalars(alone) if key > 3)
+        try:
+            answer = sorted(shown(leg, and_(text(sql).bindparams(**values), beside))[0])
+        except SchemaError as refused:
+            assert 'scope holds SQL text' in str(refused)
+            seen['refused'] += 1
+            return
+        assert answer == kept
+        seen['answered with an or' if ' or ' in ' '.join(sql.lower().split()) else 'answered'] += 1
+
+    holds()
+    assert min(seen.values()) >= 20, seen
 
 
 def test_a_value_given_by_a_callable_is_read_after_a_plain_one(leg: Leg):

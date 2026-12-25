@@ -1211,9 +1211,11 @@ class SQLTable:
         given = {'base_filter': self._base_filter, 'scope': scope}
         own = own_tables(self._source)
         limits = [_beside_others(limit, name, own, dialect) for name, limit in given.items() if limit is not None]
-        refuse_a_table_tied(given, self._source, dialect)
         children = [exists(select(literal(1)).select_from(each).correlate(None)) for each in self._child_sources]
         _ = refuse_shared_names(select(literal(1)).select_from(self._source).where(*limits, *children), dialect)
+        refuse_a_table_tied(
+            given, self._source, dialect
+        )  # for which SQLAlchemy writes the subqueries, so the names first
         return limits
 
     def _of_refused(self, columns: Sequence[Column], scope: Limit | None, dialect: Dialect) -> dict[str, Listed]:

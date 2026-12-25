@@ -1509,19 +1509,39 @@ def _named_as_words(sql: str) -> Any:
         _named_as_words('CASE WHEN people.id = 1 THEN 1 END = 1 OR people.id = :end'),
         _named_as_words('people.id = :between OR people.id BETWEEN 2 AND 3'),
         not_(literal_column('people.tenant = @between AND people.id > 0', Boolean)),
+        not_(literal_column('people.id BETWEEN 2 AND 3', Boolean)),
+        _named_as_words('CASE WHEN people.id = 1 OR people.active THEN 1 ELSE 0 END = 1'),
+        _named_as_words(r"people.name <> 'it\'s' OR people.name <> 'a\'b'"),
+        _named_as_words("(people.name <> $$it's ($$ OR people.id > 0)) OR people.name <> ')'"),
+        _named_as_words('people.id > 1 --one OR two\n'),
+        _named_as_words('people.id = 9 /* /* */ ( */ OR people.id > 0 /* ) */'),
     ],
-    ids=['both', 'the-end-first', 'of-another-database', 'after-a-case', 'before-a-between', 'not-a-between'],
+    ids=[
+        'names-of-a-case',
+        'the-end-first',
+        'of-another-database',
+        'after-a-case',
+        'before-a-between',
+        'not-a-between',
+        'a-between',
+        'in-a-case',
+        'behind-a-backslash',
+        'behind-a-dollar-quote',
+        'behind-two-dashes-that-mysql-reads-as-signs',
+        'after-a-comment-in-a-comment',
+    ],
 )
-def test_a_value_is_not_read_as_a_word_of_sql(db: Databases, limit: Any):
-    """PRD-F31: `text('owner = :case OR pinned = :end')`. Catches what stands between the two taken for a `CASE`, which holds
-    its own `OR`, and the rows of another tenant shown."""
+def test_an_or_that_a_database_may_read_outside_parentheses_is_refused(db: Databases, limit: Any):
+    """PRD-F31: a reader of quotes, comments and `CASE` was wrong four times, as with `text('owner = :case OR pinned =
+    :end')`, whose names it took for a `CASE`: rows of another tenant were shown. Catches an `OR` excused by anything that
+    a database may read otherwise."""
     with pytest.raises(SchemaError, match='with an OR beside another condition'):
         table_of(people).fetch_sync(request('id'), db.session, scope=limit)
 
 
 def test_a_value_named_as_the_end_of_a_case_is_answered_inside_one(db: Databases):
-    """PRD-F31: catches a right limit refused, whose `CASE` was taken to end at `:end`."""
-    chosen = text('CASE WHEN people.id = :end OR people.id = 1 THEN 1 ELSE 0 END = 1').bindparams(end=3)
+    """PRD-F31: catches a right limit in parentheses refused, whose `CASE` holds a value named `:end`."""
+    chosen = text('(CASE WHEN people.id = :end OR people.id = 1 THEN 1 ELSE 0 END = 1)').bindparams(end=3)
     limit = and_(chosen, people.c.id < 5)
     assert db.paired(people, limit) == [1, 3]
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == [1, 3]
@@ -1670,30 +1690,39 @@ def test_sql_text_with_an_or_beside_another_condition_is_refused(db: Databases, 
     [
         (and_(text(f'({_OPEN})'), people.c.tenant == THEIRS), [2]),
         (and_(text("people.name <> 'a OR b'"), people.c.tenant == THEIRS), [2, 4]),
-        (and_(text('CASE WHEN people.id = 1 OR people.active THEN 1 ELSE 0 END = 1'), people.c.tenant == THEIRS), [2]),
+        (and_(text('people.id > 1 /* one\nOR two */'), people.c.tenant == THEIRS), [2, 4]),
+        (and_(text('people.id > 1 -- one OR two\n'), people.c.tenant == THEIRS), [2, 4]),
+        (
+            and_(text('(CASE WHEN people.id = 1 OR people.active THEN 1 ELSE 0 END) = 1'), people.c.tenant == THEIRS),
+            [2],
+        ),
+        (and_(text(f'people.id > 0 AND ({_OPEN})'), people.c.tenant == THEIRS), [2]),
+        (and_(text(f'coalesce({_OPEN}, 0)'), people.c.tenant == THEIRS), [2]),
+        (and_(text("people.name <> 'order' AND people.id <> 9 -- for all\n"), people.c.tenant == THEIRS), [2, 4]),
         (or_(text('people.active AND people.id > 1'), people.c.id == 1), [1, 2]),
         (or_(text(_OPEN), people.c.id == 4), [1, 2, 4]),
         (and_(or_(people.c.active, people.c.id == 1).label('open'), people.c.tenant == THEIRS), [2]),
         (people.c.id.in_(select(profiles.c.person_id).where(text(f'user = {USER} OR person_id = 2'))), [1, 2]),
         (and_(text('people.id BETWEEN 2 AND 3'), people.c.tenant == THEIRS), [2]),
         (people.c.id.in_(select(Profile.person_id).where(text(f'user = {USER} OR person_id = 2'))), [1, 2]),
-        (and_(text('people.id > 1 /* one\nOR two */'), people.c.tenant == THEIRS), [2, 4]),
-        (and_(text('people.id > 1 -- one OR two\n'), people.c.tenant == THEIRS), [2, 4]),
-        (not_(literal_column('people.id between 2\nAND 3', Boolean)), [1, 4]),
+        (not_(literal_column('(people.id between 2\nAND 3)', Boolean)), [1, 4]),
         (not_((people.c.id == 1).label('one')), [2, 3, 4]),
     ],
     ids=[
         'parentheses',
         'a-quoted-or',
+        'a-comment-of-two-lines',
+        'a-comment-to-the-end-of-its-line',
         'a-case',
+        'after-another',
+        'in-a-function',
+        'words-that-hold-one',
         'an-and-in-an-or',
         'in-an-or',
         'a-label',
         'alone-in-a-where',
         'between',
         'alone-over-a-mapped-class',
-        'a-comment-of-two-lines',
-        'a-comment-to-the-end-of-its-line',
         'a-between-of-two-lines',
         'not-a-label',
     ],
@@ -2339,6 +2368,15 @@ def test_a_list_and_a_value_whose_names_the_driver_takes_for_one(db: Databases):
                 assert ids(answer) == kept
 
 
+def test_a_name_that_sqlalchemy_gives_too_is_refused_in_a_subquery(db: Databases):
+    """PRD-F31: SQLAlchemy cannot write a subquery with a value named as it names one itself. Catches its CompileError,
+    which says nothing of the limit, beside a second limit."""
+    both = select(profiles.c.person_id).where(profiles.c.user == 1, profiles.c.group_id == bindparam('user_1', 1))
+    for base in (None, people.c.id > 0):
+        with pytest.raises(SchemaError):
+            table_of(people, base_filter=base).fetch_sync(request('id'), db.session, scope=people.c.id.in_(both))
+
+
 #: Two columns, the second named as SQLAlchemy names a value of the first
 numbered = Table(
     'numbered', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('team', String(20)),
@@ -2645,7 +2683,7 @@ def test_a_construct_with_an_or_beside_another_condition_of_a_match_is_refused(d
     found = words_search(lambda words: (and_(EitherWord(), people.c.name == words), people.c.id))
     with pytest.raises(SchemaError, match="full_text_search's query holds SQL text with an OR"):
         table_of(people, full_text_search=found).fetch_sync(request('id'), db.session, query_text='Ann')
-    between = not_(literal_column('people.id BETWEEN 2 AND 3', Boolean))
+    between = not_(literal_column('(people.id BETWEEN 2 AND 3)', Boolean))
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=between)) == db.paired(people, between)
     for crowded in (
         'people.case = 1 OR people.end = 1',
@@ -2750,15 +2788,17 @@ async def test_a_session_whose_listener_changes_statements_shares_no_cache_entry
         assert (answer.recordsTotal, len((answer.columnControl or {})['name'])) == (asking[0], names)
 
 
-def test_a_session_inside_a_class_of_the_apps_shares_no_cache_entry(db: Databases):
-    """PRD-C15: a class of the app's that hands calls on to a session does not show its listeners. Catches one user's
-    total shown to the next."""
+@pytest.mark.parametrize('has', [{}, {'dispatch': lambda _event: None}, {'registry': object}], ids=str)
+def test_a_session_inside_a_class_of_the_apps_shares_no_cache_entry(db: Databases, has: dict[str, Any]):
+    """PRD-C15: a class of the app's that hands calls on to a session does not show its listeners, and what it calls
+    `dispatch` or `registry` is its own. Catches one user's total shown to the next."""
 
     class Around:
         def __init__(self, session: Session) -> None:
             self._session = session
             self.execute, self.scalar, self.connection = session.execute, session.scalar, session.connection
             self.get_bind = session.get_bind
+            self.__dict__.update(has)
 
     asking = [1]
 

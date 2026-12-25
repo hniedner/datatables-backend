@@ -38,7 +38,7 @@ from sqlalchemy import select
 from sqlalchemy import text
 from sqlalchemy import true
 from sqlalchemy import type_coerce
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import DatabaseError
 from sqlalchemy.orm import aliased
 
 from datatables_backend import Column
@@ -226,7 +226,7 @@ def alone(connection: Connection, limit: Any) -> set[int]:
     return set(connection.scalars(select(docs.c.id).where(limit), execution_options={'compiled_cache': None}))
 
 
-#: What SQLAlchemy writes `= 1` behind on SQL Server, which has no boolean: an error there
+#: What SQLAlchemy writes `= 1` behind on SQL Server, which has no boolean, and SQLAlchemy 2.0 on Oracle: an error there
 OF_A_BOOLEAN = {
     'S1: a literal column',
     'S1: an own construct',
@@ -236,9 +236,10 @@ OF_A_BOOLEAN = {
 
 def is_an_error_alone(connection: Connection, name: str) -> bool:
     """Whether the find's scope is no SQL of the database's, with this library or without."""
-    if connection.dialect.name != 'mssql' or name not in OF_A_BOOLEAN:
+    of_numbers = connection.dialect.name in ('mssql', 'oracle') and not connection.dialect.supports_native_boolean
+    if not of_numbers or name not in OF_A_BOOLEAN:
         return False
-    with pytest.raises(ProgrammingError):
+    with pytest.raises(DatabaseError):
         alone(connection, FOUND[name].scope(1))
     connection.rollback()
     return True

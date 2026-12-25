@@ -238,13 +238,16 @@ async def connected(waits: Waits) -> Dialect:
 
 def _is_listened_to(source: object) -> bool:
     """Whether a session of the app's hands its statements to a listener, as one that adds the user's tenant to each, or
-    may: a class of the app's around a session, which does not show its listeners."""
-    scoped = getattr(source, 'registry', None)
+    may: a class of the app's around a session, whose listeners nobody shows."""
+    scoped = getattr(source, 'registry', None) if _is_of_sqlalchemy(source) else None
     session = scoped() if callable(scoped) else source
-    dispatch = cast('object', getattr(getattr(session, 'sync_session', session), 'dispatch', None))
-    if dispatch is None:
-        return hasattr(session, 'get_bind')
-    return bool(getattr(dispatch, 'do_orm_execute', False))
+    held = cast('object', getattr(session, 'sync_session', session))
+    return not _is_of_sqlalchemy(held) or bool(getattr(getattr(held, 'dispatch', None), 'do_orm_execute', False))
+
+
+def _is_of_sqlalchemy(source: object) -> bool:
+    """Whether ``source`` is of a class of SQLAlchemy's or of one made from it."""
+    return any(each.__module__.startswith('sqlalchemy.') for each in type(source).__mro__)
 
 
 def _is_changed_by(running: Engine | Connection | AsyncConnection, table: str) -> bool:

@@ -6,7 +6,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from collections.abc import Iterator
+from itertools import accumulate
 from itertools import chain
+from itertools import takewhile
 import re
 from typing import TYPE_CHECKING
 from typing import cast
@@ -29,46 +31,27 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import Dialect
     from sqlalchemy.sql import FromClause
 
-#: Where a word of SQL starts and ends: not in ``:case``, a value of that name, nor in ``docs.end`` or ``end$``
-_WORD, _END = r'(?<![\w$#@:.])', r'(?![\w$#])'
-_CASE, _CASE_END = f'{_WORD}case{_END}', f'{_WORD}end{_END}'
-#: A quoted text or name, a ``CASE`` with no other in it, and the innermost parentheses: what holds its own ``OR``
-_CLOSED = (
-    r"""|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\([^()'"`]*\)|"""
-    + rf"""{_CASE}(?:(?!{_CASE})[^'"`()])*?{_CASE_END}"""
+#: The pieces of a text that matter, read from the left. ``whole``: a quote, a comment or a ``[name]`` that ends at the
+#: same place in every database, whatever is in it. ``unsure``: a sign by which one database starts or ends one of these
+#: and another does not, as a backslash, ``$$``, ``#``, ``q'[`` or a comment in a comment.
+_WORDS = r'(?P<pair>[()]) | (?P<word> (?<![^\W\d]) (?:x?or|and) (?!\w) | \|\| | && )'
+_PIECES = re.compile(
+    r"""
+    (?P<whole>
+        (?<![\w$]) n? ' (?:[^'\\]|'')*+ '
+        | " (?:[^"\\]|"")*+ " | ` [^`\\]*+ `
+        | \[ (?:[^\]\[()'"`\\$#/-]|'[^'\]\[\\]*')*+ \]
+        | /\* (?!M?!) (?:(?!/\*|\*/).)*+ \*/
+        | --(?=[ \t\n]|$) [^\n\r]*+ (?!\r)
+    )
+    | (?P<unsure> ['"`\\$\#\[\]] | /\* | \*/ | -- )
+    | """
+    + _WORDS,
+    re.IGNORECASE | re.DOTALL | re.VERBOSE,
 )
-#: The same and a comment
-_UNREAD = re.compile(r'/\*.*?\*/|--[^\n]*' + _CLOSED, re.IGNORECASE | re.DOTALL)
-#: On MySQL and MariaDB, where ``--`` starts one only before a space, and what ``/*! ... */`` holds is run
-_UNREAD_MYSQL = re.compile(r'/\*(?!M?!).*?\*/|--(?=\s|$)[^\n]*' + _CLOSED, re.IGNORECASE | re.DOTALL)
-#: A column that is called ``case`` or ``end``, whose point may stand apart
-_COLUMN = re.compile(r'\.\s+(?:case|end)\b', re.IGNORECASE)
-#: What may hold a parenthesis in a way that is not read: half a quote, a backslash, a dollar quote, brackets
-_UNSURE = re.compile(r"""['"`\\$\[#]""")
-#: What a database reads as a quote or a comment besides: ``'it\'s'`` and ``#`` in MySQL, ``$$it's$$`` and ``E'it\'s'``
-#: in PostgreSQL, ``[it's]`` in SQL Server and SQLite, ``q'[it's]'`` in Oracle
-_ESCAPED = r"""'(?:[^'\\]|\\.|'')*'"""
-_MYSQL_QUOTES = _ESCAPED + r"""|"(?:[^"\\]|\\.|"")*"|#[^\n]*"""
-_DOLLARS = r'(?<![\w$])\$(\w*)\$.*?\$\1\$'
-_BRACKETS = r'\[(?:[^\]]|\]\])*\]'
-_ALSO_QUOTED = {
-    'mysql': _MYSQL_QUOTES,
-    'mariadb': _MYSQL_QUOTES,
-    'postgresql': rf'{_DOLLARS}|{_WORD}e{_ESCAPED}',
-    'duckdb': rf'{_DOLLARS}|{_WORD}e{_ESCAPED}',
-    'sqlite': _BRACKETS,
-    'mssql': _BRACKETS,
-    'oracle': _WORD + r"""n?q'(?:\[.*?\]|\(.*?\)|\{.*?\}|<.*?>|([^\s\[({<]).*?\1)'""",
-}
-#: The ``AND`` of a ``BETWEEN``, which joins no conditions
-_BETWEEN = re.compile(
-    rf'{_WORD}between{_END}(?:(?!\b(?:between|and|x?or)\b).)*{_WORD}and{_END}', re.IGNORECASE | re.DOTALL
-)
-#: Before a word: its start, or a number, which some databases read apart from it (``1OR``)
-_START = r'(?:\b|(?<![\w$#])\d[\d.]*)'
-_OR = _START + r'x?or\b'
-_AND_OR = _START + r'(?:x?or|and)\b'
-#: MySQL and MariaDB read ``||`` as an ``OR``, where others join texts by it
+_UNREAD = re.compile(_WORDS, re.IGNORECASE | re.VERBOSE)
+_ORS, _ANDS = ('or', 'xor'), ('and',)
+#: MySQL and MariaDB read ``||`` as an ``OR`` and ``&&`` as an ``AND``, where others join texts by the first
 _MYSQL = ('mysql', 'mariadb')
 
 
@@ -87,16 +70,16 @@ def refuse_open_text(
     if any(_ends(part, beside, dialect) for beside, part in _parts(held)):
         raise SchemaError(
             f'{argument} holds SQL text with an OR beside another condition, or in a not_() or an operator: a text(), '
-            'an operator or a construct of your own. SQLAlchemy writes it as it is, so the OR ends the condition '
-            'around it, and rows that this one is to leave out are shown. Put it in parentheses: '
-            "text('(tenant = 1 OR public)')."
+            'an operator or a construct of your own. SQLAlchemy writes it as it is, so an OR outside parentheses ends '
+            'the condition around it, and rows that this one is to leave out are shown. An OR in a CASE counts too, in '
+            'a not_() an AND, and any behind a quote or a comment that databases read in different ways. Put it in '
+            "parentheses: text('(tenant = 1 OR public)')."
         )
 
 
 def _closes_another(part: object) -> bool:
-    """Whether SQL text has a ``)`` too many. Not told of a text with a quote or an escape that is not read here."""
-    said = _open(text_of(part), None) if is_text(part) else ''
-    return ')' in said.partition('(')[0] and _UNSURE.search(said) is None
+    """Whether SQL text surely has a ``)`` too many."""
+    return is_text(part) and _open(text_of(part)) is None
 
 
 def parts_of(limit: ClauseElement, own: frozenset[FromClause]) -> Iterator[ClauseElement]:
@@ -159,23 +142,20 @@ def _several(parts: Iterable[object]) -> list[object]:
 
 
 def _ends(part: object, beside: object, dialect: Dialect | None) -> bool:
-    """Whether ``part`` is written with an ``OR`` outside parentheses; under a ``not_()``, which binds closer, with an
-    ``AND`` too. A value that SQLAlchemy compares with 1, where a database has no boolean, may have one there: ``a OR
+    """Whether ``part`` may be written with an ``OR`` outside parentheses; under a ``not_()``, which binds closer, with
+    an ``AND`` too. A value that SQLAlchemy compares with 1, where a database has no boolean, may have one there: ``a OR
     b = 1`` is ``a OR b``, and what is around that is asked for it."""
     held, negated = _unwrapped(part), _is(beside, operators.inv, operators.is_false)
     if negated and isinstance(held, BooleanClauseList):
         return True  # NOT a OR b, for a type_coerce()
-    word = re.compile(_words(dialect, negated=negated), re.IGNORECASE)
-    return any(map(word.search, _readings(_said(held, dialect), dialect)))
+    said = _open(_said(held, dialect))
+    return said is None or not said.isdisjoint(_words(dialect, negated=negated))
 
 
-def _words(dialect: Dialect | None, *, negated: bool) -> str:
-    words = _AND_OR if negated else _OR
-    return words + r'|\|\|' if _is_mysql(dialect) else words
-
-
-def _is_mysql(dialect: Dialect | None) -> bool:
-    return dialect is not None and dialect.name in _MYSQL
+def _words(dialect: Dialect | None, *, negated: bool) -> tuple[str, ...]:
+    on_mysql = dialect is not None and dialect.name in _MYSQL
+    ors, ands = (*_ORS, '||') if on_mysql else _ORS, (*_ANDS, '&&') if on_mysql else _ANDS
+    return ors + ands if negated else ors
 
 
 def _is(element: object, *any_of: object) -> bool:
@@ -199,24 +179,31 @@ def written_alone(element: ClauseElement, dialect: Dialect) -> str:
         return ''
 
 
-def _readings(sql: str, dialect: Dialect | None) -> Iterator[str]:
-    """What is open in ``sql`` as every database reads it, and as this one may, by its own quotes, which a setting of
-    the server can turn off: an ``OR`` in either is one."""
-    if not sql:  # as for most parts, and a limit may have many
-        return
-    yield _open(sql, dialect)
-    if dialect is not None and dialect.name in _ALSO_QUOTED and _UNSURE.search(sql):
-        yield _open(sql, dialect, _ALSO_QUOTED[dialect.name] + '|')
+def _open(sql: str) -> set[str] | None:
+    """The words in ``sql`` that may stand outside parentheses; None where one of these surely closes another than its
+    own."""
+    sure, behind = _pieces(sql)
+    depths = list(accumulate(chain(map(_step, sure), map(_step_in_doubt, behind))))
+    if min(depths[: len(sure)], default=0) < 0:
+        return None
+    return {said for said, depth in zip([*sure, *behind], depths, strict=True) if depth <= 0}
 
 
-def _open(sql: str, dialect: Dialect | None, quoted: str = '') -> str:
-    """``sql`` without what is closed in itself, and in the quotes of ``quoted``."""
-    read = _UNREAD_MYSQL if _is_mysql(dialect) else _UNREAD
-    unread = re.compile(quoted + read.pattern, read.flags) if quoted else read
-    said, count = _COLUMN.sub('.?', sql), 1
-    while count:
-        said, count = unread.subn(' ? ', said)
-    return _BETWEEN.sub(' ? ', said)
+def _pieces(sql: str) -> tuple[list[str], list[str]]:
+    """The pieces of ``sql`` before the first sign that databases read in different ways, and the parentheses and words
+    behind it, where nothing is known to be a quote or a comment."""
+    sure = list(takewhile(lambda piece: piece['unsure'] is None, _PIECES.finditer(sql)))
+    read = next((piece.start() for piece in _PIECES.finditer(sql) if piece['unsure']), len(sql))
+    return [piece[0].lower() for piece in sure], [piece[0].lower() for piece in _UNREAD.finditer(sql, read)]
+
+
+def _step(said: str) -> int:
+    return {'(': 1, ')': -1}.get(said, 0)
+
+
+def _step_in_doubt(said: str) -> int:
+    """A ``(`` may be a part of a quote, so it holds nothing, and a ``)`` may be none, so it closes one."""
+    return min(_step(said), 0)
 
 
 def _unwrapped(element: object) -> object:
