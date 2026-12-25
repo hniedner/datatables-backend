@@ -323,7 +323,10 @@ def test_an_or_that_only_mysql_reads_is_refused_there(ledger: Leg, sql: str):
     `OR`. Catches it taken for a comment, as on other databases, and the pinned rows of everybody shown."""
     if ledger.engine.dialect.name not in {'mysql', 'mariadb'}:
         return  # another database's own SQL
-    limits = [and_(text(sql), docs.c.tenant == 1), not_(text('tenant = 1 && pinned'))]  # `&&` is an `AND` there
+    limits = [
+        and_(text(sql), docs.c.tenant == 1),
+        not_(literal_column('tenant = 1 && pinned', Boolean)),
+    ]  # `&&` is an `AND` there
     with ledger.engine.connect() as connection:
         for limit in limits:
             with pytest.raises(SchemaError, match='with an OR beside another'):

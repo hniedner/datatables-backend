@@ -1212,6 +1212,7 @@ def _in_its_own_way(name: str) -> list[Any]:
         kinds += [
             text('tenant = 1dor owner = 1'),
             text('tenant = (1\uff09 OR owner = 1'),
+            text('tenant = \uff081) OR owner = 1'),
             text('b = NOT b'),
             or_(docs.c.b == not_(docs.c.b), docs.c.owner == 1),
             docs.c.b == type_coerce(not_(docs.c.b), Boolean),
