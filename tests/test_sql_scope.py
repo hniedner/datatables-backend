@@ -2264,6 +2264,24 @@ def test_two_columns_whose_names_the_driver_takes_for_one(db: Databases):
             assert ids(answer) == kept
 
 
+@pytest.mark.parametrize('named', [False, True])
+def test_two_limits_whose_names_the_driver_takes_for_one(db: Databases, named: bool):
+    """PRD-F31: the same with two limits, whose names SQLAlchemy or the app gives, and no value of the library's.
+    Catches one limit's value sent for the other's: the row of another organisation, 2, or of another team, 3."""
+    owned = Table('owned', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('org.id', Integer),
+                  SQLColumn('org_id', Integer))  # fmt: skip
+    owned.create(db.session.connection())
+    db.session.execute(text('INSERT INTO owned VALUES (1, 1, 2), (2, 2, 2), (3, 1, 1), (4, 2, 1)'))
+    values = (bindparam('org.id', 1), bindparam('org_id', 2)) if named else (1, 2)
+    table = SQLTable(owned, [Column('id')], total_cache=TotalCache(60), base_filter=owned.c['org.id'] == values[0])
+    try:
+        answer = table.fetch_sync(request('id'), db.session, scope=owned.c.org_id == values[1])
+    except SchemaError as refused:
+        assert 'both sent as' in str(refused)
+    else:
+        assert ids(answer) == [1]
+
+
 #: Two columns, the second named as SQLAlchemy names a value of the first
 numbered = Table(
     'numbered', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('team', String(20)),
