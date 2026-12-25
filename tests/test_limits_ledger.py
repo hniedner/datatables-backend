@@ -6,17 +6,28 @@ the database of DTB_SQL_URL. Those that need a session's setting, a type of the 
 tests/test_sql_scope.py's (PRD-C15, PRD-F49).
 """
 
+from collections import Counter
 from collections.abc import Callable
 from collections.abc import Iterator
+from contextlib import contextmanager
+from contextlib import suppress
+import re
 from typing import Any
 from typing import NamedTuple
 
 import pytest
 from sqlalchemy import Boolean
+from sqlalchemy import Column as SQLColumn
 from sqlalchemy import Connection
 from sqlalchemy import Integer
+from sqlalchemy import MetaData
+from sqlalchemy import String
+from sqlalchemy import Table
+from sqlalchemy import TypeDecorator
 from sqlalchemy import and_
 from sqlalchemy import bindparam
+from sqlalchemy import cast
+from sqlalchemy import event
 from sqlalchemy import exists
 from sqlalchemy import func
 from sqlalchemy import literal
@@ -238,3 +249,178 @@ def test_no_find_shows_a_row_again(ledger: Leg, name: str, turned: bool):
             assert shown(whole) == (both, len(both), len(both))
             ranked = texted.fetch_sync(WHOLE, connection, scope=scope(u), query_text='red')
             assert shown(ranked) == (both & red, len(both), len(both & red))
+
+
+# -- the library changes nothing of the app's ---
+
+type Sent = list[tuple[str, tuple[Any, ...]]]
+
+
+def _unnumbered(sql: str) -> str:
+    """``sql`` without the numbers SQLAlchemy gives names, which count from the statement's start."""
+    return re.sub(r'(?<=\w)_\d+\b', '_', sql)
+
+
+def _values(given: Any) -> tuple[Any, ...]:
+    return tuple(given.values() if isinstance(given, dict) else given)
+
+
+def written(connection: Connection, limit: Any) -> tuple[str, Counter[str]]:
+    """What SQLAlchemy writes for ``limit`` after the `WHERE` of the rows, and its values."""
+    asked = select(docs.c.id).where(limit)
+    compiled = asked.compile(dialect=connection.dialect, compile_kwargs={'render_postcompile': True})
+    return _unnumbered(str(compiled)).partition('FROM dtb_test_limits_docs \nWHERE ')[2], Counter(
+        map(repr, compiled.params.values())
+    )
+
+
+@contextmanager
+def listening(connection: Connection) -> Iterator[Sent]:
+    """The statements ``connection`` sends meanwhile, with their values."""
+    sent: Sent = []
+
+    def heard(_connection: Any, _cursor: Any, sql: str, given: Any, *_more: Any) -> None:
+        sent.append((_unnumbered(sql), _values(given)))
+
+    event.listen(connection, 'before_cursor_execute', heard)
+    try:
+        yield sent
+    finally:
+        event.remove(connection, 'before_cursor_execute', heard)
+
+
+@pytest.mark.filterwarnings('ignore::sqlalchemy.exc.SADeprecationWarning')  # an or_() of nothing
+@pytest.mark.parametrize('name', [name for name in FOUND if name != 'True'])  # no object of the app's
+def test_a_limit_is_sent_as_sqlalchemy_writes_it_and_stays_as_it_was(ledger: Leg, name: str):
+    """PRD-F31: each statement about the rows holds the text and the values of the limit alone, and the limit means the
+    same after the request, answered or refused. Catches a judgement or a join that rewrites a part of it."""
+    limit = FOUND[name].scope(1)
+    caches: dict[str, Any] = {'total_cache': TotalCache(600), 'options_cache': OptionsCache(600)}
+    with ledger.engine.connect() as connection:
+        before = sql, values = written(connection, limit)
+        for texts in (False, True):
+            words: dict[str, Any] = {'query_text': 'red'} if texts else {}
+            with listening(connection) as sent, suppress(SchemaError):
+                table_of(None, texts=texts, **caches).fetch_sync(SEARCHED, connection, scope=limit, **words)
+            for statement, given in sent:
+                assert sql in statement
+                assert values <= Counter(map(repr, given))
+            assert written(connection, limit) == before
+
+
+class Lowered(String):
+    """What a database writes its values with."""
+
+    def bind_expression(self, bindvalue: Any) -> Any:
+        return func.lower(bindvalue, type_=self)
+
+
+class Raised(String):
+    """What a database reads its column with."""
+
+    def column_expression(self, colexpr: Any) -> Any:
+        return func.upper(colexpr, type_=self)
+
+
+class OnTheDatabase(TypeDecorator[str]):
+    """A type whose database's type writes and reads by SQL."""
+
+    impl = String
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Any) -> Any:
+        return Both(20)
+
+
+class Both(Lowered, Raised):
+    pass
+
+
+class Shortened(TypeDecorator[str]):
+    """A type that changes a value in Python, and one it is compared with."""
+
+    impl = String
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Any) -> Any:
+        return None if value is None else value.strip().lower()
+
+    def process_result_value(self, value: Any, dialect: Any) -> Any:
+        return None if value is None else value.title()
+
+
+APP_TYPES: dict[str, Callable[[], Any]] = {
+    'writes by SQL': lambda: Lowered(20),
+    'reads by SQL': lambda: Raised(20),
+    'both': lambda: Both(20),
+    'both, by its database': OnTheDatabase,
+    'in Python': lambda: Shortened(20),
+    'a variant': lambda: String(20).with_variant(Both(20), 'sqlite', 'postgresql', 'mysql', 'mariadb', 'duckdb', 'oracle', 'mssql'),
+}  # fmt: skip
+APP_LIMITS: dict[str, Callable[[Any], Any]] = {
+    'equal': lambda c: c.word == 'ANN',
+    'not equal': lambda c: c.word != 'ANN',
+    'a list': lambda c: c.word.in_(['ANN', 'Bob']),
+    'a function of the type': lambda c: func.lower(c.word, type_=c.word.type) != 'ANN',
+    'a typed value': lambda c: func.lower(c.word) == literal('ANN', c.word.type),
+    'a type_coerce()': lambda c: type_coerce(func.lower(c.word), c.word.type) == 'ANN',
+    'a cast()': lambda c: cast(c.word, c.word.type) == 'ANN',
+    'a named value': lambda c: c.word == bindparam('word', 'ANN', type_=c.word.type),
+    'text beside it': lambda c: and_(text('id > 0'), c.word == 'ANN'),
+    'a subquery': lambda c: c.id.in_(select(c.word.table.alias().c.id).where(c.word == 'ANN')),
+}
+
+
+def app_table(kind: str) -> Table:
+    """The app's table anew, with a type that nobody has asked anything."""
+    return Table(
+        'dtb_test_limits_words',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('word', APP_TYPES[kind]()),
+    )
+
+
+@pytest.fixture(scope='module')
+def words(leg: Leg) -> Iterator[Leg]:
+    """The rows as SQL alone writes them, whatever a type does."""
+    table = Table('dtb_test_limits_words', MetaData(), SQLColumn('id', Integer, primary_key=True, autoincrement=False), SQLColumn('word', String(20)))  # fmt: skip
+    with leg.engine.begin() as connection:
+        table.drop(connection, checkfirst=True)
+        table.create(connection)
+        rows = [{'id': n, 'word': word} for n, word in enumerate(('ann', 'bob', 'cid', None), 1)]
+        connection.execute(table.insert(), rows)
+    yield leg
+    with leg.engine.begin() as connection:
+        table.drop(connection)
+
+
+@pytest.mark.parametrize('limit', APP_LIMITS)
+@pytest.mark.parametrize('kind', APP_TYPES)
+def test_a_type_of_the_apps_answers_alike_whoever_asks_it_first(words: Leg, kind: str, limit: str):
+    """PRD-F31: SQLAlchemy keeps what a type answers the first time. The app's statement and the library's are the same,
+    and find the same rows, whether the app, the library or only one of them asked the new type first. Catches a
+    judgement that asks a type, a column or a condition too early and so changes what is sent from then on."""
+
+    def by_app(connection: Connection, table: Table, condition: Any) -> tuple[Sent, Any]:
+        with listening(connection) as sent:
+            return sent, connection.execute(select(table).where(condition).order_by(table.c.id)).all()
+
+    def by_library(connection: Connection, table: Table, condition: Any) -> tuple[Sent, Any]:
+        columns = [Column('id'), Column('word', options=True)]
+        caches: dict[str, Any] = {'total_cache': TotalCache(60), 'options_cache': OptionsCache(60)}
+        with listening(connection) as sent:
+            shown = SQLTable(table, columns, **caches).fetch_sync(request('id', 'word'), connection, scope=condition)
+        return sent, shown
+
+    with words.engine.connect() as connection:
+        connection = connection.execution_options(compiled_cache=None)  # noqa: PLW2901  # each statement written anew
+        orders = []
+        for first, second in ((by_app, by_library), (by_library, by_app)):
+            table = app_table(kind)
+            condition = APP_LIMITS[limit](table.c)
+            answers = {ask.__name__: ask(connection, table, condition) for ask in (first, second)}
+            orders.append(answers)
+        assert orders[0] == orders[1]
+        (_, rows), (_, shown) = orders[1]['by_app'], orders[1]['by_library']
+        assert [int(row['id']) for row in shown.data] == [row.id for row in rows]

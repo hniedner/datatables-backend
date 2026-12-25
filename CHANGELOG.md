@@ -43,7 +43,8 @@ the library refuses an `OR` there that it can see, and does not find the others.
 - `scope=user.tenant and {...}`, which is `None` for a user whose tenant is `None`, and shows every row;
 - a view, row-level security, a temporary table, a role or a search path that decides by user: use no cache on such a table;
 - an `exists()` that compares with no column of the source: it holds for every row or for none;
-- a `unique_key` that two tenants share, by which a chunk table finds the other tenant's chunks.
+- a `unique_key` that two tenants share, by which a chunk table finds the other tenant's chunks;
+- a fault of the database: Oracle leaves out rows of `(a OR b) IS NULL` ([the form that works](docs/databases.md#a-or-b-is-null-leaves-out-rows-on-oracle)).
 
 So try each table as two users with different rows: compare the rows, `recordsTotal`, `recordsFiltered` and the option lists, and do it twice where the table has a cache.
 
