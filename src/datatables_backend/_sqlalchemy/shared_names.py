@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
@@ -15,10 +16,12 @@ from sqlalchemy.sql.visitors import iterate
 
 from ..protocol import SchemaError
 from .compiled import compiled_once
+from .sent import sent_as
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Compiled
     from sqlalchemy.engine import Dialect
+    from sqlalchemy.sql.cache_key import CacheKey
     from sqlalchemy.sql.elements import ClauseElement
 
 #: The bound parameter of the keys of a query vector's draw that the page reads (PRD-F49); the vector's own is
@@ -33,7 +36,7 @@ type _Named = BindParameter[object]
 #: The values that ``.params()`` gives, by name
 type _Given = Mapping[str, object]
 #: What a name stands for at one place: its value, or the function SQLAlchemy asks for it when it sends the statement
-type _Meant = tuple[str, object]
+type _Meant = tuple[_Named, object]
 _NOBODY: frozenset[str] = frozenset()
 _NOTHING: _Given = {}
 
@@ -41,23 +44,34 @@ _NOTHING: _Given = {}
 _PARAMS = '_params'
 
 
-def refuse_shared_names(statement: ClauseElement, dialect: Dialect, own: frozenset[str] = _NOBODY) -> None:
-    """Raise ``SchemaError`` where a name stands for two values in ``statement``, as ``:id`` in two limits: SQLAlchemy
-    sends one value for a name. What a name means is read in every place there is: in the statement as SQLAlchemy
-    shows it, with what ``.params()`` gave around each place; in what is written, to which an ``aliased()`` class or a
-    construct of the app's may add; and in the statement's cache key, from which SQLAlchemy takes what it sends.
-    ``own`` are the library's names in it, whose values come when it runs."""
+def refuse_shared_names(
+    statement: ClauseElement, dialect: Dialect, own: frozenset[str] = _NOBODY
+) -> tuple[Compiled, CacheKey | None]:
+    """``statement`` as ``compiled_once`` gives it. What a name means is read in every place there is: in the statement
+    as SQLAlchemy shows it, with what ``.params()`` gave around each place; in what is written, to which an
+    ``aliased()`` class or a construct of the app's may add; and in the statement's cache key, from which SQLAlchemy
+    takes what it sends. ``own`` are the library's names in it, whose values come when it runs.
+
+    Raises:
+        SchemaError: a name stands for two values, as ``:id`` in two limits, and SQLAlchemy sends one value for a name;
+            or for one value that two types send in two ways, as a day and a time; or two names are written alike for
+            the driver.
+    """
     try:
         compiled, key = compiled_once(statement, dialect)
+    except AssertionError as error:  # SQLAlchemy 2.0's own, which says nothing
+        raise _sent_as_one('one name') from error
     except CompileError as error:
-        _refuse_two_meanings(_all_meant(statement, (), own))  # one name for a list and for a value
+        _refuse_two_meanings(_all_meant(statement, (), own), dialect)  # one name for a list and for a value
         raise _unwritable(error) from error
+    _refuse_names_sent_alike(compiled)
     if all(bind.unique for bind in _written(compiled)):
-        return  # no name but SQLAlchemy's own
+        return compiled, key  # no name but SQLAlchemy's own
     fresh = statement.compile(dialect=dialect)  # with this request's values
     listed = cast('Iterable[_Named]', getattr(key, 'bindparams', ()))
     meant = _all_meant(statement, chain(_written(fresh), listed), own)
-    _refuse_two_meanings(meant)
+    _refuse_two_meanings(meant, dialect)
+    return compiled, key
 
 
 def _unwritable(error: CompileError) -> SchemaError:
@@ -82,21 +96,57 @@ def _hidden(written: Iterable[_Named], shown: list[tuple[_Named, _Given]]) -> It
     return (bind for bind in written if not bind.unique and id(bind) not in seen)
 
 
-def _refuse_two_meanings(meant: Iterable[_Meant]) -> None:
-    first: dict[str, object] = {}
-    for name, value in meant:
-        _refuse(name, first.setdefault(name, value), value)
+def _refuse_two_meanings(meant: Iterable[_Meant], dialect: Dialect) -> None:
+    first: dict[str, _Meant] = {}
+    for bind, value in meant:
+        _refuse(first.setdefault(bind.key, (bind, value)), (bind, value), dialect)
 
 
-def _refuse(name: str, one: object, other: object) -> None:
+def _refuse(one: _Meant, other: _Meant, dialect: Dialect) -> None:
+    name = other[0].key
     if name in LIBRARY_NAMES:
         raise SchemaError(f'A limit or the source names a value "{name}", a name of the library. Give it another name.')
-    if one is not other and one != other:
+    if one[1] is not other[1] and one[1] != other[1]:
         raise SchemaError(
             f'Two values of the limits and the source are named "{name}", and SQLAlchemy sends one value for a name. '
             'Give each a name of its own, or write the value itself: owner == user.id. In a construct of your own use '
             'bindparam(..., unique=True).'
         )
+    if not _is_sent_alike(one, other, dialect):
+        raise SchemaError(
+            f'The value "{name}" of the limits and the source is compared with columns of two types, which send it to '
+            'the database in two ways, and SQLAlchemy sends one value for a name. Give each a name of its own, or '
+            'write the value itself: expires > now.'
+        )
+
+
+def _is_sent_alike(one: _Meant, other: _Meant, dialect: Dialect) -> bool:
+    (bind, value), (again, _) = one, other
+    if bind.type is again.type or callable(value):
+        return True
+    return sent_as(bind, value, dialect) == sent_as(again, value, dialect)
+
+
+def _refuse_names_sent_alike(compiled: Compiled) -> None:
+    """Raise ``SchemaError`` where a driver's own signs in names (``org.id``) make two of them one (``org_id``)."""
+    escaped = cast('Mapping[str, str]', getattr(compiled, 'escaped_bind_names', {}))
+    twice = next(_written_twice(compiled, escaped), None) if escaped else None
+    if twice is not None:
+        raise _sent_as_one(f'"{twice}"')
+
+
+def _sent_as_one(name: str) -> SchemaError:
+    return SchemaError(
+        f'Two values of a statement are both sent as {name}: SQLAlchemy names a value after its column and writes "_" '
+        'for a sign that the driver reads itself, as the point of "org.id". Declare one of the columns with a key of '
+        "its own, Column('org.id', key='organisation'), and use that key; give one of two bindparam() another name."
+    )
+
+
+def _written_twice(compiled: Compiled, escaped: Mapping[str, str]) -> Iterator[str]:
+    names = set(cast('Mapping[_Named, str]', getattr(compiled, 'bind_names', {})).values())
+    written = Counter(escaped.get(name, name) for name in names)
+    return (name for name, times in written.items() if times > 1)
 
 
 def _shown(element: ClauseElement, given: _Given) -> Iterator[tuple[_Named, _Given]]:
@@ -118,13 +168,13 @@ def _meant(bind: _Named, given: _Given) -> _Meant:
             one.
     """
     if bind.key in given:
-        return bind.key, given[bind.key]
+        return bind, given[bind.key]
     if bind.required:
         raise SchemaError(
             f'A limit names the value "{bind.key}" and gives none. Give it one with the condition, as in '
             f'text(...).bindparams({bind.key}=user.id).'
         )
-    return bind.key, bind.callable or bind.value
+    return bind, bind.callable or bind.value
 
 
 def _params_of(element: object) -> _Given:

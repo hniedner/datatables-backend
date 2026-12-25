@@ -10,6 +10,7 @@ from typing import cast
 
 from sqlalchemy import ColumnElement
 from sqlalchemy import FromClause
+from sqlalchemy import Lateral
 from sqlalchemy import SelectBase
 from sqlalchemy import TextClause
 from sqlalchemy import select
@@ -63,9 +64,10 @@ def set_apart(conditions: Iterable[ClauseElement], key: ColumnElement[object], s
             query text's match or score may read it, its rows would stand under no limit.
     """
     given = cast('list[_Condition]', list(conditions))
-    if all(map(_is_plain, given)):
-        return given
     joined = joined_by(given, source)
+    # a lateral may read the child table's one joined row, as a subquery may
+    if all(map(_is_plain, given)) and not any(isinstance(each, Lateral) for each in joined):
+        return given
     if joined:
         raise SchemaError(_told_apart(joined))
     return [key.in_(select(key).select_from(source).where(*given).correlate(None))]

@@ -567,7 +567,7 @@ mapped by itself has the whole value in `owner.keyword`. `None` is the way to pa
 is told. Prefer SQLAlchemy's expressions, and try each limit as two users with different rows. What it can see to go wrong, it refuses with `SchemaError`:
 
 - SQL text, an operator or a construct of your own with an `OR` beside another condition, as in `and_(text('a OR b'), c)`, which the database reads as `a OR (b AND c)`: write `text('(a OR b)')`. It refuses the cases it can see and does not find the others.
-- One name for two values, in the limits, the source, a child table or a full-text pair: SQLAlchemy sends the last value for both. Give each a name of its own, or write the value itself, `docs.c.owner == user.id`. A name without a value is refused too. Give no name that ends in `_1` or another number: SQLAlchemy makes such names, and a request where one meets yours raises an error.
+- One name for two values, in the limits, the source, a child table or a full-text pair: SQLAlchemy sends the last value for both. Give each a name of its own, or write the value itself, `docs.c.owner == user.id`. So is one name compared with columns of two types that send its value in two ways, as a `Date` and a `DateTime`. A name without a value is refused too. Give no name that ends in `_1` or another number: SQLAlchemy makes such names, and a request where one meets yours raises an error.
 - A value where a condition should be, as `scope=docs.c.tenant`.
 - SQL text that closes a parenthesis it does not open.
 - Beside `ChildVectors` or `ChildText`, a limit that joins a table to the source and a subquery or SQL text in any of the limits: read that table in a subquery too, `docs.c.id.in_(select(shares.c.doc_id).where(...))`, or make the join a part of the source.

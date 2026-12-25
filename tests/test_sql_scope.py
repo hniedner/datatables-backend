@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import field
+from datetime import datetime
 import operator
 from pathlib import Path
 import re
@@ -22,9 +23,12 @@ import warnings
 import pytest
 import sqlalchemy
 from sqlalchemy import JSON
+from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import ColumnElement
+from sqlalchemy import Date
+from sqlalchemy import DateTime
 from sqlalchemy import Engine
 from sqlalchemy import ForeignKey
 from sqlalchemy import Integer
@@ -2042,6 +2046,10 @@ class Opened(String):
         return case((self.held, colexpr), else_=None)
 
 
+#: A table that a limit joins to the readers
+typed_people = Table('typed_people', MetaData(), SQLColumn('id', Integer, primary_key=True))
+
+
 def _written(places: dict[str, Any]) -> tuple[SQLTable, dict[str, Any]]:
     given = {name: value for place, held in places.items() for name, value in WRITTEN[place](held).items()}
     typed = Table('readers', MetaData(), SQLColumn('id', Integer, primary_key=True),
@@ -2087,6 +2095,79 @@ def test_a_name_in_any_two_places_of_a_table_stands_for_one_value(paged: VecEngi
                 table.fetch_sync(_BY_MAIL, session, **given)
 
 
+def test_a_value_of_a_callable_in_a_joined_subquery_is_asked_for(paged: VecEngines):
+    """PRD-F31, PRD-C15: SQLAlchemy shows a limit's column and not the subquery it is of. Catches the function in it
+    unseen: NULL is sent where the same limit came with a plain value before, and one user's total kept for the next."""
+    table = SQLTable(readers, [Column('id')], total_cache=TotalCache(60))
+    asks = [1]
+    with Session(paged.engine) as session:
+        for value in (_named(1), bindparam('lvl', callable_=lambda: asks[0], type_=Integer)):
+            read = select(pages.c.reader_id).where(or_(value.is_(None), pages.c.id == value)).subquery()
+            for asks[0], kept in ((1, [2]), (2, [1])) if value.callable else ((1, [2]),):
+                answer = table.fetch_sync(request('id'), session, scope=read.c.reader_id == readers.c.id)
+                assert (ids(answer), answer.recordsTotal) == (kept, 1)
+
+
+def test_a_search_beside_a_table_that_a_limit_joins_is_answered(paged: VecEngines):
+    """PRD-F31, PRD-D26: catches what the library writes for a search of the user's taken for a construct of the app's,
+    so that a right limit is refused once somebody types."""
+    table, given = _written({})
+    given['scope'] = and_(typed_people.c.id == table._source.c.id, typed_people.c.id > 0)  # pyright: ignore[reportPrivateUsage]
+    with Session(paged.engine) as session:
+        typed_people.create(session.connection(), checkfirst=True)
+        session.execute(typed_people.insert(), [{'id': 1}])
+        searches: list[dict[str, Any]] = [{'search': {'value': 'an'}}, {'column_search': {'id': {'value': '1'}}}]
+        for search in searches:
+            answer = table.fetch_sync(request('id', 'name', 'mail', **search), session, **given)
+            assert (ids(answer), answer.recordsTotal) == ([1], 1)
+
+
+def test_one_value_that_two_types_send_in_two_ways_is_refused(db: Databases):
+    """PRD-F31: a day and a time by one name. SQLAlchemy sends the value as the last one's type writes it, and SQLite
+    compares texts. Catches rows of the day after, and one name for one value refused where both types send it alike."""
+    now = bindparam('now', datetime(2026, 12, 24, 12), type_=DateTime())
+    day = bindparam('now', datetime(2026, 12, 24, 12), type_=Date())
+    made = func.coalesce('2026-12-24', people.c.name)
+    with pytest.raises(SchemaError, match='columns of two types'):
+        table_of(people, base_filter=made <= day).fetch_sync(request('id'), db.session, scope=made <= now)
+    alike = (
+        people.c.id < bindparam('most', 3, type_=Integer),
+        people.c.tenant < bindparam('most', 3, type_=BigInteger),
+    )
+    table = table_of(people, base_filter=alike[0])
+    assert ids(table.fetch_sync(request('id'), db.session, scope=alike[1])) == db.paired(people, *alike)
+
+
+def test_two_columns_whose_names_the_driver_takes_for_one(db: Databases):
+    """PRD-F31: SQLAlchemy 2.0 writes the values of `org.id` and `org_id` by one name, and so sends the user's search for
+    the limit. Catches another organisation's row shown; a refusal is right, as is SQLAlchemy 2.1's answer."""
+    owned = Table('owned', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('org.id', Integer),
+                  SQLColumn('org_id', Integer))  # fmt: skip
+    owned.create(db.session.connection())
+    db.session.execute(text('INSERT INTO owned VALUES (1, 1, 1), (2, 2, 2), (3, 1, 2)'))
+    table = SQLTable(owned, [Column('id'), Column('org_id')], total_cache=TotalCache(60))
+    for org, kept in ((1, [3]), (2, [2])):
+        search = request('id', 'org_id', column_search={'org_id': {'value': '2'}})
+        try:
+            answer = table.fetch_sync(search, db.session, scope=owned.c['org.id'] == org)
+        except SchemaError as refused:
+            assert 'both sent as' in str(refused)
+        else:
+            assert ids(answer) == kept
+
+
+def test_two_names_that_the_driver_takes_for_one(db: Databases):
+    """PRD-F31: the same with names of the app's own. Catches one's value sent for the other, and SQLAlchemy 2.0's bare
+    AssertionError, which says nothing."""
+    mine, second = people.c.tenant == bindparam('user.id', MINE), people.c.id == bindparam('user id', 3)
+    try:
+        answer = table_of(people, base_filter=mine).fetch_sync(request('id'), db.session, scope=second)
+    except SchemaError as refused:
+        assert 'both sent as' in str(refused)
+    else:
+        assert ids(answer) == [3]
+
+
 @pytest.mark.parametrize('place', [place for place in WRITTEN if 'type' not in place])  # SQLAlchemy keeps a type's SQL
 def test_a_value_of_a_callable_is_asked_for_in_every_place_of_a_table(paged: VecEngines, place: str):
     """PRD-F31: SQLAlchemy sends NULL for a `callable_` where it kept the same statement with a plain value. Catches a
@@ -2099,6 +2180,31 @@ def test_a_value_of_a_callable_is_asked_for_in_every_place_of_a_table(paged: Vec
             table.fetch_sync(_BY_MAIL, session, **given)
         sent.append([[one for one in values if not isinstance(one, memoryview)] for _, values, _ in paged.sent])
     assert sent[0] == sent[1]
+
+
+class EitherWord(ColumnElement[bool]):
+    """A condition of the app's with an `OR` of its own."""
+
+    type = Boolean()
+    inherit_cache = True
+
+
+@compiles(EitherWord)
+def _either_word(_element: EitherWord, _compiler: Any, **_kw: Any) -> str:
+    return "people.name = 'Ann' OR people.name = 'Bob'"
+
+
+def test_a_construct_with_an_or_beside_another_condition_of_a_match_is_refused(db: Databases):
+    """PRD-F31, PRD-F50: catches a match that finds rows its other condition leaves out. A `BETWEEN` holds an `AND` that
+    joins nothing."""
+    found = words_search(lambda words: (and_(EitherWord(), people.c.name == words), people.c.id))
+    with pytest.raises(SchemaError, match="full_text_search's query holds SQL text with an OR"):
+        table_of(people, full_text_search=found).fetch_sync(request('id'), db.session, query_text='Ann')
+    between = not_(literal_column('people.id BETWEEN 2 AND 3', Boolean))
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=between)) == db.paired(people, between)
+    with pytest.raises(SchemaError, match='with an OR beside another condition'):
+        limit = not_(literal_column('people.id BETWEEN 2 AND 3 AND people.tenant = 1', Boolean))
+        table_of(people).fetch_sync(request('id'), db.session, scope=limit)
 
 
 class InAStatement(ColumnElement[bool]):
@@ -2583,7 +2689,7 @@ def test_a_stored_total_that_is_no_count_is_counted_again(db: Databases, stored:
 def test_a_common_limit_that_answers_everybody_alike_keeps_its_cache(limit: Any):
     """PRD-C15: catches a total counted again on each request without a reason, where 2.7.0 kept it. Not through the
     public API: PostgreSQL alone runs them."""
-    assert unknown_part((limit,)) is None
+    assert unknown_part((limit,), frozenset()) is None
 
 
 @pytest.mark.parametrize(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import MutableMapping
 from collections.abc import Sized
@@ -13,6 +14,7 @@ from typing import final
 from typing import override
 
 if TYPE_CHECKING:
+    from sqlalchemy import BindParameter
     from sqlalchemy.engine import Compiled
     from sqlalchemy.engine import Dialect
     from sqlalchemy.sql import ClauseElement
@@ -97,3 +99,10 @@ def compiled_once(statement: ClauseElement, dialect: Dialect) -> tuple[Compiled,
     if compiled is None:
         compiled = COMPILED[kept] = statement.compile(dialect=dialect, cache_key=key)
     return compiled, key
+
+
+def asks_a_function(compiled: Compiled, key: CacheKey | None) -> bool:
+    """Whether a value of the statement is a function's (``bindparam(callable_=...)``). Where SQLAlchemy kept the same
+    statement with a plain value it sends NULL for the function's, so such a statement is compiled for each request."""
+    listed = getattr(compiled, 'bind_names', ()) if key is None else key.bindparams
+    return any(bind.callable is not None for bind in cast('Iterable[BindParameter[object]]', listed))

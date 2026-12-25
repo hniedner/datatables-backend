@@ -3,7 +3,6 @@ statements, and what a cache key reads of the connection (PRD-C15, PRD-C17, PRD-
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 import logging
@@ -16,8 +15,6 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
-from sqlalchemy.types import TypeDecorator
-from sqlalchemy.types import TypeEngine
 
 from .._backends import supported
 from ..cache import AsyncWaits
@@ -26,17 +23,16 @@ from ..cache import cache_identity
 from ..cache import cache_key
 from ..cache import exact_json
 from .compiled import COMPILED
+from .compiled import asks_a_function
 from .compiled import compiled_once
 from .inside import called
+from .sent import values_sent
 from .session import asks_the_session
 from .shared_names import LIBRARY_NAMES
 from .shared_names import refuse_shared_names
 from .stored import defines
-from .stored import types_within
 
 if TYPE_CHECKING:
-    from sqlalchemy import BindParameter
-    from sqlalchemy.engine import Compiled
     from sqlalchemy.engine import Result
     from sqlalchemy.ext.asyncio import AsyncConnection
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -61,7 +57,7 @@ _untested_logged: set[tuple[str, str]] = set()
 #: How every statement of the library runs: with its own cache of compiled statements, which an execution's options
 #: may name without changing the caller's connection
 _OWN_CACHE: Mapping[str, object] = {'compiled_cache': COMPILED}
-#: The same without a cache, for a request whose limits ask a function for a value (``asks_when_sent``)
+#: The same without a cache, for a statement that asks a function for a value (``asks_a_function``)
 ANEW: Mapping[str, object] = {'compiled_cache': None}
 
 
@@ -79,8 +75,6 @@ class SyncSQL(SyncWaits):
         self.namespace: str | None = namespace
         #: What of the request's limits may ask who the user is (``unknown_part``), so that nothing is kept
         self.unknown: str | None = None
-        #: How its statements run (``asks_when_sent``)
-        self.options: Mapping[str, object] = _OWN_CACHE
         #: Its database's (``connected``)
         self.dialect: Dialect
 
@@ -95,14 +89,13 @@ class SyncSQL(SyncWaits):
     async def execute[*Ts](
         self, statement: TypedReturnsRows[*Ts], values: Mapping[str, object] | None = None, *, beside: bool = False
     ) -> Result[*Ts]:
-        if not beside:
-            await _refuse_unsound(self, statement)
+        options = _OWN_CACHE if beside else await _checked(self, statement)
         if beside and callable(getattr(self.source, 'get_bind', None)):
             session = cast('Session', self.source)
             return session.execute(
-                statement, _own(values), execution_options=self.options, bind_arguments=_beside(self.table)
+                statement, _own(values), execution_options=options, bind_arguments=_beside(self.table)
             )
-        return self.source.execute(statement, _own(values), execution_options=self.options)
+        return self.source.execute(statement, _own(values), execution_options=options)
 
 
 class AsyncSQL(AsyncWaits):
@@ -116,8 +109,6 @@ class AsyncSQL(AsyncWaits):
         self.namespace: str | None = namespace
         #: As ``SyncSQL.unknown``
         self.unknown: str | None = None
-        #: As ``SyncSQL.options``
-        self.options: Mapping[str, object] = _OWN_CACHE
         #: As ``SyncSQL.dialect``
         self.dialect: Dialect
 
@@ -130,21 +121,21 @@ class AsyncSQL(AsyncWaits):
     async def execute[*Ts](
         self, statement: TypedReturnsRows[*Ts], values: Mapping[str, object] | None = None, *, beside: bool = False
     ) -> Result[*Ts]:
-        if not beside:
-            await _refuse_unsound(self, statement)
+        options = _OWN_CACHE if beside else await _checked(self, statement)
         if beside and callable(getattr(self.source, 'get_bind', None)):
             session = cast('AsyncSession', self.source)
             return await session.execute(
-                statement, _own(values), execution_options=self.options, bind_arguments=_beside(self.table)
+                statement, _own(values), execution_options=options, bind_arguments=_beside(self.table)
             )
-        return await self.source.execute(statement, _own(values), execution_options=self.options)
+        return await self.source.execute(statement, _own(values), execution_options=options)
 
 
-async def _refuse_unsound(waits: Waits, statement: ClauseElement) -> None:
-    """Refuse a statement in which one name has two values (``refuse_shared_names``). Each statement that holds
-    anything of the app's is asked as it is sent, so that no place in which an app writes SQL is left out."""
+async def _checked(waits: Waits, statement: ClauseElement) -> Mapping[str, object]:
+    """How ``statement`` runs: ``ANEW`` if it asks a function for a value. Refused where one name has two values
+    (``refuse_shared_names``). Each statement that holds anything of the app's is asked as it is sent, so that no place
+    in which an app writes SQL is left out."""
     dialect = waits.dialect if waits.dialect in _CONNECTED else await connected(waits)
-    refuse_shared_names(statement, dialect, LIBRARY_NAMES)
+    return ANEW if asks_a_function(*refuse_shared_names(statement, dialect, LIBRARY_NAMES)) else _OWN_CACHE
 
 
 def _own(values: Mapping[str, object] | None) -> dict[str, object] | None:
@@ -273,80 +264,19 @@ def bound_by(statement: ClauseElement) -> dict[str, object]:
 
 
 def _key_text(statement: _Counted, dialect: Dialect, table: str) -> str | None:
-    """A statement as a cache key writes it: its SQL as ``dialect`` compiles it, then every bound value exact, read
-    from this request's statement (an app may change a bound value between requests, in place or by ``callable_``, and
-    SQLAlchemy 2.1 keeps one ``.params()`` gives on the statement, handed over with its cache key);
-    None for a value with no exact text and for SQL that may ask the session."""
+    """A statement as a cache key writes it: its SQL as ``dialect`` compiles it, then every value the database is sent
+    for it, exact, read from this request's statement (an app may change a bound value between requests); None for one
+    with no exact text, for one asked of a function when it is sent, and for SQL that may ask the session. Where the SQL
+    marks a value by its place alone (``?``), the names in the order of their places say which goes where."""
     compiled, key = compiled_once(statement, dialect)
-    if key is None:
-        return _written(compiled, cast('Mapping[str, object]', compiled.params), table)
-    # SQLAlchemy 2.1 keeps a value `.params()` gives on the statement and hands it over with the key; 2.0's key has none
-    given = cast('Mapping[str, object] | None', getattr(key, 'params', None))
-    values = compiled.construct_params(given, extracted_parameters=key.bindparams)
-    # typed optional, it always returns a dict
-    return _written(compiled, cast('Mapping[str, object]', values), table)
-
-
-def _written(compiled: Compiled, values: Mapping[str, object], table: str) -> str | None:
-    """The SQL of a key's statement and the values the database is sent for it, exact; None for one without. Where the
-    SQL marks a value by its place alone (``?``), the names in the order of their places say which goes where."""
     sql = str(compiled)
-    if (asked := asks_the_session(sql, compiled.dialect.name)) is not None:
+    asked = 'a bindparam() with callable_' if asks_a_function(compiled, key) else asks_the_session(sql, dialect.name)
+    if asked is not None:
         note_uncached(table, asked)
         return None
     places = cast('Sequence[str] | None', getattr(compiled, 'positiontup', None))
-    exact = exact_json([places and list(places), sorted(_sent(compiled, values).items())])
+    exact = exact_json([places and list(places), sorted(values_sent(compiled, key).items())])
     return None if exact is None else f'{sql} {exact}'
-
-
-def _sent(compiled: Compiled, values: Mapping[str, object]) -> dict[str, object]:
-    """What the database is sent for each value, by its name: what its type makes of it now, as the Python of a type of
-    the app's may read who asks."""
-    binds = cast('Mapping[BindParameter[object], str]', getattr(compiled, 'bind_names', {}))
-    return {
-        # the bind itself has no exact text, so nothing is kept
-        name: bind if _is_written_by_the_app(bind) else _bound(bind, values[name], compiled.dialect)
-        for bind, name in binds.items()
-        if name in values
-    }
-
-
-def _bound(bind: BindParameter[object], value: object, dialect: Dialect) -> object:
-    if not bind.expanding:
-        return _processed(bind.type, value, dialect)
-    listed = cast('Sequence[Sequence[object]]', value or ())
-    kinds = cast('Sequence[TypeEngine[object]] | None', getattr(bind.type, 'types', None))
-    return [_row(kinds, each, dialect) if kinds else _processed(bind.type, each, dialect) for each in listed]
-
-
-def _is_written_by_the_app(bind: BindParameter[object]) -> bool:
-    """Whether a type of the app's writes the value into the SQL itself, as its Python likes (``literal_execute``)."""
-    return bind.literal_execute and any(map(is_of_the_app, types_within(bind.type)))
-
-
-def _row(kinds: Sequence[TypeEngine[object]], row: Sequence[object], dialect: Dialect) -> list[object]:
-    return [_processed(kind, part, dialect) for kind, part in zip(kinds, row, strict=False)]
-
-
-def _processed(kind: TypeEngine[object], value: object, dialect: Dialect) -> object:
-    """``value`` as ``kind`` sends it. What SQLAlchemy's or a driver's own type makes of one is the same for everybody
-    and may have no exact text (psycopg's ``Jsonb``): the value itself then stands for it, beside the type's name."""
-    here = kind.dialect_impl(dialect)
-    if isinstance(here, TypeDecorator) and type(here).bind_processor is TypeDecorator.bind_processor:  # pyright: ignore[reportUnknownMemberType]
-        return _decorated(here, value, dialect)
-    process = cast('Callable[[object], object] | None', here.bind_processor(dialect))
-    sent = value if process is None else process(value)
-    return sent if _is_told_by(sent, here) else [type(here).__name__, value]
-
-
-def _is_told_by(sent: object, kind: TypeEngine[object]) -> bool:
-    return exact_json([sent]) is not None or any(map(is_of_the_app, types_within(kind)))
-
-
-def _decorated(kind: TypeDecorator[object], value: object, dialect: Dialect) -> object:
-    own = type(kind).process_bind_param is not TypeDecorator.process_bind_param  # pyright: ignore[reportUnknownMemberType]
-    held = cast('object', kind.process_bind_param(value, dialect)) if own else value
-    return _processed(kind.load_dialect_impl(dialect), held, dialect)
 
 
 #: The methods by which a type changes a value it reads, or stands for another that may
@@ -357,11 +287,6 @@ def is_shown_alike(column: Expr) -> bool:
     """Whether every user reads the same from ``column``'s values, so that a cache may keep its option list: not where a
     type of the app's, at any depth, changes them in Python, which may read who asks (a mask)."""
     return not defines(column.type, _READERS)
-
-
-def is_of_the_app(kind: TypeEngine[object]) -> bool:
-    """Whether a type is a class of the app's, whose Python changes a value on its way."""
-    return not type(kind).__module__.startswith('sqlalchemy.')
 
 
 #: What was told of which table, and how much at most: an app that writes a new text each time is told no more

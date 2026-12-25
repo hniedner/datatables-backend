@@ -103,7 +103,6 @@ from ._sqlalchemy.inside import Probed
 from ._sqlalchemy.inside import seen_inside
 from ._sqlalchemy.joined_limits import grouped
 from ._sqlalchemy.joined_limits import set_apart
-from ._sqlalchemy.known import asks_when_sent
 from ._sqlalchemy.known import unknown_part
 from ._sqlalchemy.limits import check_limit
 from ._sqlalchemy.limits import own_tables
@@ -125,7 +124,6 @@ from ._sqlalchemy.pgvector import fresh_condition
 from ._sqlalchemy.ranked import RankedKey
 from ._sqlalchemy.ranked import key_kind
 from ._sqlalchemy.ranked import ranked_key
-from ._sqlalchemy.running import ANEW
 from ._sqlalchemy.running import AsyncSQL
 from ._sqlalchemy.running import SyncSQL
 from ._sqlalchemy.running import Waits
@@ -677,14 +675,6 @@ class SQLTable:
         app's."""
         return tuple(child.source for child in (self._child, self._child_text) if child is not None)
 
-    def _judge(self, waits: Waits, scope: Limit | None) -> None:
-        """Tell ``waits`` what the limits hold that no cache may keep an answer for (``unknown_part``), or for which
-        each request's statements are compiled anew (``asks_when_sent``)."""
-        limits = (self._base_filter, scope)
-        waits.unknown = unknown_part(limits)
-        if asks_when_sent((self._source, *limits, *self._child_sources, *(self._full_text or ()))):
-            waits.options, waits.unknown = ANEW, 'a bindparam() with callable_'
-
     async def _fetch(
         self, params: DTParams, waits: Waits, scope: Limit | None, given: tuple[object, object, object]
     ) -> DTResponse:
@@ -697,7 +687,7 @@ class SQLTable:
         if beside[1] is not None and (refusal := await incapable(waits, dialect, subject='query_vector')) is not None:
             raise SchemaError(refusal)
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
-        self._judge(waits, scope)
+        waits.unknown = unknown_part((self._base_filter, scope), own_tables(self._source))
         try:
             statements = self._statements(params, dialect, scope, lists, beside)
         except InvalidFilterError as found:
@@ -1150,7 +1140,8 @@ class SQLTable:
         if text is None or self._full_text is None:
             return nearest
         match, score = self._full_text
-        match = grouped(match)
+        own = own_tables(self._source).union(*map(own_tables, self._child_sources))
+        match = _beside_others(match, "full_text_search's query", own, dialect)
         key = self._drawn_key(dialect)
         if self._child_text is None:
             # best first, a NULL score last, written as each database takes it (MySQL and SQL Server have no NULLS LAST)
@@ -1200,9 +1191,10 @@ class SQLTable:
                 (``refuse_shared_names``).
         """
         given = {'base_filter': self._base_filter, 'scope': scope}
-        limits = [_beside_others(limit, name, dialect) for name, limit in given.items() if limit is not None]
+        own = own_tables(self._source)
+        limits = [_beside_others(limit, name, own, dialect) for name, limit in given.items() if limit is not None]
         children = [exists(select(literal(1)).select_from(each).correlate(None)) for each in self._child_sources]
-        refuse_shared_names(select(literal(1)).select_from(self._source).where(*limits, *children), dialect)
+        _ = refuse_shared_names(select(literal(1)).select_from(self._source).where(*limits, *children), dialect)
         return limits
 
     def _plain(self, columns: Sequence[Column], scope: Limit | None, dialect: Dialect) -> dict[str, Listed]:
@@ -1586,12 +1578,12 @@ async def _short(waits: Waits, nearest: Nearest, found: int, drawn: int | None) 
 # -- SQL helpers ---
 
 
-def _beside_others(limit: Limit, argument: str, dialect: Dialect) -> Limit:
+def _beside_others(limit: Limit, argument: str, own: frozenset[FromClause], dialect: Dialect) -> Limit:
     """``limit`` in its parentheses (``grouped``), refused for an ``OR`` that ends a condition in it: what a
     construct of the app's writes, and which operators are one, is known with the database (``refuse_open_text``)."""
     element = plain_element(limit)
     if isinstance(element, ClauseElement):  # not False
-        refuse_open_text(element, argument, dialect)
+        refuse_open_text(element, argument, own, dialect)
     return grouped(limit)
 
 

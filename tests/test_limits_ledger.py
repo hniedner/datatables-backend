@@ -117,6 +117,11 @@ def _default(u: int) -> Any:
     return _OF.id.in_(select(twin.c.id).where(twin.c.id.in_(mine)).params(me=u))
 
 
+def _of_shares(condition: Any) -> Any:
+    read = select(shares.c.shared_id).where(condition, shares.c.level > 0).distinct().subquery('read')
+    return read.c.shared_id == _OF.id
+
+
 def _cte(name: str | None) -> Written:
     def written(u: int) -> Any:
         read = select(shares.c.shared_id).where(shares.c.reader == u).cte(name)
@@ -170,6 +175,10 @@ FOUND: dict[str, Found] = {
         _pinned, lambda u: text(':me IS NULL OR tenant = :me').bindparams(bindparam('me', u, type_=Integer))),
     'round 2: a default by params': Found(_pinned, _default),
     'round 2: a value nobody gave': Found(_pinned, lambda u: text(':me IS NULL OR tenant = :me'), refused=True),
+    'as written: a name that a driver reads': Found(_pinned, lambda u: _OF.tenant == bindparam('user.id', u)),
+    'as written: a word of the database': Found(_pinned, lambda u: _OF.tenant == bindparam('uid', u)),
+    'as written: text in a joined subquery': Found(_pinned, lambda u: _of_shares(text(f'reader = {u} OR reader = 3')), refused=True),
+    'as written: a value for a condition in a joined subquery': Found(_pinned, lambda u: _of_shares(shares.c.level), refused=True),
     'round 3: a value by params over a join': Found(
         _pinned, lambda u: _OF.id.in_(select(Sharing.shared_id).join(Sharing.user.and_(Reader.user_id == bindparam('me', u))))),
     'design: a joined class of the first user': Found(_pinned, _joined),
@@ -249,6 +258,22 @@ def test_no_find_shows_a_row_again(ledger: Leg, name: str, turned: bool):
             assert shown(whole) == (both, len(both), len(both))
             ranked = texted.fetch_sync(WHOLE, connection, scope=scope(u), query_text='red')
             assert shown(ranked) == (both & red, len(both), len(both & red))
+
+
+def test_a_lateral_over_the_chunks_is_not_read_beside_them(ledger: Leg):
+    """PRD-F31, PRD-F50: a limit joins each row's first chunk by a `lateral()`. Catches it reading the one chunk that the
+    library joined, so that `recordsFiltered` counts a hidden row."""
+    if ledger.engine.dialect.name not in {'postgresql', 'duckdb'}:
+        return  # the other databases take none in a FROM beside its table
+    read = select(chunks.c.doc_id, chunks.c.author).where(chunks.c.doc_id == docs.c.id)
+    first = read.order_by(chunks.c.chunk_id).limit(1).lateral()
+    limit = and_(first.c.doc_id == docs.c.id, first.c.author == 1)
+    with ledger.engine.connect() as connection:
+        table = table_of(None, texts=True)
+        kept = alone(connection, limit)
+        assert shown(table.fetch_sync(WHOLE, connection, scope=limit)) == (kept, len(kept), len(kept))
+        with pytest.raises(SchemaError, match='cannot keep both together'):
+            table.fetch_sync(WHOLE, connection, scope=limit, query_text='red')
 
 
 @pytest.mark.parametrize('sql', ['level > 5--1 OR pinned', '/*! OR pinned */', 'tenant = 1 || pinned'])

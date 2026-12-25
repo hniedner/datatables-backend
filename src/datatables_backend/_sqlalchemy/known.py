@@ -6,7 +6,8 @@ see: the source, a view, the conditions of a relationship's join."""
 from __future__ import annotations
 
 from collections.abc import Iterable
-from collections.abc import Iterator
+from itertools import chain
+from typing import TYPE_CHECKING
 from typing import cast
 
 from sqlalchemy.dialects import postgresql
@@ -15,7 +16,6 @@ from sqlalchemy.sql import functions
 from sqlalchemy.sql import schema
 from sqlalchemy.sql import selectable
 from sqlalchemy.sql.elements import ClauseElement
-from sqlalchemy.sql.visitors import iterate
 from sqlalchemy.types import TypeEngine
 
 from .limits import plain_element
@@ -23,10 +23,14 @@ from .open_text import class_of
 from .open_text import is_of_the_app
 from .open_text import is_text
 from .open_text import own_operator
+from .open_text import parts_of
 from .open_text import text_of
 from .session import FOR_ALL
 from .session import OPERATORS
 from .stored import defines
+
+if TYPE_CHECKING:
+    from sqlalchemy.sql import FromClause
 
 #: The classes a limit may be of, by their names in the modules they are of, as the versions of SQLAlchemy differ
 _CLASSES = frozenset(
@@ -44,7 +48,7 @@ _CLASSES = frozenset(
         (
             selectable,
             'TableClause Alias Subquery CTE Join Select CompoundSelect ScalarSelect Exists SelectStatementGrouping '
-            'FromGrouping TableSample Values ScalarValues Lateral',
+            'FromGrouping TableSample Values ScalarValues Lateral TableValuedAlias',
         ),
     )
     for name in names.split()
@@ -58,21 +62,12 @@ _WRITERS = frozenset(('bind_expression', 'column_expression', 'load_dialect_impl
 _WRITTEN = frozenset(('*', '1'))
 
 
-def asks_when_sent(parts: Iterable[object]) -> bool:
-    """Whether ``parts`` hold a ``bindparam(callable_=...)``. Where SQLAlchemy kept the statement of the same limit with
-    a plain value, it sends NULL for the function's, so such a statement is compiled for each request."""
-    return any(getattr(each, 'callable', None) is not None for each in _elements(parts))
-
-
-def unknown_part(limits: Iterable[object]) -> str | None:
-    """The first part of ``limits`` that may answer two users differently, in words for the log; None for none."""
-    return next(filter(None, map(_unknown, _elements(limits))), None)
-
-
-def _elements(parts: Iterable[object]) -> Iterator[object]:
-    for part in map(plain_element, parts):
-        if isinstance(part, ClauseElement):
-            yield from cast('Iterable[object]', iterate(part))
+def unknown_part(limits: Iterable[object], own: frozenset[FromClause]) -> str | None:
+    """The first part of ``limits`` that may answer two users differently, in words for the log; None for none. ``own``
+    are the tables of the source, which ``session.py`` reads."""
+    elements = (part for part in map(plain_element, limits) if isinstance(part, ClauseElement))
+    parts = chain.from_iterable(parts_of(each, own) for each in elements)
+    return next(filter(None, map(_unknown, parts)), None)
 
 
 def _unknown(part: object) -> str | None:

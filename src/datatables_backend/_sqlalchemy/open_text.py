@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from typing import cast
 
 from sqlalchemy import BinaryExpression
+from sqlalchemy import ColumnClause
 from sqlalchemy import Label
 from sqlalchemy import Select
 from sqlalchemy import TextClause
@@ -26,6 +27,7 @@ from ..protocol import SchemaError
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Dialect
+    from sqlalchemy.sql import FromClause
 
 #: A quoted text or name, a ``CASE`` with no other in it, and the innermost parentheses: what holds its own ``OR``
 _CLOSED = r"""|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\([^()'"`]*\)|\bcase\b(?:(?!\bcase\b)[^'"`()])*?\bend\b"""
@@ -35,22 +37,26 @@ _UNREAD = re.compile(r'/\*.*?\*/|--[^\n]*' + _CLOSED, re.IGNORECASE | re.DOTALL)
 _UNREAD_MYSQL = re.compile(r'/\*(?!M?!).*?\*/|--(?=\s|$)[^\n]*' + _CLOSED, re.IGNORECASE | re.DOTALL)
 #: What may hold a parenthesis in a way that is not read: half a quote, a backslash, a dollar quote, brackets
 _UNSURE = re.compile(r"""['"`\\$\[#]""")
+#: The ``AND`` of a ``BETWEEN``, which joins no conditions
+_BETWEEN = re.compile(r'\bbetween\b(?:(?!\b(?:between|and|x?or)\b).)*\band\b', re.IGNORECASE | re.DOTALL)
 _OR = r'\bx?or\b'
 _AND_OR = r'\b(?:x?or|and)\b'
 #: MySQL and MariaDB read ``||`` as an ``OR``, where others join texts by it
 _MYSQL = ('mysql', 'mariadb')
 
 
-def refuse_open_text(limit: ClauseElement, argument: str, dialect: Dialect | None = None) -> None:
+def refuse_open_text(
+    limit: ClauseElement, argument: str, own: frozenset[FromClause], dialect: Dialect | None = None
+) -> None:
     """Raise ``SchemaError`` where SQL text or an operator of the app's in ``limit`` ends the condition around it, and
     with a ``dialect``, for which it can be written, a construct of the app's too. Also where the text closes a
     parenthesis it did not open, which would be the library's."""
-    if any(map(_closes_another, cast('Iterable[object]', iterate(limit)))):
+    if any(map(_closes_another, parts_of(limit, own))):
         raise SchemaError(
             f'{argument} holds SQL text that closes a parenthesis it does not open, and so would end the ones around '
             'the limit: rows past the other conditions would be shown. Give each parenthesis its pair.'
         )
-    if any(_ends(part, beside, dialect) for beside, part in _parts(limit)):
+    if any(_ends(part, beside, dialect) for beside, part in _parts(limit, own)):
         raise SchemaError(
             f'{argument} holds SQL text with an OR beside another condition, or in a not_() or an operator: a text(), '
             'an operator or a construct of your own. SQLAlchemy writes it as it is, so the OR ends the condition '
@@ -65,14 +71,32 @@ def _closes_another(part: object) -> bool:
     return ')' in said.partition('(')[0] and _UNSURE.search(said) is None
 
 
+def parts_of(limit: ClauseElement, own: frozenset[FromClause]) -> Iterator[ClauseElement]:
+    """The elements of ``limit``, and those of each subquery whose columns it reads, but of ``own``, the tables of the
+    source: SQLAlchemy shows a column alone, and a limit may join a subquery of the app's to the source by one."""
+    seen, waiting = set[object](own), [limit]
+    while waiting:
+        for element in cast('Iterable[ClauseElement]', iterate(waiting.pop())):
+            yield element
+            waiting.extend(_table_unseen(element, seen))
+
+
+def _table_unseen(element: ClauseElement, seen: set[object]) -> Iterable[ClauseElement]:
+    table = element.table if isinstance(element, ColumnClause) else None
+    if table is None or table in seen:
+        return ()
+    seen.add(table)
+    return (table,)
+
+
 def conditions_read(read: Select[tuple[object]]) -> tuple[Iterable[ClauseElement], Iterable[ClauseElement]]:
     """The conditions of a ``select()``'s ``where()`` and those of its ``having()``."""
     return read._where_criteria, read._having_criteria  # pyright: ignore[reportPrivateUsage]
 
 
-def _parts(limit: ClauseElement) -> Iterator[tuple[object, object]]:
+def _parts(limit: ClauseElement, own: frozenset[FromClause]) -> Iterator[tuple[object, object]]:
     """Each part of ``limit`` that SQLAlchemy writes beside something else, after what it is a part of."""
-    for element in cast('Iterable[object]', iterate(limit)):
+    for element in parts_of(limit, own):
         yield from ((element, part) for part in _beside_others(element))
 
 
@@ -152,7 +176,7 @@ def _open(sql: str, dialect: Dialect | None) -> str:
     said, count = sql, 1
     while count:
         said, count = unread.subn(' ? ', said)
-    return said
+    return _BETWEEN.sub(' ? ', said)
 
 
 def _unwrapped(element: object) -> object:
@@ -186,4 +210,4 @@ def class_of(element: object) -> type:
 
 def is_of_the_app(element: object) -> bool:
     """Whether ``element`` is of a class of the app's."""
-    return not class_of(element).__module__.startswith('sqlalchemy.')
+    return not class_of(element).__module__.startswith(('sqlalchemy.', 'datatables_backend.'))

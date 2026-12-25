@@ -44,6 +44,7 @@ from sqlalchemy.types import TypeEngine
 from ..protocol import SchemaError
 from .open_text import conditions_read
 from .open_text import is_text
+from .open_text import parts_of
 from .open_text import refuse_open_text
 from .open_text import text_of
 from .stored import impl_of
@@ -111,11 +112,11 @@ def check_limit(own: frozenset[FromClause], limit: object, argument: str, *besid
     """
     if _is_a_bool_or_none(limit, argument):
         return own
-    condition = _condition(limit, argument)
+    condition = _condition(limit, argument, own)
     read = frozenset(chain(_tables(condition), *(_tables(_element(each, argument)) for each in beside)))
     _refuse_one_of_none((condition, *(read - own)), argument)
     _refuse_not_of_nothing(condition, argument)
-    refuse_open_text(condition, argument)
+    refuse_open_text(condition, argument, own)
     apart = _apart(read - own, [*_links(condition), *map(_called, read)])
     if apart:
         raise SchemaError(_told(apart, own, argument))
@@ -178,13 +179,13 @@ def plain_element(expression: object) -> object:
     return expression
 
 
-def _condition(limit: object, argument: str) -> ClauseElement:
+def _condition(limit: object, argument: str, own: frozenset[FromClause]) -> ClauseElement:
     """``limit`` as an element, and no subquery's value: a ``select()`` of keys that no ``in_()`` holds."""
     element = _element(limit, argument)
     if isinstance(element, ScalarSelect) and not isinstance(cast('ScalarSelect[object]', element).type, Boolean):
         raise _no_condition(limit, argument)
     condition = cast('ClauseElement', cast('object', element))
-    _refuse_a_bare_value(condition, argument)
+    _refuse_a_bare_value(condition, argument, own)
     return condition
 
 
@@ -195,12 +196,12 @@ _NEGATIONS = frozenset((operators.inv, operators.is_false))
 _OF_A_CONDITION = _NEGATIONS | {operators.is_true}
 
 
-def _refuse_a_bare_value(limit: ClauseElement, argument: str) -> None:
+def _refuse_a_bare_value(limit: ClauseElement, argument: str, own: frozenset[FromClause]) -> None:
     """Raise ``SchemaError`` for a value where a condition stands, in the limit or in a subquery of it: one of a type
     known to be no boolean, a comparison somebody left out, for which SQLite, DuckDB and MySQL show every row whose
     value is not 0; or a limit that a bound ``True`` makes hold for every row."""
     _refuse_every_row(limit, argument)
-    for part in filterfalse(_may_be_a_flag, _all_conditions(limit)):
+    for part in filterfalse(_may_be_a_flag, _all_conditions(limit, own)):
         kind = impl_of(cast('TypeEngine[object]', getattr(part, 'type', _UNKNOWN)))
         if not isinstance(kind, Boolean | NullType):
             raise SchemaError(
@@ -237,8 +238,8 @@ def _may_be_a_flag(part: ClauseElement) -> bool:
     return isinstance(operator, operators.custom_op) or operator in _BITS
 
 
-def _all_conditions(limit: ClauseElement) -> Iterator[ClauseElement]:
-    selects = (cast('Select[tuple[object]]', each) for each in iterate(limit) if isinstance(each, Select))
+def _all_conditions(limit: ClauseElement, own: frozenset[FromClause]) -> Iterator[ClauseElement]:
+    selects = (cast('Select[tuple[object]]', each) for each in parts_of(limit, own) if isinstance(each, Select))
     read = chain.from_iterable(chain.from_iterable(map(conditions_read, selects)))
     return chain.from_iterable(map(_conditions, chain((limit,), read)))
 
