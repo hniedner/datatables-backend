@@ -10,6 +10,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import datetime
+from functools import reduce
+from itertools import product
 import operator
 from pathlib import Path
 import re
@@ -2199,6 +2201,95 @@ def test_what_a_user_chooses_takes_no_value_of_a_limit(teams_of_two: Session, ch
     for limit in (numbered.c.team_1 == 'blue', numbered.c.team_1.in_(['blue', 'none'])):
         answer = table.fetch_sync(request('id', 'team', 'team_1', **chosen), teams_of_two, scope=limit)
         assert (ids(answer), answer.recordsTotal) == ([3], 2)
+
+
+#: Names by which SQLAlchemy may call a value of another of them, and as many that have nothing in common
+COLLIDING, APART = ('a', 'a_1', 'a_1_1', 'a_1_2', 'a_2'), ('one', 'two', 'three', 'four', 'five')
+
+
+def _criteria(name: str, *conditions: tuple[str, list[str]]) -> dict[str, Any]:
+    criteria = [
+        {'condition': condition, 'origData': name, 'type': 'string', 'value': values,
+         **{f'value{place}': value for place, value in enumerate(values, 1)}}
+        for condition, values in conditions
+    ]  # fmt: skip
+    return {'searchBuilder': {'logic': 'OR', 'criteria': criteria}}
+
+
+#: What a user can ask of a column, by its name
+ASKED_OF: dict[str, Callable[[str], dict[str, Any]]] = {
+    'a search of the column': lambda name: {'column_search': {name: {'value': 'x'}}},
+    'a list of the column': lambda name: {'column_search': {name: {'multi_values': ['x', 'z']}}},
+    'a pane': lambda name: {'searchPanes': {name: {'0': 'x', '1': 'z', '2': 'v'}}, 'searchPanes_options': {'cascade': True, 'viewTotal': True}},
+    'a tree': lambda name: _criteria(name, ('=', ['x']), ('contains', ['x']), ('starts', ['z'])),
+    'a list of ColumnControl': lambda name: {'flags': {name: {'columnControl': {'list': {'0': 'x', '1': 'z'}}}}},
+    'a word everywhere': lambda _name: {'search': {'value': 'x'}},
+    'an order': lambda name: {'order': [{'column': 1 + [*COLLIDING, *APART].index(name) % 5, 'dir': 'desc'}], 'length': 7},
+}  # fmt: skip
+
+
+def _five_columns(session: Session, names: tuple[str, ...]) -> Table:
+    table = Table(
+        f'of_{names[0]}',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        *(SQLColumn(name, String(3)) for name in names),
+    )
+    table.create(session.connection())
+    rows = [dict(zip(names, values, strict=True)) for values in product('xy', 'xz', 'xy', 'zx', 'xy')]
+    session.execute(table.insert(), rows)
+    return table
+
+
+@pytest.mark.parametrize('asked', ASKED_OF)
+@pytest.mark.parametrize('listed', [False, True], ids=['limit by a value', 'limit by a list'])
+def test_columns_whose_names_collide_are_answered_as_columns_whose_names_do_not(
+    db: Databases, asked: str, listed: bool
+):
+    """PRD-F31: each pair of `a`, `a_1`, `a_1_1` and the like, the limit on the one and what the user asks on the other,
+    answered as over columns with names of their own. Catches a value sent for another, whatever SQLAlchemy names
+    them (before 2.0.56 and 2.1.6 those of a list as others), and a request of a user refused for it."""
+    tables = [_five_columns(db.session, names) for names in (COLLIDING, APART)]
+    for limited, chosen in product(range(5), repeat=2):
+        answers = []
+        for names, source in zip((COLLIDING, APART), tables, strict=True):
+            column = source.c[names[limited]]
+            limit = column.in_(['x', 'v', 'w']) if listed else column == 'x'
+            shown = [Column('id'), *(Column(name, options=True, fold_case=False) for name in names)]
+            table = SQLTable(source, shown, total_cache=TotalCache(60), options_cache=OptionsCache(60))
+            params = request('id', *names, **ASKED_OF[asked](names[chosen]))
+            answer = table.fetch_sync(params, db.session, scope=limit)
+            assert answer.error is None
+            assert {row[names[limited]] for row in answer.data} <= {'x'}
+            told = repr(
+                (ids(answer), answer.recordsTotal, answer.recordsFiltered, answer.searchPanes, answer.columnControl)
+            )
+            answers.append(
+                reduce(
+                    lambda said, pair: said.replace(f"'{pair[0]}': ", f"'{pair[1]}': "),
+                    zip(names, APART, strict=True),
+                    told,
+                )
+            )
+        assert answers[0] == answers[1], (COLLIDING[limited], COLLIDING[chosen])
+
+
+@pytest.mark.parametrize('listed', [False, True], ids=['two values', 'a list'])
+def test_two_limits_on_columns_whose_names_collide_are_answered_or_refused(db: Databases, listed: bool):
+    """PRD-F31: the same of two limits, whose values the library names for nobody. Catches the wrong rows."""
+    colliding, apart = (_five_columns(db.session, names) for names in (COLLIDING, APART))
+    for first, second in product(range(5), repeat=2):
+        shown = []
+        for names, source in ((APART, apart), (COLLIDING, colliding)):
+            one, other = source.c[names[first]], source.c[names[second]]
+            table = SQLTable(source, [Column('id')], base_filter=one.in_(['x', 'v']) if listed else one == 'x')
+            try:
+                shown.append(ids(table.fetch_sync(request('id', length=50), db.session, scope=other == 'x')))
+            except SchemaError as refused:
+                assert 'both sent as' in str(refused)
+                assert (names, listed) == (COLLIDING, True)
+                shown.append(shown[0])
+        assert shown[0] == shown[1], (COLLIDING[first], COLLIDING[second])
 
 
 def test_a_list_of_one_limit_takes_no_value_of_the_other(teams_of_two: Session):
