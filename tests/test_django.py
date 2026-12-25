@@ -662,6 +662,21 @@ def test_a_grouped_queryset_keeps_its_filters_beside_what_the_table_computes(rel
         assert 0 < len(given) < book.objects.count()
 
 
+def test_a_place_among_the_groups_of_a_queryset_chooses_the_rows_that_django_gives(relations: None):
+    """PRD-F31: a QuerySet that groups by a tag's name and keeps the second row of each author, beside a window function
+    that the table shows. Catches the tag left out, so that the second book is taken for the second row."""
+    queryset = app().Book.objects.annotate(tag=orm().F('tags__name'), n=count_of('tags'), place=place_of_each_author())
+    table = django_table(app().Book, [Column('id'), Column('own')], annotations={'own': place_of_each_author()})
+    differ = 0
+    for place in (1, 2, 3):
+        given = sorted({each.pk for each in queryset.filter(place=place)})
+        answer = table.fetch_sync(every('id', 'own'), queryset.filter(place=place))
+        assert [row['id'] for row in answer.data] == given
+        plain = app().Book.objects.annotate(place=place_of_each_author()).filter(place=place)
+        differ += given != sorted(each.pk for each in plain)
+    assert differ  # the case is real
+
+
 @pytest.mark.parametrize('mariadb', [False, True])
 def test_a_filter_on_an_aggregate_beside_a_window_function_is_refused_on_mariadb(
     relations: None, monkeypatch: pytest.MonkeyPatch, mariadb: bool
@@ -675,6 +690,9 @@ def test_a_filter_on_an_aggregate_beside_a_window_function_is_refused_on_mariadb
     monkeypatch.setattr('datatables_backend._django.declaration.is_mariadb', lambda _alias: mariadb)
     counted = app().Book.objects.annotate(n=count_of('tags')).filter(n__gt=1)
     answers_as_django(counted)
+    answers_as_django(
+        app().Book.objects.annotate(n=count_of('tags'), place=place_of_each_author())
+    )  # no filter to lose
     placed = counted.annotate(place=place_of_each_author())
     if mariadb:
         with pytest.raises(SchemaError, match='MariaDB can leave out that filter'):
