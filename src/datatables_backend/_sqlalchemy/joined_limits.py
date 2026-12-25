@@ -12,11 +12,9 @@ from sqlalchemy import ColumnElement
 from sqlalchemy import FromClause
 from sqlalchemy import Lateral
 from sqlalchemy import SelectBase
-from sqlalchemy import TextClause
 from sqlalchemy import false
 from sqlalchemy import select
 from sqlalchemy.sql import operators
-from sqlalchemy.sql.elements import BooleanClauseList
 from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import False_
 from sqlalchemy.sql.elements import Grouping
@@ -41,15 +39,10 @@ def grouped[Limit](limit: Limit) -> Limit:
     element = plain_element(limit)
     if element is False:
         return cast('Limit', false())
-    if not isinstance(element, ColumnElement | TextClause) or isinstance(element, True_ | False_):
+    if isinstance(element, True_ | False_):
         return limit  # which SQLAlchemy writes for each database
     whole = cast('ClauseElement', element).self_group(against=operators.and_)
-    return cast('Limit', whole if _stands_alone(whole) else Grouping(cast('_Condition', whole)))
-
-
-def _stands_alone(element: object) -> bool:
-    """Whether ``element`` has its parentheses, or is an ``and_()`` of nothing, which is not written at all."""
-    return isinstance(element, Grouping) or (isinstance(element, BooleanClauseList) and not element.clauses)
+    return cast('Limit', whole if isinstance(whole, Grouping) else Grouping(cast('_Condition', whole)))
 
 
 # -- limits beside a table the library joins ---

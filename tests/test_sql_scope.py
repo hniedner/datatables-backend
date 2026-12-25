@@ -3101,6 +3101,33 @@ def test_a_common_limit_that_answers_everybody_alike_keeps_its_cache(limit: Any)
     assert unknown_part((limit,), frozenset()) is None
 
 
+class lower(FunctionElement[str]):  # noqa: N801  # the name of a function that asks nothing
+    """A function of the app's under a name that is known."""
+
+    type = String()
+    inherit_cache = True
+
+
+ASKING: dict[str, tuple[Any, str]] = {
+    'text': (text('tenant = 1'), 'SQL text in a limit'),
+    'an unknown function': (people.c.tenant == func.asked(), 'the function asked'),
+    'a known name in a schema': (people.c.name == func.app.lower('A'), 'the function lower'),
+    'a known name of the apps own': (people.c.name == lower(), 'the function lower'),
+    'a type that writes a value': (people.c.name == literal('a', type('Writes', (String,), {'bind_expression': None})()), 'the type Writes'),
+    'a type that writes a column': (column('a', type('Reads', (String,), {'column_expression': None})()) == 'a', 'the type Reads'),
+    'a type that stands for another': (people.c.name == literal('a', StandsFor()), 'the type StandsFor'),
+    'an unknown operator': (people.c.name.op('ASKS')('a'), 'the operator ASKS'),
+    'a construct': (Hidden(people.c.id > 0), 'a limit with a Hidden'),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(('limit', 'told'), ASKING.values(), ids=ASKING)
+def test_a_limit_that_may_ask_who_the_user_is_is_told_by_its_parts(limit: Any, told: str):
+    """PRD-C15: each part of a limit that no list of the library's knows. Catches one passed, which only the reading of
+    the SQL would then find, if it shows there. Not through the public API: these do not run on SQLite."""
+    assert told in (unknown_part((people.c.id > 0, limit), frozenset()) or '')
+
+
 @pytest.mark.parametrize(
     ('source', 'named'),
     [
