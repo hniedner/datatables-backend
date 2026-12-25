@@ -30,6 +30,7 @@ from sqlalchemy import ColumnElement
 from sqlalchemy import Date
 from sqlalchemy import DateTime
 from sqlalchemy import Engine
+from sqlalchemy import Enum as SQLEnum
 from sqlalchemy import ForeignKey
 from sqlalchemy import Integer
 from sqlalchemy import LargeBinary
@@ -2130,6 +2131,10 @@ def test_one_value_that_two_types_send_in_two_ways_is_refused(db: Databases):
     made = func.coalesce('2026-12-24', people.c.name)
     with pytest.raises(SchemaError, match='columns of two types'):
         table_of(people, base_filter=made <= day).fetch_sync(request('id'), db.session, scope=made <= now)
+    chosen = bindparam('now', 'Ann', type_=SQLEnum('ann', 'bob'))
+    with pytest.raises(SchemaError, match='columns of two types'):
+        limit = people.c.name == bindparam('now', 'Ann', type_=String())
+        table_of(people, base_filter=people.c.name == chosen).fetch_sync(request('id'), db.session, scope=limit)
     alike = (
         people.c.id < bindparam('most', 3, type_=Integer),
         people.c.tenant < bindparam('most', 3, type_=BigInteger),

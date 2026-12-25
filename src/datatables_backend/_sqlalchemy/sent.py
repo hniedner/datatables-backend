@@ -26,33 +26,26 @@ def written_out(compiled: Compiled) -> tuple[str, str | None]:
     are SQLAlchemy's own last form of them (``construct_expanded_state``), taken whole and never picked out by a name: a
     name may be escaped for the driver, shared or missing, and a value left out would show one user another's total.
     Where the SQL marks a value by its place alone (``?``), the names in the order of their places say which goes where.
-    The type of each value stands beside them, and what a type of the app's makes of one now, as its Python may read who
-    asks. None for the text where a value has no exact one."""
+    What each value's type makes of it stands beside them (``_by_type``). None for the text where a value has no exact
+    one."""
     state = cast('SQLCompiler', compiled).construct_expanded_state()
     given = cast('Mapping[str, object]', state.parameters)
     return state.statement, exact_json([state.positiontup, sorted(given.items()), _by_type(compiled)])
 
 
 def _by_type(compiled: Compiled) -> list[object]:
-    """The type of each value of ``compiled`` in their order, and of an app's type what it makes of the value."""
+    """What the type of each value of ``compiled`` makes of it, in their order: an app's type may read who asks, and two
+    types may send one value in two ways."""
     binds = cast('Mapping[BindParameter[object], str]', getattr(compiled, 'bind_names', {}))
     values = cast('Mapping[str, object]', compiled.construct_params(escape_names=False))
-    return [
-        [type(bind.type).__qualname__, _made(bind, values[name], compiled.dialect)]
-        if _is_the_apps(bind)
-        else repr(bind.type)
-        for bind, name in binds.items()
-    ]
-
-
-def _is_the_apps(bind: BindParameter[object]) -> bool:
-    return any(map(is_of_the_app, types_within(bind.type)))
+    return [[type(bind.type).__qualname__, _made(bind, values[name], compiled.dialect)] for bind, name in binds.items()]
 
 
 def _made(bind: BindParameter[object], value: object, dialect: Dialect) -> object:
-    """What the app's type of ``bind`` makes of ``value``; the bind itself, which has no exact text, where the type
+    """What the type of ``bind`` makes of ``value``; the bind itself, which has no exact text, where a type of the app's
     writes it into the SQL as its Python likes (``literal_execute``)."""
-    return bind if bind.literal_execute else sent_as(bind, value, dialect)
+    written = bind.literal_execute and any(map(is_of_the_app, types_within(bind.type)))
+    return bind if written else sent_as(bind, value, dialect)
 
 
 def sent_as(bind: BindParameter[object], value: object, dialect: Dialect) -> object:

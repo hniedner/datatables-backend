@@ -124,7 +124,10 @@ def _is_sent_alike(one: _Meant, other: _Meant, dialect: Dialect) -> bool:
     (bind, value), (again, _) = one, other
     if bind.type is again.type or callable(value):
         return True
-    return sent_as(bind, value, dialect) == sent_as(again, value, dialect)
+    try:
+        return bool(sent_as(bind, value, dialect) == sent_as(again, value, dialect))
+    except Exception:  # what one of the types does not take, or no bool, as of two arrays
+        return False
 
 
 def _refuse_names_sent_alike(compiled: Compiled) -> None:
