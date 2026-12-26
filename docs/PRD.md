@@ -2277,7 +2277,7 @@ Step 2 reads the stored table that holds both the key and the vector (the model'
 and is left out where a found row could not be told from another or no index bounds the reading: where the key and the
 vector are not columns of one table (a computed vector, SQL text of the app's, a forward path or an annotation), or the
 database does not hold the key unique there on its own (by a valid unique index of that column alone, without a WHERE
-clause and not deferrable, whatever the `Table` declares; the `parent_key` of child vectors needs none), for a distinct or grouped QuerySet, a child source
+clause and not deferrable, whatever the `Table` declares; the `parent_key` of child vectors needs none), for a distinct QuerySet, a table that aggregates, a child source
 that counts as filtered, and a table without a valid HNSW or IVFFlat index of the declared distance over `vector_type`
 without a WHERE clause, on the column itself or, under `'halfvec'`, on its cast to `halfvec(dimensions)`. Both indexes are looked up in the catalogue by one statement of each query that would run step 2, and
 never on a table that sets `max_exact_rows`; on a partitioned table they are the ones on the table itself, valid once every partition has its own, and a table that others inherit

@@ -8104,7 +8104,7 @@ def grouped(every: Any) -> Any:
         pytest.param({}, lambda every: every, ['count 6', 'index'], id='no filter'),
         pytest.param({}, lambda every: every.filter(team='crimson'), PROBED, id="the QuerySet's filter"),
         pytest.param({}, lambda every: every.filter(team='crimson').distinct(), EXACT, id='a distinct QuerySet'),
-        pytest.param({}, grouped, EXACT, id='a grouped QuerySet'),
+        pytest.param({}, grouped, PROBED, id='a grouped QuerySet, read by its keys'),
         pytest.param({'field': 'twin'}, lambda every: every.filter(team='crimson'), EXACT, id='an annotation'),
     ],
 )
@@ -8119,7 +8119,7 @@ def test_djangotable_probes_the_table_of_the_models_own_vector_field(  # noqa: P
     """PRD-C21, PRD-D25 (#704): DjangoTable's source is Django's SQL, whose filter SQLTable cannot read: a QuerySet
     without one draws from the index as today; under one, the model's table is probed past it, then the answer is
     exact, without a probe where no table holds the vector (an annotation) or the source is computed in full
-    (`distinct()`, an aggregate). Catches every QuerySet taken for a filtered one, or none, and a probe over the
+    (`distinct()`). Catches every QuerySet taken for a filtered one, or none, and a probe over the
     filtered rows."""
     from django.db.models import F
 
