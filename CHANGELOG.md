@@ -80,12 +80,15 @@ asks the database who the user is. In a `DjangoTable` SQL text keeps its cache, 
 **Known limits.** The library cannot see
 
 - `scope=user.tenant and {...}`, which is `None` for a user whose tenant is `None`, and shows every row;
+- `scope=literal(1, Boolean)`: a 1 that your own code declares a Boolean is no limit and shows every row, as `literal(True)` would, which is refused. Only your code can write it, no request. Write `true()` where you mean every row; the next release refuses this form too;
 - a condition that SQLAlchemy itself leaves out: `Doc.shares.and_(Share.user_id == me).any()` shows every shared document; write `Doc.shares.any(Share.user_id == me)`;
 - a view, row-level security, a temporary table, a role, a search path or a time zone that differs by user, a function written without parentheses (Oracle's `app_ctx.tenant`, PostgreSQL's `docs.visible`), or a condition that a `before_cursor_execute` or `do_execute` listener or a dialect of your own adds: use no cache on such a table;
 - an `exists()` that compares with no column of the source: it holds for every row or for none;
 - two limits that join the same table, as `shares.c.doc_id == docs.c.id` in both: they look at one row of it, and leave out a document that two rows of it let through. Use `docs.c.id.in_(select(...))` in one. The same holds for a limit and the condition of a `full_text_search`: a search then finds less;
 - a `unique_key` that two tenants share, by which a chunk table finds the other tenant's chunks;
 - a fault of the database: Oracle leaves out rows of `(a OR b) IS NULL` ([the form that works](docs/databases.md#a-or-b-is-null-leaves-out-rows-on-oracle)).
+
+And one request still fails instead of telling the user why: on DuckDB, a `VarInt` column compared with a whole number of 2^128 or more, or below -2^127, raises the driver's error, as in 2.8.1. It shows no wrong row, and the session goes on. The next release answers it with `invalid_number`.
 
 So try each table as two users with different rows: compare the rows, `recordsTotal`, `recordsFiltered` and the option lists, and do it twice where the table has a cache.
 
