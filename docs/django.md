@@ -185,6 +185,7 @@ mistake in its declaration, and when a request is answered for one in the QueryS
   - an argument that is no QuerySet (`TypeError`), or a QuerySet of another model;
   - a sliced, combined or `values()` QuerySet, and one that joins over a many-valued relation without `.distinct()`;
   - on MariaDB, a QuerySet that filters on an aggregate and has a window function too: MariaDB 12.3 can leave that filter out, in Django alone too. Filter by the keys, `pk__in=[row.pk for row in counted]`;
+  - a QuerySet with SQL text or an aggregate whose own `annotate()` or `extra(select=...)` names a column `col1`, `col2` and so on, as Django does itself: give it another name;
   - a database other than SQLite, PostgreSQL, MySQL and MariaDB: answer the table from SQLAlchemy as below.
 
 ## Limits
@@ -195,6 +196,8 @@ mistake in its declaration, and when a request is answered for one in the QueryS
 - **Values as the database holds them.** Rows skip Django's converters (`from_db_value`), which is why such fields are
   refused. On SQLite, MySQL and MariaDB a datetime comes back naive, in UTC, as `SQLTable` gives it, where the ORM
   gives it aware; on PostgreSQL it is aware when `USE_TZ` is true.
+- **An aggregate or a window function compared with an empty list,** `annotate(n=Count('tags')).filter(n__in=[])`, raises Django's `EmptyResultSet` and shows nothing: pass `Model.objects.none()` where the list may be empty. A list of keys or of a field's values may be empty.
+- **A QuerySet with an `order_by()` over a many-valued relation** is refused, as one that repeats rows, once Django has run it or written its SQL (`list(rows)`, `str(rows.query)`): pass `rows.order_by()`, as the request orders the rows.
 - **The primary key breaks ties.** Every order ends on the model's primary key, or on `unique_key`. A model whose
   primary key is not unique in its rows (an unmanaged model over a view) is not supported: declare a `unique_key`
   whose values are.

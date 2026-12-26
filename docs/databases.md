@@ -466,6 +466,16 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 ## MariaDB
 
+### Two lists of keys over a source that groups can lose rows
+
+- **What you see:** a `SQLTable` whose source is a subquery with a `GROUP BY`, under two conditions
+  `rows.c.id.in_(select(...))`, showed 1 row while both counts said 7, and option lists lacked values. No other row is
+  shown. SQLAlchemy alone gives the same 1 row for the ordered statement. `SET optimizer_switch='split_materialized=off'`
+  on the connection gave all 7.
+- **How it is known:** MEASURED 2026-12-25 on MariaDB 12.3.3, in 2 of 6,864 random requests; MySQL 8.4 and Oracle 23
+  gave none.
+- **Requirement:** PRD-F31.
+
 ### The default collation ignores trailing spaces and accents
 
 - **What you see:** MariaDB 12.3's default collation, `utf8mb4_uca1400_ai_ci`, is PAD SPACE and accent-insensitive,
