@@ -77,7 +77,13 @@ asks the database who the user is. In a `DjangoTable` SQL text keeps its cache, 
 
 **What is guaranteed, and what is not.** The library guarantees what it puts together: each whole limit beside the other limit, the user's search and filters, the counts, the lists, the caches and the values it sends. What you join yourself, in your own `and_()`, `not_()` or `where()`, SQLAlchemy and your database decide, with this library or without: `text("tenant = tenant")` limits nothing, and nobody is told. There the library refuses what it can see (the table above) and does not find every mistake. So write one `text()` for each limit and pass it alone, or use SQLAlchemy's columns.
 
-**Known limits.** The library cannot see
+**Known limits.**
+
+**Wrong answer without an error, also in your own limits: the day 9999-12-31 through asyncpg.** asyncpg sends that day, which many tables use for "no end", as PostgreSQL's `infinity`, with SQLAlchemy alone too, and with every version of this library. You are hit if you read a `Date` column through asyncpg whose rows hold the
+plain day, because SQL, a migration, psycopg or another program stored it. A `scope` or `base_filter` such as `docs.c.until < date(9999, 12, 31)` then **shows the open rows that it is to hide**, and a user's filter that reaches the day finds too few rows or too many. Write the limit with `date(9999, 1, 1)`, which is right however
+the rows were stored, or read the table through psycopg. [A query that tells whether you are hit](docs/databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity). The next release deals with it first.
+
+The library cannot see
 
 - `scope=user.tenant and {...}`, which is `None` for a user whose tenant is `None`, and shows every row;
 - `scope=literal(1, Boolean)`: a 1 that your own code declares a Boolean is no limit and shows every row, as `literal(True)` would, which is refused. Only your code can write it, no request. Write `true()` where you mean every row; the next release refuses this form too;
@@ -88,7 +94,15 @@ asks the database who the user is. In a `DjangoTable` SQL text keeps its cache, 
 - a `unique_key` that two tenants share, by which a chunk table finds the other tenant's chunks;
 - a fault of the database: Oracle leaves out rows of `(a OR b) IS NULL` ([the form that works](docs/databases.md#a-or-b-is-null-leaves-out-rows-on-oracle)).
 
-And one request still fails instead of telling the user why: on DuckDB, a `VarInt` column compared with a whole number of 2^128 or more, or below -2^127, raises the driver's error, as in 2.8.1. It shows no wrong row, and the session goes on. The next release answers it with `invalid_number`.
+Some requests still fail with the database's error instead of an answer, as in 2.8.1. They show no wrong row, and the next release answers them:
+
+- in a `DjangoTable` on PostgreSQL with psycopg 3, a filter for the smallest number of a column's type: -32768, -2147483648 or -9223372036854775808. Set `'OPTIONS': {'server_side_binding': True}` in `DATABASES`;
+- on PostgreSQL, `=`, `!=`, a list entry or a pane selection on a column of SQLAlchemy's `Interval`. Declare it with `INTERVAL` of `sqlalchemy.dialects.postgresql`;
+- on DuckDB, a `VarInt` column compared with a whole number of 2^128 or more, or below -2^127.
+
+Two small ones: on OpenSearch and Elasticsearch a sort mixes rows without a value with rows that hold -2147483648; on SQLite a `Time` cell shows `12:30:00`, and `=` finds it only as `12:30:00.000000`.
+
+A time limit of the server's, as the guide advised, does not end the wait on a dead network, and cancelling a request on SQL Server's async driver can crash the process, both without this library too: [what to set for each driver](docs/usage.md#a-route-that-strangers-can-reach).
 
 So try each table as two users with different rows: compare the rows, `recordsTotal`, `recordsFiltered` and the option lists, and do it twice where the table has a cache.
 

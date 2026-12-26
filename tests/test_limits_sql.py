@@ -19,6 +19,7 @@ from contextlib import AbstractContextManager
 from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import replace
+from datetime import date
 from functools import partial
 from importlib import import_module
 from itertools import product
@@ -66,7 +67,9 @@ from sqlalchemy import text
 from sqlalchemy import true
 from sqlalchemy import tuple_
 from sqlalchemy import type_coerce
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import Session
 from sqlalchemy.orm import aliased
 from sqlalchemy.orm import foreign
 from sqlalchemy.orm import registry
@@ -75,6 +78,7 @@ from sqlalchemy.orm import with_loader_criteria
 from sqlalchemy.sql.functions import FunctionElement
 
 from datatables_backend import Column
+from datatables_backend import DTResponse
 from datatables_backend import FullTextSearch
 from datatables_backend import OptionsCache
 from datatables_backend import SchemaError
@@ -1291,3 +1295,66 @@ def test_a_value_given_by_a_callable_is_read_after_a_plain_one(leg: Leg):
     first = and_(docs.c.tenant.is_distinct_from(one), docs.c.id > 0)
     second = and_(docs.c.tenant.is_distinct_from(1), docs.c.id > least)
     assert shown(leg, first, second) == [kept, kept]
+
+
+#: The rows of `_open_ended`: the ended ones, and the open ones, which hold the last day
+PAST, LASTING = [1, 2], [3, 4]
+
+
+def _open_ended(session: Session, last: str) -> Table:
+    """A table whose open rows hold ``last`` as their last day: the plain day, as SQL, a migration or psycopg stores it, or
+    PostgreSQL's `infinity`, which asyncpg stores for Python's `date.max`."""
+    stamps = Table(
+        'dtb_test_stamps',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('until', Date),
+    )
+    stamps.create(session.connection())
+    session.execute(stamps.insert(), [{'id': key, 'until': date(2024, 3, key)} for key in (*PAST, *LASTING)])
+    if session.get_bind().dialect.name == 'postgresql':
+        written = text('UPDATE dtb_test_stamps SET until = CAST(CAST(:last AS VARCHAR) AS DATE) WHERE id > 2')
+        session.execute(written, {'last': last})  # as text: asyncpg would send the day itself as infinity
+    elif last == 'infinity':
+        pytest.skip('only PostgreSQL has the date infinity')
+    else:
+        session.execute(stamps.update().where(stamps.c.id > 2).values(until=date.max))
+    return stamps
+
+
+def _ids(response: DTResponse) -> list[Any]:
+    return [row['id'] for row in response.data]
+
+
+@pytest.mark.parametrize('last', ['9999-12-31', 'infinity'])
+@pytest.mark.parametrize('mode', ['sync', 'async'])
+async def test_a_limit_by_the_first_day_of_the_last_year_tells_open_rows_from_ended_ones(
+    session: Session, async_session: AsyncSession, last: str, mode: str
+):
+    """PRD-F31, as docs/usage.md advises: a limit that compares with 9999-01-01 hides the open rows, or the ended ones,
+    whichever way the last day is stored and through every driver, asyncpg among them, which sends 9999-12-31 itself as
+    `infinity`. Catches the guide's way around showing a row that the limit is to hide."""
+    if mode == 'sync':
+        stamps = _open_ended(session, last)
+    else:
+        stamps = await async_session.run_sync(partial(_open_ended, last=last))
+    shown, year = SQLTable(stamps, [Column('id')], unique_key='id'), date(9999, 1, 1)
+    for scope, expected in ((stamps.c.until < year, PAST), (stamps.c.until >= year, LASTING)):
+        if mode == 'sync':
+            response = shown.fetch_sync(request('id'), session, scope=scope)
+        else:
+            response = await shown.fetch(request('id'), async_session, scope=scope)
+        assert (_ids(response), response.recordsTotal) == (expected, 2)
+
+
+async def test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity(async_session: AsyncSession):
+    """PRD-F31, today's result of the driver, which docs/usage.md warns of: asyncpg sends Python's `date.max` as
+    `infinity`, so a limit `until < 9999-12-31` shows the open rows that hold the plain day, with SQLAlchemy alone as
+    through the table. A failure here says that the driver or the library sends the day itself: correct the warning."""
+    if async_session.get_bind().dialect.driver != 'asyncpg':
+        pytest.skip('only asyncpg sends the last day as infinity')
+    stamps = await async_session.run_sync(partial(_open_ended, last='9999-12-31'))
+    ended = stamps.c.until < date.max
+    response = await SQLTable(stamps, [Column('id')]).fetch(request('id'), async_session, scope=ended)
+    alone = (await async_session.scalars(select(stamps.c.id).where(ended).order_by(stamps.c.id))).all()
+    assert _ids(response) == list(alone) == [*PAST, *LASTING]

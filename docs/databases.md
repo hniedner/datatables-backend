@@ -45,6 +45,47 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `tests/test_sql.py` (`test_a_condition_that_reaches_the_last_day_has_no_upper_bound`) pins; not run with such a row.
 - **Requirement:** PRD-F24.
 
+### asyncpg sends the day 9999-12-31 as `infinity`
+
+- **What you see:** a wrong answer without an error. asyncpg writes Python's `date.max`, 9999-12-31, as PostgreSQL's
+  `infinity`, and `date.min`, 0001-01-01, as `-infinity`, whoever calls it. `infinity` is after every day, so a `Date`
+  column that holds the plain day never equals it. In a filter of a user's, `=`, `>=` and a list entry of 9999-12-31,
+  and `>` 9999-12-30, leave its rows out, and `!=` and `<` it take them in. In a `base_filter` or a `scope` of yours,
+  `until < date(9999, 12, 31)` shows rows it is to hide.
+- **Who is hit:** an app on `postgresql+asyncpg` with a `Date` column whose rows were stored with the plain day by
+  something else: SQL, a migration, psycopg, another program. Rows that asyncpg stored hold `infinity`, and every
+  comparison through asyncpg is right; psycopg cannot read those rows (`DataError`). A `DateTime` column is not hit.
+  Count both kinds, with your table and column:
+
+  ```sql
+  SELECT count(*) FILTER (WHERE until = '9999-12-31') AS plain_day,
+         count(*) FILTER (WHERE until = 'infinity') AS infinity
+  FROM docs;
+  ```
+
+  With 0 under `plain_day` you are not hit. With both above 0, no comparison with that day is right through asyncpg.
+- **What to do:** in a limit compare with 9999-01-01 ([the guide](usage.md#a-filter-per-user-pass-it-to-fetch)), which
+  is right for both kinds. For the users' filters, read the table through psycopg where every row holds the plain day;
+  through asyncpg a user finds the open rows by `>=` 9999-12-30.
+- **Example:** 13 rows, 4 of which hold the day: the scope `until < date(9999, 12, 31)` shows 13 rows through asyncpg
+  and 9 through psycopg; `until < date(9999, 1, 1)` shows 9 through both.
+- **How it is known:** RUN 2026-12-26 (asyncpg 0.32.0, SQLAlchemy 2.1.10, PostgreSQL 18), the query above too, for
+  rows stored both ways. `tests/test_limits_sql.py` pins the way around
+  (`test_a_limit_by_the_first_day_of_the_last_year_tells_open_rows_from_ended_ones`) and the driver's own result
+  (`test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity`).
+- **Requirement:** PRD-F24, PRD-F31.
+
+### `DjangoTable` with psycopg 3 fails for the smallest number of a column's type
+
+- **What you see:** a filter, a list entry or a pane selection of -32768 on a `smallint`, -2147483648 on an `integer` or
+  -9223372036854775808 on a `bigint` raises Django's `DataError` ("integer out of range"). Django writes the value into
+  the SQL, and PostgreSQL reads `-2147483648::integer` as the negative of a number that does not fit. `SQLTable` is not
+  hit.
+- **What to do:** let the server bind the values: `'OPTIONS': {'server_side_binding': True}` in `DATABASES`.
+- **How it is known:** RUN 2026-12-26 on PostgreSQL 18 with Django 6.1.4 and psycopg 3.3.9, with and without the option,
+  on an `integer` column; the other two without it.
+- **Requirement:** PRD-F25, PRD-R8.
+
 ### A `real` of a million or more is searched by its binary value
 
 - **What you see:** PostgreSQL writes a `real` of a million or more with an exponent (`1.234567e+06`), so the library
@@ -1515,15 +1556,18 @@ This is a limit of the databases, not of the library: the library sends the numb
 - **What you see:** an interval column (SQLAlchemy's `Interval`, PostgreSQL's `INTERVAL`) is a string (PRD-D8), and a
   search matches the text the database casts it to. PostgreSQL stores an interval and writes it as `1 day 02:00:00`;
   the other databases have no interval type, so SQLAlchemy stores the date-time that far after 1970-01-01, and its
-  text is matched: `1970` finds every row there. On PostgreSQL, an exact match (`=`) with a text that is not an
-  interval is sent to the database, which may refuse it. Declare the column `searchable=False` if a
+  text is matched: `1970` finds every row there. On PostgreSQL an exact match (`=`, `!=`, a list entry, a pane
+  selection) on a column of SQLAlchemy's `Interval` raises the database's error, also for `1 day`: declare the column
+  with `INTERVAL` of `sqlalchemy.dialects.postgresql`, where it works, and a text that is no interval finds nothing.
+  Declare the column `searchable=False` if a
   search on it would mislead, or declare an expression that yields a number from it, such as its seconds, as `number`.
 - **Example:** an `Interval` column holding 1 day 2 hours is matched as `1970-01-02 02:00:00.000000` on SQLite, so
   the global search `1970` finds it, and as `1 day 02:00:00` on PostgreSQL, where it does not.
 - **How it is known:** RUN 2026-11-30 on SQLite 3.53.1 (`1970` finds every row); that every database answers a global
   search and `contains` without failing is pinned by `tests/test_sql.py`
   (`test_an_interval_column_declared_a_string_or_a_boolean_or_undeclared_answers_as_a_string`), which every SQL job of
-  CI runs. The texts on PostgreSQL, MySQL and SQL Server, and the refusal of `=`, are INFERRED.
+  CI runs. The exact matches on PostgreSQL are RUN 2026-12-26, through psycopg and asyncpg. The texts on MySQL and SQL
+  Server are INFERRED.
 - **Requirement:** PRD-D8, PRD-D22.
 
 ### A fraction on a `TypeDecorator` over an integer is compared as a float
@@ -2890,7 +2934,8 @@ in CI) unless an entry says otherwise.
 
 - **What you see:** the library's own limit: a slow query runs until the engine answers, unless the engine or the
   driver is set to stop it. When it is stopped, `fetch` raises (it is not a user error). How a page answers that is in
-  [usage.md](usage.md#slow-queries-and-timeouts).
+  [usage.md](usage.md#slow-queries-and-timeouts). A setting of the server's does not end the wait on a network that is
+  dead: [what to add for each driver](usage.md#a-route-that-strangers-can-reach).
 
   | Engine | Setting | Unit | When it fires |
   |---|---|---|---|

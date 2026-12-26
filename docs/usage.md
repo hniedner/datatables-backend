@@ -79,6 +79,23 @@ aiosqlite offer no such setting: use a sync engine and `fetch_sync` for such a r
 - **Elasticsearch:** `Elasticsearch(hosts, request_timeout=5)`. The cluster ends a search when its client closes the connection.
 - On both, `search.default_search_timeout` is not enough: it did not end a search that spent its time on the search texts themselves.
 
+**On PostgreSQL, MySQL and MariaDB these limits do not end the wait on a dead network,** as when a firewall drops the packets, or a server is gone without closing its connections. They work in the server, which your app then no longer hears: a request waited until the
+network was back, with SQLAlchemy and the driver alone too. Set a limit of the client's beside them, longer than the server's. SQL Server's async driver has none that holds:
+
+| Driver | What to add | The request ended after |
+| --- | --- | --- |
+| psycopg, psycopg2, sync and async | `connect_args={'options': '-c statement_timeout=5000', 'keepalives_idle': 5, 'keepalives_interval': 2, 'keepalives_count': 3, 'tcp_user_timeout': 10000}` | 10 to 12 s |
+| asyncpg | `connect_args={'server_settings': {'statement_timeout': '5000'}, 'command_timeout': 10}`; it raises Python's `TimeoutError`, no `DBAPIError` | 12 s |
+| PyMySQL, mysqlclient | `'read_timeout': 10` in the `connect_args`, or in Django's `OPTIONS` | 10 s |
+| aiomysql, which has no such setting | `async with asyncio.timeout(10):` around `await table.fetch(...)` | 10 s |
+| aioodbc | nothing helped in the app: between two requests it waited longer than 150 s. Use pyodbc and `fetch_sync` | |
+| pyodbc, python-oracledb, PyMongo, the search clients | nothing: the limits above are the client's own | 5 to 15 s |
+
+The app then gets an error for that request, and its next request on a network that is back is answered. `tcp_user_timeout` works on Linux alone. The line of psycopg does not end the wait for a database that hangs while its machine still answers; a limit on the request in your proxy does for the user. The lines were tried on 2026-12-26 on Linux through SQLAlchemy, with the packets dropped between two requests and in the middle of one; those of python-oracledb, PyMongo and the search clients with a network that held everything back.
+
+**Do not cancel a request on SQL Server's async driver, aioodbc,** by `asyncio.timeout`, `asyncio.wait_for` or `task.cancel()`: 2 of 36 cancelled requests ended the whole process with a crash inside the driver, and so did 2 of 30 of SQLAlchemy's own statements, without this library. Where requests are cancelled, use a sync engine
+and `fetch_sync`. A user who leaves the page cancels nothing with FastAPI on uvicorn.
+
 The tests run the blocks above on each server they run on; the other lines were tried on 2026-12-24. More about each is in [databases.md](databases.md#the-library-sets-no-timeout-each-engine-has-its-own).
 
 ## A shared total cache
@@ -145,7 +162,14 @@ parameters may have any names. With coroutine methods it is an
 `put` is a coroutine function, at the first store call when a plain method returns an awaitable.
 
 ```python
-class RedisTotals:  # an AsyncTotalStore; `redis` is a redis.asyncio.Redis client
+from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
+
+redis = Redis(host='localhost', socket_timeout=1, socket_connect_timeout=1, retry=Retry(NoBackoff(), 1))
+
+
+class RedisTotals:  # an AsyncTotalStore
     async def get(self, key: str) -> int | None:
         value = await redis.get(f'dtb:{key}')  # bytes, or None; int(b'12') works
         return None if value is None else int(value)
@@ -157,7 +181,10 @@ class RedisTotals:  # an AsyncTotalStore; `redis` is a redis.asyncio.Redis clien
 users = SQLTable(users_table, columns, total_cache=RedisTotals())
 ```
 
-With the sync client (`redis.Redis`), the same methods without `async` and `await` make a `TotalStore` for `fetch_sync`.
+With the sync client (`redis.Redis`, and `Retry` from `redis.retry`), the same methods without `async` and `await` make a `TotalStore` for `fetch_sync`.
+
+**Keep the time limits of the client.** Without a `socket_timeout`, a request waits without end for a Redis that no longer answers. With `socket_timeout=1` alone it waits about 15 s for each call, as redis-py tries again ten times; with the `retry` above
+2 s (MEASURED 2026-12-26, redis-py 8.2.1, sync and async). A draw makes up to two calls.
 
 - The key is an opaque string, a SHA-256 digest; keep it as it is. It may change between releases of this library,
   which gives a miss and never a wrong total.
@@ -580,6 +607,9 @@ mapped by itself has the whole value in `owner.keyword`. `None` is the way to pa
 
 And to get it right:
 
+- **PostgreSQL through asyncpg: do not compare a `Date` column with 9999-12-31, the day many tables use for "no end".** asyncpg sends Python's `date(9999, 12, 31)`, which is `date.max`, as PostgreSQL's `infinity`, with SQLAlchemy alone too. Where the rows hold the plain day, as SQL, a migration, psycopg or
+  another program stores it, `docs.c.until < date(9999, 12, 31)`, `!=` and `not_in()` **show the open rows that the limit is to hide**, and `==`, `>=` and `in_()` show none, without an error. Compare with the first day of that year: `docs.c.until < date(9999, 1, 1)` for what has ended,
+  `docs.c.until >= date(9999, 1, 1)` for what is open. That is right however the rows were stored, with every driver, and the tests run it. [Which of your rows are hit](databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity). `date.min`, 0001-01-01, is sent as `-infinity` in the same way. A `DateTime` column is not hit.
 - Give each request a mapping of its own on OpenSearch and MongoDB. A scope is copied when the request starts to run, and `asyncio.gather` starts later than the loop that filled one mapping for each user.
 - **SQLAlchemy drops a condition without a word** in `Doc.shares.and_(Share.user_id == me).any()`: the `and_()` is left out, and every shared document is shown. Write `Doc.shares.any(Share.user_id == me)`.
 - Build the scope on the server, from the authenticated user, never from the request's parameters: a scope taken from
