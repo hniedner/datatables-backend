@@ -472,6 +472,17 @@ async def test_the_async_fetch_counts_all_rows_always_and_caches_that_count(asyn
     assert (ran_all, counts_then_page(statements)) == ([True], [False])
 
 
+def test_all_rows_of_a_filtered_request_take_the_total_from_the_cache(session: Session):
+    """SPEC-C8.5: all rows are counted afresh only where nothing filters, as that count decides the answer. With a
+    search the filtered count decides it, so the total is the cached 5 after a sixth row. Catches a filtered request for
+    all rows counting the total again."""
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    params = request(*ALL, search={'value': 'red'}, length=-1)
+    assert cached.fetch_sync(params, session).recordsTotal == 5
+    session.execute(people.insert(), EVE)
+    assert cached.fetch_sync(params, session).recordsTotal == 5
+
+
 def test_a_cached_total_is_counted_once_between_two_requests_within_the_ttl(session: Session):
     """SPEC-C14.1: with a search the total is a count of its own; the second request runs the filtered count and the
     page only, and both answer the same total."""

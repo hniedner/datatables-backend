@@ -412,7 +412,7 @@ def test_a_page_beyond_the_result_window_asks_for_the_count_and_never_for_a_page
     query (the total is its reuse, PRD-C8) runs before it, and no page search."""
     client = Client(count=20000)
     response = table.fetch_sync(request(*NAMES, start=9995, length=10), client)
-    refused(response, 'page_out_of_range')
+    assert 'its first 10,000 rows only' in refused(response, 'page_out_of_range')
     assert (response.recordsTotal, response.recordsFiltered) == (20000, 20000)
     assert client.searches == []
     assert client.counts == [{'query': {'bool': {'must': [{'term': {'published': True}}]}}}]
@@ -3086,7 +3086,7 @@ def test_row_hooks_that_are_no_row_hooks_fail_when_the_search_table_is_built():
 def test_a_max_result_window_that_is_no_whole_number_of_at_least_one_fails_when_built(window: Any, error: type):
     """SPEC-C10.7: `0` would refuse every page that is not empty, `True` reads as 1, and `'x'` fails only at the
     first comparison; each found at start-up, naming the argument."""
-    with pytest.raises(error, match='max_result_window'):
+    with pytest.raises(error, match=r'^max_result_window must'):
         SearchTable('docs', COLUMNS, unique_key='id', max_result_window=window)
 
 
@@ -3685,8 +3685,12 @@ def test_a_total_taken_from_a_partial_search_is_never_kept():
 
 @pytest.mark.parametrize(
     ('answer', 'timed_out', 'shards'),
-    [({'_shards': PARTIAL}, False, (2, 1, 1)), ({'timed_out': True}, True, (2, 2, 0))],
-    ids=['a-shard-failed', 'timed-out'],
+    [
+        ({'_shards': PARTIAL}, False, (2, 1, 1)),
+        ({'timed_out': True}, True, (2, 2, 0)),
+        ({'_shards': PARTIAL, 'timed_out': 1}, False, (2, 1, 1)),
+    ],
+    ids=['a-shard-failed', 'timed-out', 'a-shard-failed-timed-out-no-boolean'],
 )
 @pytest.mark.parametrize('through', ['search', 'count', 'async-search'])
 async def test_a_partial_answer_is_logged_once_at_error_naming_the_index_and_the_shard_counts(
@@ -3737,8 +3741,9 @@ def broken(**answer: Any) -> Client:
         (lambda: broken(_shards={'total': 'MARKER_TOTAL', 'successful': 2, 'failed': 0}), ['_shards.total']),
         (lambda: broken(_shards={'total': -1, 'successful': 0, 'failed': 0}), ['_shards.total']),
         (lambda: broken(timed_out='MARKER_TIMED'), ['timed_out']),
+        (lambda: broken(timed_out=1), ['timed_out']),
     ],
-    ids=['no-shards', 'total-not-an-integer', 'total-below-0', 'timed-out-not-a-boolean'],
+    ids=['no-shards', 'total-not-an-integer', 'total-below-0', 'timed-out-not-a-boolean', 'timed-out-1'],
 )
 def test_an_unreadable_answer_raises_and_is_logged_once_naming_the_fields_never_their_values(
     caplog: pytest.LogCaptureFixture, client: Callable[[], Client], unreadable: list[str]
@@ -4431,11 +4436,13 @@ def test_a_kind_on_a_column_that_is_no_number_column_is_a_schema_error_that_name
     [
         pytest.param(
             lambda: IndexColumn('n', type='number', number=cast('Any', 'decimal')),
-            "'decimal'",
+            "number='decimal'",
             'scaled_float',
             id='number',
         ),
-        pytest.param(lambda: IndexColumn('n', text=cast('Any', 'Keyword')), "'Keyword'", 'text+keyword', id='text'),
+        pytest.param(
+            lambda: IndexColumn('n', text=cast('Any', 'Keyword')), "text='Keyword'", 'text+keyword', id='text'
+        ),
         pytest.param(
             lambda: IndexColumn('n', type=cast('Any', ['number']), number='long'),
             "['number']",
@@ -6521,10 +6528,12 @@ async def test_with_no_applied_order_a_row_ranks_at_the_lowest_place_the_cluster
     each row ranks at the lowest place among the list's terms the cluster reports it matched, wherever that place is
     in `matched_queries`: under a normalizer that folds case, `MiXeD` and `mixed` match `MIXED` (place 0) and `mixed`
     (place 4) and rank at 0, in the server's order; `b`, listed twice, ranks at its first place; a key matching
-    nothing is ignored; the names of the app's own queries (`published`, `0`) rank nothing. Catches the first name the
+    nothing is ignored; the names of the app's own queries (`published`, `0`, and two that begin as the list's own do
+    and end in no number) rank nothing. Catches the first name the
     cluster lists taken for the place, a row ranked by its key's own value (SQL's rule: `MiXeD` last), an app's name
     read as a place, and the list's order applied to an order that was skipped (or not to one)."""
-    client = ranked_client(through, SPELLED, fold=str.lower, named=('published', '0'))
+    named = ('published', '0', 'datatables_backend.ranked.x', 'datatables_backend.ranked.²')
+    client = ranked_client(through, SPELLED, fold=str.lower, named=named)
     keys = ['MIXED', 'b', 'nothing', 'b', 'mixed', 'a']
     params = request(*RANKED_NAMES, '', flags={'': {'data': None}}, **spelling)
     response = await fetch_ranked(ranked_table(base_filter=NAMED_PUBLISHED), params, client, keys, scope=NAMED_SCOPE)

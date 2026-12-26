@@ -1041,9 +1041,10 @@ def test_a_hit_the_page_cannot_find_again_is_logged_and_still_counted(caplog: py
     response = vector_table().fetch_sync(request(*NAMES), Cluster(documents), scope=SCOPE, **nearest(SECRET))
     assert (row_keys(response), response.recordsFiltered) == (['k2', 'k3', 'k4'], 4)
     told = [record for record in caplog.records if record.getMessage().startswith('datatables_nearest_rows_lost')]
-    assert [(record.name, record.levelname, getattr(record, 'lost', None)) for record in told] == [
-        ('datatables_backend', 'WARNING', 1)
-    ]
+    assert [
+        (record.name, record.levelname, getattr(record, 'lost', None), getattr(record, 'key_column', None))
+        for record in told
+    ] == [('datatables_backend', 'WARNING', 1, '_id')]
     assert [number for number in ('0.123456789', '0.987654321') if number in logged_text(caplog)] == []
 
 
@@ -1440,7 +1441,12 @@ async def test_a_fitting_mapping_is_read_with_one_call_and_returns_true(
             id='half_float',
         ),
         pytest.param('cosine', mappings({'docs-1': knn_mapping(engine='nmslib')}), ('nmslib',), id='nmslib'),
-        pytest.param('cosine', mappings({'docs-1': knn_mapping(space='l2')}), ("distance='l2'",), id='l2-under-cosine'),
+        pytest.param(
+            'cosine',
+            mappings({'docs-1': knn_mapping(space='l2')}),
+            ('by the space l2', "distance='l2'"),
+            id='l2-under-cosine',
+        ),
         pytest.param(
             'cosine',
             mappings({'docs-1': knn_mapping(space='innerproduct', top=True)}),
@@ -1454,7 +1460,7 @@ async def test_a_fitting_mapping_is_read_with_one_call_and_returns_true(
         pytest.param(
             'cosine',
             mappings({'docs-1': knn_mapping(), 'docs-2': knn_mapping(space='l2')}),
-            ('docs-1', 'docs-2'),
+            ('docs-1', 'docs-2', 'type knn_vector', 'dimension 3', 'data_type float', 'space cosinesimil'),
             id='mapped-two-ways',
         ),
         # each index alone holds no other finding: only the comparison of the two tells
@@ -1472,7 +1478,7 @@ async def test_a_fitting_mapping_is_read_with_one_call_and_returns_true(
                     'docs-2': knn_mapping() | {'method': {'name': 'hnsw', 'space_type': 'cosinesimil'}},
                 }
             ),
-            ('docs-1', 'docs-2', 'engine default'),
+            ('docs-1', 'docs-2', 'engine default,'),
             id='on-an-engine-and-none-named',
         ),
         pytest.param(
@@ -1727,6 +1733,8 @@ async def test_a_refused_call_returns_false_and_logs_one_warning_naming_the_inde
     for record in caplog.records:
         assert 'vector-docs-alias' in record.getMessage(), record.getMessage()
         assert re.search(r'indices:admin/mappings/fields/get\b', record.getMessage()), record.getMessage()
+        told_of = (vars(record)['index'], vars(record)['privilege'])
+        assert told_of == ('vector-docs-alias', 'indices:admin/mappings/fields/get')
         assert 'secret-user' not in repr(vars(record))
 
 
@@ -1740,7 +1748,8 @@ def test_a_mapping_that_reports_no_space_returns_false_and_warns_that_distance_i
     assert check(mappings({'docs-1': knn_mapping(space=None)})) is False
     [record] = caplog.records
     assert (record.levelname, record.getMessage().split(':')[0]) == ('WARNING', 'datatables_vector_search_check')
-    assert 'distance' in record.getMessage(), record.getMessage()
+    assert 'reports no space, so distance is not checked.' in record.getMessage(), record.getMessage()
+    assert (vars(record)['vector_field'], vars(record)['index']) == (FIELD, 'docs-1')
 
 
 def test_a_mapping_of_a_trained_model_returns_false_and_warns_that_dimensions_is_not_checked(
@@ -1753,7 +1762,7 @@ def test_a_mapping_of_a_trained_model_returns_false_and_warns_that_dimensions_is
     assert check(mappings({'docs-1': BY_MODEL})) is False
     [record] = caplog.records
     assert (record.levelname, record.getMessage().split(':')[0]) == ('WARNING', 'datatables_vector_search_check')
-    assert 'dimensions' in record.getMessage(), record.getMessage()
+    assert 'reports no dimension, so dimensions is not checked.' in record.getMessage(), record.getMessage()
 
 
 async def test_the_check_of_a_table_without_vector_search_raises_type_error_before_any_call():
@@ -1826,7 +1835,7 @@ def elastic_error(status: int, reason: str, kind: str = 'query_shard_exception')
 REFUSALS = [
     pytest.param(
         "[script score] queries cannot be executed when 'search.allow_expensive_queries' is set to false.",
-        'search.allow_expensive_queries',
+        'search.allow_expensive_queries to true and',
         id='expensive-queries-not-allowed',
     ),
     pytest.param(
@@ -2481,7 +2490,10 @@ async def test_on_elasticsearch_a_fitting_dense_vector_returns_true_asked_with_i
         pytest.param('cosine', mappings({'docs-1': dense_mapping(element_type='bit')}), ('bit', 'float'), id='bit'),
         pytest.param('cosine', mappings({'docs-1': dense_mapping(index=False)}), ('index', 'true'), id='index-false'),
         pytest.param(
-            'cosine', mappings({'docs-1': dense_mapping(similarity='l2_norm')}), ("distance='l2'",), id='l2_norm'
+            'cosine',
+            mappings({'docs-1': dense_mapping(similarity='l2_norm')}),
+            ('by the similarity l2_norm', "distance='l2'"),
+            id='l2_norm',
         ),
         pytest.param(
             'cosine',
@@ -2510,7 +2522,7 @@ async def test_on_elasticsearch_a_fitting_dense_vector_returns_true_asked_with_i
         pytest.param(
             'cosine',
             mappings({'docs-1': dense_mapping(), 'docs-2': dense_mapping(element_type='bfloat16')}),
-            ('docs-1', 'docs-2', 'type dense_vector'),
+            ('docs-1', 'docs-2', 'maps type dense_vector, dims 3, element_type float, index True, similarity cosine'),
             id='of-two-precisions',
         ),
         pytest.param(  # an index that holds no vector yet reports no `dims` where its mapping sets none
@@ -3540,6 +3552,7 @@ async def test_on_elasticsearch_a_path_that_contradicts_nested_vectors_returns_f
     assert told == ([] if named is None else [('WARNING', 'datatables_vector_search_check')] * 2)
     if named is not None:
         assert [record.getMessage() for record in caplog.records if named not in record.getMessage()] == []
+        assert [vars(record)['vector_field'] for record in caplog.records] == [NESTED_FIELD] * 2
 
 
 @pytest.mark.parametrize('nested_vectors', ['chunks', 'chunks.parts'])
@@ -3619,6 +3632,18 @@ def test_an_index_whose_path_the_answer_leaves_out_is_told_by_its_outermost_fiel
     assert 'no type of chunks in "docs-1"' in told[0], told
 
 
+@pytest.mark.parametrize('kind', ['version', 'wildcard'])
+def test_on_opensearch_nested_vectors_naming_a_field_of_another_type_is_a_schema_error(kind: str):
+    """PRD-D25, PRD-D26: the field `nested_vectors` names is nested only where the mapping says so: one of another type,
+    whatever its name, raises `SchemaError` naming the index and the field. Catches the type taken for a field the index
+    does not map, whose path is only warned about as unchecked."""
+    answer = field_mappings(NESTED_FIELD, {'docs-1': knn_mapping()})
+    outer = {'type': kind, 'properties': {'embedding': knn_mapping()}}
+    client = Mapped(answer, tree={'docs-1': {'mappings': {'properties': {NESTED: outer}}}})
+    with pytest.raises(SchemaError, match=f'"docs-1", {NESTED} is mapped as'):
+        nested_check_table(nested_vectors=NESTED).check_vector_search_sync(cast('Any', client))
+
+
 class FieldMappingOnly:
     """A client whose `indices.get_field_mapping` answers ``answer``, and that has no `field_caps`: an app's own
     wrapper typed by `VectorMappingClient` alone."""
@@ -3642,6 +3667,7 @@ def test_a_dotted_field_on_a_client_without_field_caps_is_checked_but_its_path_a
     told = [record.getMessage() for record in caplog.records if 'field_caps' in record.getMessage()]
     assert len(told) == 1, told
     assert 'nested_vectors' in told[0], told
+    assert [vars(record)['index'] for record in caplog.records if 'field_caps' in record.getMessage()] == ['docs']
     wrong = FieldMappingOnly(field_mappings(NESTED_FIELD, {'docs-1': knn_mapping(5)}))
     with pytest.raises(SchemaError, match='dimension'):
         searched.check_vector_search_sync(cast('Any', wrong))
@@ -3671,6 +3697,8 @@ def test_a_refused_field_caps_leaves_the_path_unchecked_and_the_mapping_checked(
     told = [record.getMessage() for record in caplog.records]
     assert len(told) == 2, told
     assert all('indices:data/read/field_caps' in message for message in told), told
+    fields = [(vars(record)['index'], vars(record)['privilege']) for record in caplog.records]
+    assert fields == [('docs', 'indices:data/read/field_caps')] * 2
 
 
 #: A fitting nested mapping, as `get_field_mapping` and `field_caps` read it
@@ -4177,6 +4205,7 @@ def test_the_fields_are_read_by_one_script_score_search_of_the_pages_documents_a
         pytest.param('inner_product', 1.0, 0.0, id='an-inner-product-of-0'),
         pytest.param('inner_product', 0.25, 3.0, id='a-negative-inner-product-negated'),
         pytest.param('inner_product', 0.0, None, id='an-infinitely-negative-inner-product-none'),
+        pytest.param('l2', True, None, id='a-boolean-none'),
     ],
 )
 def test_each_score_of_the_fields_search_is_read_back_into_the_distance_it_stands_for(
@@ -5232,7 +5261,8 @@ async def test_on_elasticsearch_the_check_tries_the_script_with_one_search_of_no
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     for result, indices in await both_checks(vector_table(vector=declared)):
         assert result is True
-        assert [(is_scripted(body), body['size']) for body in indices.searches] == [(True, 0)]
+        asked = {'query': {'ids': {'values': ['datatables_backend']}}, 'script': {'source': '1.0'}}
+        assert indices.searches == [{'size': 0, 'query': {'script_score': asked}}]
     assert told(caplog) == []
 
 

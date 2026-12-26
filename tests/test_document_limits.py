@@ -117,6 +117,8 @@ _ANY: dict[str, list[dict[str, Any]]] = {
         {'$expr': {}},
         {'$expr': {'$and': []}},
         {'$expr': {'owner': 7}},
+        # An object of two fields is no operator, even where its first name reads as one
+        {'$expr': {'$eq': ['$tenant', 1], 'owner': 7}},
         {'$expr': {'$and': [{'owner': 7}]}},
         {'$expr': {'$or': [{'$eq': ['$owner', 7]}, {'tenant': 1}]}},
         {'$expr': {'$literal': True}},
@@ -152,6 +154,8 @@ _ANY: dict[str, list[dict[str, Any]]] = {
         {'pinned': {'ids': ['1'], 'organic': {'bool': {}}}},
         {'function_score': {'functions': []}},
         {'bool': {'should': [{'term': {'a': 1}}, {'bool': {'filter': []}}]}},
+        # As read from a settings file: its texts equal the library's own names without being the same objects
+        json.loads('{"function_score": {"boost": 2}}'),
     ],
 }
 
@@ -202,6 +206,8 @@ async def test_an_or_of_no_list_is_refused_with_the_argument_named(limit: dict[s
         {'tenant': 1, '$expr': {'$and': [{'$eq': ['$owner', 2]}, {'$or': [{'$eq': ['$level', 2]}, True]}]}},
         {'tenant': 1, '$expr': {'$or': True}},
         {'readers': {'$elemMatch': {'level': 1, '$or': [{'user': 1}, {}]}}},
+        # A field whose name sorts before every operator's
+        {'tenant': 1, '#readers': {'$elemMatch': {'$or': [{'user': 1}, {}]}}},
         {'readers': {'$all': [{'$elemMatch': {'user': 1}}, {'$elemMatch': {'level': 1, '$or': [{'user': 1}, {}]}}]}},
         {'tenant': 1, 'readers': {'$elemMatch': {'parts': {'$elemMatch': {'level': 1, '$or': [{}, {'user': 1}]}}}}},
     ],
@@ -220,6 +226,8 @@ async def test_an_or_with_a_part_that_asks_for_nothing_is_refused_beside_another
     [
         {'$comment': 'x', 'tenant': 1},
         {'$expr': {'$eq': ['$tenant', 1]}},
+        {'$expr': {'$ne': ['$tenant', 1]}},
+        {'tenant': 1, '$expr': {'$and': [True]}},
         {'$expr': '$visible'},
         {'readers': {'$elemMatch': {'user': 1}}},
         {'levels': {'$elemMatch': {'$gt': 1}}},

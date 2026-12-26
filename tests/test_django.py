@@ -683,22 +683,37 @@ def test_a_filter_on_an_aggregate_beside_a_window_function_is_refused_on_mariadb
 ):
     """PRD-F31: MariaDB 12.3 can leave the filter out of a QuerySet that has both, and which rows it then gives turns on
     the order. Catches these rows shown, and the QuerySet refused on the others."""
-    from datatables_backend._django import connection
-
-    if DJANGO_ON_MYSQL and connection.is_mariadb('default'):
+    if DJANGO_VENDOR == 'mariadb':  # the library asks the server, which must say so
         mariadb = True
-    monkeypatch.setattr('datatables_backend._django.declaration.is_mariadb', lambda _alias: mariadb)
+    elif mariadb:  # else the library asks the database, which is no MariaDB
+        monkeypatch.setattr('datatables_backend._django.declaration.is_mariadb', lambda _alias: True)
     counted = app().Book.objects.annotate(n=count_of('tags')).filter(n__gt=1)
     answers_as_django(counted)
     answers_as_django(
         app().Book.objects.annotate(n=count_of('tags'), place=place_of_each_author())
     )  # no filter to lose
-    placed = counted.annotate(place=place_of_each_author())
-    if mariadb:
-        with pytest.raises(SchemaError, match='MariaDB can leave out that filter'):
-            books_table().fetch_sync(every(*NAMES), placed)
-    else:
-        answers_as_django(placed)
+    shown = counted.annotate(place=place_of_each_author())
+    filtered_on = counted.alias(place=place_of_each_author()).filter(place=1)  # the window in the filter alone
+    for placed in (shown, filtered_on):
+        if mariadb:
+            with pytest.raises(SchemaError, match='MariaDB can leave out that filter'):
+                books_table().fetch_sync(every(*NAMES), placed)
+        else:
+            answers_as_django(placed)
+
+
+def test_a_database_the_table_does_not_answer_from_is_refused_naming_it(
+    relations: None, monkeypatch: pytest.MonkeyPatch
+):
+    """PRD-J1: as SQL Server through another project's backend, whose vendor sorts before `mysql`. Catches it asked
+    whether it is MariaDB, which only Django's MySQL backend tells, so that the app gets an `AttributeError` for the
+    refusal."""
+    from django.db import connections
+
+    monkeypatch.setattr(connections['default'], 'vendor', 'microsoft')
+    placed = app().Book.objects.annotate(n=count_of('tags'), place=place_of_each_author()).filter(n__gt=1)
+    with pytest.raises(SchemaError, match='this database is microsoft'):
+        books_table().fetch_sync(every(*NAMES), placed)
 
 
 def test_sql_text_in_a_queryset_reads_the_tables_of_that_queryset(relations: None):
@@ -903,6 +918,8 @@ def test_sql_text_of_a_subquery_reads_the_joins_of_the_queryset_around_it(deeds:
 def test_a_name_that_django_gives_a_column_is_refused_beside_sql_text(deeds: Any):
     """PRD-J1: beside SQL text the keys are read by the names Django gives the columns, `col1` first. Catches another
     column of that name read as the key, which shows other rows. Any other name answers."""
+    from django.db.models import Value
+
     owner = app().Author.objects.order_by('id')[0]
     limited = deeds.objects.select_related('owner').extra(where=[f'{_OWNER} = %s'], params=[owner.name])  # noqa: S610  # the app's own SQL
     table = django_table(deeds, [Column('id'), Column('by', field='creator__name')])
@@ -911,6 +928,8 @@ def test_a_name_that_django_gives_a_column_is_refused_beside_sql_text(deeds: Any
             table.fetch_sync(every('id', 'by'), limited.extra(select={taken: 'dtb_test_dj_deed.owner_id'}))  # noqa: S610
     answer = table.fetch_sync(every('id', 'by'), limited.extra(select={'mine': 'dtb_test_dj_deed.owner_id'}))
     assert answer.recordsTotal == deeds.objects.filter(owner=owner).count() == 2
+    wide = limited.annotate(**{f'n{at}': Value(at) for at in range(300)})  # more columns than CPython interns
+    assert table.fetch_sync(every('id', 'by'), wide).recordsTotal == 2
 
 
 def test_what_django_writes_itself_is_no_sql_text(django_configured: None):
@@ -1202,6 +1221,39 @@ def test_a_window_a_table_shows_is_counted_before_the_filter_on_it(
     assert answer.errorCode is None, answer.error
     assert [[row[name] for name in ('id', 'title', *shown)] for row in answer.data] == expected
     assert [row['again'] for row in answer.data] == [row['title'] for row in answer.data]
+
+
+@pytest.mark.skipif(DJANGO_VENDOR == 'mariadb', reason='MariaDB refuses a filter on an aggregate beside a window')
+@pytest.mark.parametrize(
+    ('grouped', 'queryset'),
+    [
+        pytest.param(
+            False, lambda rows: rows.annotate(n=count_of('tags')).filter(n__gte=0), id='a filter on its count'
+        ),
+        pytest.param(True, lambda rows: rows.annotate(n=count_of('author')), id='a table that aggregates'),
+    ],
+)
+def test_a_window_a_table_shows_counts_the_chosen_rows_of_a_grouped_queryset(
+    relations: None, grouped: bool, queryset: Callable[[Any], Any]
+):
+    """PRD-J1: a QuerySet grouped by an aggregate and filtered on a window function is read by its keys, so a window
+    the table shows numbers the chosen rows alone. Breaks when the table selects from the QuerySet as it is, which
+    numbers the rows before its filter."""
+    from django.db.models import Count
+    from django.db.models import F
+    from django.db.models import Window
+    from django.db.models.functions import RowNumber
+
+    book = app().Book
+    shown = {'age': Window(RowNumber(), order_by=F('id').asc())}
+    shown |= {'tagged': Count('tags')} if grouped else {}
+    rows = queryset(book.objects.all()).annotate(rank=place_of_each_author()).filter(rank=2)
+    chosen = sorted(row.pk for row in rows)
+    assert chosen and chosen[0] != min(book.objects.values_list('pk', flat=True))  # the case is real
+    table = django_table(book, [Column('id'), *(Column(name) for name in shown)], annotations=shown)
+    answer = table.fetch_sync(every('id', *shown), rows)
+    assert answer.errorCode is None, answer.error
+    assert [(row['id'], row['age']) for row in answer.data] == [(key, at) for at, key in enumerate(chosen, 1)]
 
 
 @pytest.mark.parametrize(
@@ -1978,13 +2030,19 @@ def test_a_plain_request_carries_the_distance_column_as_none_on_every_row(vec_ro
         pytest.param(lambda table, rows: table.check_vector_search_sync(rows), id='check_vector_search_sync'),
     ],
 )
+@pytest.mark.parametrize('vendor', [None, 'mysql', 'oracle'], ids=['this-database', 'mysql', 'oracle'])
 def test_a_search_by_meaning_on_another_database_than_postgresql_is_refused_before_any_statement(
-    vec_rows: None, asks: Callable[[Any, Any], object]
+    vec_rows: None, asks: Callable[[Any, Any], object], vendor: str | None, monkeypatch: pytest.MonkeyPatch
 ):
     """PRD-D25: on the leg's database, unless it is PostgreSQL, a request with a query vector and the declaration check
     raise `SchemaError`, naming PostgreSQL and `SQLTable`, and send nothing. Catches a database that `SQLTable` searches
     by meaning (MariaDB, #649) reached through DjangoTable, which has no test there and answered with the database's own
-    error for a column that is no vector."""
+    error for a column that is no vector. A vendor named stands in for a database of it, whose name need not sort
+    after PostgreSQL's."""
+    from django.db import connections
+
+    if vendor is not None:
+        monkeypatch.setattr(connections['default'], 'vendor', vendor)
     item = app().VecItem
     table = django_table(item, [Column('id')], vector_search=VectorSearch('v', 3))
     sent: list[str] = []
@@ -2038,6 +2096,7 @@ def test_a_nearest_childs_columns_and_filter_django_takes_are_taken(
         pytest.param('Folder', 'leaves__embedding', 'keyed_leaves__label', id='a field across another relation'),
         pytest.param('Folder', 'leaves__embedding', 'leaves__linked', id='a relation that has no column'),
         pytest.param('Author', 'book__title', 'book__code', id='a text field that converts in Python'),
+        pytest.param('Author', 'book__title', 'book__tags', id='a many-to-many relation'),
     ],
 )
 def test_a_nearest_childs_column_the_table_cannot_show_is_refused_when_it_is_built(
@@ -2416,7 +2475,7 @@ CHILD_TEXT_REFUSALS = [
     pytest.param(('Book', 'nope'), words_in('title'), SchemaError, ('child_text', 'nope'), id='no field of the model'),
     pytest.param(('Author', 'profile'), words_in('city'), SchemaError, ('child_text', 'profile'), id='a reverse one-to-one'),
     pytest.param(('Book', 'notes'), words_in('text'), SchemaError, ('child_text', 'notes'), id='a GenericRelation'),
-    pytest.param(('Book', 'tags__book'), words_in('title'), SchemaError, ('child_text', 'tags__book'), id='two hops'),
+    pytest.param(('Book', 'tags__book'), words_in('title'), SchemaError, ('child_text', 'tags__book', 'several hops'), id='two hops'),
     pytest.param(('Book', 'tags'), max_of('name'), SchemaError, ('full_text_search',), id='an aggregate in the pair'),
     pytest.param(
         ('Book', 'tags'), words_in('title'), SchemaError, ('child_text', 'tags'), id="a pair over the row's own field"
@@ -2652,6 +2711,31 @@ def test_an_alias_whose_database_changes_is_answered_and_cached_as_the_database_
     [
         ('books', {}, True),
         ('books', {'timeout': 9}, True),
+        (
+            'books',
+            dict.fromkeys(
+                (
+                    'transaction_mode',
+                    'isolation_level',
+                    'charset',
+                    'collation',
+                    'sql_mode',
+                    'use_unicode',
+                    'sslmode',
+                    'ssl_mode',
+                    'connect_timeout',
+                    'client_encoding',
+                    'application_name',
+                    'server_side_binding',
+                    'pool',
+                    'service',
+                    'passfile',
+                    'assume_role',
+                ),
+                False,
+            ),
+            True,
+        ),
         ('books', {'init_command': "SET @pin = 'hunter2'"}, False),
         (':memory:', {}, False),
         ('file:books?mode=memory&cache=shared', {}, False),
@@ -2958,6 +3042,35 @@ def test_an_aggregate_annotation_counts_on_the_querysets_own_database(books: Non
     rows = models.Book.objects.using(alias).filter(tags__name='t1').distinct()
     answer = counted.fetch_sync(every('title', 'tag_count'), rows)
     assert answer.data == [{'title': 'Plain there', 'tag_count': 3}]
+
+
+@pytest.mark.skipif(DJANGO_VENDOR != 'sqlite', reason="SQLite's in-memory aliases hold the database in another zone")
+def test_rows_selected_by_key_are_read_in_the_zone_of_the_querysets_database(
+    books: None, monkeypatch: pytest.MonkeyPatch
+):
+    """SPEC-J1.10: a database of another alias whose `TIME_ZONE` is not the default's, read by the QuerySet's keys.
+    Breaks when the statement is written for the default database, which converts the stored times from its own zone
+    and shows another day."""
+    from django.db import connections
+    from django.db.models import Count
+    from django.db.models.functions import TruncDate
+
+    alias, models = IN_MEMORY[0], app()
+    monkeypatch.setitem(connections[alias].settings_dict, 'TIME_ZONE', 'America/Adak')
+    for derived in ('timezone', 'timezone_name'):  # Django derives both from TIME_ZONE once
+        monkeypatch.delitem(connections[alias].__dict__, derived, raising=False)
+    try:
+        recreate_tables(alias)
+        there = models.Book.objects.using(alias)
+        book = there.create(title='Plain there', stamped=datetime(2024, 3, 5, 8, 0, tzinfo=UTC))
+        book.tags.add(models.Tag.objects.using(alias).create(name='t1'))
+        shown = {'day': TruncDate('stamped'), 'tag_count': Count('tags')}
+        table = django_table(models.Book, [Column('id'), Column('day'), Column('tag_count')], annotations=shown)
+        answer = table.fetch_sync(every('id', 'day', 'tag_count'), there.filter(tags__name='t1').distinct())
+        assert answer.data == [{'id': book.pk, 'day': date(2024, 3, 5), 'tag_count': 1}]
+    finally:
+        for derived in ('timezone', 'timezone_name'):
+            connections[alias].__dict__.pop(derived, None)
 
 
 @ON_POSTGRESQL_ONLY

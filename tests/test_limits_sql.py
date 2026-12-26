@@ -1286,3 +1286,8 @@ def test_a_value_given_by_a_callable_is_read_after_a_plain_one(leg: Leg):
         plain = docs.c.tenant.is_distinct_from(bindparam(name, 1))
         called = docs.c.tenant.is_distinct_from(bindparam(name, callable_=lambda: 1, type_=Integer))
         assert shown(leg, plain, called, plain) == [kept, kept, kept]
+    least = bindparam(None, callable_=lambda: 0, type_=Integer)  # one statement, the callable first here, then there
+    one = bindparam(None, callable_=lambda: 1, type_=Integer)
+    first = and_(docs.c.tenant.is_distinct_from(one), docs.c.id > 0)
+    second = and_(docs.c.tenant.is_distinct_from(1), docs.c.id > least)
+    assert shown(leg, first, second) == [kept, kept]
