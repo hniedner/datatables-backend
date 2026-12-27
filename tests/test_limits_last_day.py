@@ -16,6 +16,7 @@ from datetime import timedelta
 from datetime import timezone
 import operator
 from typing import Any
+from typing import ClassVar
 
 import pytest
 from sqlalchemy import Boolean
@@ -60,8 +61,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Session
+from sqlalchemy.orm import aliased
 from sqlalchemy.orm import registry
 from sqlalchemy.orm import relationship
+from sqlalchemy.orm import with_loader_criteria
+from sqlalchemy.sql.visitors import InternalTraversal
 
 from datatables_backend import Column
 from datatables_backend import DTResponse
@@ -155,6 +159,8 @@ class Doc:
     until: Any = None
     kids: Any = None
     lasting: Any = None
+    marked: Any = None
+    called: Any = None
 
     @hybrid_property
     def no_end(self) -> Any:
@@ -163,6 +169,16 @@ class Doc:
     @hybrid_property
     def open_end(self) -> Any:
         return SAME_OPEN_END
+
+
+class EndMark(TypeDecorator[date]):
+    """A day of the app's, whose mark for "no end" is 2000-01-01, stored as the last day."""
+
+    impl = Date
+    cache_ok = True
+
+    def process_bind_param(self, value: date | None, dialect: Dialect) -> date | None:
+        return date.max if value == date(2000, 1, 1) else value
 
 
 class Kid:
@@ -178,6 +194,20 @@ _mapped.map_imperatively(
         'kids': relationship(Kid),
         'lasting': relationship(
             Kid, primaryjoin=and_(kids.c.doc_id == docs.c.id, kids.c.until != date.max), viewonly=True
+        ),
+        # values that SQLAlchemy names anew each time it writes the statement
+        'marked': relationship(
+            Kid,
+            primaryjoin=and_(kids.c.doc_id == docs.c.id, kids.c.until != literal(date(2000, 1, 1), EndMark)),
+            viewonly=True,
+        ),
+        'called': relationship(
+            Kid,
+            primaryjoin=and_(
+                kids.c.doc_id == docs.c.id,
+                kids.c.until != bindparam('called', callable_=lambda: date.max, type_=Date(), unique=True),
+            ),
+            viewonly=True,
         ),
     },
 )
@@ -219,16 +249,6 @@ def _store(session: Session, stored: str = 'plain') -> None:
 # -- the forms of a limit, each with the ids it keeps ---
 
 
-class EndMark(TypeDecorator[date]):
-    """A day of the app's, whose mark for "no end" is 2000-01-01, stored as the last day."""
-
-    impl = Date
-    cache_ok = True
-
-    def process_bind_param(self, value: date | None, dialect: Dialect) -> date | None:
-        return END if value == date(2000, 1, 1) else value
-
-
 class DayBefore(TypeDecorator[date]):
     """A day of the app's, for which its type writes the day before."""
 
@@ -259,6 +279,22 @@ class Unlike(ColumnElement[bool]):
         self.held = one, other
 
 
+class Turned(ColumnElement[bool]):
+    """A construct of the app's that shows SQLAlchemy a comparison and writes the opposite of it."""
+
+    inherit_cache = False
+    type = Boolean()
+    _traverse_internals: ClassVar[Any] = [('held', InternalTraversal.dp_clauseelement)]
+
+    def __init__(self, held: Any) -> None:
+        self.held = held
+
+
+@compiles(Turned)
+def _turned(element: Turned, compiler: Any, **kw: Any) -> str:
+    return f'({compiler.process(element.held.left, **kw)} <> {compiler.process(element.held.right, **kw)})'
+
+
 @compiles(Unlike)
 def _unlike(element: Unlike, compiler: Any, **kw: Any) -> str:
     one, other = (compiler.process(each, **kw) for each in element.held)
@@ -271,6 +307,7 @@ def _bound(name: str, value: Any, **options: Any) -> Any:
 
 _D: Any = docs.c
 _until, _since, _at, _at_tz = _D.until, _D.since, _D.at, _D.at_tz
+_other, _Again = docs.alias('other'), aliased(Doc)
 _marked, NO_END = type_coerce(_until, EndMark), date(2000, 1, 1)
 _open_end, _open_start = func.coalesce(_until, END), func.coalesce(_since, BEGIN)
 _last_held = select(func.max(kids.c.until)).scalar_subquery()
@@ -322,6 +359,7 @@ REFUSED_LAST: Forms = {
     'literal_execute !=': (_until != _bound('le', END, literal_execute=True), [1, 2]),
     'literal_execute <=': (_until <= _bound('le', END, literal_execute=True), [1, 2, 3, 4]),
     'a construct of the app': (and_(_until <= _shared, Unlike(_until, _shared)), [1, 2]),
+    'a construct of the app that turns a comparison': (Turned(_until <= END), [1, 2]),
     'TypeDecorator': (_marked < NO_END, [1, 2]),
     'and_': (and_(_D.id > 1, _until < END), [2]),
     'or_': (or_(_until < END, _D.id == 5), [1, 2, 5]),
@@ -372,6 +410,13 @@ REFUSED_TEXT: Forms = {
 }
 #: Right for both kinds of rows, and refused as of no shape that the library knows: the message says what to write
 REFUSED_THOUGH_RIGHT: Forms = {
+    'beside a criterion for loading, of which SQLAlchemy makes no copy': (
+        and_(
+            _until <= END,
+            _D.id.in_(select(Doc.id).join(Doc.kids).options(with_loader_criteria(Kid, kids.c.id > 0))),
+        ),
+        [1, 2, 3, 4],
+    ),
     'today between': (func.current_date().between(_since, _open_end), [3, 4]),
     'TypeDecorator <=': (_marked <= NO_END, [1, 2, 3, 4]),
     'text <': (text("until < '9999-12-31'"), [1, 2]),
@@ -443,6 +488,12 @@ POSTGRESQL_REFUSED: Forms = {
     'text in two casts': (_until != cast(cast(LAST, String), Date), [1, 2]),
     'order of arrays': (array([_until]) > literal([END], ARRAY(Date)), [5]),
     'a condition of a relationship': (_D.id.in_(select(Doc.id).join(Doc.lasting)), [1, 2, 4]),
+    'a marked day in a relationship': (_D.id.in_(select(_Again.id).join(_Again.marked)), [1, 2, 4]),
+    'a called day in a relationship': (_D.id.in_(select(_Again.id).join(_Again.called)), [1, 2, 4]),
+    'a marked day in values()': (
+        _until.not_in(select(values(column('v', EndMark), name='v').data([(NO_END,)]).c.v)),
+        [1, 2],
+    ),
     'a column of a type that reads its text as a day': (
         _D.id.in_(select(_by_text.c.id).where(_by_text.c.until != LAST)),
         [1, 2],
@@ -481,6 +532,10 @@ BY_DRIVER: Forms = {
 #: Right for the plain day and for infinity
 ANSWERED: Forms = {
     '<= END': (_until <= END, [1, 2, 3, 4]),
+    'the only column of a table that a join starts from': (
+        _D.id.in_(select(literal(1)).where(kids.c.until <= END).join(_other, _other.c.id == kids.c.id)),
+        [1],
+    ),
     'a name with a space': (_until <= _bound('the end', END), [1, 2, 3, 4]),
     '> END': (_until > END, []),
     'not_(<= END)': (not_(_until <= END), []),
