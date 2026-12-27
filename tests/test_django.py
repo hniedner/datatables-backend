@@ -810,6 +810,18 @@ def test_a_table_is_built_without_a_connection(relations: None, monkeypatch: pyt
     assert [(row['id'], row['extra']) for row in answer.data] == expected
 
 
+def test_an_annotation_may_read_one_of_the_default_managers(books: None, monkeypatch: pytest.MonkeyPatch):
+    """PRD-J1: as a manager that computes a total for every page of an app. Catches a table that is built over the
+    model's own rows, which have no such name, so that the module cannot be imported."""
+    from django.db.models import F
+
+    book = app().Book
+    _with_default_rows(monkeypatch, lambda every_row: every_row.annotate(double=F('pages') * 2))
+    table = django_table(book, [Column('id'), Column('more')], annotations={'more': F('double') + 1})
+    answer = table.fetch_sync(every('id', 'more', search={'value': '401'}), book._default_manager.all())
+    assert [row['more'] for row in answer.data] == [401]
+
+
 def test_a_database_the_table_does_not_answer_from_is_refused_naming_it(
     relations: None, monkeypatch: pytest.MonkeyPatch
 ):

@@ -34,6 +34,7 @@ from ._django.child_text import ChildTexts
 from ._django.child_text import child_texts
 from ._django.child_text import matched_rows
 from ._django.connection import django_engine
+from ._django.connection import without_a_server
 from ._django.declaration import REFUSED_TEXT
 from ._django.declaration import annotated_fields
 from ._django.declaration import annotations_group
@@ -61,7 +62,6 @@ from ._django.source import DjangoQuery
 from ._django.source import StoredVector
 from ._django.source import selectable
 from ._django.source import selected
-from ._django.source import without_a_server
 from ._django.sql_text import expression_holds_text
 from ._django.sql_text import holds_sql_text
 from ._lists import MAX_OPTIONS
@@ -224,9 +224,8 @@ class DjangoTable:
             max_filtered_count=max_filtered_count,
         )
         # the declarations are checked once, as SQLTable checks them: the full-text query with a text of its own
-        every: QuerySet[Model] = QuerySet(model=model, using=model._default_manager.db)
         with without_a_server():
-            _ = self._table(every, vector=True, text='' if self._full_text is None else 'text')
+            _ = self._table(model._default_manager.all(), vector=True, text='' if self._full_text is None else 'text')
 
     def fetch_sync(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,

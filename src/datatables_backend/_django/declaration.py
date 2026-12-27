@@ -40,6 +40,7 @@ from ..columns import FullTextSearch
 from ..columns import VectorSearch
 from ..protocol import SchemaError
 from ..sqlalchemy import ChildVectors
+from .connection import is_building
 from .connection import is_mariadb
 from .source import KEY
 from .source import TEXT_MATCH
@@ -533,20 +534,29 @@ def queryset_rows(queryset: QuerySet[Model], *, grouped: bool, windowed: bool) -
     if _is_empty(query, queryset.db):
         return _of_keys(queryset, [])  # as Django, which runs no SQL for it, whatever its text names
     chosen = _choosing(queryset, query, grouped=grouped, windowed=windowed)
-    return queryset.order_by() if chosen is None else _of_keys(queryset, _keys_of(chosen))
+    if chosen is None:
+        return queryset.order_by()
+    # while a table is built no row is read, and Django may ask the server before it writes the SQL of the keys
+    return _of_keys(queryset, [] if is_building() else _keys_of(chosen))
 
 
 def _is_empty(query: DjangoQuery, alias: str) -> bool:
     """Whether Django knows that ``query`` selects no row. Of a filter on an aggregate or a window function, as one
     against an empty list, it knows only once it writes the SQL, which it then does not, whatever ``elide_empty`` says
     (seen in 5.2 to 6.1)."""
-    if query.is_empty() or not (query.where.contains_aggregate or query.where.contains_over_clause):
+    if query.is_empty() or not _is_told_by_its_sql(query):
         return query.is_empty()
     try:
         _ = cast('DjangoQuery', cast('object', query.chain())).get_compiler(using=alias).as_sql()
     except EmptyResultSet:
         return True
     return False
+
+
+def _is_told_by_its_sql(query: DjangoQuery) -> bool:
+    """Whether Django may know only from its SQL that ``query`` is empty. Not while a table is built: the server may be
+    asked before that SQL is written, and no row is read."""
+    return not is_building() and (query.where.contains_aggregate or query.where.contains_over_clause)
 
 
 def _choosing(
@@ -620,7 +630,9 @@ def under_other_names(rows: QuerySet[Model]) -> QuerySet[Model]:
 def check_names(queryset: QuerySet[Model]) -> None:
     """Let the database read ``queryset`` by itself, for no row: SQL text that names a table it does not join is its
     error then. For a table whose annotations are SQL text too, which name the rows' tables as they are, so that these
-    cannot get other names (``under_other_names``)."""
+    cannot get other names (``under_other_names``). Not while a table is built, as each request lets it again."""
+    if is_building():
+        return
     query = cast('DjangoQuery', cast('object', queryset.query.chain()))
     sql, params = query.get_compiler(using=queryset.db, elide_empty=False).as_sql(with_col_aliases=True)
     given = cast('Sequence[str]', params)  # each as Django gives it to its own cursor

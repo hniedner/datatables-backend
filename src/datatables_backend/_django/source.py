@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from collections.abc import Generator
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from collections.abc import Sized
-from contextlib import contextmanager
-from contextvars import ContextVar
 import re
 from typing import TYPE_CHECKING
 from typing import Protocol
@@ -46,6 +43,7 @@ from sqlalchemy.types import NullType
 
 from .._sqlalchemy.inside import Origin
 from ..protocol import SchemaError
+from .connection import is_building
 
 if TYPE_CHECKING:
     from django.db.backends.base.base import BaseDatabaseWrapper
@@ -120,30 +118,15 @@ class _Compiler(Protocol):
     def as_sql(self, **_how: bool) -> tuple[str, Sequence[object]]: ...
 
 
-_BUILDING: ContextVar[bool] = ContextVar('dtb_building', default=False)
-
-
 class _AsksTheServerError(Exception):
     """Django cannot write this SQL without asking the server."""
-
-
-@contextmanager
-def without_a_server() -> Generator[None]:
-    """While a table is built, its SQL is written only to check the declarations, and no server is asked for it: a
-    view's module builds the table on import, which can be in an event loop, before a fork or while the database is
-    down."""
-    before = _BUILDING.set(True)
-    try:
-        yield
-    finally:
-        _BUILDING.reset(before)
 
 
 def written(query: DjangoQuery, alias: str) -> tuple[str, Sequence[object]]:
     """Django's SQL of ``query`` for the database ``alias``, and its parameters. While a table is built, none for a
     query about which Django asks the server (its settings for an aggregate on MySQL, its version for some functions):
     the first request writes it."""
-    if not _BUILDING.get():
+    if not is_building():
         return query.get_compiler(using=alias, elide_empty=False).as_sql()
     apart = connections.create_connection(alias)
     apart.connect = _refuse_to_connect

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Generator
 from collections.abc import Mapping
 from collections.abc import Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
 from datetime import datetime
 from datetime import time
@@ -122,9 +125,29 @@ def _mysql(wrapper: BaseDatabaseWrapper) -> tuple[str, dict[str, object]]:
     return f'{"mariadb" if is_mariadb(wrapper.alias) else "mysql"}+{_MYSQLDB}', {}
 
 
+_BUILDING: ContextVar[bool] = ContextVar('dtb_building', default=False)
+
+
+@contextmanager
+def without_a_server() -> Generator[None]:
+    """While a table is built, its SQL is written only to check the declarations, and no server is asked for it: a
+    view's module builds the table on import, which can be in an event loop, before a fork or while the database is
+    down."""
+    before = _BUILDING.set(True)
+    try:
+        yield
+    finally:
+        _BUILDING.reset(before)
+
+
+def is_building() -> bool:
+    return _BUILDING.get()
+
+
 def is_mariadb(alias: str) -> bool:
+    """Whether Django's server is MariaDB; no while a table is built, as each request asks again."""
     wrapper = connections[alias]
-    if wrapper.vendor != 'mysql':
+    if wrapper.vendor != 'mysql' or is_building():
         return False
     wrapper.ensure_connection()  # `mysql_is_mariadb` reads the open connection, else opens one of its own
     return cast('_MySQLBackend', cast('object', wrapper)).mysql_is_mariadb
