@@ -1,5 +1,5 @@
 """The smart search on the SQL backend through the public API (PRD-F1 to F7, F14, F35): words, phrases, `!`, and the
-bounds of search text.
+bounds of search text. Its last part holds the filters that reach the last day there is (PRD-F24).
 
 The spec statements cited speak of their own four-row fixture; the rows here are the same cases on this table. A
 case that needs a row of its own inserts it into a table of one searchable column, `team`, which a base filter
@@ -7,34 +7,48 @@ limits to the rows the test inserted (ids from 11, named by their position in th
 """
 
 from collections.abc import Callable
+from collections.abc import Iterator
 from collections.abc import Sequence
+from datetime import date
 from datetime import datetime
 from datetime import time as day_time
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
 import pytest
+from sqlalchemy import ColumnElement
+from sqlalchemy import Date
 from sqlalchemy import DateTime
 from sqlalchemy import Float
+from sqlalchemy import FromClause
 from sqlalchemy import Integer
 from sqlalchemy import MetaData
 from sqlalchemy import Numeric
+from sqlalchemy import Select
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import Time
 from sqlalchemy import TypeDecorator
 from sqlalchemy import Uuid
+from sqlalchemy import cast
 from sqlalchemy import create_engine
 from sqlalchemy import event
+from sqlalchemy import func
+from sqlalchemy import literal
 from sqlalchemy import literal_column
 from sqlalchemy import select
+from sqlalchemy import type_coerce
 from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects import mysql
 from sqlalchemy.dialects import oracle
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import Dialect
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import Column as SQLColumn
+from sqlalchemy.types import NullType
+from sqlalchemy.types import TypeEngine
 
 from datatables_backend import Column
 from datatables_backend import DTParams
@@ -1244,3 +1258,303 @@ def test_mysql_and_mariadb_are_sent_a_day_as_the_first_ten_characters_of_its_tex
     source: Any = Compiling(dialect())
     assert table.fetch_sync(request('id', 'born', column_search={'born': {'value': '2024'}}), source).error is None
     assert [statement for statement in source.statements if 'LEFT(CAST(dtb_test_people.born AS CHAR), 10)' in statement]
+
+
+# -- the last day there is, 9999-12-31, however a row stores it (PRD-F24) ---
+
+LAST = '9999-12-31'
+LAST_DAY = date.max
+#: A day as a row stores it, and the day it counts as: `infinity` and a later day, which PostgreSQL alone holds, count as
+#: the last one
+type Stored = tuple[str | None, date | None]
+STORED_DAYS: list[Stored] = [
+    ('0001-01-01', date.min),
+    ('2024-03-05', date(2024, 3, 5)),
+    ('2024-03-06', date(2024, 3, 6)),
+    ('9999-12-30', date(9999, 12, 30)),
+    (LAST, LAST_DAY),
+    ('infinity', LAST_DAY),
+    ('10000-01-05', LAST_DAY),
+    (None, None),
+]
+STORED_TIMES: list[Stored] = [
+    ('2024-03-05 13:00:00', date(2024, 3, 5)),
+    ('2024-03-06 00:00:00', date(2024, 3, 6)),
+    ('9999-12-30 23:30:00', date(9999, 12, 30)),
+    ('9999-12-31 00:00:00', LAST_DAY),
+    ('9999-12-31 18:30:00', LAST_DAY),
+    ('infinity', LAST_DAY),
+    ('10000-01-05 00:00:00', LAST_DAY),
+    (None, None),
+]
+#: Days the driver under test stores itself
+OWN_DAYS = [date.min, date(2024, 3, 5), date(2024, 3, 6), date(9999, 12, 30), date.max, None]
+#: What a filter finds, by the day a row counts as; None is a row without a value
+type Finds = Callable[[date | None], bool]
+
+
+def _until(condition: str, *values: str) -> dict[str, Any]:
+    return criterion('until', condition, *values)
+
+
+def _listed(*values: str) -> dict[str, Any]:
+    return {'column_search': {'until': {'multi_values': list(values)}}}
+
+
+def _pane(*values: str) -> dict[str, Any]:
+    return {'searchPanes': {'until': list(values)}}
+
+
+def _any_of(*days: date | None) -> Finds:
+    return lambda day: day in days
+
+
+def _valued(finds: Callable[[date], bool]) -> Finds:
+    """A condition that leaves out a row without a value."""
+    return lambda day: day is not None and finds(day)
+
+
+def _negative(finds: Callable[[date], bool]) -> Finds:
+    """A negative condition, which finds a row without a value."""
+    return lambda day: day is None or not finds(day)
+
+
+#: Each filter that reaches the last day, or the one before it (whose end is the last day), and two of ordinary days
+LAST_DAY_FILTERS: dict[str, tuple[dict[str, Any], Finds]] = {
+    '=': (_until('=', LAST), _any_of(LAST_DAY)),
+    '!=': (_until('!=', LAST), _negative(lambda day: day == LAST_DAY)),
+    '<': (_until('<', LAST), _valued(lambda day: day < LAST_DAY)),
+    '<=': (_until('<=', LAST), _valued(lambda _: True)),
+    '>=': (_until('>=', LAST), _any_of(LAST_DAY)),
+    'between': (_until('between', '2024-03-06', LAST), _valued(lambda day: day >= date(2024, 3, 6))),
+    'between it and it': (_until('between', LAST, LAST), _any_of(LAST_DAY)),
+    '!between': (_until('!between', '2024-03-06', LAST), _negative(lambda day: day >= date(2024, 3, 6))),
+    'contains the year': (_until('contains', '9999'), _valued(lambda day: day.year == 9999)),
+    'contains the day': (_until('contains', LAST), _any_of(LAST_DAY)),
+    '!contains the day': (_until('!contains', LAST), _negative(lambda day: day == LAST_DAY)),
+    '= the day before': (_until('=', '9999-12-30'), _any_of(date(9999, 12, 30))),
+    '!= the day before': (_until('!=', '9999-12-30'), _negative(lambda day: day == date(9999, 12, 30))),
+    '<= the day before': (_until('<=', '9999-12-30'), _valued(lambda day: day < LAST_DAY)),
+    '> the day before': (_until('>', '9999-12-30'), _any_of(LAST_DAY)),
+    'between to the day before': (
+        _until('between', '2024-03-06', '9999-12-30'),
+        _valued(lambda day: date(2024, 3, 6) <= day < LAST_DAY),
+    ),
+    'list': (_listed(LAST), _any_of(LAST_DAY)),
+    'list with others': (
+        _listed('2024-03-05', LAST, '9999-12-30'),
+        _any_of(date(2024, 3, 5), date(9999, 12, 30), LAST_DAY),
+    ),
+    'list with empty': (_listed('', LAST), _any_of(None, LAST_DAY)),
+    'list with others and empty': (_listed(LAST, '', '2024-03-05'), _any_of(None, date(2024, 3, 5), LAST_DAY)),
+    'list without it': (_listed('2024-03-05', '9999-12-30'), _any_of(date(2024, 3, 5), date(9999, 12, 30))),
+    'columncontrol list': ({'flags': columncontrol_list('until', [LAST])}, _any_of(LAST_DAY)),
+    'pane': (_pane(LAST), _any_of(LAST_DAY)),
+    'pane with others': (_pane('2024-03-05', LAST), _any_of(date(2024, 3, 5), LAST_DAY)),
+    'pane with empty': (_pane(LAST, ''), _any_of(None, LAST_DAY)),
+    '= an ordinary day': (_until('=', '2024-03-05'), _any_of(date(2024, 3, 5))),
+    '> an ordinary day': (_until('>', '2024-03-05'), _valued(lambda day: day > date(2024, 3, 5))),
+}
+#: The first day there is, whose stored form asyncpg changes too (`-infinity`)
+FIRST_DAY_FILTERS: dict[str, tuple[dict[str, Any], Finds]] = {
+    '= the first': (_until('=', '0001-01-01'), _any_of(date.min)),
+    '!= the first': (_until('!=', '0001-01-01'), _negative(lambda day: day == date.min)),
+    '< the first': (_until('<', '0001-01-01'), _any_of()),
+    '>= the first': (_until('>=', '0001-01-01'), _valued(lambda _: True)),
+}
+
+
+class Kept(TypeDecorator[date]):
+    """A day of the app's, stored as it is."""
+
+    impl = Date
+    cache_ok = True
+
+
+class StoredTheDayBefore(TypeDecorator[date]):
+    """A day of the app's, stored as the day before it: 9999-12-31 is stored as 9999-12-30."""
+
+    impl = Date
+    cache_ok = True
+
+    def process_bind_param(self, value: date | None, dialect: Dialect) -> date | None:
+        return None if value is None else value - timedelta(days=1)
+
+
+def _stamps(until: TypeEngine[Any]) -> Table:
+    return Table(
+        'dtb_test_stamps',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('tenant', Integer),
+        SQLColumn('until', until),
+    )
+
+
+def _held(stored: list[Stored], *, on_postgresql: bool) -> Iterator[tuple[int, str | None, date | None]]:
+    """The rows of ``stored`` the database can hold, by their ids 1, 2, ...: PostgreSQL alone holds a day after
+    9999-12-31."""
+    for key, (text, day) in enumerate(stored, 1):
+        if on_postgresql or text is None or not text.startswith(('infinity', '10000')):
+            yield key, text, day
+
+
+def _store(session: Session, until: Date | DateTime, stored: list[Stored], tenants: int = 1) -> None:
+    """``stored`` as the rows of tenant 1, and again with 100 added to each id as those of tenant 2. On PostgreSQL each
+    goes as text that the server casts, so that no driver turns it: asyncpg would send 9999-12-31 as `infinity`."""
+    stamps = _stamps(until)
+    stamps.create(session.connection())
+    on_postgresql = session.get_bind().dialect.name == 'postgresql'
+
+    def value(text: str) -> object:
+        if on_postgresql:
+            return cast(literal(text, String), until)
+        return date.fromisoformat(text) if isinstance(until, Date) else datetime.fromisoformat(text)
+
+    for tenant in range(tenants):
+        for key, text, _ in _held(stored, on_postgresql=on_postgresql):
+            row = {'id': key + 100 * tenant, 'tenant': tenant + 1, 'until': None if text is None else value(text)}
+            session.execute(stamps.insert().values(row))
+
+
+class Leg:
+    """The sync session with `fetch_sync`, or the async one with `fetch`, whose page leaves ``until`` out: psycopg and
+    Python cannot read `infinity` or a day after 9999-12-31, and a row carries every declared column. So the statement
+    of the page alone gets a NULL in the column's place; its conditions, its order and its limit are the library's."""
+
+    def __init__(self, session: Session, async_session: AsyncSession, mode: str) -> None:
+        self.session, self.async_session, self.mode = session, async_session, mode
+        bind: Any = (session if mode == 'sync' else async_session).get_bind()
+        self.on_postgresql = bind.dialect.name == 'postgresql'
+        event.listen(bind, 'before_execute', _without_until, retval=True)
+
+    async def run(self, work: Callable[[Session], None]) -> None:
+        if self.mode == 'sync':
+            work(self.session)
+        else:
+            await self.async_session.run_sync(work)
+
+    async def answered(self, table: SQLTable, params: DTParams, **limits: Any) -> DTResponse:
+        if self.mode == 'sync':
+            return table.fetch_sync(params, self.session, **limits)
+        return await table.fetch(params, self.async_session, **limits)
+
+    async def wrong(
+        self,
+        source: FromClause,
+        stored: list[Stored],
+        filters: dict[str, tuple[dict[str, Any], Finds]],
+        *,
+        panes: dict[str, list[str]] | None = None,
+        **limits: Any,
+    ) -> dict[str, str]:
+        """Each of ``filters`` that does not find the rows of tenant 1 that ``stored`` says, with what it found.
+        ``panes`` are selected beside it, and ``limits`` holds a `scope` or a `base_filter`."""
+        declared = [Column('id'), Column('tenant'), Column('until', type='date')]
+        table = SQLTable(source, declared, unique_key='id', base_filter=limits.pop('base_filter', None))
+        held = [(key, day) for key, _, day in _held(stored, on_postgresql=self.on_postgresql)]
+        wrong: dict[str, str] = {}
+        for name, (body, finds) in filters.items():
+            asked = {**body, 'searchPanes': {**body.get('searchPanes', {}), **(panes or {})}}
+            response = await self.answered(table, request('id', 'tenant', 'until', length=50, **asked), **limits)
+            expected = [key for key, day in held if finds(day)]
+            if (ids(response), response.recordsFiltered) != (expected, len(expected)):
+                wrong[name] = f'found {ids(response)}, not {expected}'
+        return wrong
+
+
+def _without_until(_conn: object, statement: Any, multiparams: Any, params: Any, _options: object) -> Any:
+    if isinstance(statement, Select) and 'until' in statement.selected_columns:
+        shown = [
+            literal_column('NULL').label('until') if each.key == 'until' else each
+            for each in statement.selected_columns
+        ]
+        statement = statement.with_only_columns(*shown, maintain_column_froms=True)
+    return statement, multiparams, params
+
+
+@pytest.fixture(params=['sync', 'async'])
+def leg(session: Session, async_session: AsyncSession, request: pytest.FixtureRequest) -> Leg:
+    return Leg(session, async_session, request.param)
+
+
+async def test_a_filter_that_reaches_the_last_day_finds_it_however_a_date_column_stores_it(leg: Leg):
+    """PRD-F24: a `Date` column's plain 9999-12-31, `infinity` and 10000-01-05 are the last day to every filter, through
+    every driver. Catches asyncpg's `infinity` sent for the day, which misses the plain one (and shows it for `<`, `!=`
+    and the day before), and a list or a pane that compares with the one day, which misses the two later forms."""
+    await leg.run(lambda session: _store(session, Date(), STORED_DAYS))
+    assert await leg.wrong(_stamps(Date()), STORED_DAYS, LAST_DAY_FILTERS | FIRST_DAY_FILTERS) == {}
+
+
+@pytest.mark.parametrize('beside', ['scope', 'base_filter', 'pane'])
+async def test_a_filter_that_reaches_the_last_day_stays_within_the_condition_beside_it(leg: Leg, beside: str):
+    """PRD-F24, PRD-F31: tenant 2 holds the same rows as tenant 1 (ids from 101), and no filter shows them beside a
+    limit, or a user's own selection, of tenant 1. Catches an OR for the forms of the last day, or for a list's empty
+    entry, that takes in the condition beside it."""
+    await leg.run(lambda session: _store(session, Date(), STORED_DAYS, tenants=2))
+    stamps = _stamps(Date())
+    given: dict[str, Any] = {'panes': {'tenant': ['1']}} if beside == 'pane' else {beside: stamps.c.tenant == 1}
+    assert await leg.wrong(stamps, STORED_DAYS, LAST_DAY_FILTERS, **given) == {}
+
+
+@pytest.mark.parametrize('decorated', [Kept(), StoredTheDayBefore()], ids=['kept', 'shifted'])
+async def test_a_filter_that_reaches_the_last_day_goes_through_a_type_of_the_apps(leg: Leg, decorated: Any):
+    """PRD-F24 on a `TypeDecorator` over `Date`. A shifted type stores the last day as 9999-12-30, so a row that holds
+    9999-12-30 or any later day counts as it. Catches the day compared past the type, which misses the 9999-12-30."""
+    rows = STORED_DAYS
+    if isinstance(decorated, StoredTheDayBefore):
+        # A stored 9999-12-31 is a day after the app's last one, which only PostgreSQL's rows are to answer for
+        rows = [
+            (text, day if day in (None, LAST_DAY) else day + timedelta(days=1))
+            for text, day in STORED_DAYS
+            if leg.on_postgresql or text != LAST
+        ]
+    await leg.run(lambda session: _store(session, Date(), rows))
+    assert await leg.wrong(_stamps(decorated), rows, LAST_DAY_FILTERS) == {}
+
+
+@pytest.mark.parametrize('expression', ['a-day', 'a-time'])
+async def test_a_filter_that_reaches_the_last_day_reads_an_expression_without_a_type(leg: Leg, expression: str):
+    """PRD-F24 on an expression that has no SQL type and is declared a date: `date(...)`, and one that holds a time,
+    where 9999-12-31 18:30 is the last day too. Catches asyncpg's `infinity` for the day, and an equality with the day
+    in place of the open range, which misses its times."""
+    stamps = _stamps(DateTime())
+    if expression == 'a-day' and leg.session.get_bind().dialect.name in ('mssql', 'oracle'):
+        pytest.skip('SQL Server and Oracle have no function DATE()')
+    until: ColumnElement[Any] = (
+        func.date(stamps.c.until) if expression == 'a-day' else type_coerce(stamps.c.until, NullType())
+    )
+    source = select(stamps.c.id, stamps.c.tenant, until.label('until')).subquery()
+    assert isinstance(source.c.until.type, NullType)
+    await leg.run(lambda session: _store(session, DateTime(), STORED_TIMES))
+    assert await leg.wrong(source, STORED_TIMES, LAST_DAY_FILTERS) == {}
+
+
+@pytest.mark.parametrize('aware', [False, True], ids=['naive', 'aware'])
+async def test_a_datetime_after_the_last_day_counts_as_it(leg: Leg, aware: bool):
+    """PRD-F24 on PostgreSQL's `timestamp` and `timestamptz`, whose rows after 9999-12-31 tests/test_sql.py's test of the
+    last day does not hold. Catches a change for `Date` columns that reaches these."""
+    if not leg.on_postgresql:
+        pytest.skip('only PostgreSQL holds infinity or a later day')
+    stored = [(text and f'{text}+00' if aware and text != 'infinity' else text, day) for text, day in STORED_TIMES]
+    await leg.run(lambda session: _store(session, DateTime(timezone=aware), stored))
+    assert await leg.wrong(_stamps(DateTime(timezone=aware)), stored, LAST_DAY_FILTERS) == {}
+
+
+async def test_the_days_a_driver_stored_itself_answer_every_filter_through_it(leg: Leg):
+    """PRD-F24: rows stored through the driver that reads them. asyncpg stores Python's first and last day as `-infinity`
+    and `infinity`, and every answer about them is right. Catches a day sent plain to rows that hold it so, which no
+    longer finds 0001-01-01."""
+    stored: list[Stored] = [(None if day is None else day.isoformat(), day) for day in OWN_DAYS]
+    stamps = _stamps(Date())
+
+    def store(session: Session) -> None:
+        stamps.create(session.connection())
+        session.execute(
+            stamps.insert(), [{'id': key, 'tenant': 1, 'until': day} for key, day in enumerate(OWN_DAYS, 1)]
+        )
+
+    await leg.run(store)
+    first = _listed('0001-01-01', '2024-03-05'), _any_of(date.min, date(2024, 3, 5))
+    filters = LAST_DAY_FILTERS | FIRST_DAY_FILTERS | {'list with the first': first}
+    assert await leg.wrong(stamps, stored, filters) == {}
