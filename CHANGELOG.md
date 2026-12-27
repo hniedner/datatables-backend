@@ -81,7 +81,7 @@ asks the database who the user is. In a `DjangoTable` SQL text keeps its cache, 
 
 **Wrong answer without an error, also in your own limits: the day 9999-12-31 through asyncpg.** asyncpg sends that day, which many tables use for "no end", as PostgreSQL's `infinity`, with SQLAlchemy alone too, and with every version of this library. You are hit if you read a `Date` column through asyncpg whose rows hold the
 plain day, because SQL, a migration, psycopg or another program stored it. A `scope` or `base_filter` such as `docs.c.until < date(9999, 12, 31)` then **shows the open rows that it is to hide**, and a user's filter that reaches the day finds too few rows or too many. Write the limit with `date(9999, 1, 1)`, which is right however
-the rows were stored, or read the table through psycopg. [A query that tells whether you are hit](docs/databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity). The next release deals with it first.
+the rows were stored, or read the table through psycopg. [A query that tells whether you are hit](docs/databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity). `date.min`, 0001-01-01, is sent as `-infinity`: compare with `date(2, 1, 1)`. A limit on a `DateTime` column is hit in the same way by `datetime.max`, the last microsecond of 9999-12-31, and by `datetime.min`: compare with `datetime(9999, 1, 1)` and `datetime(2, 1, 1)`, with `tzinfo=UTC` where the column has a time zone. A user's filter on a `DateTime` column answers right. A repair of the users' filter is planned for the next release. The library will not change a limit of yours.
 
 The library cannot see
 

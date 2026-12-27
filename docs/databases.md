@@ -54,7 +54,10 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `until < date(9999, 12, 31)` shows rows it is to hide.
 - **Who is hit:** an app on `postgresql+asyncpg` with a `Date` column whose rows were stored with the plain day by
   something else: SQL, a migration, psycopg, another program. Rows that asyncpg stored hold `infinity`, and every
-  comparison through asyncpg is right; psycopg cannot read those rows (`DataError`). A `DateTime` column is not hit.
+  comparison through asyncpg is right; psycopg cannot read those rows (`DataError`).
+  On a `DateTime` column asyncpg sends `datetime.max`, 9999-12-31 23:59:59.999999, and `datetime.min` in the same way
+  (with a time zone, those of UTC), so a limit that compares with either is hit where the rows hold the plain value. The
+  users' filters on such a column answer right.
   Count both kinds, with your table and column:
 
   ```sql
@@ -63,16 +66,20 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   FROM docs;
   ```
 
-  With 0 under `plain_day` you are not hit. With both above 0, no comparison with that day is right through asyncpg.
-- **What to do:** in a limit compare with 9999-01-01 ([the guide](usage.md#a-filter-per-user-pass-it-to-fetch)), which
-  is right for both kinds. For the users' filters, read the table through psycopg where every row holds the plain day;
-  through asyncpg a user finds the open rows by `>=` 9999-12-30.
+  For a `DateTime` column write `'9999-12-31 23:59:59.999999'` for the plain day, and `+00` after it where the column
+  has a time zone. With 0 under `plain_day` you are not hit at this end. With both above 0, neither `=` nor `<` that day is
+  right through asyncpg. For the other end count `'0001-01-01'`, or `'0001-01-01 00:00:00'`, and `'-infinity'`.
+- **What to do:** in a limit compare with 9999-01-01, and with 0002-01-01 at the other end
+  ([the guide](usage.md#a-filter-per-user-pass-it-to-fetch)), which is right for both kinds. For the users'
+  filters, read the table through psycopg where every row holds the plain day; through asyncpg a user finds the open
+  rows by `>=` 9999-12-30.
 - **Example:** 13 rows, 4 of which hold the day: the scope `until < date(9999, 12, 31)` shows 13 rows through asyncpg
   and 9 through psycopg; `until < date(9999, 1, 1)` shows 9 through both.
 - **How it is known:** RUN 2026-12-26 (asyncpg 0.32.0, SQLAlchemy 2.1.10, PostgreSQL 18), the query above too, for
   rows stored both ways. `tests/test_limits_sql.py` pins the way around
   (`test_a_limit_by_the_first_day_of_the_last_year_tells_open_rows_from_ended_ones`) and the driver's own result
-  (`test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity`).
+  (`test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity`), both for the last day on a `Date` column; the
+  other end and the `DateTime` columns were run by hand on the same day, as limits and as users' filters.
 - **Requirement:** PRD-F24, PRD-F31.
 
 ### `DjangoTable` with psycopg 3 fails for the smallest number of a column's type
