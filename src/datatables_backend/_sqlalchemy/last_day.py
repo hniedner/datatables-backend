@@ -283,7 +283,7 @@ def _is_no_day_beside(column: object, element: object, given: _Values, dialect: 
     """Whether ``element`` is a text, or a list of them, beside a column of texts, or beside one of moments a moment
     without a fraction of a second, which ``datetime.max`` has: these are no end of time there. A type of the app's that
     writes SQL may make a day of it."""
-    if not _is_a_column(column):
+    if not _is_a_column(column) or defines(column.type, _WRITES_SQL):
         return False
     kind = stored_on(column.type, dialect)
     return _are_texts(element, given) if isinstance(kind, String) else _is_a_whole_second(element, kind, given)

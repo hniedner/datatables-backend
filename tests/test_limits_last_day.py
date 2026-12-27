@@ -148,6 +148,17 @@ class ToDay(TypeDecorator[datetime]):
         return func.date_trunc('day', bindparam)
 
 
+class CutToDay(TypeDecorator[datetime]):
+    """A moment of the app's over a column that holds days."""
+
+    impl = DateTime
+    cache_ok = True
+
+    def bind_expression(self, bindparam: Any) -> Any:
+        return cast(bindparam, Date)
+
+
+_by_moment = Table(docs.name, MetaData(), SQLColumn('id', Integer), SQLColumn('until', CutToDay)).alias('by_moment')
 _by_text = Table(docs.name, MetaData(), SQLColumn('id', Integer), SQLColumn('until', AsDay)).alias('by_text')
 
 
@@ -524,6 +535,10 @@ POSTGRESQL_REFUSED: Forms = {
         [1, 2],
     ),
     'a moment that a type of the app makes a day of': (_at != bindparam('m', datetime(9999, 12, 31, 8), ToDay), [1, 2, 3]),
+    'a plain moment beside a column whose type cuts it to its day': (
+        _D.id.in_(select(_by_moment.c.id).where(_by_moment.c.until != literal(datetime(9999, 12, 31)))),
+        [1, 2],
+    ),
     'cast of a text': (_until != cast(literal('9999-12-31', String), Date), [1, 2]),
     'text() with a text': (text('until != CAST(:e AS DATE)').bindparams(e='9999-12-31'), [1, 2]),
     'array': (_until == func.any(literal([END, SIXTH], ARRAY(Date))), [2, 3, 4]),
