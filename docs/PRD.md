@@ -1196,8 +1196,7 @@ column of any other type; so is such an alternative of a categorical filter.
 
 Dates are matched by day: `=`, `<`, `<=`, `>`, `>=` and `between` refer to whole days, for date and datetime columns
 alike. For a timezone-aware column the day is its UTC day, on every backend (OpenSearch included). Under a
-`TypeDecorator` that keeps an aware moment in a column without a time zone, it is the day of the moment as stored, and
-the type is given its bounds with the zone it reads them with. A timezone-aware
+`TypeDecorator` that keeps an aware moment in a column without a time zone, it is the day of the moment as stored. A timezone-aware
 column is a SQL column whose type carries a time zone (e.g. `DateTime(timezone=True)`), or any OpenSearch date column,
 which OpenSearch stores as a UTC instant. On SQLite, in a MySQL `DATETIME` and in the Oracle `DATE` SQLAlchemy creates
 for a `DateTime(timezone=True)`, which store no offset, the stored time is read as UTC, so the app must write UTC there:

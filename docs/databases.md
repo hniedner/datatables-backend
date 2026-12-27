@@ -1298,7 +1298,7 @@ unless an entry says otherwise.
   raise (`ORA-22848`, `ORA-22849`). The search box, `contains`, `starts`, `ends`, their opposites and "empty" work.
 - **What to do:** store a text of up to 4,000 bytes in a `String(n)` column. For a longer one declare
   `orderable=False`, give it no `options=True`, and offer only the search box and `contains`; or declare an expression
-  over it, which can do all of it on its first 1,000 characters:
+  over it, which can do all of it on its first 1,000 characters (an emoji counts as two):
 
   ```python
   start = func.dbms_lob.substr(docs.c.body, 1000, type_=String)
@@ -1631,6 +1631,15 @@ This is a limit of the databases, not of the library: the library sends the numb
   Server are INFERRED.
 - **Requirement:** PRD-D8, PRD-D22.
 
+### A day on a type of your own over a `DateTime`
+
+- **What you see:** on a column whose SQLAlchemy type is a `TypeDecorator` over a `DateTime` without a time zone, as one
+  that takes moments with a zone and stores UTC, a day begins at the midnight that is stored: with a type that stores
+  UTC it is the UTC day, also where the table shows the moment in another zone. A type that shows another time without a
+  zone (`process_result_value` adds two hours, say) is given the midnight, and the day is the one shown.
+- **How it is known:** `tests/test_types_of_the_app.py`, on every database.
+- **Requirement:** PRD-F21.
+
 ### A fraction on a type of your own over an integer
 
 - **What you see:** on a column whose SQLAlchemy type is a `TypeDecorator` over an integer that converts what it is
@@ -1641,10 +1650,10 @@ This is a limit of the databases, not of the library: the library sends the numb
   for the greater one. A number that it does not take is answered `invalid_filter`, one whose stored number the column
   cannot hold `invalid_number`.
 - **What the library cannot tell:** where the type has no `process_result_value`, or makes a text of the number, as
-  `$1.25`, what it stores is taken as it is, so `= 1.255` finds the cent it is rounded to, and with a type that keeps
-  every number within 0 and 100 `= 100.5` finds 100; so it is over a `Numeric`. Give such a type a
-  `process_result_value`. Where the type shows several stored numbers as one, as seconds in whole minutes, `= 1` finds
-  the one that it stores for 1, not all that show 1: filter by an expression in SQL instead.
+  `$1.25`, what it stores is taken as it is. So `= 1.255` finds the cent it is rounded to, and with a type that keeps
+  every number within 0 and 100 `= 150` finds 100. Give such a type a `process_result_value`. A type over a `Numeric`
+  is taken at its word with one too. Where the type shows several stored numbers as one, as seconds in whole minutes,
+  `= 1` finds the one that it stores for 1, not all that show 1: filter by an expression in SQL instead.
   Where the type writes SQL of its own (`bind_expression`), a fraction is compared with the stored number as a float,
   which is right only if that SQL keeps the number.
 - **Example:** a decorator over `Integer` that converts nothing and holds 8: `> 7.5` finds it, `= 7.5` finds nothing. A

@@ -74,7 +74,8 @@ from .._plan import folds
 from .._plan import mistake
 from .._plan import without_trailing_zeros
 from .converted import AsStored
-from .converted import as_taken
+from .converted import exact_number
+from .converted import shows_as_stored
 from .converted import whole_beside
 from .functions import DayStart
 from .functions import cast_text
@@ -175,7 +176,7 @@ def _values_condition(node: AnyEquals | AnyOneOf, column: Expr, dialect: Dialect
 
 def _contains_condition(node: Contains, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     pattern = f'%{_escape_like(node.value, dialect)}%'
-    sql_type = stored_type(column)
+    sql_type = stored_on(column.type, dialect)
     if isinstance(sql_type, Date | DateTime):
         return day_text(utc(column) if _aware(sql_type) else column).ilike(pattern, escape='\\')
     return _text(column).ilike(pattern, escape='\\')
@@ -314,21 +315,36 @@ def _number(column: Expr, value: int | Decimal, declared: Column, dialect: Diale
     if is_integer(sql_type):
         return _integer(column, value, needed, declared, dialect)
     if isinstance(sql_type, Numeric) and not isinstance(sql_type, Float):  # a Float is a Numeric in SQLAlchemy 2.0
-        compared = _exact_number(column, value, needed, declared, dialect)
-    else:
-        compared = _oracle_number(value if _in_64_bits(value) else float(value), sql_type, needed, declared, dialect)
-    _refuse_unless_taken(declared, column.type, compared, dialect)
-    return compared
+        return _exact_number(column, value, needed, declared, dialect)
+    bound = value if _in_64_bits(value) else float(value)
+    _refuse_unless_taken(declared, column.type, bound, dialect)
+    return _oracle_number(bound, sql_type, needed, declared, dialect)
 
 
 def _exact_number(column: Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> _Compared:
-    """``value`` for a column that compares exactly (``_number`` says how), without a fraction's trailing zeros."""
-    value = _oracle_number(value, stored_type(column), needed, declared, dialect)
+    """``value`` for a column that compares exactly (``_number`` says how). Under a type of the app's it is the number
+    that the type makes of it, bound as a decimal of its own: as the type's, asyncpg would round it to the places of the
+    column."""
+    if not isinstance(column.type, TypeDecorator):
+        return _as_decimal(column, value, needed, declared, dialect)
+    made = exact_number(column.type, value, dialect)
+    if made is None:
+        _refuse_unless_taken(declared, column.type, value, dialect)
+        return value
+    compared = _as_decimal(column, made, needed, declared, dialect)
+    return compared if isinstance(compared, ClauseElement) else literal(Decimal(compared), Numeric())
+
+
+def _as_decimal(
+    column: Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect
+) -> int | Decimal | Expr:
+    """``value`` as a decimal column compares it, without a fraction's trailing zeros."""
+    value = _oracle_number(value, stored_on(column.type, dialect), needed, declared, dialect)
     if isinstance(value, Decimal):
         value = without_trailing_zeros(value)
-    if dialect.name == 'duckdb' and not isinstance(column.type, TypeDecorator):  # a decorator converts what it gets
-        return _duckdb_decimal(column, value, needed, declared)
-    return _decimal(column, value, needed, declared, dialect)
+    if dialect.name == 'duckdb':
+        return _duckdb_decimal(column, value, needed, declared, dialect)
+    return _decimal(value, needed, declared, dialect)
 
 
 def _in_64_bits(value: object) -> bool:
@@ -417,10 +433,8 @@ def _fraction(value: int | Decimal) -> bool:
     return isinstance(value, Decimal) and value != value.to_integral_value()
 
 
-def _decimal(
-    column: Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect
-) -> int | Decimal | Expr:
-    """``value``, already without a fraction's trailing zeros (``_exact_number``), for a column that compares exactly:
+def _decimal(value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> int | Decimal | Expr:
+    """``value``, already without a fraction's trailing zeros (``_as_decimal``), for a column that compares exactly:
     an ``int`` within 64 bits as that ``int`` (the driver's own integer), any other number as a ``Decimal`` with every
     digit written. SQL Server refuses a number of more than 38 digits in all, counted without those zeros, which is the
     user's mistake here (``_number``)."""
@@ -433,21 +447,19 @@ def _decimal(
         )
     if _in_64_bits(value):
         return value
-    if isinstance(column.type, TypeDecorator):  # it converts what it is given, so the column's own type must see it
-        return Decimal(value)
     # Bound as a scale-free NUMERIC: asyncpg would cast a Decimal compared with the column to the column's own
     # NUMERIC(p, s), and a number with more digits than that overflowed it
     return literal(Decimal(value), Numeric())
 
 
-def _duckdb_decimal(column: Expr, value: int | Decimal, needed: str, declared: Column) -> Expr:
+def _duckdb_decimal(column: Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> Expr:
     """``value`` for a DuckDB ``DECIMAL`` column, as a cast of its text, so that no driver turns it into a float
     (duckdb-engine leaves SQLAlchemy's ``supports_native_decimal`` off, which binds a ``Decimal`` as one).
 
     DuckDB compares two decimals in one type that holds both, of at most 38 digits: the more digits before the point of
     the two and the more after it. A comparison that needs more fails the query (MEASURED, DuckDB 2.0.1), so such a
     number is the user's mistake here."""
-    column_whole, column_scale = _duckdb_digits(stored_type(column))
+    column_whole, column_scale = _duckdb_digits(stored_on(column.type, dialect))
     exact = without_trailing_zeros(Decimal(value))
     _, digits, exponent = exact.as_tuple()
     scale = max(-int(exponent), 0)
@@ -694,7 +706,7 @@ _LAST_BUT_ONE = date.max - timedelta(days=1)
 def _from_day(column: Expr, day: date, declared: Column, dialect: Dialect) -> ColumnElement[bool]:
     """The column's day is ``day`` or a later one. A ``Date`` column of the last day there is lies after the day before
     it, since asyncpg would send that day as ``infinity`` (``_ENDS``)."""
-    if day == date.max and isinstance(stored_type(column), Date):
+    if day == date.max and isinstance(stored_on(column.type, dialect), Date):
         return column > _LAST_BUT_ONE
     return column >= _start(column, day, declared, dialect)
 
@@ -702,7 +714,7 @@ def _from_day(column: Expr, day: date, declared: Column, dialect: Dialect) -> Co
 def _start(column: Expr, day: date, declared: Column, dialect: Dialect) -> date | DayStart:
     """Where ``day`` begins as the column compares it: its midnight for a datetime, in UTC where the column carries a
     zone; and on PostgreSQL that of the last day there is for what has no type and may hold a time (``_ENDS``)."""
-    sql_type = stored_type(column)
+    sql_type = stored_on(column.type, dialect)
     if isinstance(sql_type, DateTime):
         return _midnight_of(column, day, declared, dialect)
     if (day, dialect.name) == (date.max, 'postgresql'):
@@ -712,12 +724,20 @@ def _start(column: Expr, day: date, declared: Column, dialect: Dialect) -> date 
 
 
 def _midnight_of(column: Expr, day: date, declared: Column, dialect: Dialect) -> DayStart:
-    """The midnight that begins ``day`` as a value of the datetime ``column``'s own type (``as_taken``)."""
-    midnight, aware = datetime(day.year, day.month, day.day), _aware(stored_type(column))
-    value = midnight.replace(tzinfo=UTC) if aware else as_taken(column.type, midnight, dialect)
+    """The midnight that begins ``day``, in UTC where the datetime ``column`` carries a zone; under a type of the app's
+    as the column stores it (``shows_as_stored``)."""
+    midnight, stored = datetime(day.year, day.month, day.day), stored_on(column.type, dialect)
+    if _aware(stored):
+        return DayStart(utc_midnight(_given(column, midnight.replace(tzinfo=UTC), declared, dialect)))
+    if shows_as_stored(column.type, midnight, dialect):
+        return DayStart(literal(midnight, stored))
+    return DayStart(_given(column, midnight, declared, dialect))
+
+
+def _given(column: Expr, value: datetime, declared: Column, dialect: Dialect) -> Expr:
+    """``value`` as one of the column's own type."""
     _refuse_unless_taken(declared, column.type, value, dialect)
-    bound = literal(value, column.type)
-    return DayStart(utc_midnight(bound) if aware else bound)
+    return literal(value, column.type)
 
 
 def _dates_in(node: DateOneOf, column: Expr, dialect: Dialect) -> list[ColumnElement[bool]]:
@@ -725,15 +745,15 @@ def _dates_in(node: DateOneOf, column: Expr, dialect: Dialect) -> list[ColumnEle
     its days are one IN list, but for the first and the last there is (``_ENDS``). Each of these, and each day of a
     column of any other type, a datetime or one only declared a date, which may hold a time, gets the day's two bounds,
     as ``=`` gives it: two parameters each, which PRD-F38's bounds keep within every database's limit (PRD-C17)."""
-    held = _listed_as_days(column, node.values)
+    held = _listed_as_days(column, node.values, dialect)
     for day in held:
         _refuse_unless_taken(node.column, column.type, day, dialect)
     ranges = [_days(column, *day_bounds(day), node.column, dialect) for day in node.values if day not in held]
     return [column.in_(held), *ranges] if held else ranges
 
 
-def _listed_as_days(column: Expr, days: Sequence[date]) -> list[date]:
-    return [day for day in days if day not in _ENDS] if isinstance(stored_type(column), Date) else []
+def _listed_as_days(column: Expr, days: Sequence[date], dialect: Dialect) -> list[date]:
+    return [day for day in days if day not in _ENDS] if isinstance(stored_on(column.type, dialect), Date) else []
 
 
 def _numbers_in(node: NumberOneOf, column: Expr, dialect: Dialect) -> ColumnElement[bool]:

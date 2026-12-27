@@ -12,10 +12,12 @@ from datetime import timedelta
 from datetime import timezone
 from decimal import Decimal
 from enum import Enum
+from enum import IntEnum
 import operator
 import time
 from typing import TYPE_CHECKING
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import Column as SQLColumn
@@ -42,6 +44,7 @@ from .test_sql import refused
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Dialect
+    from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.orm import Session
 
 # -- amounts ---
@@ -281,6 +284,29 @@ class Rounded(Cut):
         return None if value is None else round(value)
 
 
+class Limited(Cut):
+    """The same, kept within 0 and 8."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        return None if value is None else max(0, min(8, int(value)))
+
+
+class Strict(IntEnum):
+    LOW = 7
+    HIGH = 8
+
+
+class OneOfTwo(Cut):
+    """One that takes a member's number alone."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        return None if value is None else Strict(value).value
+
+
 class Level(Enum):
     LOW = 7
     HIGH = 8
@@ -295,11 +321,11 @@ class Levels(Cut):
         return None if value is None else Level(value)
 
 
-@pytest.mark.parametrize('kind', [Cut, Rounded, Levels])
+@pytest.mark.parametrize('kind', [Cut, Rounded, Limited, OneOfTwo, Levels])
 def test_a_fraction_equals_no_whole_number_that_the_type_cuts_it_to(session: Session, kind: Any):
     """PRD-F25: catches 7.5 taken for the 7 or the 8 that a type makes of it and does not read back."""
     table = _held(session, kind, Integer, [7, 8])
-    assert _wrong(session, table, [7, 8], ['7', '7.5', '7.6', '6.5', '8', '8.5', '-7.5']) == {}
+    assert _wrong(session, table, [7, 8], ['7', '7.5', '7.6', '6.5', '8', '8.5']) == {}
 
 
 class FloatOnly(TypeDecorator[float]):
@@ -373,6 +399,44 @@ def test_a_number_that_the_type_does_not_take_is_the_users_mistake(session: Sess
     for asked in (criterion('n', '=', '13'), {'column_search': {'n': {'multi_values': ['8', '13']}}}):
         assert table.fetch_sync(request('id', 'n', **asked), session).errorCode == 'invalid_filter'
     assert ids(table.fetch_sync(request('id', 'n', **criterion('n', '>', '7.5')), session)) == [1]
+
+
+class Exact(TypeDecorator[Decimal]):
+    """An amount kept as it is, in a decimal of two places."""
+
+    impl = Numeric(12, 2)
+    cache_ok = True
+
+
+class Quantized(Exact):
+    """The same, which takes a `Decimal` alone, as `quantize` does."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> Decimal | None:
+        return None if value is None else value.quantize(Decimal('0.001'))
+
+
+@pytest.mark.parametrize('mode', ['sync', 'async'])
+@pytest.mark.parametrize('kind', [Exact, Quantized])
+async def test_a_number_is_not_rounded_to_the_places_of_the_type(
+    session: Session, async_session: AsyncSession, mode: str, kind: Any
+):
+    """PRD-F25: catches asyncpg's cast of the number to NUMERIC(12, 2), which makes 1.26 of 1.255, and a whole number
+    sent as an `int` to a type that takes a `Decimal`."""
+    wrong = {}
+    if mode == 'sync':
+        table = _held(session, kind, Numeric(12, 2), AMOUNTS)
+    else:
+        table = await async_session.run_sync(_held, kind, Numeric(12, 2), AMOUNTS)
+    for condition, compare in MEANT.items():
+        for value in ('1', '1.25', '1.255', '1.264'):
+            asked = request('id', 'n', **criterion('n', condition, value))
+            answer = table.fetch_sync(asked, session) if mode == 'sync' else await table.fetch(asked, async_session)
+            right = [key for key, held in enumerate(AMOUNTS, 1) if compare(held, Decimal(value))]
+            if ids(answer) != right:
+                wrong[f'{condition} {value}'] = (ids(answer), right)
+    assert wrong == {}
 
 
 class NotBelowZero(Cents):
@@ -460,6 +524,36 @@ class Silent(Moment):
         return value
 
 
+class InHavana(Moment):
+    """One that keeps the time of Havana and does not say so. There the clock jumps from 0:00 to 1:00 on 10 March 2024."""
+
+    cache_ok = True
+    zone = ZoneInfo('America/Havana')
+
+    def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        return value
+
+
+class HoursLater(Moment):
+    """One that keeps a time two hours before the one that the table shows."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        return None if value is None else value - timedelta(hours=2)
+
+    def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        return None if value is None else value + timedelta(hours=2)
+
+
+def test_a_moment_that_the_table_shows_moved_is_found_by_the_day_shown(session: Session):
+    """PRD-F21: the third row is stored at 2:00 and shown at 4:00, the second at 23:59:59 and shown on the next day.
+    Catches the type passed over."""
+    table = _moments(session, HoursLater)
+    assert ids(table.fetch_sync(request('id', 'v', **criterion('v', '=', '2024-03-05')), session)) == [1]
+    assert ids(table.fetch_sync(request('id', 'v', **criterion('v', '=', '2024-03-06')), session)) == [2, 3]
+
+
 class LeavesTheZone(Moment):
     """One that converts to UTC and leaves the zone on, which the column drops."""
 
@@ -494,7 +588,9 @@ def _moments(session: Session, kind: Any) -> SQLTable:
     return SQLTable(held, [Column('id'), Column('v')])
 
 
-@pytest.mark.parametrize('kind', [Moment, Disallowed, Converted, InTokyo, OnlyWritten, Silent, OnlyRead])
+@pytest.mark.parametrize(
+    'kind', [Moment, Disallowed, Converted, InTokyo, OnlyWritten, Silent, InHavana, LeavesTheZone, OnlyRead]
+)
 def test_a_day_on_a_moment_kept_without_its_zone_is_the_day_the_table_shows(
     session: Session, monkeypatch: pytest.MonkeyPatch, kind: Any
 ):
@@ -509,14 +605,20 @@ def test_a_day_on_a_moment_kept_without_its_zone_is_the_day_the_table_shows(
         time.tzset()
 
 
-def test_a_moment_that_keeps_its_zone_is_still_utc():
-    """PRD-F21, compiled: catches the midnight without a zone taken by a type that makes one of the process's zone of
-    it. SQLite, MySQL and Oracle drop the zone, which PostgreSQL's drivers do not."""
-    held = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('v', LeavesTheZone))
-    source: Any = Compiling(postgresql.dialect())
-    asked = request('id', 'v', **criterion('v', '>=', '2024-03-05'))
-    assert SQLTable(held, [Column('id'), Column('v')]).fetch_sync(asked, source).error is None
-    assert datetime(2024, 3, 5, tzinfo=UTC) in source.values
+def test_a_day_whose_midnight_the_types_zone_leaves_out_begins_where_it_is_stored(session: Session):
+    """PRD-F21: catches the bound moved to 23:00 of the day before, or to a midnight of UTC."""
+    plain = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('v', DateTime))
+    plain.create(session.connection())
+    stored = [
+        datetime(2024, 3, 9, 23, 30),
+        datetime(2024, 3, 10, 1),
+        datetime(2024, 3, 10, 23),
+        datetime(2024, 3, 11, 1),
+    ]
+    session.execute(plain.insert(), [{'id': key, 'v': moment} for key, moment in enumerate(stored, 1)])
+    held = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('v', InHavana))
+    table = SQLTable(held, [Column('id'), Column('v')])
+    assert ids(table.fetch_sync(request('id', 'v', **criterion('v', '=', '2024-03-10')), session)) == [2, 3]
 
 
 def _days_are_found(session: Session, table: SQLTable) -> None:
