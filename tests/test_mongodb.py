@@ -364,6 +364,16 @@ async def test_an_order_by_more_fields_than_mongodb_sorts_by_is_refused_before_a
     assert await ordered('id', *names) == ('request_too_large', 0)
 
 
+def test_the_refusal_of_a_long_order_counts_each_field_of_the_unique_key():
+    """PRD-C17: catches an order by 31 columns refused with "at most 31", as a key of two fields takes two places."""
+    names = [f'c{place}' for place in range(31)]
+    mongo = MongoTable('people', [Column('a'), Column('b'), *map(Column, names)], unique_key=('a', 'b'))
+    order = [{'column': place, 'dir': 'asc'} for place in range(2, 33)]
+    db: Any = database('sync')
+    response = mongo.fetch_sync(request('a', 'b', *names, order=order), db)
+    assert response.error is not None and 'at most 30. Sort' in response.error
+
+
 @MODES
 async def test_all_rows_beyond_the_maximum_are_refused_with_the_counts_and_no_find(mode: str):
     """SPEC-M1.8: more rows than the request's maximum are refused with `page_out_of_range` and the real counts, before

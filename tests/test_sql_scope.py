@@ -4047,27 +4047,6 @@ def test_a_member_of_an_enum_that_a_type_of_the_apps_returns_is_sent():
     assert 'small' in source.values
 
 
-def test_a_value_that_the_apps_type_refuses_is_still_sent_to_it():
-    """PRD-D15: over a native PostgreSQL enum, a value the app's own type raises for is sent as it is, so that
-    SQLAlchemy raises for it as it sends it. Catches the app's refusal taken as a value that matches no row, and its
-    exception raised while the request is planned."""
-
-    class Strict(TypeDecorator[str]):
-        impl = SQLEnum('small', 'large', name='size')
-        cache_ok = True
-
-        def process_bind_param(self, value: str | None, dialect: Dialect) -> str | None:
-            if value == 'huge':
-                raise ValueError('no such size')
-            return value
-
-    sizes = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', Strict()))
-    source: Any = Compiling(postgresql.dialect())
-    table = SQLTable(sizes, [Column('id'), Column('n', fold_case=False)])
-    assert table.fetch_sync(request('id', 'n', **criterion('n', '=', 'huge')), source).error is None
-    assert 'huge' in source.values
-
-
 def test_a_value_that_is_a_tuple_keeps_its_cache(db: Databases):
     """PRD-C15: a tuple as one value of the app's type, as a point or a vector is. Catches each of its parts handed to
     the type, which raises, and the entry lost."""

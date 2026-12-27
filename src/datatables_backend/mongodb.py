@@ -491,7 +491,7 @@ class MongoTable:
             with mistakes.part():
                 compiled.append((node, clause_of(node)))
         with mistakes.part():
-            _check_order(_sort(request, self._unique_key))
+            _check_order(_sort(request, self._unique_key), len(self._unique_key))
         mistakes.raise_first()
         return request, compiled
 
@@ -758,12 +758,13 @@ def _sort(request: Plan, key: tuple[Column, ...]) -> list[tuple[str, int]]:
 _MAX_SORTED = 32
 
 
-def _check_order(order: list[tuple[str, int]]) -> None:
-    """Raise the user's mistake for an order by more fields than MongoDB sorts by."""
+def _check_order(order: list[tuple[str, int]], of_the_key: int) -> None:
+    """Raise the user's mistake for an order by more fields than MongoDB sorts by, ``of_the_key`` of them the key's."""
     if len(order) > _MAX_SORTED:
+        most = _MAX_SORTED - of_the_key
         raise mistake(
             'datatables_request_too_large',
-            f'The request sorts by too many columns: this table sorts by at most {_MAX_SORTED - 1}. Sort by fewer.',
+            f'The request sorts by too many columns: this table sorts by at most {most}. Sort by fewer.',
         )
 
 

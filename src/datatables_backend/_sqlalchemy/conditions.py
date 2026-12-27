@@ -573,7 +573,7 @@ class _Converted(Container[object]):
     def __contains__(self, value: object) -> bool:
         try:
             return bound_by_the_app(self._kind, value, self._dialect) in self._labels
-        except Exception:  # what the app's own refuses: SQLAlchemy raises for it as it sends it
+        except Exception:  # what the app's own refuses is told by ``_typed``
             return True
 
 
@@ -717,11 +717,11 @@ def _sent(
     (``_typed``): those of ``values`` that can match."""
     compared, labels = _as_sent(declared, column, dialect)
     return compared, [
-        _typed(declared, column, value, listed=listed) for value in values if labels is None or value in labels
+        _typed(declared, column, value, dialect, listed=listed) for value in values if labels is None or value in labels
     ]
 
 
-def _typed(declared: Column, column: Expr, value: object, *, listed: bool) -> object:
+def _typed(declared: Column, column: Expr, value: object, dialect: Dialect, *, listed: bool) -> object:
     """``value`` of an exact match as a ``Uuid`` column's type takes it (#517): the ``uuid.UUID`` it reads as, or
     that UUID's text where the type takes text (``as_uuid=False``), so a UUID in any case and spelling Python's
     ``uuid`` reads is compared as the one UUID. Sent as text, it fails the query where the type stores 32 hex digits
@@ -729,17 +729,37 @@ def _typed(declared: Column, column: Expr, value: object, *, listed: bool) -> ob
     result, go as sent (PRD-D15).
 
     Raises:
-        InvalidFilterError: the value is no UUID: no row holds it, and a database's own UUID type fails the query on
-            it.
+        InvalidFilterError: the value is no UUID, or none that a type of the app's takes: no row holds it, and the
+            query fails on it.
     """
     sql_type = column.type
     if declared.search_value is not None or not isinstance(value, str):
         return value
-    if _binary(sql_type):
-        return value.encode()
-    if not isinstance(sql_type, Uuid):
-        return value
-    return _read_uuid(declared, value, as_uuid=sql_type.as_uuid, listed=listed)
+    if isinstance(sql_type, Uuid):
+        return _read_uuid(declared, value, as_uuid=sql_type.as_uuid, listed=listed)
+    _refuse_unless_taken(declared, sql_type, value, dialect)
+    return value.encode() if _binary(sql_type) else value
+
+
+def _refuse_unless_taken(declared: Column, kind: TypeEngine[object], value: str, dialect: Dialect) -> None:
+    if isinstance(kind, TypeDecorator) and not _is_taken(kind, value, dialect):
+        fix = 'holds a value that the column cannot hold. Write it as the table shows it.'
+        raise mistake('datatables_value_not_of_its_type', f'The filter on "{declared.name}" {fix}', declared)
+
+
+def _is_taken(kind: TypeDecorator[object], value: str, dialect: Dialect) -> bool:
+    """Whether a type of the app's takes ``value``, which it tells by a ``ValueError``, as SQLAlchemy's GUID recipe does
+    of a text that is no UUID; and whether what it makes of it is a UUID where a ``Uuid`` stores it. Any other error is
+    the app's own, and is raised as SQLAlchemy sends the value."""
+    try:
+        made = bound_by_the_app(kind, value, dialect)
+        if isinstance(stored_on(kind, dialect), Uuid) and isinstance(made, str):
+            _ = uuid.UUID(made)
+    except ValueError:
+        return False
+    except Exception:
+        return True
+    return True
 
 
 def _read_uuid(declared: Column, value: str, *, as_uuid: bool, listed: bool) -> uuid.UUID | str:

@@ -147,6 +147,7 @@ MISTAKES: Mapping[str, tuple[ErrorCode, int]] = {
     'datatables_value_surplus': ('invalid_filter', 4),  # more values than the condition takes
     'datatables_boolean_unreadable': ('invalid_filter', 4),
     'datatables_uuid_unreadable': ('invalid_filter', 4),  # a value of a SQL `Uuid` column that is no UUID
+    'datatables_value_not_of_its_type': ('invalid_filter', 4),  # one that the `TypeDecorator` of a SQL column refuses
     'datatables_page_out_of_range': ('page_out_of_range', 5),
     'datatables_all_rows_refused': ('page_out_of_range', 5),  # more rows match than `length` -1 is answered with
 }

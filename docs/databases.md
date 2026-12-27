@@ -59,7 +59,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `since >= date.min`, `since < date.min`, `since.between(date.min, day)` and `coalesce(since, date.min) <= day`. A text
   beside a text column passes too. Any other limit is refused though it may be right, as a `between()` with a
   `coalesce()` for a bound: write it with 9999-01-01.
-  A user's filter counts both as that day.
+  A user's filter counts both as that day. An order by the column puts the rows of `infinity` after those of the plain
+  day, though their cells look the same.
 - **Which rows are which:** SQL, a migration, psycopg and most other programs store the plain day; asyncpg stores
   `infinity`, which psycopg cannot read (`DataError`).
   On a `DateTime` column asyncpg sends `datetime.max`, 9999-12-31 23:59:59.999999, and `datetime.min` in the same way
@@ -1755,7 +1756,9 @@ values, and it sees nothing else.
 
 - **What you see:** two documents within one millisecond come in the order of the `unique_key`. The library asks for every date column in milliseconds, since OpenSearch never answers a page sorted by a `date_nanos` field
   that ends on a document without a value: the client's timeout ends it.
-- A filter on a day before 1970 or after 2262, which a `date_nanos` field cannot hold, is answered `invalid_date`.
+- A filter on a day before 1970 or after 2262, which a `date_nanos` field cannot hold, is answered `invalid_date`. Over
+  a pattern or an alias of which one index maps the field as `date` and another as `date_nanos`, it raises
+  `PartialResultError`: map the field alike.
 - **Example:** six documents, one with a date, `length` 3, sorted by the date.
 - **How it is known:** MEASURED 2026-12-24 on OpenSearch 3.10.0; Elasticsearch 9.5.7 answers either way. Run by
   `test_a_page_sorted_by_a_date_nanos_field_ends_on_a_document_without_one` (`tests/test_opensearch_live.py`).
@@ -1997,6 +2000,16 @@ values, and it sees nothing else.
   (`test_a_key_an_index_does_not_map_fails_every_search`, and the order on the other fields in
   `test_an_order_on_a_field_an_index_does_not_map_puts_its_documents_with_those_without_a_value`).
 - **Requirement:** PRD-O2, PRD-O3.
+
+### The lowest number of a `long` or an `unsigned_long` field sorts among the missing values
+
+- **What you see:** on a column declared `number='unsigned_long'` the rows with 0 stand among the rows without a value,
+  and on a `long` field those with -9223372036854775808. Both engines sort a missing value as the lowest number of the
+  field's type. An `integer` field is asked for as a `long`, whose lowest number it cannot hold, so it is not hit.
+- **What to do:** where 0 is a value that matters, map the field as a `long` if its numbers fit.
+- **How it is known:** RUN 2026-12-27 on OpenSearch 3.10.0 and Elasticsearch 9.5.7 with an `unsigned_long` field of 0, 1,
+  2^63 and 2^64 - 1 beside documents without one.
+- **Requirement:** PRD-O2.
 
 ### A field of several values sorts by another value in each direction
 

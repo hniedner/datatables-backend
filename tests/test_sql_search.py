@@ -15,9 +15,12 @@ from datetime import time as day_time
 from datetime import timedelta
 from decimal import Decimal
 import ipaddress
+import re
 from typing import Any
+import uuid
 
 import pytest
+from sqlalchemy import CHAR
 from sqlalchemy import BigInteger
 from sqlalchemy import ColumnElement
 from sqlalchemy import Date
@@ -47,6 +50,7 @@ from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects import mysql
 from sqlalchemy.dialects import oracle
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects import sqlite
 from sqlalchemy.engine import Dialect
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -1323,6 +1327,65 @@ def test_an_exact_match_that_keeps_case_on_an_interval_column_compares_its_text(
     table = SQLTable(_one_column(Interval), [Column('id'), Column('n', fold_case=False)])
     assert table.fetch_sync(request('id', 'n', **criterion('n', '=', 'soon')), source).error is None
     assert [statement for statement in source.statements if 'CAST(dtb_test_tags.n AS VARCHAR) =' in statement]
+
+
+class Guid(TypeDecorator[uuid.UUID]):
+    """The recipe of SQLAlchemy's guide: a `UUID` on PostgreSQL, 32 digits elsewhere."""
+
+    impl = CHAR
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Dialect) -> TypeEngine[Any]:
+        return dialect.type_descriptor(postgresql.UUID() if dialect.name == 'postgresql' else CHAR(32))
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> str | None:
+        if value is None:
+            return None
+        read = value if isinstance(value, uuid.UUID) else uuid.UUID(value)
+        return str(read) if dialect.name == 'postgresql' else read.hex
+
+
+class PlainOverUuid(TypeDecorator[uuid.UUID]):
+    """A type of the app's over a `Uuid`, which converts nothing."""
+
+    impl = Uuid
+    cache_ok = True
+
+
+class OneOfTwo(TypeDecorator[str]):
+    """A type of the app's that takes two texts, over a native enum on PostgreSQL."""
+
+    impl = Enum('small', 'large', name='dtb_test_size')
+    cache_ok = True
+
+    def process_bind_param(self, value: str | None, dialect: Dialect) -> str | None:
+        if value not in ('small', 'large', None):
+            raise ValueError(f'no size {value}')
+        return value
+
+
+@pytest.mark.parametrize('dialect', [sqlite.dialect(), postgresql.dialect()], ids=['sqlite', 'postgresql'])
+@pytest.mark.parametrize('kind', [Guid(), PlainOverUuid(), OneOfTwo()], ids=['guid', 'over-uuid', 'one-of-two'])
+@pytest.mark.parametrize('how', ['=', 'list'])
+def test_a_text_that_a_type_of_the_apps_does_not_take_is_the_users_mistake(kind: Any, dialect: Dialect, how: str):
+    """PRD-F9: a user may write anything into a filter, and `process_bind_param` tells by a `ValueError` that the column
+    holds no such value. Catches the request failing as a fault of the app's, and the value or the type's own words
+    shown."""
+    source: Any = Compiling(dialect)
+    table = SQLTable(_one_column(kind), [Column('id'), Column('n', fold_case=False)])
+    asked = criterion('n', '=', 'junk') if how == '=' else {'column_search': {'n': {'multi_values': ['junk', 'more']}}}
+    response = table.fetch_sync(request('id', 'n', **asked), source)
+    assert response.errorCode == 'invalid_filter'
+    assert '"n"' in str(response.error)
+    assert not re.search('junk|size', str(response.error))
+
+
+def test_a_text_that_a_type_of_the_apps_takes_is_sent():
+    """PRD-F9: the other half of the refusal above, with the UUID in another spelling."""
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(_one_column(Guid()), [Column('id'), Column('n', fold_case=False)])
+    asked = criterion('n', '=', 'F81D4FAE7DEC11D0A76500A0C91E6BF6')
+    assert table.fetch_sync(request('id', 'n', **asked), source).error is None
 
 
 def test_a_time_on_sqlite_is_found_by_the_text_its_cell_shows():
