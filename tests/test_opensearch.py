@@ -5,6 +5,7 @@ intended is tested against a real cluster in tests/test_opensearch_live.py.
 """
 
 import asyncio
+from collections import UserDict
 from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Mapping
@@ -7087,6 +7088,21 @@ def test_a_client_inside_a_class_of_the_apps_shares_no_cache_entry(
         totals.append(cached.fetch_sync(searched, around, cache_namespace=namespace).recordsTotal)
     assert totals == [1, 3]
     assert namespace is not None or 'the class OfOneTenant of your own' in caplog.text
+
+
+def test_a_standard_library_object_around_the_client_shares_no_cache_entry():
+    """PRD-C15: an object that holds a client's methods, the count among them narrowed to one user, is no client of
+    either package although no class of the app's is in it. Catches one user's total shown to the next."""
+    client = Client(count=1)
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(60))
+    around: Any = UserDict[str, Any]()
+    around.search, around.count = client.search, client.count
+    totals = []
+    for rows in (1, 3):
+        client.count_answer = {'count': rows, '_shards': SHARDS}
+        searched = request(*NAMES, search={'value': 'ann'})
+        totals.append(cached.fetch_sync(searched, around).recordsTotal)
+    assert totals == [1, 3]
 
 
 def test_a_transport_of_the_apps_shares_no_cache_entry():

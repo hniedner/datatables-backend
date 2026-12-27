@@ -1167,6 +1167,7 @@ ACTIVE_COLUMNCONTROL = {
     'empty': {'search': {**_CLIENT_SEARCH, 'logic': 'empty'}},
     'notEmpty': {'search': {**_CLIENT_SEARCH, 'logic': 'notEmpty'}},
     'greater': {'search': {'value': '5', 'logic': 'greater', 'type': 'num'}},
+    'lessOrEqual': {'search': {'value': '5', 'logic': 'lessOrEqual', 'type': 'num'}},
     'date': {'search': {'value': '2024-03-05', 'logic': 'greater', 'type': 'date', 'mask': 'YYYY-MM-DD'}},
     'list': {'list': {'0': 'a', '1': 'b'}},
 }
