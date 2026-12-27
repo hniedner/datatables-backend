@@ -1061,7 +1061,7 @@ whose own SQL type is a string type or an `Enum`; a column with a type of its ow
 column sends the UUID its value reads as in any case and spelling Python's `uuid.UUID` reads, and refuses a value that
 is no UUID with `invalid_filter` (sent as text, it fails the query where the type stores 32 hex digits, and its case and
 dashes would decide the match). So is a value of any filter, a number or a day too, for which a `TypeDecorator`'s
-`process_bind_param` raises a `ValueError`, or of which one over a `Uuid` makes no UUID; any other error of the app's type is raised. A number, boolean, date, time or PostgreSQL `INTERVAL` column declared `string` is
+`process_bind_param` raises a `ValueError`, or of which one over a `Uuid` makes no UUID where the database or SQLAlchemy takes only one; any other error of the app's type is raised. A number, boolean, date, time or PostgreSQL `INTERVAL` column declared `string` is
 compared as its text, folded as a string column is (SPEC-D22.4), and on PostgreSQL a native `Enum` compared as sent
 finds no row for a value that is none of its labels (SPEC-D21.4).
 

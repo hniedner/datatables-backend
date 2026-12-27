@@ -79,6 +79,7 @@ from .converted import whole_beside
 from .functions import DayStart
 from .functions import cast_text
 from .functions import day_text
+from .functions import has_uuids
 from .functions import number_text
 from .functions import utc
 from .functions import utc_midnight
@@ -824,17 +825,23 @@ def _not_taken(declared: Column) -> InvalidFilterError:
 
 def _is_taken(kind: TypeDecorator[object], value: object, dialect: Dialect) -> bool:
     """Whether a type of the app's takes ``value``, which it tells by a ``ValueError``, as SQLAlchemy's GUID recipe does
-    of a text that is no UUID; and whether what it makes of it is a UUID where a ``Uuid`` stores it. Any other error is
-    the app's own, and is raised as SQLAlchemy sends the value."""
+    of a text that is no UUID; and whether what it makes of it is a UUID where a ``Uuid`` fails on another text
+    (``_asks_for_a_uuid``). Any other error is the app's own, and is raised as SQLAlchemy sends the value."""
     try:
         made = bound_by_the_app(kind, value, dialect)
-        if isinstance(stored_on(kind, dialect), Uuid) and isinstance(made, str):
+        if isinstance(made, str) and _asks_for_a_uuid(stored_on(kind, dialect), dialect):
             _ = uuid.UUID(made)
     except ValueError:
         return False
     except Exception:
         return True
     return True
+
+
+def _asks_for_a_uuid(stored: TypeEngine[object], dialect: Dialect) -> bool:
+    """Whether a text that is no UUID fails the request on a ``Uuid``: where SQLAlchemy takes a ``uuid.UUID`` alone, or
+    the column is of the database's own UUID type. Elsewhere it is compared with the stored digits, and equals none."""
+    return has_uuids(stored, dialect) or (isinstance(stored, Uuid) and stored.as_uuid)
 
 
 def _read_uuid(declared: Column, value: str, *, as_uuid: bool, listed: bool) -> uuid.UUID | str:

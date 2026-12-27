@@ -229,7 +229,12 @@ def _maybe_digits(column: ColumnElement[object], dialect: Dialect) -> bool:
     SQLAlchemy's ``supports_native_uuid`` says no for SQL Server through pyodbc, whose column is a
     ``UNIQUEIDENTIFIER``, and for MariaDB up to SQLAlchemy 2.0, where Django creates its own ``UUID``."""
     kind = stored_type(column)
-    return isinstance(kind, Uuid) and not (kind.native_uuid and dialect.name in _WITH_UUIDS)
+    return not has_uuids(kind, dialect) and isinstance(kind, Uuid)
+
+
+def has_uuids(kind: TypeEngine[object], dialect: Dialect) -> bool:
+    """Whether the column of a ``Uuid`` is surely of the database's own UUID type."""
+    return isinstance(kind, Uuid) and kind.native_uuid and dialect.name in _WITH_UUIDS
 
 
 #: The databases whose own UUID type a ``Uuid`` is, unless declared ``native_uuid=False``

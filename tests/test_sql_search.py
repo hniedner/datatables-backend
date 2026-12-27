@@ -1381,6 +1381,29 @@ def test_a_text_that_a_type_of_the_apps_does_not_take_is_the_users_mistake(kind:
     assert not re.search('junk|size', str(response.error))
 
 
+class TextOverUuid(TypeDecorator[str]):
+    """A type of the app's over a `Uuid` that it writes and reads as a text."""
+
+    impl = Uuid(as_uuid=False)
+    cache_ok = True
+
+
+def test_a_text_that_is_no_uuid_fails_only_where_the_database_has_uuids():
+    """PRD-F9: on SQLite, which stores digits, it is compared as any text, as in every release before; PostgreSQL would
+    refuse the statement. Catches a filter refused that was answered, and one that fails the request."""
+    engine = create_engine('sqlite://')
+    held = _one_column(TextOverUuid())
+    held.create(engine)
+    table = SQLTable(held, [Column('id'), Column('n', fold_case=False)])
+    with Session(engine) as session:
+        session.execute(held.insert(), [{'id': 1, 'n': 'f81d4fae-7dec-11d0-a765-00a0c91e6bf6'}])
+        for condition, found in (('=', []), ('!=', [1])):
+            assert ids(table.fetch_sync(request('id', 'n', **criterion('n', condition, 'junk')), session)) == found
+    source: Any = Compiling(postgresql.dialect())
+    refused = table.fetch_sync(request('id', 'n', **criterion('n', '!=', 'junk')), source)
+    assert refused.errorCode == 'invalid_filter'
+
+
 def test_a_fault_in_a_type_of_the_apps_is_raised_as_sqlalchemy_raises_it(session: Session):
     """PRD-F9: only a `ValueError` tells that the value is wrong. Catches a bug of the app's type told to the user as
     their mistake, which hides it from the app's log."""
