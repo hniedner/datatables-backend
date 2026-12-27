@@ -100,7 +100,7 @@ Some requests still fail with the database's error instead of an answer, as in 2
 - on PostgreSQL, `=`, `!=`, a list entry or a pane selection on a column of SQLAlchemy's `Interval`. Declare it with `INTERVAL` of `sqlalchemy.dialects.postgresql`;
 - on DuckDB, a `VarInt` column compared with a whole number of 2^128 or more, or below -2^127.
 
-**On SQLite 3.46.1, which Python has on Debian 13, on Ubuntu 26.04 and in the image `python:3.14`,** a `DjangoTable` fails with `no such column` where a subquery of your QuerySet is ordered by a column of the rows around it, as `Subquery(tags.alias(owner=OuterRef("owner__name")).order_by(Case(When(name=F("owner"), then=1), default=2)).values("name")[:1])`. Django alone fails there in the same way, and so did 2.8.1. SQLite 3.53.1 answers it. [The way round](docs/databases.md#an-order-by-a-column-of-the-rows-around-a-subquery-fails-on-sqlite-3461).
+**On SQLite 3.46.1, which Python has on Debian 13, on Ubuntu 26.04 and in the image `python:3.14`,** a `DjangoTable` fails with `no such column` where a subquery of your QuerySet is ordered by a column of the rows around it, as `Subquery(tags.alias(owner=OuterRef("owner__name")).order_by(Case(When(name=F("owner"), then=1), default=2), "id").values("name")[:1])`. Django alone fails there in the same way, and so did 2.8.1. SQLite 3.53.1 answers it. [The way round](docs/databases.md#an-order-by-a-column-of-the-rows-around-a-subquery-fails-on-sqlite-3461).
 
 Two small ones: on OpenSearch and Elasticsearch a sort mixes rows without a value with rows that hold -2147483648; on SQLite a `Time` cell shows `12:30:00`, and `=` finds it only as `12:30:00.000000`.
 
