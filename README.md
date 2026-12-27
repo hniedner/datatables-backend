@@ -257,7 +257,7 @@ from the latest release.
 
 ## Versioning
 
-Stable since 1.0.0, with semantic versioning: pin `>=2.8.2,<3` to take every feature and fix and no break. [The versioning
+Stable since 1.0.0, with semantic versioning: pin `>=2.8.3,<3` to take every feature and fix and no break. [The versioning
 policy][versioning] says what a patch, a minor and a major release may change, on the wire too.
 
 ## Alternatives

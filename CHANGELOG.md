@@ -5,7 +5,13 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
-**A security release, of fixes alone.** It closes ways in which a limit of yours (`base_filter`, `scope`) could show rows that it is to hide: with the last day there is, 9999-12-31, through asyncpg, and limits that are always true. Some limits that ran with 2.8.2 are refused therefore. This list comes first, as an app pinned to 2.8 gets this release without asking for it.
+## [2.8.3] - 2026-12-30
+
+**A security release, of fixes alone.** It closes ways in which a limit of yours (`base_filter`, `scope`) could show rows that it is to hide: with the last day there is, 9999-12-31, through asyncpg, and limits that are always true. Some limits that ran with 2.8.2 are refused therefore. The list of them comes first, as an app pinned to 2.8 gets this release without asking for it.
+
+**Upgrade impact:** some limits raise `SchemaError` now, and some answers differ: the table that follows lists each, with what to do. Every other driver than asyncpg answers a limit with the last day as before.
+
+**Security:** this release completes the fix of [GHSA-5gm9-f46w-397w](https://github.com/hniedner/datatables-backend/security/advisories/GHSA-5gm9-f46w-397w) for the last day there is; the advisory names what to write until you upgrade.
 
 ### What worked with 2.8.2 and is refused or answered differently now
 
@@ -24,10 +30,6 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 **The check for the last day runs at a request, only through asyncpg, and an app's tests on SQLite do not find it:** run each table once through asyncpg, as each kind of user.
 
 **These go on as before:** `until == date.max`, `until.in_([date.max])` and `until >= date.max` (at the other end `since == date.min`, `since <= date.min`), alone as a limit or joined by `and_()` and `or_()`, as `or_(until.is_(None), until == date.max)`. They are right where asyncpg stored the rows, and leave out the rows that hold the plain day, which SQL and other drivers store. The log says so once for each table and argument, by the new WARNING `datatables_limit_misses_the_last_day`; `until >= date(9999, 1, 1)` finds both. `until <= date.max`, `until.between(day, date.max)` and `coalesce(until, date.max) >= day` are right for both and stay. [All of it](docs/databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity).
-
-**Upgrade impact:** the table above. Every other driver than asyncpg answers a limit with the last day as before.
-
-**Security:** this release completes the fix of [GHSA-5gm9-f46w-397w](https://github.com/hniedner/datatables-backend/security/advisories/GHSA-5gm9-f46w-397w) for the last day there is; the advisory names what to write until you upgrade.
 
 ### Fixed
 
