@@ -447,6 +447,10 @@ REFUSED_LAST: Forms = {
         ),
         [1, 2, 5],
     ),
+    'in_ of a CASE that turns the day round': (
+        case((_until == END, SIXTH), else_=END).in_([END]),
+        [1, 2, 5],
+    ),
     '== in a list built by hand': (
         _by_hand(operators.ne, [(_until == END).self_group(), (_D.id > 0).self_group()]),
         [1, 2],
@@ -464,6 +468,10 @@ REFUSED_LAST: Forms = {
 REFUSED_FIRST: Forms = {
     'valid on a day, by between': (literal(JAN).between(_open_start, _open_end), [1, 2, 3, 5]),
     '> BEGIN': (_since > BEGIN, [2, 4]),
+    'a coalesce beside a moment of the second day with a zone': (
+        func.coalesce(_since, FIRST_MOMENT) >= datetime(1, 1, 2, 12, tzinfo=UTC),
+        [2, 4],
+    ),
     'a coalesce beside a moment that a zone moves past the beginning': (
         func.coalesce(_since, FIRST_MOMENT) >= datetime(1, 1, 3, 12, tzinfo=UTC),
         [2, 4],
@@ -650,6 +658,14 @@ BY_DRIVER: Forms = {
     'a queue': (_until != func.all(bindparam('x', deque([END]), NullType())), []),
     'a coalesce of a moment with a zone and the last one without': (
         func.coalesce(_at_tz, LAST_MOMENT) >= datetime(2024, 1, 1, tzinfo=UTC),
+        [],
+    ),
+    'the last moment sent with a zone to a column without one': (
+        _at <= literal(LAST_MOMENT, DateTime(timezone=True)),
+        [],
+    ),
+    'an array as deep as they go': (
+        _until != func.all(literal([[[[[[END]]]]]], ARRAY(Date, dimensions=6))),
         [],
     ),
     'at most the last moment without a zone': (_at_tz <= LAST_MOMENT, []),
