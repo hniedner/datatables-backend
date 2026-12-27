@@ -455,6 +455,10 @@ REFUSED_LAST: Forms = {
         _by_hand(operators.ne, [(_until == END).self_group(), (_D.id > 0).self_group()]),
         [1, 2],
     ),
+    'a coalesce beside a moment of the last day but one with a zone': (
+        func.coalesce(_until, LAST_MOMENT) <= datetime(9999, 12, 30, 12, tzinfo=UTC),
+        [1, 2],
+    ),
     'a coalesce beside a moment that a zone moves past the end': (
         func.coalesce(_until, LAST_MOMENT) <= datetime(9999, 12, 29, 12, tzinfo=UTC),
         [1, 2],
@@ -690,6 +694,10 @@ ANSWERED: Forms = {
     '>= BEGIN': (_since >= BEGIN, [1, 2, 3, 4]),
     '< BEGIN': (_since < BEGIN, []),
     'between(BEGIN, a)': (_since.between(BEGIN, JAN), [1, 2, 3]),
+    'coalesce beside a moment of the last day but one without a zone': (
+        func.coalesce(_at, LAST_MOMENT) >= datetime(9999, 12, 30, 12),
+        [3, 4, 5],
+    ),
     'coalesce beside a moment with a zone three days before the end': (
         func.coalesce(_until, LAST_MOMENT) <= datetime(9999, 12, 28, 12, tzinfo=UTC),
         [1, 2],
