@@ -3,12 +3,16 @@ rows that asyncpg stored as infinity (``last_day``)."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from collections.abc import Iterator
 import re
 from typing import Literal
+from typing import cast
 
 #: The end of time a value stands for
 type End = Literal['last', 'first']
+#: What stands before a day and what after it, for each form that is right
+type _Forms = tuple[tuple[re.Pattern[str], re.Pattern[str]], ...]
 
 
 #: The pieces of a statement in which a day is none (a comment, a name), and a text in quotes, whose content is a group
@@ -54,7 +58,13 @@ def days_in_text(sql: str) -> list[End]:
     if _IN_DOUBT.search(sql):
         anywhere = _named_in(sql)
         return [] if anywhere is None else [anywhere]
-    return [end for quoted, end in _quoted_days(sql) if not _is_right(end, sql, quoted)]
+    return _days_in_doubt(sql, list(_quoted_days(sql)))
+
+
+def _days_in_doubt(sql: str, days: list[tuple[re.Match[str], End]]) -> list[End]:
+    held = cast('Iterable[End]', frozenset(end for _, end in days))
+    forms = {end: _forms(end, sql) for end in held}  # once each, as ``sql`` may be long and full of days
+    return [end for quoted, end in days if not _is_right(forms[end], sql, quoted)]
 
 
 def _quoted_days(sql: str) -> Iterator[tuple[re.Match[str], End]]:
@@ -63,16 +73,14 @@ def _quoted_days(sql: str) -> Iterator[tuple[re.Match[str], End]]:
             yield quoted, end
 
 
-def _is_right(end: End, sql: str, quoted: re.Match[str]) -> bool:
+def _is_right(forms: _Forms, sql: str, quoted: re.Match[str]) -> bool:
     start, stop = quoted.span()
     since = max(start - _BEFORE, 0)
     alone = re.fullmatch(r"'(?:9999-12-31|0001-01-01)'", quoted[0]) is not None  # no time or zone, which may be past it
-    return alone and any(
-        opening.search(sql, since, start) and closing.match(sql, stop) for opening, closing in _forms(end, sql)
-    )
+    return alone and any(opening.search(sql, since, start) and closing.match(sql, stop) for opening, closing in forms)
 
 
-def _forms(end: End, sql: str) -> tuple[tuple[re.Pattern[str], re.Pattern[str]], ...]:
+def _forms(end: End, sql: str) -> _Forms:
     """The forms that are right in ``sql``: none beside a subquery, by which a name may be that of what is made of the
     day, as ``until - 1``, nor beside a comment, which may hide what a name is part of; and no ``coalesce()`` beside a
     ``BETWEEN``, whose upper end it may be. At the first day the right comparisons are others: refused, as

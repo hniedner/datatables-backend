@@ -11,13 +11,14 @@ pieces of text, and an asyncpg codec of the app's own."""
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
+from collections.abc import Sequence
 from datetime import UTC
 from datetime import date
 from datetime import datetime
-from functools import partial
 from itertools import chain
 from typing import TYPE_CHECKING
 from typing import NamedTuple
@@ -32,6 +33,7 @@ from sqlalchemy import Date
 from sqlalchemy import DateTime
 from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy.sql import functions
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import ExpressionClauseList
@@ -106,11 +108,20 @@ def _unsure(statement: ClauseElement, dialect: Dialect) -> End | None:
 
 
 def _values_of(compiled: SQLCompiler, key: CacheKey | None) -> Iterator[tuple[_Bind, object]]:
-    """Each value of this request: those of ``key``, as ``compiled`` may be kept from another request, and those of
-    ``compiled``, as the key holds none of a relationship's own condition."""
-    binds = chain(cast('Iterable[_Bind]', compiled.bind_names), () if key is None else key.bindparams)
+    """Each value of this request: those of ``key``, and of ``compiled`` those that no key holds, as of a relationship's
+    own condition: it may be kept from another request, whose values, and whose functions, are not asked again."""
     params = cast('Mapping[str, object]', getattr(key, 'params', None) or {})  # SQLAlchemy 2.1's of ``.params()``
+    binds = chain(_values_without_a_key(compiled), _values_in(key))
     return ((bind, params.get(bind.key, _own_value(bind))) for bind in binds)
+
+
+def _values_without_a_key(compiled: SQLCompiler) -> Iterator[_Bind]:
+    kept = frozenset(bind.key for bind in _values_in(compiled.cache_key))
+    return (bind for bind in cast('Iterable[_Bind]', compiled.bind_names) if bind.key not in kept)
+
+
+def _values_in(key: CacheKey | None) -> Sequence[_Bind]:
+    return () if key is None else key.bindparams
 
 
 def _own_value(bind: _Bind) -> object:
@@ -152,13 +163,14 @@ def _hides(element: ClauseElement) -> bool:
 
 def _places(held: Iterable[ClauseElement], sent: _Values, dialect: Dialect) -> _Places:
     """Where each of ``held`` stands, by its ``id()``: a ``coalesce()`` that the app compares twice stands at two
-    places, and what is in it is right only where both are."""
+    places, and what is in it is right only where both are. One that stands twice in the same, as in ``between(day,
+    day)``, is taken for wrong, as it may be right at one of the two."""
     places: _Places = {}
     for each in held:
         right = frozenset(_right_within(each, sent, dialect))
         above = None if isinstance(each, BinaryExpression) else id(each)
-        for child in _children(cast('ClauseElement', each)):
-            places.setdefault(id(child), []).append(_Place(above, is_right=id(child) in right))
+        for child, times in Counter(map(id, _children(cast('ClauseElement', each)))).items():
+            places.setdefault(child, []).append(_Place(above, is_right=child in right and times == 1))
     return places
 
 
@@ -174,17 +186,17 @@ def _right_within(element: ClauseElement, sent: _Values, dialect: Dialect) -> It
     if isinstance(element, BinaryExpression):
         return _right_in(cast('BinaryExpression[object]', element), sent, dialect)
     if isinstance(element, ExpressionClauseList):
-        return _right_between(cast('ExpressionClauseList[object]', element), sent)
+        return _right_between(cast('object', element), sent)
     if isinstance(element, Grouping):
         return map(id, element.get_children())
     return _right_defaults(_defaults(element), sent)
 
 
-def _right_defaults(taken: Iterable[object], sent: _Values) -> Iterable[int]:
+def _right_defaults(taken: Sequence[object], sent: _Values) -> Iterable[int]:
     """The last day in a ``coalesce()`` of nothing but columns and it: ``date_trunc('year', until)`` makes another day
     of the last one."""
-    ends = set(map(id, filter(partial(_is_infinite, sent), taken)))
-    return ends if all(id(each) in ends or _is_a_column_of_a_table(each) for each in taken) else ()
+    ends = [id(each) for each in taken if _end_at(sent, each) is not None]
+    return ends if len(ends) + sum(map(_is_a_column_of_a_table, taken)) == len(taken) else ()
 
 
 def _values_given(statement: ClauseElement, dialect: Dialect) -> dict[_Bind, object]:
@@ -284,10 +296,12 @@ def _infinite_moment(value: datetime, kind: DateTime) -> End | None:
 def _in_utc(value: datetime) -> datetime:
     try:
         return (value if value.tzinfo is None else value.astimezone(UTC)).replace(tzinfo=None)
-    except OverflowError:  # past the end in UTC, which asyncpg cannot send
+    except (OverflowError, ValueError):  # past the end in UTC, which asyncpg cannot send
         return value.replace(tzinfo=None)
 
 
+#: What the database takes for today
+_NOW = (functions.current_date, functions.current_timestamp, functions.localtimestamp, functions.now)
 _ORDINARY = _Sent(frozenset(), None, is_text=False, is_a_moment=False)
 
 
@@ -311,9 +325,9 @@ def _right_in(comparison: BinaryExpression[object], sent: _Values, dialect: Dial
     """The ``id()`` of each side of ``comparison`` that is right for both kinds of rows, as far as what is in it is."""
     left, right = comparison.left, comparison.right
     operator = cast('object', comparison.operator)
-    if operator is operators.between_op or (
-        _is_a_comparison(operator) and _is_no_day_beside(left, right, sent, dialect)
-    ):
+    if operator is operators.between_op:
+        yield from _right_pair(left, right, sent)
+    if _is_a_comparison(operator) and _is_no_day_beside(left, right, sent, dialect):
         yield id(right)
     if operator in _TURNED:
         yield from _right_beside(left, operator, right, sent)
@@ -359,19 +373,23 @@ def _is_no_day(found: _Sent, kind: object, *, plain: bool) -> bool:
 def _right_beside(column: object, operator: object, value: object, sent: _Values) -> Iterator[int]:
     """``column <= date.max`` and its like; and the last day in place of none, ``coalesce(until, date.max) >= day``,
     compared with an ordinary day."""
-    beside = _bare(value)
-    found = sent.get(id(beside), _ORDINARY)
-    if not _is_plain(beside):
-        return
-    if found.infinite is not None and operator in _RIGHT[found.infinite]:
+    end = _end_at(sent, value)
+    if end is not None and operator in _RIGHT[end]:
         yield id(value)
-    if not found.ends:
+    if _is_ordinary(sent, value):
         yield id(column)
 
 
-def _is_infinite(sent: _Values, element: object) -> bool:
+def _is_ordinary(sent: _Values, element: object) -> bool:
+    """Whether ``element`` is one value that is no end of time, or the day or the moment that it is now."""
     value = _bare(element)
-    return _is_plain(value) and sent.get(id(value), _ORDINARY).infinite is not None
+    return isinstance(value, _NOW) or (_is_plain(value) and not sent.get(id(value), _ORDINARY).ends)
+
+
+def _end_at(sent: _Values, element: object) -> End | None:
+    """The end of time that ``element`` is, where that is one value surely sent as infinity."""
+    value = _bare(element)
+    return sent.get(id(value), _ORDINARY).infinite if _is_plain(value) else None
 
 
 def _defaults(element: object) -> tuple[object, ...]:
@@ -383,12 +401,22 @@ def _defaults(element: object) -> tuple[object, ...]:
     return tuple(cast('Iterable[object]', function.clauses)) if str(named).lower() == 'coalesce' else ()
 
 
-def _right_between(pair: ExpressionClauseList[object], sent: _Values) -> Iterator[int]:
-    """``between(day, date.max)`` and ``between(date.min, day)``."""
-    for bound, end in zip(cast('Iterable[object]', pair.clauses), ('first', 'last'), strict=False):
-        plain = _bare(bound)
-        if _is_plain(plain) and sent.get(id(plain), _ORDINARY).infinite == end:
+def _right_pair(day: object, pair: object, sent: _Values) -> Iterator[int]:
+    """The two bounds beside ``day``, as far as each is right (``_right_between``): a ``coalesce()`` among them only
+    where ``day`` is an ordinary one, ``literal(day).between(since, coalesce(until, date.max))``."""
+    if _is_ordinary(sent, day) or not any(map(_defaults, map(_bare, _bounds(pair)))):
+        yield id(pair)
+
+
+def _right_between(pair: object, sent: _Values) -> Iterator[int]:
+    """``between(day, date.max)`` and ``between(date.min, day)``, and each ``coalesce()``."""
+    for bound, end in zip(_bounds(pair), ('first', 'last'), strict=False):
+        if _defaults(_bare(bound)) or _end_at(sent, bound) == end:
             yield id(bound)
+
+
+def _bounds(pair: object) -> Iterable[object]:
+    return cast('Iterable[object]', pair.clauses) if isinstance(pair, ExpressionClauseList) else ()
 
 
 def _writes_sql(value: object) -> bool:

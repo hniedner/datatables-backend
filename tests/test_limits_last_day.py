@@ -15,6 +15,7 @@ from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 import operator
+import time
 from typing import Any
 
 import pytest
@@ -229,6 +230,16 @@ class EndMark(TypeDecorator[date]):
         return END if value == date(2000, 1, 1) else value
 
 
+class DayBefore(TypeDecorator[date]):
+    """A day of the app's, for which its type writes the day before."""
+
+    impl = Date
+    cache_ok = True
+
+    def bind_expression(self, bindparam: Any) -> Any:
+        return cast(bindparam, Date) - 1
+
+
 class Trimmed(TypeDecorator[str]):
     """A text of the app's, around which its type writes SQL."""
 
@@ -286,6 +297,9 @@ REFUSED_LAST: Forms = {
     'not_in': (_until.not_in([END]), [1, 2]),
     'not_(==)': (not_(_until == END), [1, 2]),
     'between(END, END)': (_until.between(END, END), [3, 4]),
+    'between one value and itself': (_until.between(_one, _one), [3, 4]),
+    'between, the day written out': (_until.between(SIXTH, _bound('le', END, literal_execute=True)), [2, 3, 4]),
+    'between a day and a coalesce': (_until.between(SIXTH, _open_end), [2, 3, 4]),
     'is_distinct_from': (_until.is_distinct_from(END), [1, 2, 5]),
     'tuple': (tuple_(_D.id, _until).in_([(3, END), (2, END)]), [3]),
     'case': (case((_until == END, 1), else_=0) == 0, [1, 2, 5]),
@@ -371,6 +385,8 @@ POSTGRESQL_REFUSED: Forms = {
     'a column of a union': (_D.id.in_(select(_either.c.id).where(_either.c.note != LAST)), [1, 2]),
     'a column of SQL text': (_D.id.in_(select(_read.c.id).where(_read.c.note != LAST)), [1, 2]),
     'a day beside a DateTime': (_at != END, [1, 2, 3]),
+    'a day that a type of the app writes SQL around': (_until <= bindparam('b', END, DayBefore), [1, 2]),
+    'text, a day after the last': (text("until >= '9999-12-31'::date + 1"), []),
     'an operator of the app, beside a moment': (
         _at.op('::date <>', is_comparison=True)(datetime(9999, 12, 31)),
         [1, 2],
@@ -468,6 +484,10 @@ ANSWERED: Forms = {
     'day <= coalesce': (literal(SIXTH) <= _open_end, [2, 3, 4, 5]),
     'one coalesce, twice right': (and_(_open_end >= SIXTH, _open_end > JAN), [2, 3, 4, 5]),
     'valid on a day': (and_(_open_start <= JAN, _open_end >= SIXTH), [2, 3, 5]),
+    'valid on a day, by between': (literal(JAN).between(_open_start, _open_end), [1, 2, 3, 5]),
+    'coalesce >= today': (_open_end >= func.current_date(), [3, 4, 5]),
+    'coalesce > now': (func.coalesce(_at, LAST_MOMENT) > func.now(), [3, 4, 5]),
+    'today between': (func.current_date().between(_since, _open_end), [3, 4]),
     'in or_': (or_(_until > END, _D.id == 5), [5]),
     'in a subquery': (_D.id.in_(select(kids.c.doc_id).where(kids.c.until.between(SIXTH, END))), [2, 3, 4]),
     'in any()': (Doc.kids.any(func.coalesce(Kid.until, END) >= SIXTH), [2, 3, 4]),
@@ -718,6 +738,36 @@ async def test_a_query_text_of_the_day_does_not_trip_the_refusal(async_session: 
     await async_session.run_sync(_store)
     table = _table(full_text_search=FullTextSearch(lambda words: (_D.note.contains(words), _D.id)))
     assert _ids(await table.fetch(request('id'), async_session, query_text=LAST)) == [4]
+
+
+@ON_ASYNCPG
+async def test_a_function_that_gave_a_limits_value_is_not_called_in_a_later_request(async_session: AsyncSession):
+    """PRD-F31: SQLAlchemy keeps the statement of one shape with the first request's function in it. Catches a request
+    that fails, or is refused, by what an earlier one's function answers now."""
+    table, asked = _table(), list[date]()
+
+    def day() -> date:
+        asked.append(SIXTH)
+        return SIXTH
+
+    await async_session.run_sync(_store)
+    by_function: Any = bindparam('day_of_request', callable_=day, type_=Date())
+    assert _ids(await table.fetch(request('id'), async_session, scope=_until <= by_function)) == [1, 2]
+    asked.clear()
+    given = bindparam('day_of_request', FIFTH, Date())
+    assert _ids(await table.fetch(request('id'), async_session, scope=_until <= given)) == [1]
+    assert asked == []
+
+
+@ON_ASYNCPG
+async def test_a_long_text_of_many_days_is_checked_in_time_with_its_length(async_session: AsyncSession):
+    """PRD-F31: a text with the day 10,000 times over. Catches a check that reads the whole text for each of them, about a
+    minute here where one reading takes under a second."""
+    many = text(' OR '.join(["until < '9999-12-31'"] * 10_000))
+    began = time.perf_counter()
+    with pytest.raises(SchemaError):
+        await _table().fetch(request('id'), async_session, scope=and_(many, _until != END))
+    assert time.perf_counter() - began < 20
 
 
 async def _wrong(db: Session | AsyncSession, forms: Forms) -> dict[str, str]:

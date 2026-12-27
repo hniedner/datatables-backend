@@ -53,9 +53,10 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `until < date(9999, 12, 31)` shows rows it is to hide, without an error. The library cannot tell which of the two your
   rows hold, as asyncpg reads both as the same day. So in a `base_filter`, a `scope`, the source, a child table or the
   condition of a `full_text_search` it lets through what is right for both, `until <= date.max`, `until > date.max`,
-  `between(day, date.max)`, `coalesce(until, date.max) >= day`, and refuses any other form, the day written as SQL text
+  `between(day, date.max)`, `coalesce(until, date.max) >= day` and `literal(day).between(since, coalesce(until, date.max))` where `until` is a
+  column of a table and `day` a value or `func.current_date()`, and refuses any other form, the day written as SQL text
   among them (there `until < '9999-12-31'` and `>=` are right for both, and pass where the source and the limit hold no
-  subquery). A user's filter counts both as that day.
+  subquery and no comment). A user's filter counts both as that day.
 - **Which rows are which:** SQL, a migration, psycopg and most other programs store the plain day; asyncpg stores
   `infinity`, which psycopg cannot read (`DataError`).
   On a `DateTime` column asyncpg sends `datetime.max`, 9999-12-31 23:59:59.999999, and `datetime.min` in the same way
