@@ -135,7 +135,7 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   QuerySet filters across, and a `distinct('author')` QuerySet (PostgreSQL's `DISTINCT ON`) answers the row its
   `order_by` picks. A window function in `annotations` beside a filter on another one numbers the rows before that filter, as Django does, so its numbers can have gaps. A model
   with a `CompositePrimaryKey` is refused: the table needs a key of one column. In both cases, and for `.distinct()` on such a join beside a window function, in a filter or in the
-  table's `annotations`, the table reads the model's rows whose keys the QuerySet selects (`pk__in`): a window function in the table's `annotations` counts those rows alone, and an annotation there cannot refer to one the
+  table's `annotations`, the table reads the model's rows whose keys the QuerySet selects (`pk__in`): there, other than beside a filter on a window function alone, a window function in the table's `annotations` counts the selected rows alone, without gaps, and an annotation there cannot refer to one the
   model's manager adds: write that one out in `annotations` too. SQL text in `annotations`
   (`RawSQL`) may name the columns of the model's own table alone: which relation another table's name means there depends on the joins of each request's QuerySet.
 - **The connection.** Every statement runs through Django's own cursor on the QuerySet's database (`using()`
@@ -196,7 +196,6 @@ mistake in its declaration, and when a request is answered for one in the QueryS
 - **Values as the database holds them.** Rows skip Django's converters (`from_db_value`), which is why such fields are
   refused. On SQLite, MySQL and MariaDB a datetime comes back naive, in UTC, as `SQLTable` gives it, where the ORM
   gives it aware; on PostgreSQL it is aware when `USE_TZ` is true.
-- **An aggregate or a window function compared with an empty list,** `annotate(n=Count('tags')).filter(n__in=[])`, raises Django's `EmptyResultSet` and shows nothing: pass `Model.objects.none()` where the list may be empty. A list of keys or of a field's values may be empty.
 - **A QuerySet with an `order_by()` over a many-valued relation** is refused, as one that repeats rows, once Django has run it or written its SQL (`list(rows)`, `str(rows.query)`): pass `rows.order_by()`, as the request orders the rows.
 - **The primary key breaks ties.** Every order ends on the model's primary key, or on `unique_key`. A model whose
   primary key is not unique in its rows (an unmanaged model over a view) is not supported: declare a `unique_key`

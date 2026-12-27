@@ -47,17 +47,18 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 ### asyncpg sends the day 9999-12-31 as `infinity`
 
-- **What you see:** a wrong answer without an error. asyncpg writes Python's `date.max`, 9999-12-31, as PostgreSQL's
-  `infinity`, and `date.min`, 0001-01-01, as `-infinity`, whoever calls it. `infinity` is after every day, so a `Date`
-  column that holds the plain day never equals it. In a filter of a user's, `=`, `>=` and a list entry of 9999-12-31,
-  and `>` 9999-12-30, leave its rows out, and `!=` and `<` it take them in. In a `base_filter` or a `scope` of yours,
-  `until < date(9999, 12, 31)` shows rows it is to hide.
-- **Who is hit:** an app on `postgresql+asyncpg` with a `Date` column whose rows were stored with the plain day by
-  something else: SQL, a migration, psycopg, another program. Rows that asyncpg stored hold `infinity`, and every
-  comparison through asyncpg is right; psycopg cannot read those rows (`DataError`).
+- **What you see:** `SchemaError` for a limit of yours that compares with that day. asyncpg writes Python's `date.max`,
+  9999-12-31, as PostgreSQL's `infinity`, and `date.min`, 0001-01-01, as `-infinity`, whoever calls it. `infinity` is
+  after every day, so a `Date` column that holds the plain day never equals it: with SQLAlchemy alone
+  `until < date(9999, 12, 31)` shows rows it is to hide, without an error. The library cannot tell which of the two your
+  rows hold, as asyncpg reads both as the same day. So in a `base_filter`, a `scope`, the source, a child table or the
+  condition of a `full_text_search` it lets through what is right for both, `until <= date.max`, `until > date.max`,
+  `between(day, date.max)`, `coalesce(until, date.max) >= day`, and refuses any other form, the day written as SQL text
+  among them (there `until < '9999-12-31'` and `>=` are right for both). A user's filter counts both as that day.
+- **Which rows are which:** SQL, a migration, psycopg and most other programs store the plain day; asyncpg stores
+  `infinity`, which psycopg cannot read (`DataError`).
   On a `DateTime` column asyncpg sends `datetime.max`, 9999-12-31 23:59:59.999999, and `datetime.min` in the same way
-  (with a time zone, those of UTC), so a limit that compares with either is hit where the rows hold the plain value. The
-  users' filters on such a column answer right.
+  (with a time zone, those of UTC), so a limit that compares with either is refused in the same way.
   Count both kinds, with your table and column:
 
   ```sql
@@ -67,31 +68,26 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   ```
 
   For a `DateTime` column write `'9999-12-31 23:59:59.999999'` for the plain day, and `+00` after it where the column
-  has a time zone. With 0 under `plain_day` you are not hit at this end. With both above 0, neither `=` nor `<` that day is
-  right through asyncpg. For the other end count `'0001-01-01'`, or `'0001-01-01 00:00:00'`, and `'-infinity'`.
+  has a time zone. For the other end count `'0001-01-01'`, or `'0001-01-01 00:00:00'`, and `'-infinity'`.
 - **What to do:** in a limit compare with 9999-01-01, and with 0002-01-01 at the other end
-  ([the guide](usage.md#a-filter-per-user-pass-it-to-fetch)), which is right for both kinds. For the users'
-  filters, read the table through psycopg where every row holds the plain day; through asyncpg a user finds the open
-  rows by `>=` 9999-12-30.
-- **Example:** 13 rows, 4 of which hold the day: the scope `until < date(9999, 12, 31)` shows 13 rows through asyncpg
-  and 9 through psycopg; `until < date(9999, 1, 1)` shows 9 through both.
-- **How it is known:** RUN 2026-12-26 (asyncpg 0.32.0, SQLAlchemy 2.1.10, PostgreSQL 18), the query above too, for
-  rows stored both ways. `tests/test_limits_sql.py` pins the way around
-  (`test_a_limit_by_the_first_day_of_the_last_year_tells_open_rows_from_ended_ones`) and the driver's own result
-  (`test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity`), both for the last day on a `Date` column; the
-  other end and the `DateTime` columns were run by hand on the same day, as limits and as users' filters.
+  ([the guide](usage.md#a-filter-per-user-pass-it-to-fetch)), which is right for both kinds.
+- **What the library cannot see:** a day the database makes (`make_date(9999, 12, 31)`, `to_date()`), one joined from
+  pieces of text, one in a view or a policy, a condition that a listener of yours adds, and an asyncpg codec of your own
+  that sends the plain day, for which it refuses a limit that is right. To be sure of these keep one kind of row: let
+  the database refuse the other, with every row changed once,
+
+  ```sql
+  ALTER TABLE docs ADD CONSTRAINT until_is_a_day CHECK (isfinite(until)) NOT VALID;
+  UPDATE docs SET until = '9999-12-31' WHERE until = 'infinity';
+  ALTER TABLE docs VALIDATE CONSTRAINT until_is_a_day;
+  ```
+
+  An insert of `date.max` through asyncpg then fails (`CheckViolationError`): store `func.make_date(9999, 12, 31)`.
+- **Example:** 13 rows, 4 of which hold the day: with SQLAlchemy alone `until < date(9999, 12, 31)` shows 13 rows
+  through asyncpg and 9 through psycopg; `until < date(9999, 1, 1)` shows 9 through both.
+- **How it is known:** RUN 2026-12-26 (asyncpg 0.32.0, SQLAlchemy 2.1.10, PostgreSQL 18), the statements above too.
+  `tests/test_limits_last_day.py` runs each form that is let through on rows stored both ways, and holds each refusal.
 - **Requirement:** PRD-F24, PRD-F31.
-
-### `DjangoTable` with psycopg 3 fails for the smallest number of a column's type
-
-- **What you see:** a filter, a list entry or a pane selection of -32768 on a `smallint`, -2147483648 on an `integer` or
-  -9223372036854775808 on a `bigint` raises Django's `DataError` ("integer out of range"). Django writes the value into
-  the SQL, and PostgreSQL reads `-2147483648::integer` as the negative of a number that does not fit. `SQLTable` is not
-  hit.
-- **What to do:** let the server bind the values: `'OPTIONS': {'server_side_binding': True}` in `DATABASES`.
-- **How it is known:** RUN 2026-12-26 on PostgreSQL 18 with Django 6.1.4 and psycopg 3.3.9, with and without the option,
-  on an `integer` column; the other two without it.
-- **Requirement:** PRD-F25, PRD-R8.
 
 ### A `real` of a million or more is searched by its binary value
 
@@ -1563,9 +1559,8 @@ This is a limit of the databases, not of the library: the library sends the numb
 - **What you see:** an interval column (SQLAlchemy's `Interval`, PostgreSQL's `INTERVAL`) is a string (PRD-D8), and a
   search matches the text the database casts it to. PostgreSQL stores an interval and writes it as `1 day 02:00:00`;
   the other databases have no interval type, so SQLAlchemy stores the date-time that far after 1970-01-01, and its
-  text is matched: `1970` finds every row there. On PostgreSQL an exact match (`=`, `!=`, a list entry, a pane
-  selection) on a column of SQLAlchemy's `Interval` raises the database's error, also for `1 day`: declare the column
-  with `INTERVAL` of `sqlalchemy.dialects.postgresql`, where it works, and a text that is no interval finds nothing.
+  text is matched: `1970` finds every row there. An exact match (`=`, `!=`, a list entry, a pane selection) compares
+  the same text, so on PostgreSQL `1 day` finds the rows shown as that there, and a text that is no interval none.
   Declare the column `searchable=False` if a
   search on it would mislead, or declare an expression that yields a number from it, such as its seconds, as `number`.
 - **Example:** an `Interval` column holding 1 day 2 hours is matched as `1970-01-02 02:00:00.000000` on SQLite, so
@@ -1733,7 +1728,7 @@ values, and it sees nothing else.
 
 - **What you see:** two documents within one millisecond come in the order of the `unique_key`. The library asks for every date column in milliseconds, since OpenSearch never answers a page sorted by a `date_nanos` field
   that ends on a document without a value: the client's timeout ends it.
-- A filter on a day before 1970 or after 2262, which a `date_nanos` field cannot hold, raises the engine's 400.
+- A filter on a day before 1970 or after 2262, which a `date_nanos` field cannot hold, is answered `invalid_date`.
 - **Example:** six documents, one with a date, `length` 3, sorted by the date.
 - **How it is known:** MEASURED 2026-12-24 on OpenSearch 3.10.0; Elasticsearch 9.5.7 answers either way. Run by
   `test_a_page_sorted_by_a_date_nanos_field_ends_on_a_document_without_one` (`tests/test_opensearch_live.py`).
@@ -2656,11 +2651,11 @@ declared. CI's `mongodb` job runs `tests/test_mongodb_live.py` and `tests/test_r
 and 8.0.40; the measurements below are of those releases, MEASURED 2026-12-17 (on dtb-vm with PyMongo 4.20.3, then
 in CI) unless an entry says otherwise.
 
-### An order by 32 columns or more fails
+### An order by 32 columns or more is refused
 
 - **What you see:** MongoDB sorts by at most 32 fields, and the unique key is one of them. A request that orders by 32
-  columns or more of a table raises PyMongo's `OperationFailure` ("too many compound keys"), which your app answers as
-  a server error. DataTables sends so many only where a user adds each column to the order; set `orderable=False` on
+  columns or more of a table is answered with `request_too_large`, where MongoDB raises "too many compound keys".
+  DataTables sends so many only where a user adds each column to the order; set `orderable=False` on
   columns nobody sorts by.
 - **How it is known:** MEASURED 2026-12-25 on 8.0.40: 31 columns are answered, 32 are not.
 - **Requirement:** PRD-C17.

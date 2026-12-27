@@ -42,7 +42,7 @@ requirements and milestones. Notes about the application this was derived from l
   does daily; its header in `.github/workflows/audit.yml` says how a finding is dealt with.
 - Container tests (CI runs them; locally they need the servers): `uv sync --group containers`, then
   `uv run pytest tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_sql_vector.py
-  tests/test_limits_sql.py tests/test_limits_ledger.py
+  tests/test_limits_sql.py tests/test_limits_ledger.py tests/test_limits_last_day.py
   tests/test_reference_properties.py`
   with `DTB_SQL_URL` and `DTB_SQL_ASYNC_URL` naming a database called `dtb`, `dtb_test` or `dtb_test_...` (e.g. `postgresql+psycopg://...` and
   `postgresql+psycopg_async://...`) and `DTB_SQL_DIALECT` its dialect, and `TZ` naming a zone far from UTC on every
@@ -69,7 +69,7 @@ requirements and milestones. Notes about the application this was derived from l
   DuckDB
   needs no server: `uv sync --group duckdb`, `DTB_SQL_URL=duckdb:///<dir>/dtb_test.duckdb` alone (it has no async
   driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; `tests/test_limits_sql.py` and `tests/test_limits_ledger.py` own on every database the tables `dtb_test_limits_words`, `dtb_test_limits_docs`,
-  `dtb_test_limits_users`, `dtb_test_limits_shares`, `dtb_test_limits_profiles`, `dtb_test_limits_chunks` and `dtb_test_limits_models`; the pgvector search-by-meaning tests that need a database run on PostgreSQL only,
+  `dtb_test_limits_users`, `dtb_test_limits_shares`, `dtb_test_limits_profiles`, `dtb_test_limits_chunks`, `dtb_test_limits_models` and `dtb_test_limits_json`, and `tests/test_limits_last_day.py` `dtb_test_last_docs` and `dtb_test_last_kids`; the pgvector search-by-meaning tests that need a database run on PostgreSQL only,
   on a server with pgvector (CI uses `pgvector/pgvector:1.0.0-pg18`, and `0.8.7-pg18` for the vector tests alone) and `CREATE EXTENSION vector` run in the
   database; or
   `uv run pytest tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py

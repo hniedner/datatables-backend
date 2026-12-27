@@ -1375,7 +1375,10 @@ the app wrote it in, for which SQLAlchemy sends one; a named value that is given
 boolean in place of a condition; SQL text that closes a parenthesis it does not open; a subquery of one limit over a
 table that the other joins to the source, or any subquery in a construct of the app's beside such a join; beside a
 joined child table or a full-text pair that joins a table no limit joins, a table that a limit joins to the source
-where any limit holds a subquery, SQL text or a construct of the app's. A type or a construct of the app's is asked for
+where any limit holds a subquery, SQL text or a construct of the app's. Through asyncpg, which sends the last and the
+first day of Python (`date.max`, `datetime.max`, `date.min`, `datetime.min`) as `infinity` and `-infinity`, so does a
+comparison with one of them, by a value or as SQL text, in a limit, the source, a child table's source or the condition of a full-text pair, unless its form is known to
+answer alike for a row that holds the day itself and one that holds infinity. A type or a construct of the app's is asked for
 its SQL for the request's own database alone, once it is connected. What the app's own SQL means besides, the library
 does not judge.
 

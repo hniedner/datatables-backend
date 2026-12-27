@@ -5,6 +5,28 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+**Upgrade impact:** through asyncpg, a limit of yours that compares with the last or the first day there is (`date.max`, 9999-12-31, `date.min`, `datetime.max`, `datetime.min`), also written as SQL text, raises `SchemaError` now, unless its form is right however the rows were stored. Every other driver answers as before.
+
+### Refused now
+
+- **PostgreSQL through asyncpg: `docs.c.until < date(9999, 12, 31)`, `!=`, `==`, `in_()` and their like in a `base_filter`, a `scope`, the source, a child table or the condition of a `full_text_search`.** asyncpg sends that day as `infinity`, so the limit could show the rows it is to hide. **Write `date(9999, 1, 1)`**: `<` for what has ended, `>=` for what is open; at the other end `date(2, 1, 1)`. `until <= date.max`, `between(day, date.max)` and `coalesce(until, date.max) >= day` are right and stay. The check runs at the first request, and an app's tests on SQLite do not find it: run each table once through asyncpg, as each kind of user. [All of it](docs/databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity).
+- `scope=literal(1, Boolean)`, which shows every row, as `literal(True)` is.
+- In a `MongoTable`, more limits that every document meets: an `$expr` of `$mergeObjects`, `$arrayToObject`, `$allElementsTrue` of an empty list or `$not` of `False`, and a `$jsonSchema` without a rule.
+
+### Fixed
+
+- PostgreSQL through asyncpg: a user's filter for 9999-12-31 finds the rows of that day, whether they hold the day or `infinity`.
+- PostgreSQL: `=`, `!=`, a list entry and a pane selection work on a column of SQLAlchemy's `Interval`; a text that an address or an enum column cannot hold finds no row also where a `TypeDecorator` of yours stores one, in place of the database's error.
+- A number is held against the range of the type that a variant inside a `TypeDecorator` stores.
+- `DjangoTable` on PostgreSQL with psycopg 3: a filter for the smallest number of a column's type works.
+- `DjangoTable`: a QuerySet that compares a count or a window function with an empty list shows no row, in place of Django's `EmptyResultSet`.
+- DuckDB: a `VarInt` column is compared with whole numbers of any length.
+- SQLite: `=`, a list and a search find a `Time` by the text its cell shows, `12:30:00`, and no longer by `12:30:00.000000`.
+- OpenSearch and Elasticsearch: rows without a value sort below -2147483648 on a column declared `number='integer'`. A filter for a day that a `date_nanos` field cannot hold is answered `invalid_date`.
+- MongoDB: an order by more than 32 fields is answered `request_too_large`.
+- PostgreSQL with psycopg 3: what the engine's `json_serializer` makes of a value of your limit is in the key of a cache, so one that writes another value for each user no longer shares a total between them.
+- A `ranked` list of far more than 256 keys is refused at its 257th different key, before the rest is read.
+
 ## [2.8.2] - 2026-12-27
 
 **A security release. Upgrade every version before it.** We checked the whole library for ways to show a user rows, counts or values that are not theirs, and for small requests that cost a lot. This release closes what we
