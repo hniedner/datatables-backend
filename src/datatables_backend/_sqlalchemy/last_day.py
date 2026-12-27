@@ -29,7 +29,6 @@ from sqlalchemy import BindParameter
 from sqlalchemy import Column
 from sqlalchemy import Date
 from sqlalchemy import DateTime
-from sqlalchemy import Select
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy.sql import functions
@@ -43,7 +42,6 @@ from ..protocol import SchemaError
 from .compiled import compiled_once
 from .last_day_text import day_named
 from .open_text import class_of
-from .open_text import is_of_the_app
 from .open_text import parts_of
 from .sent import sent_as
 from .shared_names import QUERY_TEXT
@@ -97,7 +95,7 @@ def _outside_the_shapes(statement: ClauseElement, held: End, dialect: Dialect) -
     """The end of time that is left in ``statement`` once each comparison of a safe shape is cut out of a copy of it;
     ``held``, which it holds, where that cannot be told: a construct of the app's writes its parts as it likes, and of
     some statements, as of one with ``with_loader_criteria()``, SQLAlchemy makes no copy."""
-    if any(map(_writes_its_parts, parts_of(statement, frozenset()))):
+    if any(map(_is_written_by_the_app, parts_of(statement, frozenset()))):
         return held
     try:
         given = {bind.key: list(_as_given(bind, value, dialect)) for bind, value in _values_sent(statement, dialect)}
@@ -107,18 +105,16 @@ def _outside_the_shapes(statement: ClauseElement, held: End, dialect: Dialect) -
         return held
 
 
-def _writes_its_parts(element: ClauseElement) -> bool:
-    """Whether ``element`` is a construct of the app's, but for a select of another class, as SQLModel's, that
-    SQLAlchemy writes: one without ``@compiles``."""
-    kind = class_of(element)
-    by_the_app = hasattr(kind, '_compiler_dispatcher') or not issubclass(kind, Select)
-    return by_the_app and is_of_the_app(element)
+def _is_written_by_the_app(element: ClauseElement) -> bool:
+    """Whether SQL of the app's (``@compiles``) stands for ``element``. SQLAlchemy writes any other class whole, as the
+    ``select()`` of SQLModel."""
+    return hasattr(class_of(element), '_compiler_dispatcher')
 
 
 def _cut(given: _Values, dialect: Dialect, copied: BinaryExpression[object]) -> None:
     """Make ``column = column`` of a comparison that is safe. The column stays, as a join may start from its table; and
     it is no ``true()``, beside which an ``or_()`` drops its other parts."""
-    if class_of(copied) is BinaryExpression and _is_safe(copied, given, dialect):
+    if _is_safe(copied, given, dialect):
         sides = (_bare(copied.left), _bare(copied.right))
         column = next(filter(_is_a_column, chain.from_iterable((side, *_taken_by(side)) for side in sides)))
         copied.left, copied.operator, copied.right = column, operators.eq, column
@@ -197,7 +193,7 @@ _MOMENTS: dict[datetime, End] = {datetime.max: 'last', datetime.min: 'first'}
 def _in_utc(value: datetime) -> datetime:
     try:
         return (value if value.tzinfo is None else value.astimezone(UTC)).replace(tzinfo=None)
-    except (OverflowError, ValueError):  # past the end in UTC, which asyncpg cannot send
+    except OverflowError:  # past the end in UTC, which asyncpg cannot send
         return value.replace(tzinfo=None)
 
 
@@ -272,27 +268,22 @@ def _is_ordinary(element: object, given: _Values) -> bool:
 
 
 def _end_at(element: object, given: _Values, dialect: Dialect) -> End | None:
-    """The end of time for which asyncpg surely sends ``element`` as infinity: a day as a ``Date``, the one moment as a
-    ``DateTime``, with a time zone where the type has one."""
+    """The end of time for which asyncpg surely sends ``element`` as infinity: a day as a ``Date``, the one moment, by
+    UTC where it has a zone, as a ``DateTime``."""
     value = _value(element, given)
     if not isinstance(value, date):
         return None
     kind = stored_on(cast('_Bind', element).type, dialect)
     if isinstance(value, datetime):
-        return _end_of_moments(value, kind)
+        return _MOMENTS.get(_in_utc(value)) if isinstance(kind, DateTime) else None
     return _DAYS.get(value.toordinal()) if isinstance(kind, Date) else None
-
-
-def _end_of_moments(value: datetime, kind: object) -> End | None:
-    fits = isinstance(kind, DateTime) and kind.timezone == (value.tzinfo is not None)
-    return _MOMENTS.get(_in_utc(value)) if fits else None
 
 
 def _is_no_day_beside(column: object, element: object, given: _Values, dialect: Dialect) -> bool:
     """Whether ``element`` is a text, or a list of them, beside a column of texts, or beside one of moments a moment
     without a fraction of a second, which ``datetime.max`` has: these are no end of time there. A type of the app's that
     writes SQL may make a day of it."""
-    if not _is_a_column(column) or defines(column.type, _WRITES_SQL):
+    if not _is_a_column(column):
         return False
     kind = stored_on(column.type, dialect)
     return _are_texts(element, given) if isinstance(kind, String) else _is_a_whole_second(element, kind, given)
@@ -318,8 +309,8 @@ def _value(element: object, given: _Values) -> object:
 
 
 def _is_sent_otherwise(bind: _Bind) -> bool:
-    """Whether ``bind`` is a list, or written into the SQL, where the last day is no infinity, or made as it is sent."""
-    return bind.literal_execute or bind.expanding or _is_made_as_sent(bind)
+    """Whether ``bind`` is written into the SQL, where the last day is no infinity, or made as it is sent."""
+    return bind.literal_execute or _is_made_as_sent(bind)
 
 
 def _is_made_as_sent(bind: _Bind) -> bool:
@@ -331,7 +322,7 @@ def _is_made_as_sent(bind: _Bind) -> bool:
 def _is_a_column(element: object) -> TypeGuard[Column[object]]:
     """Whether ``element`` is a column of a table, or of an alias of one, whose type is what the database holds: not one
     of a subquery, a union or SQL text, which may be made of another."""
-    if not isinstance(element, Column) or element.is_literal:
+    if not isinstance(element, Column):
         return False
     table: object = element.table
     while isinstance(table, Alias):

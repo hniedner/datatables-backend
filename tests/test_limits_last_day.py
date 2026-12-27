@@ -58,6 +58,7 @@ from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.ext.hybrid import hybrid_property
@@ -373,6 +374,7 @@ REFUSED_LAST: Forms = {
     'op': (_until.op('<', is_comparison=True)(END), [1, 2]),
     'callable': (_until < _called, [1, 2]),
     'callable <=': (_until <= _called, [1, 2, 3, 4]),
+    'params()': (_D.id.in_(select(_D.id).where(_until != _bound('day', SIXTH)).params(day=END)), [1, 2]),
     'text() with a value': (text('until < :e').bindparams(_bound('e', END)), [1, 2]),
     'literal_execute !=': (_until != _bound('le', END, literal_execute=True), [1, 2]),
     'literal_execute <=': (_until <= _bound('le', END, literal_execute=True), [1, 2, 3, 4]),
@@ -396,6 +398,7 @@ REFUSED_FIRST: Forms = {
     'valid on a day, by between': (literal(JAN).between(_open_start, _open_end), [1, 2, 3, 5]),
     '> BEGIN': (_since > BEGIN, [2, 4]),
     '!= BEGIN': (_since != BEGIN, [2, 4]),
+    'between(BEGIN, BEGIN)': (_since.between(BEGIN, literal(date.min)), [1, 3]),
     '== BEGIN': (_since == BEGIN, [1, 3]),
     '<= BEGIN': (_since <= BEGIN, [1, 3]),
     'DateTime > min': (_at > FIRST_MOMENT, [2, 3, 4]),
@@ -404,6 +407,8 @@ REFUSED_FIRST: Forms = {
 #: As PostgreSQL alone reads it
 POSTGRESQL_FIRST: Forms = {
     "text != '1/1/0001'": (text("since != '1/1/0001'"), [2, 4]),
+    "text != 'Jan 1, 0001'": (text("since != 'Jan 1, 0001'"), [2, 4]),
+    'text != the Julian day': (text("since != 'J1721426'"), [2, 4]),
 }
 #: By the day as SQL text
 REFUSED_TEXT: Forms = {
@@ -496,6 +501,7 @@ POSTGRESQL_REFUSED: Forms = {
     ),
     'text with a zone before the year': (text("until != '31 Dec 23:59 UTC 9999'"), [1, 2]),
     'a Julian day': (text("until <> 'J5373484'"), [1, 2]),
+    'text with many blanks': (text("until != 'Dec      31,     9999'"), [1, 2]),
     'text, a backslash before': (text(r"note <> E'it\'s' AND until != '9999-12-31'"), [1, 2]),
     'text, a comment in a comment': (text("id > 0 /* a /* b */ it's */ AND until != '9999-12-31'"), [1, 2]),
     'text of an array': (text("until <> ALL ('{9999-12-31}'::date[])"), [1, 2]),
@@ -522,7 +528,12 @@ POSTGRESQL_REFUSED: Forms = {
     'text() with a text': (text('until != CAST(:e AS DATE)').bindparams(e='9999-12-31'), [1, 2]),
     'array': (_until == func.any(literal([END, SIXTH], ARRAY(Date))), [2, 3, 4]),
     'Range': (literal(Range(SIXTH, END), DATERANGE).contains(_until), [2]),
+    'Range from the day': (literal(Range(END, None), DATERANGE).contains(_until), [3, 4]),
     'the last moment in UTC': (_at_tz != LAST_MOMENT.replace(tzinfo=UTC), [1, 2, 4]),
+    'the last moment by a clock behind UTC, which is past it': (
+        _at_tz != LAST_MOMENT.replace(tzinfo=timezone(timedelta(hours=-5))),
+        [1, 2, 3, 4],
+    ),
     'the last moment by a clock ahead of UTC': (
         _at_tz != LAST_MOMENT.replace(tzinfo=timezone(timedelta(hours=14))),
         [1, 2, 3, 4],
@@ -602,6 +613,10 @@ ANSWERED: Forms = {
 }
 POSTGRESQL_ANSWERED: Forms = {
     'beside an array': (and_(_until <= END, _D.id == func.any(array([1, 3]))), [1, 3]),
+    '<= the last moment in a zone': (
+        _at_tz <= datetime(9999, 12, 31, 18, 59, 59, 999999, timezone(timedelta(hours=-5))),
+        [1, 2, 3, 4],
+    ),
 }
 REFUSED = (
     REFUSED_LAST
@@ -846,6 +861,26 @@ async def test_a_function_that_gave_a_limits_value_is_not_called_in_a_later_requ
     given = bindparam('day_of_request', FIFTH, Date())
     assert _ids(await table.fetch(request('id'), async_session, scope=_until <= given)) == [1]
     assert asked == []
+
+
+class OnlyWeekdays(TypeDecorator[date]):
+    """A type of the app's that takes no Sunday."""
+
+    impl = Date
+    cache_ok = True
+
+    def process_bind_param(self, value: date | None, dialect: Dialect) -> date | None:
+        if value is not None and value.weekday() > 5:
+            raise ValueError('a Sunday')
+        return value
+
+
+@ON_ASYNCPG
+async def test_a_value_that_its_type_does_not_take_fails_as_it_is_sent(async_session: AsyncSession):
+    """PRD-F31: catches the check raising the type's own error, where SQLAlchemy tells the statement with it."""
+    await async_session.run_sync(_store)
+    with pytest.raises(StatementError, match='a Sunday'):
+        await _table().fetch(request('id'), async_session, scope=_until <= literal(date(2024, 3, 10), OnlyWeekdays))
 
 
 @ON_ASYNCPG
