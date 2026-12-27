@@ -29,6 +29,7 @@ from sqlalchemy import BindParameter
 from sqlalchemy import Column
 from sqlalchemy import Date
 from sqlalchemy import DateTime
+from sqlalchemy import Select
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy.sql import functions
@@ -96,7 +97,7 @@ def _outside_the_shapes(statement: ClauseElement, held: End, dialect: Dialect) -
     """The end of time that is left in ``statement`` once each comparison of a safe shape is cut out of a copy of it;
     ``held``, which it holds, where that cannot be told: a construct of the app's writes its parts as it likes, and of
     some statements, as of one with ``with_loader_criteria()``, SQLAlchemy makes no copy."""
-    if any(map(is_of_the_app, parts_of(statement, frozenset()))):
+    if any(map(_writes_its_parts, parts_of(statement, frozenset()))):
         return held
     try:
         given = {bind.key: list(_as_given(bind, value, dialect)) for bind, value in _values_sent(statement, dialect)}
@@ -104,6 +105,14 @@ def _outside_the_shapes(statement: ClauseElement, held: End, dialect: Dialect) -
         return _first_end(_values_sent(rest, dialect), dialect)
     except Exception:
         return held
+
+
+def _writes_its_parts(element: ClauseElement) -> bool:
+    """Whether ``element`` is a construct of the app's, but for a select of another class, as SQLModel's, that
+    SQLAlchemy writes: one without ``@compiles``."""
+    kind = class_of(element)
+    by_the_app = hasattr(kind, '_compiler_dispatcher') or not issubclass(kind, Select)
+    return by_the_app and is_of_the_app(element)
 
 
 def _cut(given: _Values, dialect: Dialect, copied: BinaryExpression[object]) -> None:

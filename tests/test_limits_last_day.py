@@ -27,6 +27,7 @@ from sqlalchemy import DateTime
 from sqlalchemy import ForeignKey
 from sqlalchemy import Integer
 from sqlalchemy import MetaData
+from sqlalchemy import Select
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import TypeDecorator
@@ -301,6 +302,23 @@ def _unlike(element: Unlike, compiler: Any, **kw: Any) -> str:
     return f'({one} <> {other})'
 
 
+class OwnSelect(Select[Any]):
+    """A select of another class, which SQLAlchemy writes as its own."""
+
+    inherit_cache = True
+
+
+class TurnedSelect(Select[Any]):
+    """A select that the app writes itself, and turns a comparison of."""
+
+    inherit_cache = True
+
+
+@compiles(TurnedSelect)
+def _turned_select(element: TurnedSelect, compiler: Any, **kw: Any) -> str:
+    return compiler.visit_select(element, **kw).replace('<=', '<>')
+
+
 def _bound(name: str, value: Any, **options: Any) -> Any:
     return bindparam(name, value, Date, **options)
 
@@ -360,6 +378,7 @@ REFUSED_LAST: Forms = {
     'literal_execute <=': (_until <= _bound('le', END, literal_execute=True), [1, 2, 3, 4]),
     'a construct of the app': (and_(_until <= _shared, Unlike(_until, _shared)), [1, 2]),
     'a construct of the app that turns a comparison': (Turned(_until <= END), [1, 2]),
+    'a select of the app that turns a comparison': (_D.id.in_(TurnedSelect(_D.id).where(_until <= END)), [1, 2]),
     'TypeDecorator': (_marked < NO_END, [1, 2]),
     'and_': (and_(_D.id > 1, _until < END), [2]),
     'or_': (or_(_until < END, _D.id == 5), [1, 2, 5]),
@@ -532,6 +551,10 @@ BY_DRIVER: Forms = {
 #: Right for the plain day and for infinity
 ANSWERED: Forms = {
     '<= END': (_until <= END, [1, 2, 3, 4]),
+    'in a select of a class of its own, as of SQLModel': (
+        _D.id.in_(OwnSelect(_D.id).where(_until <= END)),
+        [1, 2, 3, 4],
+    ),
     'the only column of a table that a join starts from': (
         _D.id.in_(select(literal(1)).where(kids.c.until <= END).join(_other, _other.c.id == kids.c.id)),
         [1],
