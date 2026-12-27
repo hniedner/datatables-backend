@@ -212,7 +212,7 @@ SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6, elasticsearch-py 8.19, PyMo
 <!-- The backend table: written by scripts/backends_table.py from datatables_backend/_backends.py -->
 | Backend | Drivers | Versions CI runs | Status | Note |
 |---|---|---|---|---|
-| SQLite | sqlite3, aiosqlite | the one Python ships | supported |  |
+| SQLite | sqlite3, aiosqlite | the one Python ships | supported | 3.40.1 is the oldest tested |
 | PostgreSQL | psycopg 3 (sync and async), psycopg2, asyncpg | 18 | supported |  |
 | MySQL | pymysql, aiomysql, mysqlclient 2.3 (sync only) | 8.4 | supported |  |
 | MariaDB | pymysql, aiomysql, mysqlclient 2.3 (sync only) | 12.3 | supported | A search by meaning needs MariaDB 11.7 or later. |
