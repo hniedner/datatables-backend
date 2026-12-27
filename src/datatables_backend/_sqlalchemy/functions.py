@@ -149,10 +149,20 @@ def _day_text_mssql(element: day_text, compiler: SQLCompiler, **kw: object) -> s
     return f'CONVERT(VARCHAR(10), {compiler.process(element.clauses, **kw)}, 23)'
 
 
-@compiles(day_text, 'postgresql')
 @compiles(day_text, 'oracle')
-def _day_text_postgresql(element: day_text, compiler: SQLCompiler, **kw: object) -> str:
+def _day_text_oracle(element: day_text, compiler: SQLCompiler, **kw: object) -> str:
     return f"to_char({compiler.process(element.clauses, **kw)}, 'YYYY-MM-DD')"
+
+
+@compiles(day_text, 'postgresql')
+def _day_text_postgresql(element: day_text, compiler: SQLCompiler, **kw: object) -> str:
+    """A day after the last one Python holds, or before the first, as that one (PRD-F24): ``to_char`` writes nothing for
+    ``infinity`` and ``-infinity``, which asyncpg stores for those two days and reads as them."""
+    day = compiler.process(element.clauses, **kw)
+    return (
+        f"CASE WHEN {day} > '9999-12-31' THEN '9999-12-31' WHEN {day} < '0001-01-01' THEN '0001-01-01' "
+        f"ELSE to_char({day}, 'YYYY-MM-DD') END"
+    )
 
 
 @compiles(day_text, 'duckdb')

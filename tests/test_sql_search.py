@@ -1361,6 +1361,15 @@ FIRST_DAY_FILTERS: dict[str, tuple[dict[str, Any], Finds]] = {
     '!= the first': (_until('!=', '0001-01-01'), _negative(lambda day: day == date.min)),
     '< the first': (_until('<', '0001-01-01'), _any_of()),
     '>= the first': (_until('>=', '0001-01-01'), _valued(lambda _: True)),
+    'list with the first': (_listed('0001-01-01', '2024-03-05'), _any_of(date.min, date(2024, 3, 5))),
+    'searched, the first': ({'column_search': {'until': {'value': '0001-01'}}}, _any_of(date.min)),
+}
+#: A search of the day's text, as the cell shows it
+SEARCHED: dict[str, tuple[dict[str, Any], Finds]] = {
+    'searched, the year': ({'column_search': {'until': {'value': '9999'}}}, _valued(lambda day: day.year == 9999)),
+    'searched, the day': ({'column_search': {'until': {'value': LAST}}}, _any_of(LAST_DAY)),
+    'searched, everywhere': ({'search': {'value': LAST}}, _any_of(LAST_DAY)),
+    'searched, an ordinary day': ({'column_search': {'until': {'value': '2024-03-05'}}}, _any_of(date(2024, 3, 5))),
 }
 
 
@@ -1481,9 +1490,10 @@ def leg(session: Session, async_session: AsyncSession, request: pytest.FixtureRe
 async def test_a_filter_that_reaches_the_last_day_finds_it_however_a_date_column_stores_it(leg: Leg):
     """PRD-F24: a `Date` column's plain 9999-12-31, `infinity` and 10000-01-05 are the last day to every filter, through
     every driver. Catches asyncpg's `infinity` sent for the day, which misses the plain one (and shows it for `<`, `!=`
-    and the day before), and a list or a pane that compares with the one day, which misses the two later forms."""
+    and the day before), a list or a pane that compares with the one day, which misses the two later forms, and a search
+    of the text that PostgreSQL makes of them, where the cell shows 9999-12-31."""
     await leg.run(lambda session: _store(session, Date(), STORED_DAYS))
-    assert await leg.wrong(_stamps(Date()), STORED_DAYS, LAST_DAY_FILTERS | FIRST_DAY_FILTERS) == {}
+    assert await leg.wrong(_stamps(Date()), STORED_DAYS, LAST_DAY_FILTERS | FIRST_DAY_FILTERS | SEARCHED) == {}
 
 
 @pytest.mark.parametrize('beside', ['scope', 'base_filter', 'pane'])
@@ -1538,7 +1548,7 @@ async def test_a_datetime_after_the_last_day_counts_as_it(leg: Leg, aware: bool)
         pytest.skip('only PostgreSQL holds infinity or a later day')
     stored = [(text and f'{text}+00' if aware and text != 'infinity' else text, day) for text, day in STORED_TIMES]
     await leg.run(lambda session: _store(session, DateTime(timezone=aware), stored))
-    assert await leg.wrong(_stamps(DateTime(timezone=aware)), stored, LAST_DAY_FILTERS) == {}
+    assert await leg.wrong(_stamps(DateTime(timezone=aware)), stored, LAST_DAY_FILTERS | SEARCHED) == {}
 
 
 async def test_the_days_a_driver_stored_itself_answer_every_filter_through_it(leg: Leg):
@@ -1555,6 +1565,4 @@ async def test_the_days_a_driver_stored_itself_answer_every_filter_through_it(le
         )
 
     await leg.run(store)
-    first = _listed('0001-01-01', '2024-03-05'), _any_of(date.min, date(2024, 3, 5))
-    filters = LAST_DAY_FILTERS | FIRST_DAY_FILTERS | {'list with the first': first}
-    assert await leg.wrong(stamps, stored, filters) == {}
+    assert await leg.wrong(stamps, stored, LAST_DAY_FILTERS | FIRST_DAY_FILTERS | SEARCHED) == {}

@@ -9,6 +9,7 @@ from dataclasses import replace
 from datetime import UTC
 from datetime import date
 from datetime import datetime
+from datetime import timedelta
 from decimal import Decimal
 import ipaddress
 import math
@@ -216,7 +217,7 @@ def _listed(node: AnyOneOf, column: Expr, dialect: Dialect) -> list[ColumnElemen
         return [_texts_in(node, column, dialect)]
     if node.type == 'boolean':
         return [column.in_([_boolean(column, value) for value in node.values])]
-    return _dates_in(node, column)
+    return _dates_in(node, column, dialect)
 
 
 def _range_condition(node: Range | Days, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
@@ -230,7 +231,7 @@ def _range_condition(node: Range | Days, column: Expr, dialect: Dialect) -> Colu
                 lambda value: _number(column, value, node.column, dialect, listed=several),
             )
         case Days():
-            return _days(column, node.start, node.end)
+            return _days(column, node.start, node.end, dialect)
         case _:  # pragma: no cover  # unreachable, as in filter_condition
             assert_never(node)
 
@@ -602,36 +603,59 @@ def _lower(column: Expr) -> Expr:
     return func.lower(_text(column))
 
 
-def _days(column: Expr, start: date | None, end: date | None) -> ColumnElement[bool]:
+def _days(column: Expr, start: date | None, end: date | None, dialect: Dialect) -> ColumnElement[bool]:
     """The column's day lies from ``start``, included, up to ``end``, not included, either of them open, whether it
-    holds dates or datetimes: a datetime is compared with the midnight that begins the day, in UTC where the column
-    carries a zone."""
-    sql_type = stored_type(column)
-
-    def at(day: date) -> date | DayStart:
-        if not isinstance(sql_type, DateTime):
-            return day
-        midnight = datetime(day.year, day.month, day.day)
-        aware = _aware(sql_type)
-        bound = literal(midnight.replace(tzinfo=UTC) if aware else midnight, column.type)
-        return DayStart(utc_midnight(bound) if aware else bound)
-
+    holds dates or datetimes."""
     parts: list[ColumnElement[bool]] = []
     if start is not None:
-        parts.append(column >= at(start))
+        parts.append(_from_day(column, start, dialect))
     if end is not None:
-        parts.append(column < at(end))
+        parts.append(not_(_from_day(column, end, dialect)))
     return _all_of(column, parts)
 
 
-def _dates_in(node: DateOneOf, column: Expr) -> list[ColumnElement[bool]]:
+#: The days asyncpg sends as PostgreSQL's ``-infinity`` and ``infinity``, which a row holds only where asyncpg stored it
+_ENDS = (date.min, date.max)
+_LAST_BUT_ONE = date.max - timedelta(days=1)
+
+
+def _from_day(column: Expr, day: date, dialect: Dialect) -> ColumnElement[bool]:
+    """The column's day is ``day`` or a later one. A ``Date`` column of the last day there is lies after the day before
+    it, since asyncpg would send that day as ``infinity`` (``_ENDS``)."""
+    if day == date.max and isinstance(stored_type(column), Date):
+        return column > _LAST_BUT_ONE
+    return column >= _start(column, day, dialect)
+
+
+def _start(column: Expr, day: date, dialect: Dialect) -> date | DayStart:
+    """Where ``day`` begins as the column compares it: its midnight for a datetime, in UTC where the column carries a
+    zone; and on PostgreSQL that of the last day there is for what has no type and may hold a time (``_ENDS``)."""
+    sql_type = stored_type(column)
+    if isinstance(sql_type, DateTime):
+        return _midnight(day, column.type, aware=_aware(sql_type))
+    if (day, dialect.name) == (date.max, 'postgresql'):
+        return _midnight(day, cast('TypeEngine[object]', DateTime()), aware=False)
+    return day
+
+
+def _midnight(day: date, sql_type: TypeEngine[object], *, aware: bool) -> DayStart:
+    midnight = datetime(day.year, day.month, day.day)
+    bound = literal(midnight.replace(tzinfo=UTC) if aware else midnight, sql_type)
+    return DayStart(utc_midnight(bound) if aware else bound)
+
+
+def _dates_in(node: DateOneOf, column: Expr, dialect: Dialect) -> list[ColumnElement[bool]]:
     """The row's day is one of the list's days. A column whose SQL type is a ``Date`` holds a day and nothing else, so
-    its days are one IN list. A column of any other type, a datetime or one only declared a date, may hold a time, so
-    each entry gets the day's two bounds, as ``=`` gives it: two parameters each, which PRD-F38's bounds keep within
-    every database's limit (PRD-C17)."""
-    if isinstance(stored_type(column), Date):
-        return [column.in_(node.values)]
-    return [_days(column, *day_bounds(day)) for day in node.values]
+    its days are one IN list, but for the first and the last there is (``_ENDS``). Each of these, and each day of a
+    column of any other type, a datetime or one only declared a date, which may hold a time, gets the day's two bounds,
+    as ``=`` gives it: two parameters each, which PRD-F38's bounds keep within every database's limit (PRD-C17)."""
+    held = _listed_as_days(column, node.values)
+    ranges = [_days(column, *day_bounds(day), dialect) for day in node.values if day not in held]
+    return [column.in_(held), *ranges] if held else ranges
+
+
+def _listed_as_days(column: Expr, days: Sequence[date]) -> list[date]:
+    return [day for day in days if day not in _ENDS] if isinstance(stored_type(column), Date) else []
 
 
 def _numbers_in(node: NumberOneOf, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
