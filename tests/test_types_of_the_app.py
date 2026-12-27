@@ -3,6 +3,7 @@ as whole cents, a moment of UTC without its zone. The user asks for what the tab
 
 from __future__ import annotations
 
+from calendar import timegm
 from collections.abc import Callable
 from collections.abc import Sequence
 from datetime import UTC
@@ -352,6 +353,24 @@ def test_an_amount_at_the_end_of_the_columns_range_is_answered(session: Session)
     assert _wrong(session, table, shown, ['-21474836.48', '21474836.47']) == {}
 
 
+class Plain(TypeDecorator[int]):
+    """A whole number of the app's, of which the type makes nothing else."""
+
+    impl = Integer
+    cache_ok = True
+
+
+def test_a_fraction_that_a_float_does_not_tell_from_a_whole_number_equals_none(session: Session):
+    """PRD-F25: catches 8.0000000000000000001 sent as the float 8.0 under a type that converts nothing."""
+    table = _held(session, Plain, Integer, [7, 8])
+    assert _wrong(session, table, [7, 8], ['7.5', '8']) == {}
+    for asked in (
+        criterion('n', '=', '8.0000000000000000001'),
+        {'column_search': {'n': {'multi_values': ['7.5', '8.0000000000000000001']}}},
+    ):
+        assert ids(table.fetch_sync(request('id', 'n', **asked), session)) == []
+
+
 class FloatOnly(TypeDecorator[float]):
     """A measure of the app's that takes no `Decimal`."""
 
@@ -660,7 +679,17 @@ class AsSeconds(Moment):
         return None if value is None else datetime.fromtimestamp(value, UTC)
 
 
-@pytest.mark.parametrize('kind', [AsText, AsSeconds])
+class AsPlainSeconds(AsSeconds):
+    """The same of a moment without a zone."""
+
+    impl = DateTime
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> Any:
+        return None if value is None else timegm(value.timetuple())
+
+
+@pytest.mark.parametrize('kind', [AsText, AsSeconds, AsPlainSeconds])
 def test_a_day_is_given_as_a_moment_to_a_type_that_this_database_keeps_as_something_else(session: Session, kind: Any):
     """PRD-F21, on SQLite, whose types take any value: catches the bare day given to the type, for which the request
     fails."""
