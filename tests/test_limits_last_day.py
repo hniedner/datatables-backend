@@ -1,0 +1,474 @@
+"""An app's own limit by the last or the first day there is (PRD-F31), which asyncpg sends as PostgreSQL's `infinity` or
+`-infinity`: with rows that hold the plain day it shows what it is to hide, and rows that asyncpg stored hold `infinity`,
+where the day written as SQL text is the one that is wrong. No one can tell the two kinds of rows apart, so through
+asyncpg a limit is refused unless it is right for both, and through every other driver it is answered.
+
+Each form of a limit stands beside the ids it keeps, read off `DOCS` by hand. The tests of asyncpg run on the leg whose
+DTB_SQL_ASYNC_URL names it, the others on every leg of PostgreSQL and on SQLite. The tables are this module's own
+(``dtb_test_last_...``), created in a transaction that no test commits.
+"""
+
+from collections.abc import Callable
+from datetime import UTC
+from datetime import date
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
+from typing import Any
+
+import pytest
+from sqlalchemy import Column as SQLColumn
+from sqlalchemy import Date
+from sqlalchemy import DateTime
+from sqlalchemy import ForeignKey
+from sqlalchemy import Integer
+from sqlalchemy import MetaData
+from sqlalchemy import String
+from sqlalchemy import Table
+from sqlalchemy import TypeDecorator
+from sqlalchemy import and_
+from sqlalchemy import bindparam
+from sqlalchemy import case
+from sqlalchemy import cast
+from sqlalchemy import event
+from sqlalchemy import exists
+from sqlalchemy import func
+from sqlalchemy import literal
+from sqlalchemy import literal_column
+from sqlalchemy import not_
+from sqlalchemy import or_
+from sqlalchemy import select
+from sqlalchemy import text
+from sqlalchemy import tuple_
+from sqlalchemy import type_coerce
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import DATERANGE
+from sqlalchemy.dialects.postgresql import Range
+from sqlalchemy.engine import Dialect
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
+from sqlalchemy.orm import registry
+from sqlalchemy.orm import relationship
+
+from datatables_backend import Column
+from datatables_backend import DTResponse
+from datatables_backend import FullTextSearch
+from datatables_backend import SchemaError
+from datatables_backend import VectorSearch
+from datatables_backend.sqlalchemy import ChildText
+from datatables_backend.sqlalchemy import ChildVectors
+from datatables_backend.sqlalchemy import SQLTable
+
+from .conftest import SQL_URLS
+from .conftest import Vector
+from .conftest import columncontrol_list
+from .conftest import criterion
+from .conftest import request
+
+ASYNCPG = bool(SQL_URLS[1]) and make_url(SQL_URLS[1]).get_driver_name() == 'asyncpg'
+ON_ASYNCPG = pytest.mark.skipif(not ASYNCPG, reason='only asyncpg sends the last and the first day as infinity')
+
+# -- the rows ---
+
+END, BEGIN = date.max, date.min
+LAST_MOMENT, FIRST_MOMENT = datetime.max, datetime.min
+JAN, FIFTH, SIXTH = date(2024, 1, 1), date(2024, 3, 5), date(2024, 3, 6)
+
+metadata = MetaData()
+docs = Table(
+    'dtb_test_last_docs',
+    metadata,
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('since', Date),
+    SQLColumn('until', Date),
+    SQLColumn('at', DateTime),
+    SQLColumn('at_tz', DateTime(timezone=True)),
+    SQLColumn('note', String(40)),
+    SQLColumn('9999-12-31', Integer),
+)
+kids = Table(
+    'dtb_test_last_kids',
+    metadata,
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('doc_id', Integer, ForeignKey(docs.c.id)),
+    SQLColumn('until', Date),
+    SQLColumn('note', String(40)),
+)
+
+
+class Doc:
+    kids: Any = None
+
+
+class Kid:
+    until: Any = None
+
+
+_mapped = registry()
+_mapped.map_imperatively(Kid, kids)
+_mapped.map_imperatively(Doc, docs, properties={'kids': relationship(Kid)})
+
+LAST, FIRST = '9999-12-31', '0001-01-01'
+LATEST, EARLIEST = '9999-12-31 23:59:59.999999', '0001-01-01 00:00:00.000000'
+#: (id, since, until, at), and `at_tz` holds `at`; row 4's moment is midnight of the last day, not the last moment
+DOCS = [
+    (1, FIRST, '2024-03-05', EARLIEST),
+    (2, '2024-01-01', '2024-03-06', '2024-03-06 12:00:00.000000'),
+    (3, FIRST, LAST, LATEST),
+    (4, '2025-01-01', LAST, '9999-12-31 00:00:00.000000'),
+    (5, None, None, None),
+]
+#: (id, doc_id, until)
+KIDS = [(1, 1, '2024-03-05'), (2, 2, '2024-03-06'), (3, 3, LAST), (4, 4, '2024-03-05'), (5, 4, LAST)]
+#: What asyncpg stores for each of the four
+AS_INFINITY = {LAST: 'infinity', LATEST: 'infinity', FIRST: '-infinity', EARLIEST: '-infinity'}
+
+
+def _store(session: Session, stored: str = 'plain') -> None:
+    """The rows, written as SQL text so that no driver turns a day into another."""
+    metadata.create_all(session.connection())
+    on_postgresql = session.get_bind().dialect.name == 'postgresql'
+
+    def written(value: str | None, zone: str = '') -> Any:
+        kept = AS_INFINITY.get(value, value) if value and stored == 'infinity' else value
+        return None if kept is None else literal_column(f"'{kept}{zone if kept == value else ''}'")
+
+    for key, since, until, at in DOCS:
+        days = {'since': written(since), 'until': written(until), 'at': written(at)}
+        zoned = written(at, '+00' if on_postgresql else '')
+        note = LAST if key == 4 else 'kiwi'
+        session.execute(docs.insert().values(id=key, note=note, at_tz=zoned, **{LAST: key}, **days))
+    for key, doc, until in KIDS:
+        session.execute(kids.insert().values(id=key, doc_id=doc, until=written(until), note='kiwi'))
+
+
+# -- the forms of a limit, each with the ids it keeps ---
+
+
+class EndMark(TypeDecorator[date]):
+    """A day of the app's, whose mark for "no end" is 2000-01-01, stored as the last day."""
+
+    impl = Date
+    cache_ok = True
+
+    def process_bind_param(self, value: date | None, dialect: Dialect) -> date | None:
+        return END if value == date(2000, 1, 1) else value
+
+
+def _bound(name: str, value: Any, **options: Any) -> Any:
+    return bindparam(name, value, Date, **options)
+
+
+_D: Any = docs.c
+_until, _since, _at, _at_tz = _D.until, _D.since, _D.at, _D.at_tz
+_marked, NO_END = type_coerce(_until, EndMark), date(2000, 1, 1)
+_open_end, _open_start = func.coalesce(_until, END), func.coalesce(_since, BEGIN)
+_kid_ended = select(kids.c.doc_id).where(kids.c.until < END)
+_one = literal(END)
+_called: Any = bindparam('called', callable_=lambda: END, type_=Date())
+type Forms = dict[str, tuple[Any, list[int]]]
+
+#: By a bound value, of the last day
+REFUSED_LAST: Forms = {
+    '<': (_until < END, [1, 2]),
+    '!=': (_until != END, [1, 2]),
+    '==': (_until == END, [3, 4]),
+    '>=': (_until >= END, [3, 4]),
+    'day > column': (literal(END) > _until, [1, 2]),
+    'in_': (_until.in_([END, SIXTH]), [2, 3, 4]),
+    'not_in': (_until.not_in([END]), [1, 2]),
+    'not_(==)': (not_(_until == END), [1, 2]),
+    'between(END, END)': (_until.between(END, END), [3, 4]),
+    'is_distinct_from': (_until.is_distinct_from(END), [1, 2, 5]),
+    'tuple': (tuple_(_D.id, _until).in_([(3, END), (2, END)]), [3]),
+    'case': (case((_until == END, 1), else_=0) == 0, [1, 2, 5]),
+    'nullif': (func.nullif(_until, END).is_not(None), [1, 2]),
+    'coalesce < END': (_open_end < END, [1, 2]),
+    'type_coerce': (_until < type_coerce(END, Date), [1, 2]),
+    'op': (_until.op('<', is_comparison=True)(END), [1, 2]),
+    'callable': (_until < _called, [1, 2]),
+    'text() with a value': (text('until < :e').bindparams(_bound('e', END)), [1, 2]),
+    'literal_execute !=': (_until != _bound('le', END, literal_execute=True), [1, 2]),
+    'literal_execute <=': (_until <= _bound('le', END, literal_execute=True), [1, 2, 3, 4]),
+    'a datetime of the day': (_until != _bound('day', datetime(9999, 12, 31, 8)), [1, 2]),
+    'TypeDecorator': (_marked < NO_END, [1, 2]),
+    'and_': (and_(_D.id > 1, _until < END), [2]),
+    'or_': (or_(_until < END, _D.id == 5), [1, 2, 5]),
+    'one value, right and wrong': (and_(_since <= _one, _until < _one), [1, 2]),
+    'right beside wrong': (and_(_until <= END, _until != END), [1, 2]),
+    'subquery': (_D.id.in_(_kid_ended), [1, 2, 4]),
+    'cte': (_D.id.in_(select(_kid_ended.cte('ended').c.doc_id)), [1, 2, 4]),
+    'exists': (exists().where(kids.c.doc_id == _D.id, kids.c.until < END), [1, 2, 4]),
+    'any()': (Doc.kids.any(Kid.until < END), [1, 2, 4]),
+    'not any()': (~Doc.kids.any(Kid.until == END), [1, 2, 5]),
+    'DateTime <': (_at < LAST_MOMENT, [1, 2, 4]),
+    'DateTime !=': (_at != LAST_MOMENT, [1, 2, 4]),
+}
+REFUSED_FIRST: Forms = {
+    '> BEGIN': (_since > BEGIN, [2, 4]),
+    '!= BEGIN': (_since != BEGIN, [2, 4]),
+    '== BEGIN': (_since == BEGIN, [1, 3]),
+    '<= BEGIN': (_since <= BEGIN, [1, 3]),
+    'DateTime > min': (_at > FIRST_MOMENT, [2, 3, 4]),
+    "text != '0001-01-01'": (text("since != '0001-01-01'"), [2, 4]),
+}
+#: By the day as SQL text
+REFUSED_TEXT: Forms = {
+    'text !=': (text("until != '9999-12-31'"), [1, 2]),
+    'text =': (text("until = '9999-12-31'"), [3, 4]),
+    'text >': (text("until > '9999-12-31'"), []),
+    'text <=': (text("until <= '9999-12-31'"), [1, 2, 3, 4]),
+    'text NOT =': (text("NOT (until = '9999-12-31')"), [1, 2]),
+    'text IN': (text("until IN ('9999-12-31', '2024-03-06')"), [2, 3, 4]),
+    'text NOT IN': (text("until NOT IN ('9999-12-31')"), [1, 2]),
+    'text BETWEEN': (text("until BETWEEN '2024-03-06' AND '9999-12-31'"), [2, 3, 4]),
+    'text CASE': (text("CASE WHEN until = '9999-12-31' THEN 1 ELSE 0 END = 0"), [1, 2, 5]),
+    'text coalesce = the day': (text("coalesce(until, '9999-12-31') = '9999-12-31'"), [3, 4, 5]),
+    'text, right beside wrong': (text("until < '9999-12-31' OR until = '9999-12-31'"), [1, 2, 3, 4]),
+    'text in a subquery': (
+        text("id IN (SELECT doc_id FROM dtb_test_last_kids k WHERE k.until != '9999-12-31')"),
+        [1, 2, 4],
+    ),
+    'text in and_': (and_(_D.id > 1, text("until != '9999-12-31'")), [2]),
+    'literal_column': (_until != literal_column("'9999-12-31'"), [1, 2]),
+    'text of the last moment': (text("at != '9999-12-31 23:59:59.999999'"), [1, 2, 4]),
+}
+#: What PostgreSQL alone reads
+POSTGRESQL_REFUSED: Forms = {
+    'cast': (_until < cast(END, Date), [1, 2]),
+    'array': (_until == func.any(literal([END, SIXTH], ARRAY(Date))), [2, 3, 4]),
+    'Range': (literal(Range(SIXTH, END), DATERANGE).contains(_until), [2]),
+    'the last moment in UTC': (_at_tz != LAST_MOMENT.replace(tzinfo=UTC), [1, 2, 4]),
+    'the last moment in a zone': (
+        _at_tz != datetime(9999, 12, 31, 18, 59, 59, 999999, timezone(timedelta(hours=-5))),
+        [1, 2, 4],
+    ),
+    'text IS DISTINCT FROM': (text("until IS DISTINCT FROM '9999-12-31'"), [1, 2, 5]),
+    'literal_column DATE': (_until != literal_column("DATE '9999-12-31'"), [1, 2]),
+    'text != ::date': (text("until != '9999-12-31'::date"), [1, 2]),
+    **{
+        f'spelled {day}': (text(f'until != {day}'), [1, 2])
+        for day in (
+            "'99991231'", "'Dec 31, 9999'", "'12/31/9999'", "'31-Dec-9999'", "E'9999-12-31'", '$$9999-12-31$$',
+            "'9999-12-31 23:59:59'",
+        )
+    },
+}  # fmt: skip
+#: Right for the plain day and for infinity
+ANSWERED: Forms = {
+    '<= END': (_until <= END, [1, 2, 3, 4]),
+    '> END': (_until > END, []),
+    'not_(<= END)': (not_(_until <= END), []),
+    'END >= column': (literal(END) >= _until, [1, 2, 3, 4]),
+    'between(a, END)': (_until.between(SIXTH, END), [2, 3, 4]),
+    '>= BEGIN': (_since >= BEGIN, [1, 2, 3, 4]),
+    '< BEGIN': (_since < BEGIN, []),
+    'between(BEGIN, a)': (_since.between(BEGIN, JAN), [1, 2, 3]),
+    'coalesce =': (_open_end == SIXTH, [2]),
+    'coalesce !=': (_open_end != SIXTH, [1, 3, 4, 5]),
+    'coalesce <': (_open_end < SIXTH, [1]),
+    'coalesce <=': (_open_end <= SIXTH, [1, 2]),
+    'coalesce >': (_open_end > SIXTH, [3, 4, 5]),
+    'coalesce >=': (_open_end >= SIXTH, [2, 3, 4, 5]),
+    'day <= coalesce': (literal(SIXTH) <= _open_end, [2, 3, 4, 5]),
+    'valid on a day': (and_(_open_start <= JAN, _open_end >= SIXTH), [2, 3, 5]),
+    'in or_': (or_(_until > END, _D.id == 5), [5]),
+    'in a subquery': (_D.id.in_(select(kids.c.doc_id).where(kids.c.until.between(SIXTH, END))), [2, 3, 4]),
+    'in any()': (Doc.kids.any(func.coalesce(Kid.until, END) >= SIXTH), [2, 3, 4]),
+    'TypeDecorator <=': (_marked <= NO_END, [1, 2, 3, 4]),
+    'DateTime <= max': (_at <= LAST_MOMENT, [1, 2, 3, 4]),
+    'DateTime >= min': (_at >= FIRST_MOMENT, [1, 2, 3, 4]),
+    '9999-01-01': (_until < date(9999, 1, 1), [1, 2]),
+    '0002-01-01': (_since < date(2, 1, 1), [1, 3]),
+    'midnight of the last day': (_at != datetime(9999, 12, 31), [1, 2, 3]),
+    'a second before the last moment': (_at >= datetime(9999, 12, 31, 23, 59, 58), [3]),
+    'a text column': (_D.note != LAST, [1, 2, 3, 5]),
+    'text <': (text("until < '9999-12-31'"), [1, 2]),
+    'text >=': (text("until >= '9999-12-31'"), [3, 4]),
+    'text coalesce >= today': (text("coalesce(until, '9999-12-31') >= CURRENT_DATE"), [3, 4, 5]),
+    'text: a comment': (text("id < 3 /* no end is '9999-12-31' */"), [1, 2]),
+    'text: a name': (text('"9999-12-31" < 3'), [1, 2]),
+    'text: JSON': (text("""id < 3 AND '{"until": "9999-12-31"}' <> note"""), [1, 2]),
+    'text: a number': (text('id < 3 AND id <> 9999'), [1, 2]),
+}
+POSTGRESQL_ANSWERED: Forms = {
+    'text < DATE': (text("until < DATE '9999-12-31'"), [1, 2]),
+    'text < ::date': (text("until < '9999-12-31'::date"), [1, 2]),
+    'text >= CAST': (text("until >= CAST('9999-12-31' AS DATE)"), [3, 4]),
+}
+REFUSED = REFUSED_LAST | REFUSED_FIRST | REFUSED_TEXT | POSTGRESQL_REFUSED
+
+# -- the tests ---
+
+
+def _table(source: Any = docs, **options: Any) -> SQLTable:
+    return SQLTable(source, [Column('id')], unique_key='id', **options)
+
+
+def _ids(response: DTResponse) -> list[int]:
+    assert response.error is None, response.error
+    return sorted(row['id'] for row in response.data)
+
+
+async def _refusal(session: AsyncSession, table: SQLTable, **given: Any) -> str:
+    """The message of the refusal, which came before a statement read a row of the module's tables."""
+    sent: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    with pytest.raises(SchemaError) as refused:
+        await table.fetch(request('id', search={'value': 'secret-word', 'regex': False}), session, **given)
+    assert [statement for statement in sent if 'dtb_test_last_' in statement] == []
+    return str(refused.value)
+
+
+@ON_ASYNCPG
+@pytest.mark.parametrize('form', REFUSED)
+async def test_a_limit_that_is_wrong_for_one_kind_of_rows_is_refused_through_asyncpg(
+    async_session: AsyncSession, form: str
+):
+    """PRD-F31: catches a form of the comparison that the check does not know or reads as another, and so answers with
+    rows the limit is to hide. The message gives the day that is right for both kinds, at the limit's own end."""
+    await async_session.run_sync(_store)
+    message = await _refusal(async_session, _table(), scope=REFUSED[form][0])
+    advice, other = 'date(9999, 1, 1)', 'date(2, 1, 1)'
+    assert (other if form in REFUSED_FIRST else advice) in message
+
+
+_ended = kids.c.until != END
+_embedding = cast(literal('[1,0,0]', String), Vector(3)).label('embedding')
+#: Each place an app limits rows at: the table, what `fetch` is given, and the argument the message names
+PLACES: dict[str, tuple[Callable[[], SQLTable], dict[str, Any], str]] = {
+    'base_filter': (lambda: _table(base_filter=_until != END), {}, 'base_filter'),
+    'scope': (_table, {'scope': _until != END}, 'scope'),
+    'source': (lambda: _table(select(docs.c.id).where(_until != END).subquery()), {}, 'source'),
+    'child_text': (
+        lambda: _table(
+            full_text_search=FullTextSearch(lambda words: (text_kids.c.note.contains(words), text_kids.c.id)),
+            child_text=ChildText(text_kids, 'doc_id'),
+        ),
+        {'query_text': 'kiwi'},
+        'child_text',
+    ),
+    'child_vectors': (
+        lambda: _table(
+            vector_search=VectorSearch('embedding', 3),
+            child_vectors=ChildVectors(select(kids.c.doc_id, _embedding).where(_ended).subquery(), 'doc_id'),
+        ),
+        {'query_vector': [1.0, 0.0, 0.0]},
+        'child_vectors',
+    ),
+    'full_text_search': (
+        lambda: _table(
+            full_text_search=FullTextSearch(lambda words: (and_(_D.note.contains(words), _until != END), _D.id))
+        ),
+        {'query_text': 'kiwi'},
+        'full_text_search',
+    ),
+}
+text_kids = select(kids).where(_ended).subquery()
+
+
+@ON_ASYNCPG
+@pytest.mark.parametrize('place', PLACES)
+async def test_the_refusal_names_the_argument_and_what_to_write_wherever_the_limit_stands(
+    async_session: AsyncSession, place: str
+):
+    """PRD-F31: catches a place that the check does not read, and a message that does not help or that quotes the
+    request (`secret-word` is its search)."""
+    await async_session.run_sync(_store)
+    table, given, argument = PLACES[place]
+    message = await _refusal(async_session, table(), **given)
+    assert [part for part in (argument, 'may show', 'hide', 'date(9999, 1, 1)') if part not in message] == [], message
+    assert 'secret-word' not in message
+
+
+@ON_ASYNCPG
+@pytest.mark.parametrize('entry', ['fetch on a connection', 'fetch_sync'])
+async def test_the_refusal_is_the_drivers_not_the_sessions(async_session: AsyncSession, entry: str):
+    """PRD-F31: catches a check that only `fetch` on an `AsyncSession` runs. `fetch_sync` meets asyncpg inside
+    `run_sync`."""
+    await async_session.run_sync(_store)
+    table, limit = _table(), _until != END
+    with pytest.raises(SchemaError, match=r'date\(9999, 1, 1\)'):
+        if entry == 'fetch_sync':
+            await async_session.run_sync(lambda session: table.fetch_sync(request('id'), session, scope=limit))
+        else:
+            await table.fetch(request('id'), await async_session.connection(), scope=limit)
+
+
+@ON_ASYNCPG
+@pytest.mark.parametrize('stored', ['plain', 'infinity'])
+@pytest.mark.parametrize('form', ANSWERED | POSTGRESQL_ANSWERED)
+async def test_a_limit_that_is_right_for_both_kinds_of_rows_is_answered_through_asyncpg(
+    async_session: AsyncSession, form: str, stored: str
+):
+    """PRD-F31: catches a check that refuses every limit near the last day, the usual "valid today" among them, or that
+    finds the day in a comment, a name or a longer text."""
+    await async_session.run_sync(_store, stored)
+    limit, kept = (ANSWERED | POSTGRESQL_ANSWERED)[form]
+    response = await _table().fetch(request('id'), async_session, scope=limit)
+    assert (_ids(response), response.recordsTotal) == (kept, len(kept))
+
+
+#: Every way a user sends the day
+USERS: dict[str, dict[str, Any]] = {
+    'search': {'search': {'value': LAST, 'regex': False}},
+    'column search': {'column_search': {'until': {'value': LAST}}},
+    'list': {'column_search': {'until': {'multi_values': [LAST, '2024-03-06']}}},
+    'columncontrol list': {'flags': columncontrol_list('until', [LAST])},
+    'pane': {'searchPanes': {'until': [LAST]}},
+    'text column': criterion('note', '=', LAST),
+    **{condition: criterion('until', condition, LAST) for condition in ('=', '!=', '<', '<=', '>=', 'contains')},
+    'between': criterion('until', 'between', FIRST, LAST),
+}
+
+
+@ON_ASYNCPG
+@pytest.mark.parametrize('sent', USERS)
+async def test_no_request_trips_the_refusal(async_session: AsyncSession, sent: str):
+    """PRD-F31: catches a check that reads the statement with the user's values in it, so that anyone who searches for
+    9999-12-31 gets the app an error. Which rows such a filter finds is tests/test_sql_search.py's."""
+    await async_session.run_sync(_store)
+    columns = [Column('id'), Column('until', type='date'), Column('note')]
+    table = SQLTable(docs, columns, unique_key='id', base_filter=text("until < '9999-12-31'"))
+    params = request('id', 'until', 'note', **USERS[sent])
+    response = await table.fetch(params, async_session, scope=_until.between(FIFTH, END))
+    assert (response.error, response.recordsTotal) == (None, 2)
+
+
+@ON_ASYNCPG
+async def test_a_query_text_of_the_day_does_not_trip_the_refusal(async_session: AsyncSession):
+    """PRD-F31, PRD-F50: the query text is a value inside the app's own pair. Catches a check of the pair that reads it."""
+    await async_session.run_sync(_store)
+    table = _table(full_text_search=FullTextSearch(lambda words: (_D.note.contains(words), _D.id)))
+    assert _ids(await table.fetch(request('id'), async_session, query_text=LAST)) == [4]
+
+
+async def _wrong(db: Session | AsyncSession, forms: Forms) -> dict[str, str]:
+    """Each of ``forms`` that keeps other rows than it says, with those it kept."""
+    wrong: dict[str, str] = {}
+    for form, (limit, kept) in forms.items():
+        if isinstance(db, Session):
+            response = _table().fetch_sync(request('id'), db, scope=limit)
+        else:
+            response = await _table().fetch(request('id'), db, scope=limit)
+        if (_ids(response), response.recordsTotal) != (kept, len(kept)):
+            wrong[form] = f'kept {_ids(response)}, not {kept}'
+    return wrong
+
+
+@pytest.mark.parametrize('mode', ['sync', 'async'])
+async def test_every_other_driver_answers_the_same_limits(session: Session, async_session: AsyncSession, mode: str):
+    """PRD-F31: catches a refusal that asks for PostgreSQL, or for nothing, in place of asyncpg: every other driver sends
+    the day itself."""
+    if mode == 'async' and ASYNCPG:
+        pytest.skip('asyncpg refuses these limits; the sync driver of this leg answers them')
+    forms = REFUSED_LAST | REFUSED_FIRST | REFUSED_TEXT | ANSWERED
+    if session.get_bind().dialect.name == 'postgresql':
+        forms |= POSTGRESQL_REFUSED | POSTGRESQL_ANSWERED
+    if mode == 'sync':
+        _store(session)
+        assert await _wrong(session, forms) == {}
+    else:
+        await async_session.run_sync(_store)
+        assert await _wrong(async_session, forms) == {}
