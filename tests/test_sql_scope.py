@@ -1466,6 +1466,7 @@ def test_a_value_as_a_limit_is_still_compared_with_true(db: Databases, limit: An
     [
         people.c.tenant,
         bindparam('tenant', 7),
+        literal(1),  # a number, which SQLAlchemy does not take for True
         people.c.tenant + 0,
         -people.c.tenant,
         func.coalesce(people.c.tenant, 0),

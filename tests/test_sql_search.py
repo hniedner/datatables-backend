@@ -1007,6 +1007,8 @@ def duckdb_dialect() -> Any:
         (postgresql.dialect, DateTime(timezone=True), "(dtb_test_tags.n AT TIME ZONE 'UTC')"),
         (duckdb_dialect, DateTime(timezone=True), "(dtb_test_tags.n AT TIME ZONE 'UTC')"),
         (oracle.dialect, oracle.TIMESTAMP(timezone=True), 'SYS_EXTRACT_UTC(dtb_test_tags.n)'),
+        # SQLAlchemy creates a `DATE` for this type, which stores no offset to take out
+        (oracle.dialect, DateTime(timezone=True), "to_char(dtb_test_tags.n, 'YYYY-MM-DD')"),
         (mssql.dialect, Float(), "FORMAT(dtb_test_tags.n, 'R', 'en-US')"),
         (oracle.dialect, Float(), "TO_CHAR(dtb_test_tags.n, 'TM9')"),
         (oracle.dialect, Numeric(10, 2), "TO_CHAR(dtb_test_tags.n, 'TM9')"),
@@ -1020,6 +1022,7 @@ def duckdb_dialect() -> Any:
         'postgresql-utc-day',
         'duckdb-utc-day',
         'oracle-utc-day',
+        'oracle-date-under-a-zoned-type',
         'mssql-float',
         'oracle-float',
         'oracle-numeric',
