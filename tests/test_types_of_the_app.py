@@ -872,6 +872,64 @@ def test_a_type_that_takes_a_moment_without_a_zone_says_which_midnight_begins_th
         assert ids(table.fetch_sync(request('id', 'v', **criterion('v', '=', day)), session)) == found
 
 
+class ZonedOnPostgresql(InBerlin):
+    """`InBerlin` over a moment that PostgreSQL keeps with its zone."""
+
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Dialect) -> Any:
+        return dialect.type_descriptor(DateTime(timezone=dialect.name == 'postgresql'))
+
+
+class ZonedAndRaising(Moment):
+    """The recipe over a moment that PostgreSQL keeps with its zone."""
+
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Dialect) -> Any:
+        return dialect.type_descriptor(DateTime(timezone=dialect.name == 'postgresql'))
+
+
+class ZonedAlone(Moment):
+    """A moment with a zone by its name, in Tokyo's time, that this database keeps without one."""
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+    zone = timezone(timedelta(hours=9))
+
+    def load_dialect_impl(self, dialect: Dialect) -> Any:
+        return dialect.type_descriptor(DateTime())
+
+
+class NoMoment(Moment):
+    """One that stores nothing for a moment without a zone."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        return None if value is None or value.tzinfo is None else value.astimezone(UTC).replace(tzinfo=None)
+
+
+@pytest.mark.parametrize(
+    ('kind', 'given'),
+    [
+        pytest.param(ZonedOnPostgresql, datetime(2024, 3, 5), id='it takes a moment without a zone'),
+        pytest.param(ZonedAndRaising, datetime(2024, 3, 5, tzinfo=UTC), id='it raises for one'),
+        pytest.param(ZonedAlone, datetime(2024, 3, 5, tzinfo=UTC), id='with a zone by its name'),
+        pytest.param(NoMoment, datetime(2024, 3, 5), id='it makes nothing of one'),
+    ],
+)
+def test_the_midnight_a_type_is_given_is_that_of_the_release_before(kind: Any, given: datetime):
+    """PRD-F21: what 2.8.2 gave, but for the type that raised. Catches a day moved in a patch release where what the
+    type is over and what the database keeps differ by the zone, and a type that makes nothing taken for one that
+    raises."""
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(_table(kind), [Column('id'), Column('n')])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '>=', '2024-03-05')), source).error is None
+    moments = [value for value in source.values if isinstance(value, datetime)]
+    assert {(value, value.tzinfo) for value in moments} == {(given, given.tzinfo)}
+
+
 def test_a_day_whose_midnight_the_types_zone_leaves_out_begins_where_it_is_stored(session: Session):
     """PRD-F21: catches the bound moved to 23:00 of the day before, or to a midnight of UTC."""
     plain = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('v', DateTime))

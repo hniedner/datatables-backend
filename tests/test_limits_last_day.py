@@ -66,6 +66,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import aliased
+from sqlalchemy.orm import column_property
 from sqlalchemy.orm import registry
 from sqlalchemy.orm import relationship
 from sqlalchemy.orm import with_loader_criteria
@@ -176,6 +177,11 @@ class Doc:
     lasting: Any = None
     marked: Any = None
     called: Any = None
+    shown_open: Any = None
+
+    @hybrid_property
+    def is_open(self) -> Any:
+        return self.until == date.max
 
     @hybrid_property
     def no_end(self) -> Any:
@@ -207,6 +213,7 @@ _mapped.map_imperatively(
     docs,
     properties={
         'kids': relationship(Kid),
+        'shown_open': column_property(docs.c.until == date.max),
         'lasting': relationship(
             Kid, primaryjoin=and_(kids.c.doc_id == docs.c.id, kids.c.until != date.max), viewonly=True
         ),
@@ -412,6 +419,14 @@ REFUSED_LAST: Forms = {
     '== and the same value beside <': (or_(_until == _one, _until < _one), [1, 2, 3, 4]),
     '== compared with a truth': ((_until == END).is_(false()), [1, 2]),
     '== in a construct of the app': (and_(Unlike(_D.id, _shared_number), _until == END), [4]),
+    '== in a CASE that texts beside it open': (
+        and_(text('id > 0 AND CASE WHEN true'), _until == END, text('true THEN false ELSE true END')),
+        [1, 2, 5],
+    ),
+    'a coalesce beside a moment that a zone moves past the end': (
+        func.coalesce(_until, LAST_MOMENT) <= datetime(9999, 12, 30, 12, tzinfo=UTC),
+        [1, 2],
+    ),
     '== of a callable': (_until == _called, [3, 4]),
     '== of the day written out': (_until == _bound('le', END, literal_execute=True), [3, 4]),
     '== of a function': (func.greatest(_until, _since) == END, [3, 4]),
@@ -691,6 +706,10 @@ MISSES: Forms = {
     '>=': (_until >= END, [3, 4]),
     'day <= column': (literal(END) <= _until, [3, 4]),
     'in_': (_until.in_([END, SIXTH]), [2, 3, 4]),
+    'in_ with a None': (_until.in_([None, END]), [3, 4]),
+    'a hybrid property': (Doc.is_open, [3, 4]),
+    'a hybrid property beside another limit': (and_(Doc.is_open, Doc.id > 3), [4]),
+    'a property of the mapped class': (Doc.shown_open, [3, 4]),
     'still open': (or_(_until.is_(None), _until == END), [3, 4, 5]),
     'still open, for some': (and_(_D.id > 3, or_(_until.is_(None), _until == END)), [4, 5]),
     'beside what is right for both': (and_(_until == END, _open_end >= SIXTH), [3, 4]),

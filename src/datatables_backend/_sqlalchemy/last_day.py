@@ -40,6 +40,7 @@ from sqlalchemy.sql.elements import BooleanClauseList
 from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import ExpressionClauseList
 from sqlalchemy.sql.elements import Grouping
+from sqlalchemy.sql.elements import Label
 from sqlalchemy.sql.visitors import cloned_traverse
 
 from ..protocol import SchemaError
@@ -47,6 +48,7 @@ from .compiled import compiled_once
 from .last_day_text import day_named
 from .last_day_text import day_written
 from .open_text import class_of
+from .open_text import is_text
 from .open_text import parts_of
 from .sent import sent_as
 from .shared_names import QUERY_TEXT
@@ -117,10 +119,12 @@ def _under(statement: Select[int], conditions: Iterable[Limit | ClauseElement]) 
 def _shown_by(argument: str, statement: Select[int], limit: Limit, dialect: Dialect, warned: set[str]) -> End | None:
     """The end of time that ``limit``, put under ``statement``, may show too many rows by. What can only miss rows is
     left out, with one WARNING."""
-    found = _unsure(_under(statement, [limit]), dialect)
+    limited = _under(statement, [limit])
+    found = _unsure(limited, dialect)
     if found is None:
         return None
-    found = _unsure(_under(statement, _parts_that_show(limit, dialect)), dialect)
+    held = cast('ClauseElement', limited.whereclause)  # a hybrid property's comparison, where the limit is the property
+    found = _unsure(_under(statement, _parts_that_show(held, dialect)), dialect)
     if found is None and argument not in warned:
         warned.add(argument)
         log.warning('datatables_limit_misses_the_last_day', extra={'argument': argument, 'fix': _MISSED})
@@ -170,25 +174,32 @@ def _cut(given: _Values, dialect: Dialect, copied: BinaryExpression[object]) -> 
 # -- what can only miss rows ---
 
 
-def _parts_that_show(limit: Limit, dialect: Dialect) -> list[ClauseElement]:
+def _parts_that_show(limit: ClauseElement, dialect: Dialect) -> list[ClauseElement]:
     """The parts of ``limit`` that are left once those are taken out that can only miss rows (``_only_misses``): all of
-    it where the app writes SQL for a part of it, or where a part cannot be read."""
-    whole = cast('ClauseElement', limit)
-    if any(map(_is_written_by_the_app, parts_of(whole, frozenset()))):
-        return [whole]
+    it where a part holds SQL of the app's, which may open what another closes, or where a part cannot be read."""
+    if any(map(_holds_sql_of_the_app, parts_of(limit, frozenset()))):
+        return [limit]
     try:
-        given = _given_in(whole, dialect)
-        return [part for part in _joined_by(whole) if not _only_misses(part, given, dialect)]
+        given = _given_in(limit, dialect)
+        return [part for part in _joined_by(limit) if not _only_misses(part, given, dialect)]
     except Exception:
-        return [whole]
+        return [limit]
+
+
+def _holds_sql_of_the_app(part: ClauseElement) -> bool:
+    return is_text(part) or _is_written_by_the_app(part)
 
 
 def _joined_by(limit: object) -> Iterator[ClauseElement]:
     """The conditions that ``limit`` joins by AND and OR alone, so that a row which one of them misses can be missed by
     ``limit`` and never shown. Nothing under a NOT, a CASE or a subquery."""
     held = _bare(limit)
-    if type(held) is BooleanClauseList and held.operator in (operators.and_, operators.or_):
-        yield from chain.from_iterable(map(_joined_by, cast('Iterable[object]', held.clauses)))
+    while isinstance(held, Label):  # a mapped class's own name for the condition
+        held = _bare(cast('object', held.element))
+    if class_of(held) is BooleanClauseList:
+        yield from chain.from_iterable(
+            map(_joined_by, cast('Iterable[object]', cast('BooleanClauseList', held).clauses))
+        )
     else:
         yield cast('ClauseElement', held)
 
@@ -225,7 +236,7 @@ def _are_days_beside(column: object, element: object, given: _Values, dialect: D
     if not (values and _is_a_column(column)):
         return False
     kept, sent = _stored_by(column, element, dialect)
-    return all(_holds_both(kept, sent, value) for value in values)
+    return all(value is None or _holds_both(kept, sent, value) for value in values)  # nothing equals a None
 
 
 # -- the values ---
@@ -385,9 +396,16 @@ def _taken_by(element: object) -> list[object]:
 
 
 def _is_ordinary(element: object, given: _Values) -> bool:
-    """Whether ``element`` is one day or moment that is no end of time."""
+    """Whether ``element`` is one day or moment that is no end of time, nor a moment that a zone may move to one."""
     value = _value(element, given)
-    return isinstance(value, date) and not _ends_at(value)
+    return isinstance(value, date) and not _ends_at(value) and not _is_near_an_end(value)
+
+
+def _is_near_an_end(value: date) -> bool:
+    """Whether ``value`` is a moment with a time zone, which the database compares in the session's, within two days of
+    an end."""
+    aware = isinstance(value, datetime) and value.tzinfo is not None
+    return aware and not date.min.toordinal() + 2 < value.toordinal() < date.max.toordinal() - 2
 
 
 def _end_beside(column: object, element: object, given: _Values, dialect: Dialect) -> End | None:

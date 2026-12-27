@@ -116,10 +116,14 @@ def _number(value: object) -> Decimal | None:
     return read if read.is_finite() else None
 
 
-def takes_no_plain_moment(kind: TypeEngine[object], midnight: datetime, dialect: Dialect) -> bool:
+def takes_no_plain_moment(kind: TypeDecorator[object], midnight: datetime, dialect: Dialect) -> bool:
     """Whether the app's type ``kind`` raises for ``midnight``, a moment without a time zone, as SQLAlchemy's recipe
     for UTC does. A type that takes it says itself which moment it is."""
-    return isinstance(kind, TypeDecorator) and _tried(bound_by_the_app, kind, midnight, dialect) is None
+    try:
+        _ = bound_by_the_app(kind, midnight, dialect)
+    except Exception:
+        return True
+    return False
 
 
 def _tried(

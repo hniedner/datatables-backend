@@ -55,13 +55,13 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   condition of a `full_text_search` it refuses every limit that holds the day, wherever it stands and also in SQL text
   or a comment there. One kind passes with a WARNING, as it can only miss rows: `until == date.max`, `until.in_([date.max])` and
   `until >= date.max` of a table's own column (`since == date.min`, `since <= date.min` at the other end), alone as the
-  `base_filter` or the `scope` or joined there by `and_()` and `or_()`, as in `or_(until.is_(None), until == date.max)`. They find
+  `base_filter` or the `scope` or joined there by `and_()` and `or_()`, with no SQL text beside it, as in `or_(until.is_(None), until == date.max)`. They find
   the rows that asyncpg stored and leave out those that hold the plain day; the log says so once for each table and
   argument (`datatables_limit_misses_the_last_day`). Apart from these, only these comparisons of a table's own `Date` column pass, each right for both kinds, and the
   same with `datetime.max` and `datetime.min` for a `DateTime` column, with `tzinfo=UTC` where it has a time zone
   (`date.max` beside such a column is refused, as asyncpg makes infinity of it and any other driver midnight):
   `until <= date.max`, `until > date.max`, `until.between(day, date.max)` and `coalesce(until, date.max) >= day` (or with `datetime.max`), also by
-  `<`, `=` and their like, where `day` is another day, `func.current_date()` or `func.now()`; at the other end
+  `<`, `=` and their like, where `day` is another day, `func.current_date()` or `func.now()` (a moment with a time zone at least two days from the end); at the other end
   `since >= date.min`, `since < date.min`, `since.between(date.min, day)` and `coalesce(since, date.min) <= day`. A text
   compared with a text column alone, by a comparison or a list, passes too, and beside a `DateTime` column a moment of
   the last day in whole seconds, as `23:59:59`, with a time zone where the column has one. Any other limit is refused though it may be right, as a `between()` with a
