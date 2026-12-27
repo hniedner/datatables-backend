@@ -8,6 +8,7 @@ place Django keeps its driver connection (`DatabaseWrapper.connection`), which e
 connection passes, whichever way the library reaches it.
 """
 
+import asyncio
 from collections.abc import Callable
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -707,7 +708,7 @@ def test_a_filter_on_an_aggregate_beside_a_window_function_is_refused_on_mariadb
 
 
 @contextmanager
-def no_server() -> Iterator[Any]:
+def no_server() -> Iterator[None]:
     """Django's `default` connection replaced by one like it that has not asked the server anything and cannot."""
     from django.db import connections
 
@@ -715,17 +716,17 @@ def no_server() -> Iterator[Any]:
         raise AssertionError('a connection was opened')
 
     kept = connections['default']
-    connections['default'] = silent = kept.copy()
+    connections['default'] = kept.copy()
     try:
         with pytest.MonkeyPatch.context() as patched:
             patched.setattr(type(kept), 'connect', refused)
-            yield silent
+            yield
     finally:
         connections['default'] = kept
 
 
-def _of_the_server() -> Any:
-    """An expression whose SQL turns on the server's version, as Django's own `AnyValue` and `UUID7` are written."""
+def _on_the_servers_version() -> Any:
+    """An expression whose SQL turns on the server's version, as Django's own `UUID7` is written."""
     from django.db.models import Func
     from django.db.models import IntegerField
 
@@ -743,6 +744,21 @@ def _of_the_server() -> Any:
     return ByVersion('pages', output_field=IntegerField())
 
 
+def _that_not_every_server_takes() -> Any:
+    """An expression of Django's own that it refuses for some servers, or has the server's driver write: so nothing can
+    be assumed of a server that is not asked."""
+    import django
+    from django.db import models
+    from django.db.models.functions import Cast
+    from django.db.models.functions import JSONObject
+
+    if DJANGO_ON_POSTGRESQL:
+        return importlib.import_module('django.contrib.postgres.search').SearchHeadline('title', 'plain', start_sel='<')
+    if DJANGO_VENDOR == 'mysql' and django.VERSION >= (6,):  # MariaDB has none
+        return cast('Any', models).AnyValue('tags__name')
+    return Cast(JSONObject(pages='pages'), models.CharField(max_length=80))
+
+
 def _with_default_rows(monkeypatch: pytest.MonkeyPatch, rows: Callable[[Any], Any]) -> None:
     """Let Book's default manager give `rows` of its QuerySet, as an app's own does."""
     from django.db.models import Manager
@@ -756,19 +772,20 @@ def _with_default_rows(monkeypatch: pytest.MonkeyPatch, rows: Callable[[Any], An
     monkeypatch.setitem(vars(app().Book._meta), 'default_manager', chosen)
 
 
-@pytest.mark.parametrize('rows', ['plain', 'filtered by an aggregate beside a window', 'chosen by SQL text'])
-@pytest.mark.parametrize('shown', ['an aggregate', 'by version', 'SQL text'])
+@pytest.mark.parametrize('rows', ['plain', 'filtered by an aggregate beside a window', 'chosen by SQL text', 'locked'])
+@pytest.mark.parametrize('shown', ['an aggregate', 'by version', 'not everywhere', 'SQL text'])
 def test_a_table_is_built_without_a_connection(relations: None, monkeypatch: pytest.MonkeyPatch, shown: str, rows: str):
     """PRD-J1: a view's module builds its table when it is imported: in Django's async server that is inside the first
     request, where Django refuses to connect, and before a fork the workers would share the connection. Catches a
-    table that asks the server which SQL to write, or lets it read the default manager's rows, and one that keeps what
-    it took for the server's answer, so that a request is written for another server."""
+    table that asks the server which SQL to write, that takes another server's answer for it and refuses what this one
+    has, or that lets the server read the default manager's rows."""
     from django.db.models import IntegerField
     from django.db.models.expressions import RawSQL
 
     added = {
         'an aggregate': count_of('tags'),
-        'by version': _of_the_server(),
+        'by version': _on_the_servers_version(),
+        'not everywhere': _that_not_every_server_takes(),
         'SQL text': RawSQL('pages + 0', (), IntegerField()),
     }
     chosen: dict[str, Callable[[Any], Any]] = {
@@ -777,13 +794,17 @@ def test_a_table_is_built_without_a_connection(relations: None, monkeypatch: pyt
             n=count_of('tags'), place=place_of_each_author()
         ).filter(n__gt=1),
         'chosen by SQL text': lambda every_row: every_row.extra(where=['pages > 5']),
+        'locked': lambda every_row: every_row.select_for_update(),
     }
     book = app().Book
-    with monkeypatch.context() as patched, no_server() as silent:
+
+    async def built_in_a_loop() -> Any:
+        return django_table(book, [Column('id'), Column('extra')], annotations={'extra': added[shown]})
+
+    with monkeypatch.context() as patched, no_server():
         _with_default_rows(patched, chosen[rows])
-        asked = {'mysql_server_data', 'pg_version'} & set(vars(silent))
+        _ = asyncio.run(built_in_a_loop())
         table = django_table(book, [Column('id'), Column('extra')], annotations={'extra': added[shown]})
-        assert {'mysql_server_data', 'pg_version'} & set(vars(silent)) == asked == set()
     expected = list(book.objects.annotate(extra=added[shown]).order_by('pk').values_list('pk', 'extra'))
     answer = table.fetch_sync(every('id', 'extra'), book.objects.all())
     assert [(row['id'], row['extra']) for row in answer.data] == expected

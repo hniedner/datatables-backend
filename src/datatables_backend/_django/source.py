@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Generator
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from collections.abc import Sized
+from contextlib import contextmanager
+from contextvars import ContextVar
 import re
 from typing import TYPE_CHECKING
 from typing import Protocol
@@ -16,7 +19,9 @@ from typing import override
 
 from django.conf import settings
 from django.core.exceptions import FieldError
+from django.core.exceptions import SynchronousOnlyOperation
 from django.core.exceptions import ValidationError
+from django.db import connections
 from django.db.models import F
 from django.db.models import Func
 from django.db.models.expressions import Col
@@ -41,7 +46,6 @@ from sqlalchemy.types import NullType
 
 from .._sqlalchemy.inside import Origin
 from ..protocol import SchemaError
-from .connection import writes_for
 
 if TYPE_CHECKING:
     from django.db.backends.base.base import BaseDatabaseWrapper
@@ -100,7 +104,9 @@ class DjangoQuery(Protocol):
     def chain(self) -> DjangoQuery: ...
     def is_empty(self) -> bool: ...
     def bump_prefix(self, _other: DjangoQuery, /) -> None: ...
-    def get_compiler(self, *, connection: BaseDatabaseWrapper, elide_empty: bool = ...) -> _Compiler: ...
+    def get_compiler(
+        self, using: str | None = ..., connection: BaseDatabaseWrapper | None = ..., *, elide_empty: bool = ...
+    ) -> _Compiler: ...
 
 
 #: What Django raises for an expression of an unknown field, or with a value its field or lookup refuses
@@ -112,6 +118,43 @@ class _Compiler(Protocol):
     select: Sequence[tuple[object, object, str]]
 
     def as_sql(self, **_how: bool) -> tuple[str, Sequence[object]]: ...
+
+
+_BUILDING: ContextVar[bool] = ContextVar('dtb_building', default=False)
+
+
+class _AsksTheServerError(Exception):
+    """Django cannot write this SQL without asking the server."""
+
+
+@contextmanager
+def without_a_server() -> Generator[None]:
+    """While a table is built, its SQL is written only to check the declarations, and no server is asked for it: a
+    view's module builds the table on import, which can be in an event loop, before a fork or while the database is
+    down."""
+    before = _BUILDING.set(True)
+    try:
+        yield
+    finally:
+        _BUILDING.reset(before)
+
+
+def written(query: DjangoQuery, alias: str) -> tuple[str, Sequence[object]]:
+    """Django's SQL of ``query`` for the database ``alias``, and its parameters. While a table is built, none for a
+    query about which Django asks the server (its settings for an aggregate on MySQL, its version for some functions):
+    the first request writes it."""
+    if not _BUILDING.get():
+        return query.get_compiler(using=alias, elide_empty=False).as_sql()
+    apart = connections.create_connection(alias)
+    apart.connect = _refuse_to_connect
+    try:
+        return query.get_compiler(connection=apart, elide_empty=False).as_sql()
+    except (_AsksTheServerError, SynchronousOnlyOperation):
+        return '', ()
+
+
+def _refuse_to_connect() -> None:
+    raise _AsksTheServerError
 
 
 class _Apart(Func):
@@ -154,7 +197,7 @@ def selectable(
     ``stored`` is what a probe of the nearest rows reads (``Origin.stored``), and ``_leaves_out`` says whether the SQL
     leaves rows out (PRD-C21)."""
     query = cast('DjangoQuery', cast('object', values.query))
-    sql, params = query.get_compiler(connection=writes_for(values.db), elide_empty=False).as_sql()
+    sql, params = written(query, values.db)
     bound = [bindparam(f'{binds}{index}', value, type_=NullType()) for index, value in enumerate(params)]
     typed = [_typed(alias, query.annotations[alias], vector) for alias in query.annotations if alias.startswith('dtb_')]
     origin = Origin(_leaves_out(query), stored, query.model._meta.db_table)

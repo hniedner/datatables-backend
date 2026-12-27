@@ -40,9 +40,7 @@ from ..columns import FullTextSearch
 from ..columns import VectorSearch
 from ..protocol import SchemaError
 from ..sqlalchemy import ChildVectors
-from .connection import is_building
 from .connection import is_mariadb
-from .connection import writes_for
 from .source import KEY
 from .source import TEXT_MATCH
 from .source import TEXT_SCORE
@@ -545,7 +543,7 @@ def _is_empty(query: DjangoQuery, alias: str) -> bool:
     if query.is_empty() or not (query.where.contains_aggregate or query.where.contains_over_clause):
         return query.is_empty()
     try:
-        _ = cast('DjangoQuery', cast('object', query.chain())).get_compiler(connection=writes_for(alias)).as_sql()
+        _ = cast('DjangoQuery', cast('object', query.chain())).get_compiler(using=alias).as_sql()
     except EmptyResultSet:
         return True
     return False
@@ -600,7 +598,7 @@ def _keys_of(queryset: QuerySet[Model]) -> RawSQL:
     would be renamed, and those the app's SQL text names would not. MySQL 8.4 also loses the ``NOT EXISTS`` of an
     ``exclude()`` in a subquery that groups, but not in one that stands in a ``FROM``."""
     query = cast('DjangoQuery', cast('object', queryset.query.chain()))
-    compiler = query.get_compiler(connection=writes_for(queryset.db), elide_empty=False)
+    compiler = query.get_compiler(using=queryset.db, elide_empty=False)
     sql, params = compiler.as_sql(with_col_aliases=True)
     names = [alias.casefold() for _, _, alias in compiler.select]  # as SQLite and MySQL compare them
     if len(set(names)) != len(names):
@@ -622,13 +620,9 @@ def under_other_names(rows: QuerySet[Model]) -> QuerySet[Model]:
 def check_names(queryset: QuerySet[Model]) -> None:
     """Let the database read ``queryset`` by itself, for no row: SQL text that names a table it does not join is its
     error then. For a table whose annotations are SQL text too, which name the rows' tables as they are, so that these
-    cannot get other names (``under_other_names``). Not while a table is built, which each request does again."""
-    if is_building():
-        return
+    cannot get other names (``under_other_names``)."""
     query = cast('DjangoQuery', cast('object', queryset.query.chain()))
-    sql, params = query.get_compiler(connection=connections[queryset.db], elide_empty=False).as_sql(
-        with_col_aliases=True
-    )
+    sql, params = query.get_compiler(using=queryset.db, elide_empty=False).as_sql(with_col_aliases=True)
     given = cast('Sequence[str]', params)  # each as Django gives it to its own cursor
     with connections[queryset.db].cursor() as cursor:
         cursor.execute(f'SELECT 1 FROM ({sql}) dtb_rows WHERE 1 = 0', given)  # noqa: S608  # Django's own SQL

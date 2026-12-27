@@ -21,7 +21,6 @@ from ..columns import Column
 from ..columns import VectorSearch
 from ..protocol import SchemaError
 from ..sqlalchemy import ChildVectors
-from .connection import writes_for
 from .declaration import repeats_rows
 from .source import REFUSED
 from .source import VECTOR
@@ -30,6 +29,7 @@ from .source import StoredVector
 from .source import selectable
 from .source import selected
 from .source import unread_kind
+from .source import written
 
 #: The aliases of the child rows' select: the column that holds the row's key, and the child's primary key, the tie
 _PARENT = 'dtb_parent'
@@ -85,8 +85,7 @@ class NearestChild:
         try:
             kept = rows.filter(self.only)
             query = cast('DjangoQuery', cast('object', kept.query))
-            # some fields read a value only here
-            _ = query.get_compiler(connection=writes_for(kept.db), elide_empty=False).as_sql()
+            _ = written(query, kept.db)  # some fields read a value only here
         except REFUSED as found:
             raise SchemaError(f'nearest_child_filter is no filter of {self.related.__name__}: {found}') from None
         if repeats_rows(query):

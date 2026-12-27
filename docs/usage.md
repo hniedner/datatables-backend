@@ -58,6 +58,8 @@ def limit(connection, _record):
     connection.call_timeout = 5000  # ms
 ```
 
+This ends the query in the database too, for every usual search, order and join we tried; one that pairs a small table with itself a dozen times worked on after the app had its error, 10 seconds later. Let a source you give the table join on keys.
+
 SQLite:
 
 ```python
@@ -69,8 +71,6 @@ def limit(connection, cursor, *_statement):
     end = time.monotonic() + 5  # seconds
     cursor.connection.set_progress_handler(lambda: time.monotonic() > end, 10_000)
 ```
-
-On Oracle this limit ends the query in the database too, for every usual search, order and join we tried; one that pairs a small table with itself a dozen times worked on after the app had its error, 10 seconds later. Let a source you give the table join on keys.
 
 On an async engine write `create_async_engine` in the same place for PostgreSQL (psycopg), MySQL and MariaDB. For Oracle listen on `engine.sync_engine` and set `connection.driver_connection.call_timeout`. aioodbc (SQL Server) and
 aiosqlite offer no such setting: use a sync engine and `fetch_sync` for such a route. DuckDB has none either.
