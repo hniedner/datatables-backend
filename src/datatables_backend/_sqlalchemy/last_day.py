@@ -11,7 +11,6 @@ pieces of text, and an asyncpg codec of the app's own."""
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
@@ -63,6 +62,17 @@ type _Bind = BindParameter[object]
 #: What each value of a statement is sent as, by the value's ``id()``
 type _Values = Mapping[int, _Sent]
 
+
+class _Place(NamedTuple):
+    """One place an element stands at: the ``id()`` of what holds it, None for a comparison; and whether it is right
+    there, if the holder is."""
+
+    above: int | None
+    is_right: bool
+
+
+type _Places = dict[int, list[_Place]]
+
 _WRITE: dict[End, str] = {
     'last': 'date(9999, 1, 1) for the last day: until < date(9999, 1, 1) for what has ended, >= for what is open',
     'first': 'date(2, 1, 1) for the first day: since < date(2, 1, 1) for what has no beginning, >= for the rest',
@@ -112,17 +122,27 @@ def _own_value(bind: _Bind) -> object:
 
 def _unsure_value(statement: ClauseElement, dialect: Dialect) -> End | None:
     """The end of time among the values of ``statement`` that stands at a place where it is not known to be right."""
-    given = _values_given(statement, dialect)
-    sent = {id(bind): _sent(bind, value, dialect) for bind, value in given.items()}
     held = _elements(statement)
-    right = Counter[int]() if any(map(_hides, held)) else _right_places(held, sent, dialect)
-    places = Counter(map(id, chain.from_iterable(map(_children, held))))
-    unsure = (found.ends for each, found in sent.items() if not 0 < places[each] <= right[each])
-    return next(chain.from_iterable(unsure), None)
+    sent = {id(bind): _sent(bind, value, dialect) for bind, value in _values_held(statement, held, dialect)}
+    places = {} if any(map(_hides, held)) else _places(held, sent, dialect)
+    return next(chain.from_iterable(found.ends for each, found in sent.items() if not _is_right(each, places)), None)
+
+
+def _values_held(statement: ClauseElement, held: Iterable[object], dialect: Dialect) -> Iterator[tuple[_Bind, object]]:
+    """Each value of ``statement``, and each copy of one, as a hybrid property hands on: equal to it for SQLAlchemy,
+    which names only one of the two."""
+    given = _values_given(statement, dialect)
+    yield from given.items()
+    for bind in filter(_is_a_bind, held):
+        yield bind, given.get(bind, _own_value(bind))
 
 
 def _children(element: ClauseElement) -> Iterable[ClauseElement]:
-    return element.get_children()
+    return cast('Iterable[ClauseElement]', _defaults(element)) or element.get_children()
+
+
+def _is_a_bind(element: object) -> TypeGuard[_Bind]:
+    return isinstance(element, BindParameter)
 
 
 def _hides(element: ClauseElement) -> bool:
@@ -130,10 +150,41 @@ def _hides(element: ClauseElement) -> bool:
     return is_of_the_app(element) or isinstance(element, Values | ScalarValues)
 
 
-def _right_places(held: Iterable[object], sent: _Values, dialect: Dialect) -> Counter[int]:
-    """At how many places of the elements ``held`` each value is right, by its ``id()``."""
-    comparisons = (cast('BinaryExpression[object]', each) for each in held if isinstance(each, BinaryExpression))
-    return Counter(chain.from_iterable(_right_in(each, sent, dialect) for each in comparisons))
+def _places(held: Iterable[ClauseElement], sent: _Values, dialect: Dialect) -> _Places:
+    """Where each of ``held`` stands, by its ``id()``: a ``coalesce()`` that the app compares twice stands at two
+    places, and what is in it is right only where both are."""
+    places: _Places = {}
+    for each in held:
+        right = frozenset(_right_within(each, sent, dialect))
+        above = None if isinstance(each, BinaryExpression) else id(each)
+        for child in _children(cast('ClauseElement', each)):
+            places.setdefault(id(child), []).append(_Place(above, is_right=id(child) in right))
+    return places
+
+
+def _is_right(element: int, places: _Places) -> bool:
+    """Whether the element of this ``id()`` is right at each place it stands at, and it stands at one."""
+    return element in places and all(
+        each.is_right and (each.above is None or _is_right(each.above, places)) for each in places[element]
+    )
+
+
+def _right_within(element: ClauseElement, sent: _Values, dialect: Dialect) -> Iterable[int]:
+    """The ``id()`` of what is right in ``element``, if that itself is where it stands."""
+    if isinstance(element, BinaryExpression):
+        return _right_in(cast('BinaryExpression[object]', element), sent, dialect)
+    if isinstance(element, ExpressionClauseList):
+        return _right_between(cast('ExpressionClauseList[object]', element), sent)
+    if isinstance(element, Grouping):
+        return map(id, element.get_children())
+    return _right_defaults(_defaults(element), sent)
+
+
+def _right_defaults(taken: Iterable[object], sent: _Values) -> Iterable[int]:
+    """The last day in a ``coalesce()`` of nothing but columns and it: ``date_trunc('year', until)`` makes another day
+    of the last one."""
+    ends = set(map(id, filter(partial(_is_infinite, sent), taken)))
+    return ends if all(id(each) in ends or _is_a_column_of_a_table(each) for each in taken) else ()
 
 
 def _values_given(statement: ClauseElement, dialect: Dialect) -> dict[_Bind, object]:
@@ -150,7 +201,7 @@ def _elements(statement: ClauseElement) -> list[ClauseElement]:
         each = waiting.pop()
         if id(each) not in found:
             found[id(each)] = each
-            waiting.extend(each.get_children())
+            waiting.extend(_children(each))
     return list(found.values())
 
 
@@ -257,16 +308,23 @@ _TURNED: dict[object, object] = {
 
 
 def _right_in(comparison: BinaryExpression[object], sent: _Values, dialect: Dialect) -> Iterator[int]:
-    """The ``id()`` of each value that stands in ``comparison`` where it is right for both kinds of rows."""
-    left, right = _bare(comparison.left), _bare(comparison.right)
+    """The ``id()`` of each side of ``comparison`` that is right for both kinds of rows, as far as what is in it is."""
+    left, right = comparison.left, comparison.right
     operator = cast('object', comparison.operator)
-    if _is_a_column_of_a_table(left) and operators.is_comparison(comparison.operator):
-        yield from _a_text_or_a_moment(left, right, sent, dialect)
-    if operator is operators.between_op:
-        yield from _right_between(right, sent)
-    elif operator in _TURNED:
+    if operator is operators.between_op or (
+        _is_a_comparison(operator) and _is_no_day_beside(left, right, sent, dialect)
+    ):
+        yield id(right)
+    if operator in _TURNED:
         yield from _right_beside(left, operator, right, sent)
         yield from _right_beside(right, _TURNED[operator], left, sent)
+
+
+def _is_a_comparison(operator: object) -> bool:
+    """Whether SQLAlchemy knows ``operator`` to compare the column itself: the SQL of the app's may make a day of it."""
+    return not isinstance(operator, operators.custom_op) and operators.is_comparison(
+        cast('operators.OperatorType', operator)
+    )
 
 
 def _is_a_column_of_a_table(element: object) -> TypeGuard[Column[object]]:
@@ -283,13 +341,13 @@ def _is_a_column_of_a_table(element: object) -> TypeGuard[Column[object]]:
 _WRITES_SQL = frozenset(('bind_expression',))
 
 
-def _a_text_or_a_moment(column: Column[object], value: object, sent: _Values, dialect: Dialect) -> Iterator[int]:
+def _is_no_day_beside(left: object, right: object, sent: _Values, dialect: Dialect) -> bool:
     """A text beside a column of texts, and a moment beside one of moments that asyncpg does not send as infinity: these
     are no day there. A type of the app's that writes SQL around its text may make a day of it."""
-    if defines(column.type, _WRITES_SQL) or _writes_sql(value):
-        return
-    if _is_no_day(sent.get(id(value), _ORDINARY), stored_on(column.type, dialect), plain=_is_plain(value)):
-        yield id(value)
+    column, value = _bare(left), _bare(right)
+    if not _is_a_column_of_a_table(column) or defines(column.type, _WRITES_SQL) or _writes_sql(value):
+        return False
+    return _is_no_day(sent.get(id(value), _ORDINARY), stored_on(column.type, dialect), plain=_is_plain(value))
 
 
 def _is_no_day(found: _Sent, kind: object, *, plain: bool) -> bool:
@@ -301,33 +359,35 @@ def _is_no_day(found: _Sent, kind: object, *, plain: bool) -> bool:
 def _right_beside(column: object, operator: object, value: object, sent: _Values) -> Iterator[int]:
     """``column <= date.max`` and its like; and the last day in place of none, ``coalesce(until, date.max) >= day``,
     compared with an ordinary day."""
-    found = sent.get(id(value), _ORDINARY)
-    if not _is_plain(value):
+    beside = _bare(value)
+    found = sent.get(id(beside), _ORDINARY)
+    if not _is_plain(beside):
         return
     if found.infinite is not None and operator in _RIGHT[found.infinite]:
         yield id(value)
     if not found.ends:
-        yield from map(id, filter(partial(_is_infinite, sent), _defaults(column)))
+        yield id(column)
 
 
-def _is_infinite(sent: _Values, value: object) -> bool:
+def _is_infinite(sent: _Values, element: object) -> bool:
+    value = _bare(element)
     return _is_plain(value) and sent.get(id(value), _ORDINARY).infinite is not None
 
 
-def _defaults(column: object) -> Iterable[object]:
-    """What a ``coalesce()`` takes."""
-    if not isinstance(column, FunctionElement):
+def _defaults(element: object) -> tuple[object, ...]:
+    """What a ``coalesce()`` takes; nothing for anything else."""
+    if not isinstance(element, FunctionElement):
         return ()
-    function = cast('FunctionElement[object]', column)
+    function = cast('FunctionElement[object]', element)
     named = cast('object', getattr(function, 'name', ''))
-    return cast('Iterable[object]', function.clauses) if str(named).lower() == 'coalesce' else ()
+    return tuple(cast('Iterable[object]', function.clauses)) if str(named).lower() == 'coalesce' else ()
 
 
-def _right_between(pair: object, sent: _Values) -> Iterator[int]:
+def _right_between(pair: ExpressionClauseList[object], sent: _Values) -> Iterator[int]:
     """``between(day, date.max)`` and ``between(date.min, day)``."""
-    held = cast('Iterable[object]', pair.clauses) if isinstance(pair, ExpressionClauseList) else ()
-    for bound, end in zip(map(_bare, held), ('first', 'last'), strict=False):
-        if _is_plain(bound) and sent.get(id(bound), _ORDINARY).infinite == end:
+    for bound, end in zip(cast('Iterable[object]', pair.clauses), ('first', 'last'), strict=False):
+        plain = _bare(bound)
+        if _is_plain(plain) and sent.get(id(plain), _ORDINARY).infinite == end:
             yield id(bound)
 
 

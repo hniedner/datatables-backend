@@ -35,7 +35,7 @@ _RIGHT_TEXT = tuple(
     )
 )
 _DEFAULT_TEXT = (
-    re.compile(rf'\bcoalesce\s*\(\s*{_NAME}\s*,\s*(?:{_KIND}\s*)?$', re.IGNORECASE),
+    re.compile(rf'{_STARTS}coalesce\s*\(\s*{_NAME}\s*,\s*(?:{_KIND}\s*)?$', re.IGNORECASE),
     re.compile(
         rf'(?:\s*::\s*{_KIND})?\s*\)\s*(?:<=|>=|<>|!=|<|>|=)\s*'
         rf'(?:\$\d+(?:::\w+(?:\s\w+)*?)?|current_date|current_timestamp|now\(\)){_STOPS}',
@@ -43,6 +43,8 @@ _DEFAULT_TEXT = (
     ),
 )
 _SELECT = re.compile(r'\bselect\b', re.IGNORECASE)
+_COMMENT = re.compile(r'--|/\*')
+_BETWEEN = re.compile(r'\bbetween\b', re.IGNORECASE)
 #: The most characters before a day that the forms above are looked for in
 _BEFORE = 300
 
@@ -63,17 +65,22 @@ def _quoted_days(sql: str) -> Iterator[tuple[re.Match[str], End]]:
 
 def _is_right(end: End, sql: str, quoted: re.Match[str]) -> bool:
     start, stop = quoted.span()
-    before = sql[max(start - _BEFORE, 0) : start]
+    since = max(start - _BEFORE, 0)
     alone = re.fullmatch(r"'(?:9999-12-31|0001-01-01)'", quoted[0]) is not None  # no time or zone, which may be past it
-    return alone and any(opening.search(before) and closing.match(sql, stop) for opening, closing in _forms(end, sql))
+    return alone and any(
+        opening.search(sql, since, start) and closing.match(sql, stop) for opening, closing in _forms(end, sql)
+    )
 
 
 def _forms(end: End, sql: str) -> tuple[tuple[re.Pattern[str], re.Pattern[str]], ...]:
     """The forms that are right in ``sql``: none beside a subquery, by which a name may be that of what is made of the
-    day, as ``until - 1``. At the first day the right comparisons are others: refused, as date(2, 1, 1) is as short."""
-    if len(_SELECT.findall(sql)) > 1:
+    day, as ``until - 1``, nor beside a comment, which may hide what a name is part of; and no ``coalesce()`` beside a
+    ``BETWEEN``, whose upper end it may be. At the first day the right comparisons are others: refused, as
+    date(2, 1, 1) is as short."""
+    if len(_SELECT.findall(sql)) > 1 or _COMMENT.search(sql):
         return ()
-    return (_DEFAULT_TEXT, *_RIGHT_TEXT) if end == 'last' else (_DEFAULT_TEXT,)
+    default = () if _BETWEEN.search(sql) else (_DEFAULT_TEXT,)
+    return (*default, *_RIGHT_TEXT) if end == 'last' else default
 
 
 def _a_day(year: str, month: str, name: str, day: str, others: str) -> re.Pattern[str]:
@@ -90,7 +97,9 @@ def _a_day(year: str, month: str, name: str, day: str, others: str) -> re.Patter
 
 
 #: The first day by its full numbers, or with slashes, as .NET writes its first date: `001-001` is a code
-_LAST = _a_day('0*9999', '12', 'dec(?:ember)?', '31', '99991231|0*9999-12-30[t ]24|j0*5373484')
+_LAST = _a_day(
+    '0*9999', '12', 'dec(?:ember)?', '31', r'99991231|0*9999[.-]365|0*9999-12-30[t ](?:24|23:59:60)|j0*5373484'
+)
 _FIRST = _a_day('0001', '01', 'jan(?:uary)?', '0?1', '00010101|0?1/0?1/0001|0001/0?1/0?1|j0*1721426')
 _BLANKS = re.compile(r'\s+')
 

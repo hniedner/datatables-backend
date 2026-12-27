@@ -58,6 +58,7 @@ from sqlalchemy.exc import ArgumentError
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import registry
 from sqlalchemy.orm import relationship
@@ -144,10 +145,24 @@ class ToDay(TypeDecorator[datetime]):
 _by_text = Table(docs.name, MetaData(), SQLColumn('id', Integer), SQLColumn('until', AsDay)).alias('by_text')
 
 
+#: One value and one expression of the app's, which a hybrid property hands on as copies
+SAME_END = literal(date.max)
+SAME_OPEN_END = func.coalesce(docs.c.until, SAME_END)
+
+
 class Doc:
     id: Any = None
+    until: Any = None
     kids: Any = None
     lasting: Any = None
+
+    @hybrid_property
+    def no_end(self) -> Any:
+        return SAME_END
+
+    @hybrid_property
+    def open_end(self) -> Any:
+        return SAME_OPEN_END
 
 
 class Kid:
@@ -214,6 +229,16 @@ class EndMark(TypeDecorator[date]):
         return END if value == date(2000, 1, 1) else value
 
 
+class Trimmed(TypeDecorator[str]):
+    """A text of the app's, around which its type writes SQL."""
+
+    impl = String
+    cache_ok = True
+
+    def bind_expression(self, bindparam: Any) -> Any:
+        return func.trim(bindparam)
+
+
 class Unlike(ColumnElement[bool]):
     """A construct of the app's that does not show SQLAlchemy what it holds."""
 
@@ -238,6 +263,7 @@ _D: Any = docs.c
 _until, _since, _at, _at_tz = _D.until, _D.since, _D.at, _D.at_tz
 _marked, NO_END = type_coerce(_until, EndMark), date(2000, 1, 1)
 _open_end, _open_start = func.coalesce(_until, END), func.coalesce(_since, BEGIN)
+_last_held = select(func.max(kids.c.until)).scalar_subquery()
 _kid_ended = select(kids.c.doc_id).where(kids.c.until < END)
 _rows = select(_D.id, _D.note).subquery()
 _made = select(_D.id, cast(_until, String).label('u'), cast(_until, DateTime).label('m')).subquery()
@@ -265,9 +291,19 @@ REFUSED_LAST: Forms = {
     'case': (case((_until == END, 1), else_=0) == 0, [1, 2, 5]),
     'nullif': (func.nullif(_until, END).is_not(None), [1, 2]),
     'coalesce < END': (_open_end < END, [1, 2]),
+    'one coalesce, right and wrong': (and_(_open_end >= SIXTH, _open_end != _last_held), [2]),
+    'one coalesce, wrong and right': (and_(_open_end != _last_held, _open_end >= SIXTH), [2]),
+    'coalesce beside a value of a hybrid property': (func.coalesce(Doc.until, SAME_END) != Doc.no_end, [1, 2]),
+    'a value and the same of a hybrid property': (and_(Doc.until <= SAME_END, Doc.until < Doc.no_end), [1, 2]),
+    'coalesce of a hybrid property, right and wrong': (and_(Doc.open_end >= SIXTH, Doc.open_end != _last_held), [2]),
+    'coalesce, the day written out': (
+        func.coalesce(_until, _bound('le', END, literal_execute=True)) >= SIXTH,
+        [2, 3, 4, 5],
+    ),
     'type_coerce': (_until < type_coerce(END, Date), [1, 2]),
     'op': (_until.op('<', is_comparison=True)(END), [1, 2]),
     'callable': (_until < _called, [1, 2]),
+    'callable <=': (_until <= _called, [1, 2, 3, 4]),
     'text() with a value': (text('until < :e').bindparams(_bound('e', END)), [1, 2]),
     'literal_execute !=': (_until != _bound('le', END, literal_execute=True), [1, 2]),
     'literal_execute <=': (_until <= _bound('le', END, literal_execute=True), [1, 2, 3, 4]),
@@ -335,6 +371,21 @@ POSTGRESQL_REFUSED: Forms = {
     'a column of a union': (_D.id.in_(select(_either.c.id).where(_either.c.note != LAST)), [1, 2]),
     'a column of SQL text': (_D.id.in_(select(_read.c.id).where(_read.c.note != LAST)), [1, 2]),
     'a day beside a DateTime': (_at != END, [1, 2, 3]),
+    'an operator of the app, beside a moment': (
+        _at.op('::date <>', is_comparison=True)(datetime(9999, 12, 31)),
+        [1, 2],
+    ),
+    'an operator of the app, beside a text': (_D.note.bool_op('IS NOT NULL AND until::text <>')(LAST), [1, 2]),
+    'coalesce of what is made of the day': (func.coalesce(_until - 400, END) >= date(9999, 1, 1), [5]),
+    'coalesce of a part of the moment': (func.coalesce(func.date_trunc('year', _at), LAST_MOMENT) == datetime(9999, 1, 1), [3, 4]),
+    'text coalesce as the end of BETWEEN': (
+        text("since BETWEEN '0001-01-02' AND coalesce(until, '9999-12-31') = CAST(:f AS boolean)").bindparams(f=True),
+        [2, 4],
+    ),
+    'text, a comment that ends like the start of a condition': (text("until - -- and\n 1 < '9999-12-31'"), [1, 2, 3, 4]),
+    'text, far before the day': (text('until - ' + ' ' * 300 + "1 < '9999-12-31'"), [1, 2, 3, 4]),
+    'text, the day of the year': (text("until <> '9999.365'"), [1, 2]),
+    'text, the second after the last of the day before': (text("until <> '9999-12-30 23:59:60'::timestamp"), [1, 2]),
     'a type that differs by database': (
         _until.op('<>', is_comparison=True)(literal(datetime(9999, 12, 31), DateTime().with_variant(Date(), 'postgresql'))),
         [1, 2],
@@ -372,6 +423,11 @@ POSTGRESQL_REFUSED: Forms = {
     'array': (_until == func.any(literal([END, SIXTH], ARRAY(Date))), [2, 3, 4]),
     'Range': (literal(Range(SIXTH, END), DATERANGE).contains(_until), [2]),
     'the last moment in UTC': (_at_tz != LAST_MOMENT.replace(tzinfo=UTC), [1, 2, 4]),
+    'the last moment by a clock ahead of UTC': (
+        _at_tz != LAST_MOMENT.replace(tzinfo=timezone(timedelta(hours=14))),
+        [1, 2, 3, 4],
+    ),
+    'a text that a type of the app writes SQL around': (_D.note != bindparam('t', LAST, Trimmed), [1, 2, 3, 5]),
     'the last moment in a zone': (
         _at_tz != datetime(9999, 12, 31, 18, 59, 59, 999999, timezone(timedelta(hours=-5))),
         [1, 2, 4],
@@ -395,6 +451,7 @@ BY_DRIVER: Forms = {
 #: Right for the plain day and for infinity
 ANSWERED: Forms = {
     '<= END': (_until <= END, [1, 2, 3, 4]),
+    'a name with a space': (_until <= _bound('the end', END), [1, 2, 3, 4]),
     '> END': (_until > END, []),
     'not_(<= END)': (not_(_until <= END), []),
     'END >= column': (literal(END) >= _until, [1, 2, 3, 4]),
@@ -409,6 +466,7 @@ ANSWERED: Forms = {
     'coalesce >': (_open_end > SIXTH, [3, 4, 5]),
     'coalesce >=': (_open_end >= SIXTH, [2, 3, 4, 5]),
     'day <= coalesce': (literal(SIXTH) <= _open_end, [2, 3, 4, 5]),
+    'one coalesce, twice right': (and_(_open_end >= SIXTH, _open_end > JAN), [2, 3, 4, 5]),
     'valid on a day': (and_(_open_start <= JAN, _open_end >= SIXTH), [2, 3, 5]),
     'in or_': (or_(_until > END, _D.id == 5), [5]),
     'in a subquery': (_D.id.in_(select(kids.c.doc_id).where(kids.c.until.between(SIXTH, END))), [2, 3, 4]),
@@ -442,6 +500,7 @@ POSTGRESQL_ANSWERED: Forms = {
     'text < DATE': (text("until < DATE '9999-12-31'"), [1, 2]),
     'text < ::date': (text("until < '9999-12-31'::date"), [1, 2]),
     'text >= CAST': (text("until >= CAST('9999-12-31' AS DATE)"), [3, 4]),
+    'beside an array': (and_(_until <= END, _D.id == func.any(array([1, 3]))), [1, 3]),
 }
 REFUSED = REFUSED_LAST | REFUSED_FIRST | REFUSED_TEXT | POSTGRESQL_REFUSED | POSTGRESQL_FIRST | BY_DRIVER
 

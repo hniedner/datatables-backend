@@ -1358,7 +1358,7 @@ def test_what_the_engines_json_serializer_makes_of_a_value_is_in_the_cache_key(s
     if session.get_bind().dialect.driver != 'psycopg':
         pytest.skip('only psycopg writes the JSON after SQLAlchemy has sent the value')
     asking = {'most': 1}
-    engine = create_engine(session.get_bind().engine.url, json_serializer=lambda _: json.dumps(asking))
+    engine = create_engine(session.get_bind().engine.url, json_serializer=lambda value: json.dumps(value | asking))
     rows = Table('dtb_test_limits_json', MetaData(), SQLColumn('id', Integer, primary_key=True, autoincrement=False))
     store = TotalCache(600)
     table = SQLTable(rows, [Column('id')], total_cache=store)
