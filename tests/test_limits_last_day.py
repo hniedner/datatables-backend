@@ -488,6 +488,10 @@ POSTGRESQL_REFUSED: Forms = {
         and_(_at >= literal(datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC), DateTime(timezone=True)), _D.id < 3),
         [],
     ),
+    'the last moment with a zone beside a column without one': (
+        and_(_at <= literal(LAST_MOMENT.replace(tzinfo=UTC), DateTime(timezone=True)), _D.id < 3),
+        [1, 2],
+    ),
     'a day that a type of the app writes SQL around': (_until <= bindparam('b', END, DayBefore), [1, 2]),
     'text, a day after the last': (text("until >= '9999-12-31'::date + 1"), []),
     'an operator of the app, beside a moment': (
@@ -617,6 +621,11 @@ ANSWERED: Forms = {
     'in or_': (or_(_until > END, _D.id == 5), [5]),
     'beside a comparison of two columns': (and_(_until <= END, _until > _since), [1, 2, 3, 4]),
     'beside a comparison without a column': (and_(_until <= END, func.current_date() > date(2020, 1, 1)), [1, 2, 3, 4]),
+    'beside a list for a function of a column': (
+        and_(_until <= END, func.lower(_D.note).in_(['kiwi', 'plum'])),
+        [1, 2, 3],
+    ),
+    'beside a moment for a day': (and_(_until <= END, _since > datetime(2024, 6, 1)), [4]),
     'beside today between two days': (
         and_(_until <= END, func.current_date().between(date(2020, 1, 1), date(9000, 1, 1))),
         [1, 2, 3, 4],
@@ -629,7 +638,7 @@ ANSWERED: Forms = {
     '0002-01-01': (_since < date(2, 1, 1), [1, 3]),
     'midnight of the last day': (_at != datetime(9999, 12, 31), [1, 2, 3]),
     'midnight of the last day or another moment': (
-        _at.not_in([datetime(9999, 12, 31), datetime(2024, 3, 6, 12)]),
+        _at.not_in([datetime(9999, 12, 31), datetime(2024, 3, 6, 12), datetime(2, 1, 1)]),
         [1, 3],
     ),
     'coalesce of the last second': (
@@ -654,6 +663,7 @@ ANSWERED: Forms = {
     'text: a number': (text('id < 3 AND id <> 9999'), [1, 2]),
 }
 POSTGRESQL_ANSWERED: Forms = {
+    'beside a pattern': (and_(_until <= END, _D.note.regexp_match('^k')), [1, 2, 3]),
     'beside an array': (and_(_until <= END, _D.id == func.any(array([1, 3]))), [1, 3]),
     '<= the last moment in a zone': (
         _at_tz <= datetime(9999, 12, 31, 18, 59, 59, 999999, timezone(timedelta(hours=-5))),
