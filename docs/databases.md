@@ -972,6 +972,24 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   error text (`docs/decisions/005-the-largest-request-the-bounds-allow.md`).
 - **Requirement:** PRD-C17.
 
+### An order by a column of the rows around a subquery fails on SQLite 3.46.1
+
+- **What you see:** `no such column: ...` where a subquery's own `ORDER BY` names a column of the statement around it.
+  In a `DjangoTable` that is a `Subquery()` over a QuerySet ordered by what it holds of an `OuterRef()`, as
+  `tags.alias(owner=OuterRef('owner__name')).order_by(Case(When(name=F('owner'), then=1), default=2), 'id')`, or by SQL text
+  that names a table of the QuerySet around it. No row is shown. Django alone, and the statement below alone, fail in the same way. SQLite 3.46.1 is what Python has on Debian 13, on Ubuntu 26.04 and in the
+  image `python:3.14`; 3.53.1 answers. The versions between them were not tried.
+- **Example:** `SELECT (SELECT t.name FROM tags AS t ORDER BY t.name = docs.title LIMIT 1) FROM docs`.
+- **What to do:** compare with the outer column in a `filter()` instead of the order. For the first name of the example,
+  the tag named like the owner, else the first tag:
+  `Coalesce(Subquery(tags.filter(name=OuterRef('owner__name')).values('name')[:1]),
+  Subquery(tags.order_by('id').values('name')[:1]))`. Or use a Python with a newer SQLite, such as uv's own.
+  `sqlite3.sqlite_version` tells the version.
+- **How it is known:** RUN 2026-12-27 (UTC) on SQLite 3.46.1 and 3.53.1, with this library, 2.8.1 and Django alone, the
+  way round on 3.46.1; pinned by
+  `test_sql_text_of_a_subquery_reads_the_joins_of_the_queryset_around_it` on both.
+- **Requirement:** PRD-J1.
+
 ### A stored value that is no vector fails a search by meaning with sqlite-vec's own error
 
 - **What you see:** a search by meaning on SQLite fails as an `OperationalError` (which SQLAlchemy wraps) whenever the
