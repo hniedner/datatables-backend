@@ -1057,6 +1057,7 @@ def _one_column(sql_type: Any) -> Table:
         (oracle.dialect(), Float(), '1e127', False),
         (oracle.dialect(), Numeric(), '1e-131', False),
         (oracle.dialect(), Numeric(), '1e-130', True),
+        (oracle.dialect(), Numeric(), '0', True),
         (oracle.dialect(), oracle.BINARY_DOUBLE(), '1e200', True),
         (mysql.dialect(), Float(), '1e200', True),
         (postgresql.dialect(), Float(), '1e200', True),
@@ -1070,6 +1071,7 @@ def _one_column(sql_type: Any) -> Table:
         'larger-still',
         'too-small',
         'smallest',
+        'zero',
         'binary-double',
         'mysql',
         'postgresql',
@@ -1103,6 +1105,20 @@ def test_empty_compares_the_empty_string_on_every_database_but_oracle(condition:
     table = SQLTable(_one_column(String(20)), [Column('id'), Column('n')])
     assert table.fetch_sync(request('id', 'n', **criterion('n', condition)), source).error is None
     assert ('' in source.values) is compared
+
+
+@pytest.mark.parametrize(
+    ('dialect', 'pattern'),
+    [(oracle.dialect(), '%[a]%'), (mssql.dialect(), '%\\[a]%')],
+    ids=['oracle', 'mssql'],
+)
+def test_a_bracket_is_escaped_in_a_pattern_on_every_database_but_oracle(dialect: Dialect, pattern: str):
+    """PRD-F11, compiled: SQL Server reads `[a]` as a character class unless the bracket is escaped, and Oracle refuses
+    an escape before it (ORA-01424). Catches the bracket escaped for Oracle, where every such search then fails."""
+    source: Any = Compiling(dialect)
+    table = SQLTable(_one_column(String(20)), [Column('id'), Column('n')])
+    assert table.fetch_sync(request('id', 'n', column_search={'n': {'value': '[a]'}}), source).error is None
+    assert pattern in source.values
 
 
 @pytest.mark.parametrize('sql_type', [Float(), None], ids=['a-float', 'no-type'])
@@ -1232,15 +1248,6 @@ def test_a_native_enum_that_validates_its_strings_is_sent_only_its_labels():
     assert 'medium' not in source.values
 
 
-def test_an_exact_match_on_an_interval_compares_its_text_on_postgresql():
-    """SPEC-D22.3, compiled: an interval takes no text, so `=` compares its text. Catches the text sent to SQLAlchemy's
-    `Interval` itself, which the PostgreSQL leg alone would show failing."""
-    source: Any = Compiling(postgresql.dialect())
-    table = SQLTable(_one_column(Interval()), [Column('id'), Column('n', fold_case=False)])
-    assert table.fetch_sync(request('id', 'n', **criterion('n', '=', '1 day')), source).error is None
-    assert [statement for statement in source.statements if 'CAST(' in statement]
-
-
 class DayNumber(UserDefinedType[date]):
     """A day of the app's, stored as its number."""
 
@@ -1307,6 +1314,16 @@ def test_a_duckdb_varint_is_compared_with_a_number_wider_than_the_driver_binds()
     engine.dispose()
     assert list(found.values()) == [[1], [2], [], [1], [1, 2], [2]]
     assert ids(listed) == [1, 2]
+
+
+def test_an_exact_match_that_keeps_case_on_an_interval_column_compares_its_text():
+    """PRD-D22, compiled for PostgreSQL: undeclared, an interval is a string to a filter, and its `INTERVAL` compares with
+    no text, so the column is compared as its text. Catches a client's text sent beside the interval, which fails the
+    query there."""
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(_one_column(Interval), [Column('id'), Column('n', fold_case=False)])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '=', 'soon')), source).error is None
+    assert [statement for statement in source.statements if 'CAST(dtb_test_tags.n AS VARCHAR) =' in statement]
 
 
 def test_a_time_on_sqlite_is_found_by_the_text_its_cell_shows():
