@@ -1657,6 +1657,7 @@ This is a limit of the databases, not of the library: the library sends the numb
   that takes moments with a zone and stores UTC, a day begins at the midnight that is stored: with a type that stores
   UTC it is the UTC day, also where the table shows the moment in another zone. A type that shows another time without a
   zone (`process_result_value` adds two hours, say) is given the midnight, and the day is the one shown.
+  The search box and a column search read the stored text, so there a day is always the one stored.
 - **How it is known:** `tests/test_types_of_the_app.py`, on every database.
 - **Requirement:** PRD-F21.
 
@@ -1673,6 +1674,8 @@ This is a limit of the databases, not of the library: the library sends the numb
   `$1.25`, what it stores is taken as it is. So `= 1.255` finds the cent it is rounded to, and with a type that keeps
   every number within 0 and 100 `= 150` finds 100. Give such a type a `process_result_value`. Where the type shows several stored numbers as one, as seconds in whole minutes,
   `= 1` finds the one that it stores for 1, not all that show 1: filter by an expression in SQL instead.
+  And where another program stored a number that your type would not write, as 110 cents beside a type that writes whole
+  units only, a filter for a number near it (`< 1.15`) may leave that row out.
   Where the type writes SQL of its own (`bind_expression`), a fraction is compared with the stored number as a float,
   which is right only if that SQL keeps the number.
 - **Example:** a decorator over `Integer` that converts nothing and holds 8: `> 7.5` finds it, `= 7.5` finds nothing. A
