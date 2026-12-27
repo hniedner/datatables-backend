@@ -52,11 +52,14 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   after every day, so a `Date` column that holds the plain day never equals it: with SQLAlchemy alone
   `until < date(9999, 12, 31)` shows rows it is to hide, without an error. The library cannot tell which of the two your
   rows hold, as asyncpg reads both as the same day. So in a `base_filter`, a `scope`, the source, a child table or the
-  condition of a `full_text_search` it lets through what is right for both, `until <= date.max`, `until > date.max`,
-  `between(day, date.max)`, `coalesce(until, date.max) >= day` and `literal(day).between(since, coalesce(until, date.max))` where `until` is a
-  column of a table and `day` a value or `func.current_date()`, and refuses any other form, the day written as SQL text
-  among them (there `until < '9999-12-31'` and `>=` are right for both, and pass where the source and the limit hold no
-  subquery and no comment). A user's filter counts both as that day.
+  condition of a `full_text_search` it refuses every limit that holds the day, wherever it stands and also in SQL text
+  or a comment there. Only these comparisons of a table's own column pass, each right for both kinds:
+  `until <= date.max`, `until > date.max`, `until.between(day, date.max)` and `coalesce(until, date.max) >= day`, also by
+  `<`, `=` and their like, where `day` is another day, `func.current_date()` or `func.now()`; at the other end
+  `since >= date.min`, `since < date.min`, `since.between(date.min, day)` and `coalesce(since, date.min) <= day`. A text
+  beside a text column passes too. Any other limit is refused though it may be right, as a `between()` with a
+  `coalesce()` for a bound: write it with 9999-01-01.
+  A user's filter counts both as that day.
 - **Which rows are which:** SQL, a migration, psycopg and most other programs store the plain day; asyncpg stores
   `infinity`, which psycopg cannot read (`DataError`).
   On a `DateTime` column asyncpg sends `datetime.max`, 9999-12-31 23:59:59.999999, and `datetime.min` in the same way

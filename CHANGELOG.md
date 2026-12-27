@@ -5,11 +5,11 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
-**Upgrade impact:** through asyncpg, a limit of yours that compares with the last or the first day there is (`date.max`, 9999-12-31, `date.min`, `datetime.max`, `datetime.min`), also written as SQL text, raises `SchemaError` now, unless its form is right however the rows were stored. Every other driver answers as before.
+**Upgrade impact:** through asyncpg, a limit of yours that compares with the last or the first day there is (`date.max`, 9999-12-31, `date.min`, `datetime.max`, `datetime.min`), wherever the day stands in it and also as SQL text, raises `SchemaError` now, but for the few comparisons named below. Every other driver answers as before.
 
 ### Refused now
 
-- **PostgreSQL through asyncpg: `docs.c.until < date(9999, 12, 31)`, `!=`, `==`, `in_()` and their like in a `base_filter`, a `scope`, the source, a child table or the condition of a `full_text_search`.** asyncpg sends that day as `infinity`, so the limit could show the rows it is to hide. **Write `date(9999, 1, 1)`**: `<` for what has ended, `>=` for what is open; at the other end `date(2, 1, 1)`. `until <= date.max`, `between(day, date.max)` and `coalesce(until, date.max) >= day` are right and stay. The check runs at the first request, and an app's tests on SQLite do not find it: run each table once through asyncpg, as each kind of user. [All of it](docs/databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity).
+- **PostgreSQL through asyncpg: `docs.c.until < date(9999, 12, 31)`, `!=`, `==`, `in_()` and their like in a `base_filter`, a `scope`, the source, a child table or the condition of a `full_text_search`.** asyncpg sends that day as `infinity`, so the limit could show the rows it is to hide. **Write `date(9999, 1, 1)`**: `<` for what has ended, `>=` for what is open; at the other end `date(2, 1, 1)`. `until <= date.max`, `until.between(day, date.max)` and `coalesce(until, date.max) >= day` of a table's column are right and stay; in SQL text every limit with the day is refused, also a right one: write `'9999-01-01'` there. The check runs at the first request, and an app's tests on SQLite do not find it: run each table once through asyncpg, as each kind of user. [All of it](docs/databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity).
 - `scope=literal(1, Boolean)`, which shows every row, as `literal(True)` is.
 - In a `MongoTable`, more limits that every document meets: an `$expr` of `$mergeObjects`, `$arrayToObject`, `$allElementsTrue` of an empty list or `$not` of `False`, and a `$jsonSchema` without a rule.
 
