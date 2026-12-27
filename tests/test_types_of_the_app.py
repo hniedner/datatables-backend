@@ -3,12 +3,16 @@ as whole cents, a moment of UTC without its zone. The user asks for what the tab
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from collections.abc import Sequence
 from datetime import UTC
 from datetime import date
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 from decimal import Decimal
+import operator
+import time
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -16,8 +20,10 @@ import pytest
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import Date
 from sqlalchemy import DateTime
+from sqlalchemy import Float
 from sqlalchemy import Integer
 from sqlalchemy import MetaData
+from sqlalchemy import Numeric
 from sqlalchemy import Table
 from sqlalchemy import func
 from sqlalchemy import select
@@ -81,6 +87,47 @@ class LooseCents(Cents):
         return int(cents) if cents is not None and cents == int(cents) else cents
 
 
+class FloatsAlone(Cents):
+    """The same, which takes no `Decimal`."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        return None if value is None else round(value * 100.0)
+
+
+class BelowByAFloat(Cents):
+    """The same, whose float falls below some cents: 1.15 * 100 is 114.99999999999999."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        return None if value is None else int(float(value) * 100)
+
+
+class CentsOnThisDatabase(Cents):
+    """The same, whose integer is chosen for the database and stands behind a decimal."""
+
+    impl = Numeric(10, 2)
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Dialect) -> Any:
+        return dialect.type_descriptor(Integer())
+
+
+class DecimalOnThisDatabase(TypeDecorator[Decimal]):
+    """An amount kept as it is, whose decimal is chosen for the database and stands behind an integer."""
+
+    impl = Integer
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Dialect) -> Any:
+        return dialect.type_descriptor(Numeric(10, 2))
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> Any:
+        return value
+
+
 class AmountOverCents(TypeDecorator[Decimal]):
     """A type of the app's over `Cents`: the integer is two steps away."""
 
@@ -97,43 +144,130 @@ class WrittenCents(Cents):
         return func.abs(bindparam, type_=Integer)
 
 
-AMOUNTS = (Decimal('0.1'), Decimal('0.99'), Decimal(1), Decimal('1.25'), Decimal('1.26'), Decimal(2), Decimal('-1.25'))
+AMOUNTS = tuple(map(Decimal, ('0.1', '0.99', '1', '1.25', '1.26', '2', '-1.25', '1.15')))
+MEANT: dict[str, Callable[[Any, Any], bool]] = {
+    '=': operator.eq,
+    '!=': operator.ne,
+    '<': operator.lt,
+    '<=': operator.le,
+    '>': operator.gt,
+    '>=': operator.ge,
+}
+
+
+def _held(session: Session, kind: Any, stored: Any, rows: Sequence[object]) -> SQLTable:
+    """The rows 1, 2, ... hold ``rows``, each written as a ``stored``, past the type ``kind`` that reads them."""
+    plain = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', stored))
+    plain.create(session.connection())
+    session.execute(plain.insert(), [{'id': key, 'n': held} for key, held in enumerate(rows, 1)])
+    held = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', kind))
+    return SQLTable(held, [Column('id'), Column('n', options=stored is Integer)])
 
 
 def _amounts(session: Session, kind: Any) -> SQLTable:
-    """The rows 1 to 7 hold AMOUNTS."""
-    held = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', kind))
-    held.create(session.connection())
-    session.execute(held.insert(), [{'id': key, 'n': amount} for key, amount in enumerate(AMOUNTS, 1)])
-    return SQLTable(held, [Column('id'), Column('n', options=True)])
+    return _held(session, kind, Integer, [int(amount * 100) for amount in AMOUNTS])
 
 
-@pytest.mark.parametrize('kind', [Cents, CutCents, FloatCents, LooseCents, AmountOverCents])
+def _wrong(session: Session, table: SQLTable, shown: Sequence[Any], asked: Sequence[str]) -> dict[str, Any]:
+    """Each condition with a number of ``asked`` that finds other rows than those whose number ``shown`` meets it."""
+    wrong: dict[str, Any] = {}
+    for condition, compare in MEANT.items():
+        for value in asked:
+            right = [key for key, held in enumerate(shown, 1) if compare(held, Decimal(value))]
+            found = ids(table.fetch_sync(request('id', 'n', **criterion('n', condition, value)), session))
+            if found != right:
+                wrong[f'{condition} {value}'] = (found, right)
+    return wrong
+
+
+ASKED = ('0.1', '0.985', '1', '1.0', '1.15', '1.25', '1.251', '1.255', '1.259', '2.5', '3', '-1.255', '-1.25')
+OF_CENTS = (
+    Cents, CutCents, FloatCents, LooseCents, FloatsAlone, BelowByAFloat, CentsOnThisDatabase, AmountOverCents,
+)  # fmt: skip
+
+
+@pytest.mark.parametrize('kind', OF_CENTS)
 def test_a_filter_on_an_amount_kept_as_cents_finds_what_the_table_shows(session: Session, kind: Any):
     """PRD-F25: catches a fraction compared with the stored cents, where `> 1.25` finds every row and `= 1.25` none,
     beside `> 1` that is right; and one between two cents, as 1.255, taken for the cent the type rounds or cuts it to."""
     table = _amounts(session, kind)
-    asked = [Decimal(text) for text in ('0.1', '0.985', '1', '1.0', '1.25', '1.251', '1.255', '1.259', '2.5', '-1.255')]
-    meant = {
-        '=': lambda held, value: held == value,
-        '!=': lambda held, value: held != value,
-        '<': lambda held, value: held < value,
-        '<=': lambda held, value: held <= value,
-        '>': lambda held, value: held > value,
-        '>=': lambda held, value: held >= value,
-    }
-    wrong = {}
-    for condition, compare in meant.items():
-        for value in asked:
-            right = [key for key, held in enumerate(AMOUNTS, 1) if compare(held, value)]
-            found = ids(table.fetch_sync(request('id', 'n', **criterion('n', condition, str(value))), session))
-            if found != right:
-                wrong[f'{condition} {value}'] = (found, right)
-    assert wrong == {}
+    assert _wrong(session, table, AMOUNTS, ASKED) == {}
     between = request('id', 'n', **criterion('n', 'between', '0.985', '1.255'))
-    assert ids(table.fetch_sync(between, session)) == [2, 3, 4]
+    assert ids(table.fetch_sync(between, session)) == [2, 3, 4, 8]
     listed = request('id', 'n', column_search={'n': {'multi_values': ['1.25', '1.255', '2']}})
     assert ids(table.fetch_sync(listed, session)) == [4, 6]
+
+
+def test_an_amount_kept_as_it_is_where_the_type_names_an_integer_first(session: Session):
+    """PRD-F25: catches a column taken for an integer one by the type's default, not by what it stores on this
+    database, where `>= 1.25` misses 1.25."""
+    table = _held(session, DecimalOnThisDatabase, Numeric(10, 2), AMOUNTS)
+    assert _wrong(session, table, AMOUNTS, ASKED) == {}
+
+
+class Thousands(TypeDecorator[int]):
+    """A number kept in thousands, rounded."""
+
+    impl = Integer
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        return None if value is None else round(Decimal(value) / 1000)
+
+    def process_result_value(self, value: Any, dialect: Dialect) -> int | None:
+        return None if value is None else value * 1000
+
+
+def test_a_whole_number_between_two_that_the_type_stores_equals_neither(session: Session):
+    """PRD-F25: catches 1500 taken for the 2000 that the type rounds it to."""
+    table = _held(session, Thousands, Integer, [1, 2, 3])
+    assert (
+        _wrong(session, table, [1000, 2000, 3000], ['1000', '1500', '1500.5', '2499', '2000', '2000.5', '4000']) == {}
+    )
+
+
+class Priced(Cents):
+    """Cents that the table shows as a text."""
+
+    cache_ok = True
+
+    def process_result_value(self, value: Any, dialect: Dialect) -> Any:
+        return None if value is None else f'${value / 100:.2f}'
+
+
+class OnlyBound(TypeDecorator[Decimal]):
+    """Cents that nothing reads back."""
+
+    impl = Integer
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        return None if value is None else round(Decimal(value) * 100)
+
+
+@pytest.mark.parametrize('kind', [Priced, OnlyBound])
+def test_a_number_that_the_type_does_not_read_back_is_the_one_it_stores(session: Session, kind: Any):
+    """PRD-F25: catches a fraction compared with the cents, where the type tells one way only."""
+    table = _amounts(session, kind)
+    assert _wrong(session, table, AMOUNTS, ['0.1', '1', '1.15', '1.25', '2.5', '-1.25']) == {}
+
+
+class FloatOnly(TypeDecorator[float]):
+    """A measure of the app's that takes no `Decimal`."""
+
+    impl = Float
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> float | None:
+        if not isinstance(value, float | int | None):
+            raise ValueError('a float is needed')
+        return value
+
+
+def test_a_type_over_a_float_is_given_a_float(session: Session):
+    """PRD-F9, PRD-F25: catches the type asked about another value than the one it is sent, and the filter refused."""
+    table = _held(session, FloatOnly, Float, [1.25, 2.5])
+    assert _wrong(session, table, [1.25, 2.5], ['1.25', '1.5', '2', '2.5']) == {}
 
 
 def test_every_amount_of_the_pane_finds_its_rows(session: Session):
@@ -191,6 +325,29 @@ def test_a_number_that_the_type_does_not_take_is_the_users_mistake(session: Sess
     assert ids(table.fetch_sync(request('id', 'n', **criterion('n', '>', '7.5')), session)) == [1]
 
 
+class NotBelowZero(Cents):
+    """Cents of a price, which is never below zero."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        if value is not None and value < 0:
+            raise ValueError(f'{value} is below zero')
+        return super().process_bind_param(value, dialect)
+
+
+@pytest.mark.parametrize('condition', ['=', '!=', '<', '>='])
+def test_a_fraction_that_a_converting_type_does_not_take_is_the_users_mistake(condition: str):
+    """PRD-F9, PRD-F25: catches the fraction compared with the cents, a wrong answer without an error."""
+    held = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', NotBelowZero))
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(held, [Column('id'), Column('n')])
+    for value in ('-1.25', '-1'):
+        response = table.fetch_sync(request('id', 'n', **criterion('n', condition, value)), source)
+        assert response.errorCode == 'invalid_filter'
+        assert '-1' not in str(response.error)
+
+
 # -- moments ---
 
 
@@ -243,6 +400,25 @@ class OnlyWritten(Moment):
         return value
 
 
+class Silent(Moment):
+    """One that converts without a word and shows what is stored, without a zone."""
+
+    cache_ok = True
+    without_a_zone = None
+
+    def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        return value
+
+
+class LeavesTheZone(Moment):
+    """One that converts to UTC and leaves the zone on, which the column drops."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        return None if value is None else value.astimezone(UTC)
+
+
 class OnlyRead(Moment):
     """One that adds the zone as it reads, and stores what it is given."""
 
@@ -268,11 +444,32 @@ def _moments(session: Session, kind: Any) -> SQLTable:
     return SQLTable(held, [Column('id'), Column('v')])
 
 
-@pytest.mark.parametrize('kind', [Moment, Disallowed, Converted, InTokyo, OnlyWritten, OnlyRead])
-def test_a_day_on_a_moment_kept_without_its_zone_is_the_day_the_table_shows(session: Session, kind: Any):
+@pytest.mark.parametrize('kind', [Moment, Disallowed, Converted, InTokyo, OnlyWritten, Silent, OnlyRead])
+def test_a_day_on_a_moment_kept_without_its_zone_is_the_day_the_table_shows(
+    session: Session, monkeypatch: pytest.MonkeyPatch, kind: Any
+):
     """PRD-F21: catches the day's midnight handed over without a zone, for which SQLAlchemy's own recipe raises and
     another type moves the day by the process's zone, a wrong answer without an error."""
-    table = _moments(session, kind)
+    monkeypatch.setenv('TZ', 'America/Los_Angeles')
+    time.tzset()
+    try:
+        _days_are_found(session, _moments(session, kind))
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_a_moment_that_keeps_its_zone_is_still_utc():
+    """PRD-F21, compiled: catches the midnight without a zone taken by a type that makes one of the process's zone of
+    it. SQLite, MySQL and Oracle drop the zone, which PostgreSQL's drivers do not."""
+    held = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('v', LeavesTheZone))
+    source: Any = Compiling(postgresql.dialect())
+    asked = request('id', 'v', **criterion('v', '>=', '2024-03-05'))
+    assert SQLTable(held, [Column('id'), Column('v')]).fetch_sync(asked, source).error is None
+    assert datetime(2024, 3, 5, tzinfo=UTC) in source.values
+
+
+def _days_are_found(session: Session, table: SQLTable) -> None:
     for condition, days, found in (
         ('=', ['2024-03-05'], [1, 2]),
         ('!=', ['2024-03-05'], [3, 4]),

@@ -18,6 +18,7 @@ from sqlalchemy.types import TypeEngine
 from .sent import bound_by_the_app
 from .sent import converts
 from .sent import read_by_the_app
+from .sent import reads
 from .stored import defines
 
 if TYPE_CHECKING:
@@ -34,31 +35,63 @@ class AsStored(int):
 def whole_beside(kind: TypeEngine[object], value: int | Decimal, dialect: Dialect) -> tuple[AsStored, AsStored] | None:
     """The whole numbers that a column of the app's type ``kind`` stores next to ``value``, at or below it and at or
     above it: one and the same where a row can hold ``value`` itself. A type may round what it cannot store, so what it
-    makes is read back. None where the type converts nothing, or does not tell."""
+    makes is read back; one that reads nothing back, or no number, is taken at its word. None where the type converts
+    nothing or writes SQL of its own, and for a whole number that it does not take.
+
+    Raises:
+        ValueError: ``value`` has a fraction that the type does not take, though it changes the whole numbers it takes.
+    """
     if not _is_converting(kind) or defines(kind, _WRITES_SQL):
         return None
-    made = _number(_tried(bound_by_the_app, kind, value, dialect))
-    return None if made is None else _next_to(made, kind, Decimal(value), dialect)
+    made = _made(kind, value, dialect)
+    if made is not None:
+        return _around(made, kind, Decimal(value), dialect)
+    return None if value == int(value) else _beside_the_fraction(kind, value, dialect)
 
 
-def _next_to(
-    made: Decimal, kind: TypeDecorator[object], asked: Decimal, dialect: Dialect
-) -> tuple[AsStored, AsStored] | None:
-    """The whole numbers next to ``made``, which ``kind`` makes of ``asked``."""
+def _around(made: Decimal, kind: TypeDecorator[object], asked: Decimal, dialect: Dialect) -> tuple[AsStored, AsStored]:
+    """The whole numbers at or below and at or above ``made``, which ``kind`` makes of ``asked``."""
     if made != made.to_integral_value():
         return AsStored(math.floor(made)), AsStored(math.ceil(made))
-    return _around(int(made), asked, _number(_tried(read_by_the_app, kind, int(made), dialect)))
+    return _next_to(AsStored(made), kind, asked, dialect)
 
 
 def _is_converting(kind: TypeEngine[object]) -> TypeGuard[TypeDecorator[object]]:
     return isinstance(kind, TypeDecorator) and converts(kind)
 
 
-def _around(stored: int, asked: Decimal, read: Decimal | None) -> tuple[AsStored, AsStored] | None:
-    """``stored``, which reads as ``read``, and its neighbour on the other side of ``asked``."""
-    if read is None:
-        return None
-    return AsStored(stored - (read > asked)), AsStored(stored + (read < asked))
+def _made(kind: TypeDecorator[object], value: int | Decimal, dialect: Dialect) -> Decimal | None:
+    """The number that ``kind`` makes of ``value``, or of the float next to it where it takes no ``Decimal``."""
+    made = _number(_tried(bound_by_the_app, kind, value, dialect))
+    return _number(_tried(bound_by_the_app, kind, float(value), dialect)) if made is None else made
+
+
+def _beside_the_fraction(
+    kind: TypeDecorator[object], value: int | Decimal, dialect: Dialect
+) -> tuple[AsStored, AsStored]:
+    """The whole numbers next to ``value``, a fraction that ``kind`` does not take, where it stores them as they are."""
+    below, above = AsStored(math.floor(value)), AsStored(math.ceil(value))
+    if (_made(kind, int(below), dialect), _made(kind, int(above), dialect)) != (below, above):
+        raise ValueError
+    return below, above
+
+
+def _next_to(
+    stored: AsStored, kind: TypeDecorator[object], asked: Decimal, dialect: Dialect
+) -> tuple[AsStored, AsStored]:
+    """``stored``, which ``kind`` makes of ``asked``, and the whole number on the other side of ``asked``."""
+    read = _read(kind, stored, dialect)
+    if read is None or read == asked:
+        return stored, stored
+    other = AsStored(stored + (1 if read < asked else -1))
+    if _read(kind, other, dialect) == asked:  # a float on its way fell just below it
+        return other, other
+    return min(stored, other), max(stored, other)
+
+
+def _read(kind: TypeDecorator[object], stored: int, dialect: Dialect) -> Decimal | None:
+    """The number that the table shows for ``stored``; None where ``kind`` leaves it as it is, or makes no number."""
+    return _number(_tried(read_by_the_app, kind, int(stored), dialect)) if reads(kind) else None
 
 
 def _number(value: object) -> Decimal | None:
@@ -71,19 +104,28 @@ def _number(value: object) -> Decimal | None:
 
 
 def as_taken(kind: TypeEngine[object], midnight: datetime, dialect: Dialect) -> datetime:
-    """``midnight``, which a column without a time zone stores, as a value that a type of the app's takes for it: with
-    the zone the type reads it with, or in UTC where the type refuses one without. A type that is given none may read
-    it in the process's own zone, which moves the day."""
+    """``midnight``, which a column without a time zone stores, as a value of which a type of the app's makes it: with
+    the zone the type reads it with, without one, or in UTC. A type that is given none may read it in the process's own
+    zone, which moves the day. One that makes it of none of the three is given ``midnight``, or UTC's where it refuses
+    that."""
     if not _is_converting(kind):
         return midnight
+    in_utc = midnight.replace(tzinfo=UTC)
+    for value in (*_read_with_a_zone(kind, midnight, dialect), midnight, in_utc):
+        if _is_stored_as(_tried(bound_by_the_app, kind, value, dialect), midnight):
+            return value
+    return in_utc if _tried(bound_by_the_app, kind, midnight, dialect) is None else midnight
+
+
+def _is_stored_as(made: object, midnight: datetime) -> bool:
+    """Whether ``made`` is ``midnight`` in a column that keeps no zone."""
+    return isinstance(made, datetime) and made.replace(tzinfo=None) == midnight
+
+
+def _read_with_a_zone(kind: TypeDecorator[object], midnight: datetime, dialect: Dialect) -> list[datetime]:
+    """What ``kind`` reads ``midnight`` as, where it adds a zone."""
     read = _tried(read_by_the_app, kind, midnight, dialect)
-    if _has_a_zone(read) and _tried(bound_by_the_app, kind, read, dialect) == midnight:
-        return read
-    return midnight if _tried(bound_by_the_app, kind, midnight, dialect) else midnight.replace(tzinfo=UTC)
-
-
-def _has_a_zone(value: object) -> TypeGuard[datetime]:
-    return isinstance(value, datetime) and value.tzinfo is not None
+    return [read] if isinstance(read, datetime) and read.tzinfo is not None else []
 
 
 def _tried(

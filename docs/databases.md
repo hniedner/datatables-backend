@@ -1634,13 +1634,16 @@ This is a limit of the databases, not of the library: the library sends the numb
 ### A fraction on a type of your own over an integer
 
 - **What you see:** on a column whose SQLAlchemy type is a `TypeDecorator` over an integer that converts what it is
-  given (`process_bind_param`), as an amount kept as whole cents, a filter means what the table shows: `= 1.25` finds
-  the row of 125 cents, `> 1.255` begins at 126, and `= 1.255` finds nothing, whether your type rounds or cuts it. The
-  library asks the type what it stores for the number and reads that back with `process_result_value`. The type must
-  keep the order: the greater number stored for the greater one.
-- **What stays a comparison of the stored number with the nearest float:** a type without `process_bind_param`, where
-  both are the same number; and one that raises for a fraction, or writes SQL of its own (`bind_expression`), of which
-  the library cannot tell what is stored.
+  given (`process_bind_param`), as an amount kept as whole cents, a filter for a number means what the table shows:
+  `= 1.25` finds the row of 125 cents, `> 1.255` begins at 126, and `= 1.255` finds nothing, whether your type rounds or
+  cuts it. The library asks the type what it stores for the number, or for the float next to it where the type takes no
+  `Decimal`, and reads that back with `process_result_value`. The type must keep the order: the greater number stored
+  for the greater one. A number that it does not take is answered `invalid_filter`, one whose stored number the column
+  cannot hold `invalid_number`.
+- **What the library cannot tell:** where the type has no `process_result_value`, or makes a text of the number, as
+  `$1.25`, what it stores is taken as it is, so `= 1.255` finds the cent it is rounded to; so it is over a `Numeric`.
+  Where the type writes SQL of its own (`bind_expression`), a fraction is compared with the stored number as a float,
+  which is right only if that SQL keeps the number.
 - **Example:** a decorator over `Integer` that converts nothing and holds 8: `> 7.5` finds it, `= 7.5` finds nothing. A
   number too small for a float is compared as 0 there (PRD-F25's nearest float): on a row holding 0, `< 1e-400` finds
   nothing, though 0 is smaller, and `< 1e-300` finds it (RUN 2026-11-30 on SQLite 3.53.1).

@@ -95,6 +95,7 @@ if TYPE_CHECKING:
 
     from ..columns import Column
     from ..columns import ColumnType
+    from ..protocol import InvalidFilterError
 
 #: A number as a column compares it (``_number``): a Python value, or a bound parameter that carries its own type
 type _Compared = int | float | Decimal | Expr
@@ -188,7 +189,7 @@ def _part_condition(node: Part, column: Expr, dialect: Dialect) -> ColumnElement
 
 def _equals_condition(node: AnyEquals, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     if node.type == 'number':
-        if _left_out(column, node.value, dialect):
+        if _left_out(column, node.value, node.column, dialect):
             return false()
         return column == _number(column, node.value, node.column, dialect, listed=False)
     if node.type == 'boolean':
@@ -246,36 +247,43 @@ def _whole_bounds(node: Range, column: Expr, dialect: Dialect) -> tuple[Bound | 
     inside the range, which every database compares exactly: ``< 7.5`` is ``<= 7`` and ``> 7.5`` is ``>= 8``. A float
     of the fraction may equal a whole number (8.0000000000000000001 is 8.0), and SQL Server's driver refuses a decimal
     of more than 38 digits. Under a ``TypeDecorator`` it is the whole number stored next to it (``whole_beside``)."""
-    if not is_integer(stored_type(column)):
+    if not is_integer(stored_on(column.type, dialect)):
         return node.lower, node.upper
-    return _inward(node.lower, 1, column, dialect), _inward(node.upper, 0, column, dialect)
+    return _inward(node, node.lower, 1, column, dialect), _inward(node, node.upper, 0, column, dialect)
 
 
-def _inward(bound: Bound | None, side: int, column: Expr, dialect: Dialect) -> Bound | None:
-    """``bound``, or for one with a fraction what the column stores on that ``side`` of it (``_stored_beside``),
-    included unless it is the bound itself."""
-    if bound is None or not isinstance(bound.value, Decimal) or not _fraction(bound.value):
-        return bound
-    beside = _stored_beside(column, bound.value, dialect)
+def _inward(node: Range, bound: Bound | None, side: int, column: Expr, dialect: Dialect) -> Bound | None:
+    """What the column stores on that ``side`` of ``bound`` (``_stored_beside``), included unless it is the bound
+    itself."""
+    if bound is None:
+        return None
+    beside = _stored_beside(column, bound.value, node.column, dialect)
     return Bound(beside[side], bound.included or beside[0] != beside[1])
 
 
-def _stored_beside(column: Expr, value: Decimal, dialect: Dialect) -> tuple[int | Decimal, int | Decimal]:
+def _stored_beside(
+    column: Expr, value: int | Decimal, declared: Column, dialect: Dialect
+) -> tuple[int | Decimal, int | Decimal]:
     """What an integer column stores at or below ``value`` and at or above it; ``value`` itself, which is then compared
-    as a float (``_integer``), under a type of the app's that converts nothing or does not tell."""
-    if is_integer(column.type):
+    as a float where it has a fraction (``_integer``), under a type of the app's that converts nothing or does not
+    tell. A fraction that such a type does not take is the user's mistake."""
+    if not isinstance(column.type, TypeDecorator):
         return math.floor(value), math.ceil(value)
-    return whole_beside(column.type, value, dialect) or (value, value)
+    try:
+        return whole_beside(column.type, value, dialect) or (value, value)
+    except ValueError:
+        raise _not_taken(declared) from None
 
 
-def _left_out(column: Expr, value: int | Decimal, dialect: Dialect) -> bool:
-    """Whether ``value`` is a number with a fraction on an integer column, which no row equals: ``=`` matches nothing
-    and a list leaves it out. Sent, it would be rounded on the way: PostgreSQL's cast to INTEGER makes 31.4 31, and a
-    float makes 8.0000000000000000001 8. A type of the app's may hold it all the same, as 1.25 in cents."""
-    if not (is_integer(stored_type(column)) and _fraction(value)):
+def _left_out(column: Expr, value: int | Decimal, declared: Column, dialect: Dialect) -> bool:
+    """Whether ``value`` is a number that no row of an integer column equals, as one with a fraction: ``=`` matches
+    nothing and a list leaves it out. Sent, it would be rounded on the way: PostgreSQL's cast to INTEGER makes 31.4 31,
+    and a float makes 8.0000000000000000001 8. A type of the app's may hold it all the same, as 1.25 in cents, or hold
+    no 1500, as one that keeps thousands."""
+    if not is_integer(stored_on(column.type, dialect)):
         return False
-    beside = whole_beside(column.type, value, dialect)
-    return beside is None or beside[0] != beside[1]
+    below, above = _stored_beside(column, value, declared, dialect)
+    return below != above or _fraction(below)
 
 
 def _number(column: Expr, value: int | Decimal, declared: Column, dialect: Dialect, *, listed: bool) -> _Compared:
@@ -305,11 +313,12 @@ def _number(column: Expr, value: int | Decimal, declared: Column, dialect: Diale
     needed = filter_needs(declared, 'number', listed=listed)
     if is_integer(sql_type):
         return _integer(column, value, needed, declared, dialect)
-    _refuse_unless_taken(declared, column.type, value, dialect)
     if isinstance(sql_type, Numeric) and not isinstance(sql_type, Float):  # a Float is a Numeric in SQLAlchemy 2.0
-        return _exact_number(column, value, needed, declared, dialect)
-    bound = value if _in_64_bits(value) else float(value)
-    return _oracle_number(bound, sql_type, needed, declared, dialect)
+        compared = _exact_number(column, value, needed, declared, dialect)
+    else:
+        compared = _oracle_number(value if _in_64_bits(value) else float(value), sql_type, needed, declared, dialect)
+    _refuse_unless_taken(declared, column.type, compared, dialect)
+    return compared
 
 
 def _exact_number(column: Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> _Compared:
@@ -364,21 +373,14 @@ def _integer(column: Expr, value: int | Decimal, needed: str, declared: Column, 
     """``value`` for an integer column: a whole number must lie in the column's range (``_number`` says how)."""
     beside = _beside(column, value, dialect)
     if beside is not None:
-        stored = _stored(column, beside[0], needed, declared, dialect)
-        return int(value) if _is_whole(value) else stored
-    if _is_whole(value):
-        _refuse_unless_taken(declared, column.type, int(value), dialect)
-        return _in_range(column, int(value), needed, declared, dialect)  # 8.0 is the whole number 8
+        return _stored(column, beside[0], needed, declared, dialect)
     # Only a bound of a range under a TypeDecorator has a fraction here (`_whole_bounds`, `_left_out`). It is bound
     # as a float of its own: as the decorator's type, psycopg 3 and asyncpg would cast it to the impl's INTEGER,
     # which rounds 7.5 to 8
-    return literal(_oracle_number(float(value), stored_type(column), needed, declared, dialect), Float())
-
-
-def _is_whole(value: int | Decimal) -> bool:
-    """Whether ``value`` goes through the column's type: a fraction goes as stored, since some types of the app's make a
-    decimal of it, which no integer column takes."""
-    return not (isinstance(value, AsStored) or _fraction(value))
+    if _fraction(value):
+        return literal(_oracle_number(float(value), stored_type(column), needed, declared, dialect), Float())
+    _refuse_unless_taken(declared, column.type, int(value), dialect)
+    return _in_range(column, int(value), needed, declared, dialect)  # 8.0 is the whole number 8
 
 
 def _in_range(column: Expr, number: int, needed: str, declared: Column, dialect: Dialect) -> _Compared:
@@ -741,7 +743,7 @@ def _numbers_in(node: NumberOneOf, column: Expr, dialect: Dialect) -> ColumnElem
     held = [
         _number(column, value, node.column, dialect, listed=True)
         for value in node.values
-        if not _left_out(column, value, dialect)
+        if not _left_out(column, value, node.column, dialect)
     ]
     return column.in_([typed_number(column, value) for value in held]) if held else false()
 
@@ -795,8 +797,12 @@ def _typed(declared: Column, column: Expr, value: object, dialect: Dialect, *, l
 
 def _refuse_unless_taken(declared: Column, kind: TypeEngine[object], value: object, dialect: Dialect) -> None:
     if isinstance(kind, TypeDecorator) and not _is_taken(kind, value, dialect):
-        fix = 'holds a value that the column cannot hold. Write it as the table shows it.'
-        raise mistake('datatables_value_not_of_its_type', f'The filter on "{declared.name}" {fix}', declared)
+        raise _not_taken(declared)
+
+
+def _not_taken(declared: Column) -> InvalidFilterError:
+    fix = 'holds a value that the column cannot hold. Write it as the table shows it.'
+    return mistake('datatables_value_not_of_its_type', f'The filter on "{declared.name}" {fix}', declared)
 
 
 def _is_taken(kind: TypeDecorator[object], value: object, dialect: Dialect) -> bool:

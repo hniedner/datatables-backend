@@ -123,13 +123,21 @@ def read_by_the_app(kind: TypeEngine[object], value: object, dialect: Dialect) -
     if not isinstance(kind, TypeDecorator):
         return value
     held = read_by_the_app(variant_on(kind.load_dialect_impl(dialect), dialect), value, dialect)
-    reads = type(kind).process_result_value is not TypeDecorator.process_result_value  # pyright: ignore[reportUnknownMemberType]
-    return cast('object', kind.process_result_value(held, dialect)) if reads else held
+    return cast('object', kind.process_result_value(held, dialect)) if _reads(kind) else held
 
 
 def converts(kind: TypeDecorator[object]) -> bool:
     """Whether a ``TypeDecorator`` in ``kind`` has code of the app's for the values it is given."""
     return any(isinstance(each, TypeDecorator) and _binds(each) for each in types_within(kind))
+
+
+def reads(kind: TypeDecorator[object]) -> bool:
+    """Whether a ``TypeDecorator`` in ``kind`` has code of the app's for the values it reads."""
+    return any(isinstance(each, TypeDecorator) and _reads(each) for each in types_within(kind))
+
+
+def _reads(kind: TypeDecorator[object]) -> bool:
+    return type(kind).process_result_value is not TypeDecorator.process_result_value  # pyright: ignore[reportUnknownMemberType]
 
 
 def _binds(kind: TypeDecorator[object]) -> bool:
