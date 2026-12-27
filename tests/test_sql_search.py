@@ -14,7 +14,6 @@ from datetime import datetime
 from datetime import time as day_time
 from datetime import timedelta
 from decimal import Decimal
-import enum
 import ipaddress
 from typing import Any
 
@@ -1815,28 +1814,36 @@ def test_a_number_that_a_variant_inside_a_type_of_the_apps_holds_is_found(sessio
     assert ids(by_number.fetch_sync(request('id', 'wide', **criterion('wide', '=', '5000000000')), session)) == [1]
 
 
-class EnumSize(enum.Enum):
-    SMALL = 1
-    LARGE = 2
+class Shouted(TypeDecorator[str]):
+    """A PostgreSQL enum under a type of the app's, which writes a label from what the client sends."""
 
-
-class MembersOfText(TypeDecorator[Any]):
-    """A type of the app's that makes a member of a native enum of the text it is given."""
-
-    impl = Enum(EnumSize, name='size')
+    impl = Enum('SMALL', 'LARGE', name='dtb_test_size')
     cache_ok = True
 
-    def process_bind_param(self, value: Any, dialect: Dialect) -> EnumSize | None:
-        return None if value is None else EnumSize[value.upper()]
+    def process_bind_param(self, value: str | None, dialect: Dialect) -> str | None:
+        return None if value is None else value.upper()
 
 
-def test_text_that_a_type_of_the_apps_makes_an_enum_member_of_is_sent():
-    """PRD-D15: a native PostgreSQL enum stores a member as its label, so text the app's type makes a member of is a
-    value the column takes. Catches the member compared with the labels as it is, and the value left out."""
-    sizes = Table(
-        'dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', MembersOfText())
-    )
+class ShoutedOnPostgresql(TypeDecorator[str]):
+    """A text that is `Shouted` on PostgreSQL."""
+
+    impl = String().with_variant(Shouted(), 'postgresql')
+    cache_ok = True
+
+
+class ShoutedWithin(TypeDecorator[str]):
+    """`Shouted` under one more type of the app's."""
+
+    impl = Shouted
+    cache_ok = True
+
+
+@pytest.mark.parametrize('kind', [ShoutedOnPostgresql(), ShoutedWithin()], ids=['a-variant', 'a-type-in-a-type'])
+def test_an_enum_deeper_in_the_apps_types_is_sent_what_their_binders_are_to_convert(kind: TypeEngine[str]):
+    """PRD-D15: the type that writes the label may be the variant for the database, or stand under another of the app's.
+    Catches its binder passed over, so that the value is taken for no label and its row is not found."""
+    sizes = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', kind))
     source: Any = Compiling(postgresql.dialect())
-    table = SQLTable(sizes, [Column('id'), Column('n', fold_case=False)])
-    assert table.fetch_sync(request('id', 'n', **criterion('n', '=', 'small')), source).error is None
+    by_size = SQLTable(sizes, [Column('id'), Column('n', fold_case=False)])
+    assert by_size.fetch_sync(request('id', 'n', **criterion('n', '=', 'small')), source).error is None
     assert 'small' in source.values
