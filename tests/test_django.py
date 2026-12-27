@@ -1431,6 +1431,32 @@ def test_a_value_of_every_field_type_is_the_one_django_reads(books: None):
     assert [tuple(row[name] for name in names) for row in answer.data] == expected
 
 
+@pytest.mark.parametrize('kind', ['SmallIntegerField', 'IntegerField', 'BigIntegerField'])
+def test_the_lowest_number_of_an_integer_field_is_found(books: None, kind: str):
+    """PRD-F25 on Django's own connection: `=`, `!=`, a range, a list and a pane take the lowest number the field holds.
+    Django's psycopg 3 backend writes a value into the SQL, where `-32768::SMALLINT` is the negative of a number that is
+    no SMALLINT, so PostgreSQL refused the query. Breaks when such a value stands without parentheses before its cast."""
+    from django.db import models as db
+    from django.db.models.functions import Cast
+
+    book, bits = app().Book, {'SmallIntegerField': 16, 'IntegerField': 32, 'BigIntegerField': 64}[kind]
+    lowest = -(2 ** (bits - 1))
+    held = book.objects.get(title='Plain').pk
+    _ = book.objects.filter(pk=held).update(pages=max(lowest, -(2**31)))
+    field = getattr(db, kind)()
+    number = Cast('pages', output_field=field) * (2**32 if bits == 64 else 1)
+    kinds = {'number': db.ExpressionWrapper(number, output_field=field)}
+    table = django_table(book, [Column('id'), Column('number')], annotations=kinds)
+
+    def found(**asked: Any) -> list[int]:
+        return answered(table.fetch_sync(every('id', 'number', **asked), book.objects.all()))
+
+    others = sorted(set(book.objects.values_list('pk', flat=True)) - {held})
+    for condition, expected in (('=', [held]), ('<=', [held]), ('!=', others)):
+        assert found(**criterion('number', condition, str(lowest))) == expected
+    assert found(searchPanes={'number': [str(lowest), '5']}) == [held]
+
+
 def test_a_ranked_key_of_more_digits_than_a_decimal_key_declares_is_refused(books: None):
     """PRD-F48: `max_digits` of a `DecimalField` reaches the key's type, so a whole number no such key can be raises
     `ValueError`, and one of as many digits is taken. Breaks when the field's digits are dropped on the way, which leaves
