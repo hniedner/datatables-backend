@@ -42,6 +42,7 @@ _DEFAULT_TEXT = (
         re.IGNORECASE,
     ),
 )
+_SELECT = re.compile(r'\bselect\b', re.IGNORECASE)
 #: The most characters before a day that the forms above are looked for in
 _BEFORE = 300
 
@@ -63,16 +64,22 @@ def _quoted_days(sql: str) -> Iterator[tuple[re.Match[str], End]]:
 def _is_right(end: End, sql: str, quoted: re.Match[str]) -> bool:
     start, stop = quoted.span()
     before = sql[max(start - _BEFORE, 0) : start]
-    # At the first day the right comparisons are others: refused, as date(2, 1, 1) is as short
-    forms = (_DEFAULT_TEXT, *_RIGHT_TEXT) if end == 'last' else (_DEFAULT_TEXT,)
     alone = re.fullmatch(r"'(?:9999-12-31|0001-01-01)'", quoted[0]) is not None  # no time or zone, which may be past it
-    return alone and any(opening.search(before) and closing.match(sql, stop) for opening, closing in forms)
+    return alone and any(opening.search(before) and closing.match(sql, stop) for opening, closing in _forms(end, sql))
+
+
+def _forms(end: End, sql: str) -> tuple[tuple[re.Pattern[str], re.Pattern[str]], ...]:
+    """The forms that are right in ``sql``: none beside a subquery, by which a name may be that of what is made of the
+    day, as ``until - 1``. At the first day the right comparisons are others: refused, as date(2, 1, 1) is as short."""
+    if len(_SELECT.findall(sql)) > 1:
+        return ()
+    return (_DEFAULT_TEXT, *_RIGHT_TEXT) if end == 'last' else (_DEFAULT_TEXT,)
 
 
 def _a_day(year: str, month: str, name: str, day: str, others: str) -> re.Pattern[str]:
     """The day in every order and spelling PostgreSQL reads, wherever it stands in a text: in a list or a range, with a
     weekday, a time or a zone. ``others``: its spellings without signs, by the day of the year and as a Julian day."""
-    time = r'(?:[^a-z0-9]{1,3}[\d:.]+)?'
+    time = r'(?:[^a-z0-9]{1,3}[\d:.]+(?: [a-z]+)?)?'
     spelled = [
         f'{year}{sign}{first}{sign}{second}|{first}{sign}{second}{time}{sign}{year}'
         for named, sign in ((month, '[^a-z0-9]{1,3}'), (name, '[^a-z0-9]{0,3}'))
@@ -81,8 +88,10 @@ def _a_day(year: str, month: str, name: str, day: str, others: str) -> re.Patter
     return re.compile(rf'(?<![a-z0-9])(?:{"|".join((others, *spelled))})(?!\d)')
 
 
-_LAST = _a_day('0*9999', '12', 'dec(?:ember)?', '31', '99991231|0*9999[^a-z0-9]?365|j0*5373484')
-_FIRST = _a_day('0{2,}1', '0?1', 'jan(?:uary)?', '0?1', '00010101|0{2,}1[^a-z0-9]001|j0*1721426')
+#: The first day by its full numbers alone, as `001-001` is a code
+_LAST = _a_day('0*9999', '12', 'dec(?:ember)?', '31', '99991231|0*9999-12-30[t ]24|j0*5373484')
+_FIRST = _a_day('0001', '01', 'jan(?:uary)?', '0?1', '00010101|j0*1721426')
+_BLANKS = re.compile(r'\s+')
 
 
 def day_named(value: object) -> End | None:
@@ -91,6 +100,7 @@ def day_named(value: object) -> End | None:
 
 
 def _named_in(text: str) -> End | None:
-    if _LAST.search(text.lower()):
+    read = _BLANKS.sub(' ', text.lower())
+    if _LAST.search(read):
         return 'last'
-    return 'first' if _FIRST.search(text.lower()) else None
+    return 'first' if _FIRST.search(read) else None

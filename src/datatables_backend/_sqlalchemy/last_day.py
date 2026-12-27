@@ -38,6 +38,8 @@ from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import ExpressionClauseList
 from sqlalchemy.sql.elements import Grouping
 from sqlalchemy.sql.functions import FunctionElement
+from sqlalchemy.sql.selectable import ScalarValues
+from sqlalchemy.sql.selectable import Values
 
 from ..protocol import SchemaError
 from .compiled import compiled_once
@@ -112,8 +114,7 @@ def _unsure_value(statement: ClauseElement, dialect: Dialect) -> End | None:
     given = _values_given(statement, dialect)
     sent = {id(bind): _sent(bind, value, dialect) for bind, value in given.items()}
     held = _elements(statement)
-    hidden = any(map(is_of_the_app, held))  # what a construct of the app's writes of a value is not seen
-    right = Counter[int]() if hidden else _right_places(held, sent)
+    right = Counter[int]() if any(map(_hides, held)) else _right_places(held, sent, dialect)
     places = Counter(map(id, chain.from_iterable(map(_children, held))))
     unsure = (found.ends for each, found in sent.items() if not 0 < places[each] <= right[each])
     return next(chain.from_iterable(unsure), None)
@@ -123,10 +124,15 @@ def _children(element: ClauseElement) -> Iterable[ClauseElement]:
     return element.get_children()
 
 
-def _right_places(held: Iterable[object], sent: _Values) -> Counter[int]:
+def _hides(element: ClauseElement) -> bool:
+    """Whether a value may stand in ``element`` unseen: in a construct of the app's and in ``values()``."""
+    return is_of_the_app(element) or isinstance(element, Values | ScalarValues)
+
+
+def _right_places(held: Iterable[object], sent: _Values, dialect: Dialect) -> Counter[int]:
     """At how many places of the elements ``held`` each value is right, by its ``id()``."""
     comparisons = (cast('BinaryExpression[object]', each) for each in held if isinstance(each, BinaryExpression))
-    return Counter(chain.from_iterable(_right_in(each, sent) for each in comparisons))
+    return Counter(chain.from_iterable(_right_in(each, sent, dialect) for each in comparisons))
 
 
 def _values_given(statement: ClauseElement, dialect: Dialect) -> dict[_Bind, object]:
@@ -249,12 +255,12 @@ _TURNED: dict[object, object] = {
 }
 
 
-def _right_in(comparison: BinaryExpression[object], sent: _Values) -> Iterator[int]:
+def _right_in(comparison: BinaryExpression[object], sent: _Values, dialect: Dialect) -> Iterator[int]:
     """The ``id()`` of each value that stands in ``comparison`` where it is right for both kinds of rows."""
     left, right = _bare(comparison.left), _bare(comparison.right)
     operator = cast('object', comparison.operator)
     if _is_a_column_of_a_table(left) and operators.is_comparison(comparison.operator):
-        yield from _a_text_or_a_moment(left, right, sent)
+        yield from _a_text_or_a_moment(left, right, sent, dialect)
     if operator is operators.between_op:
         yield from _right_between(right, sent)
     elif operator in _TURNED:
@@ -264,19 +270,19 @@ def _right_in(comparison: BinaryExpression[object], sent: _Values) -> Iterator[i
 
 def _is_a_column_of_a_table(element: object) -> TypeGuard[Column[object]]:
     """Whether ``element`` is a column of a table, or of an alias of one, whose type is what the database holds: not one
-    of a subquery, a union or SQL text, which may be made of another, nor one whose type differs by database."""
+    of a subquery, a union or SQL text, which may be made of another."""
     if not isinstance(element, Column) or element.is_literal:
         return False
     table: object = element.table
     while isinstance(table, Alias):
         table = cast('object', table.element)
-    return isinstance(table, Table) and not getattr(cast('object', element.type), '_variant_mapping', None)
+    return isinstance(table, Table)
 
 
-def _a_text_or_a_moment(column: Column[object], value: object, sent: _Values) -> Iterator[int]:
+def _a_text_or_a_moment(column: Column[object], value: object, sent: _Values, dialect: Dialect) -> Iterator[int]:
     """A text beside a column of texts, and a moment beside one of moments that asyncpg does not send as infinity: these
     are no day there."""
-    if _is_no_day(sent.get(id(value), _ORDINARY), cast('object', column.type), plain=_is_plain(value)):
+    if _is_no_day(sent.get(id(value), _ORDINARY), stored_on(column.type, dialect), plain=_is_plain(value)):
         yield id(value)
 
 

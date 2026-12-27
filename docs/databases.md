@@ -54,7 +54,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   rows hold, as asyncpg reads both as the same day. So in a `base_filter`, a `scope`, the source, a child table or the
   condition of a `full_text_search` it lets through what is right for both, `until <= date.max`, `until > date.max`,
   `between(day, date.max)`, `coalesce(until, date.max) >= day`, and refuses any other form, the day written as SQL text
-  among them (there `until < '9999-12-31'` and `>=` are right for both). A user's filter counts both as that day.
+  among them (there `until < '9999-12-31'` and `>=` are right for both, and pass where the source and the limit hold no
+  subquery). A user's filter counts both as that day.
 - **Which rows are which:** SQL, a migration, psycopg and most other programs store the plain day; asyncpg stores
   `infinity`, which psycopg cannot read (`DataError`).
   On a `DateTime` column asyncpg sends `datetime.max`, 9999-12-31 23:59:59.999999, and `datetime.min` in the same way
@@ -71,7 +72,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   has a time zone. For the other end count `'0001-01-01'`, or `'0001-01-01 00:00:00'`, and `'-infinity'`.
 - **What to do:** in a limit compare with 9999-01-01, and with 0002-01-01 at the other end
   ([the guide](usage.md#a-filter-per-user-pass-it-to-fetch)), which is right for both kinds.
-- **What the library cannot see:** a day the database makes (`make_date(9999, 12, 31)`, `to_date()`), one joined from
+- **What the library cannot see:** `'infinity'`, `isfinite()` and a day after the last, as `'10000-01-01'`, which it takes as
+  meant; a day the database makes (`make_date(9999, 12, 31)`, `to_date()`), one joined from
   pieces of text, one in a view or a policy, a condition that a listener of yours adds, and an asyncpg codec of your own
   that sends the plain day, for which it refuses a limit that is right. Nor a part of the day:
   `extract('year', until) = 9999` and `until::text LIKE '9999%'` do not find a row of `infinity`. Nor another day that

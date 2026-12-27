@@ -33,6 +33,7 @@ from sqlalchemy import and_
 from sqlalchemy import bindparam
 from sqlalchemy import case
 from sqlalchemy import cast
+from sqlalchemy import column
 from sqlalchemy import event
 from sqlalchemy import exists
 from sqlalchemy import func
@@ -45,6 +46,7 @@ from sqlalchemy import text
 from sqlalchemy import tuple_
 from sqlalchemy import type_coerce
 from sqlalchemy import union_all
+from sqlalchemy import values
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import DATERANGE
 from sqlalchemy.dialects.postgresql import JSONB
@@ -85,6 +87,18 @@ LAST_MOMENT, FIRST_MOMENT = datetime.max, datetime.min
 JAN, FIFTH, SIXTH = date(2024, 1, 1), date(2024, 3, 5), date(2024, 3, 6)
 
 metadata = MetaData()
+
+
+class Code(TypeDecorator[str]):
+    """Text of the app's, as SQLModel declares every text."""
+
+    impl = String
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Dialect) -> Any:
+        return dialect.type_descriptor(String(40))
+
+
 docs = Table(
     'dtb_test_last_docs',
     metadata,
@@ -94,6 +108,7 @@ docs = Table(
     SQLColumn('at', DateTime),
     SQLColumn('at_tz', DateTime(timezone=True)),
     SQLColumn('note', String(40)),
+    SQLColumn('code', Code),
     SQLColumn('9999-12-31', Integer),
 )
 kids = Table(
@@ -158,7 +173,7 @@ def _store(session: Session, stored: str = 'plain') -> None:
         days = {'since': written(since), 'until': written(until), 'at': written(at)}
         zoned = written(at, '+00' if on_postgresql else '')
         note = LAST if key == 4 else 'kiwi'
-        session.execute(docs.insert().values(id=key, note=note, at_tz=zoned, **{LAST: key}, **days))
+        session.execute(docs.insert().values(id=key, note=note, code=note, at_tz=zoned, **{LAST: key}, **days))
     for key, doc, until in KIDS:
         session.execute(kids.insert().values(id=key, doc_id=doc, until=written(until), note='kiwi'))
 
@@ -201,12 +216,13 @@ _until, _since, _at, _at_tz = _D.until, _D.since, _D.at, _D.at_tz
 _marked, NO_END = type_coerce(_until, EndMark), date(2000, 1, 1)
 _open_end, _open_start = func.coalesce(_until, END), func.coalesce(_since, BEGIN)
 _kid_ended = select(kids.c.doc_id).where(kids.c.until < END)
+_rows = select(_D.id, _D.note).subquery()
 _made = select(_D.id, cast(_until, String).label('u'), cast(_until, DateTime).label('m')).subquery()
 _either = union_all(
     select(_D.id, _D.note).where(_D.id < 0), select(_D.id, cast(_until, String)).where(_until.is_not(None))
 ).subquery()
 _read = text('SELECT id, until::text AS note FROM dtb_test_last_docs').columns(_D.id, _D.note).subquery()
-_one, _shared = literal(END), literal(END)
+_one, _shared, _twice = literal(END), literal(END), literal(END)
 _called: Any = bindparam('called', callable_=lambda: END, type_=Date())
 type Forms = dict[str, tuple[Any, list[int]]]
 
@@ -299,7 +315,15 @@ POSTGRESQL_REFUSED: Forms = {
     ),
     'SQL text as a column': (literal_column('until::text', String) != LAST, [1, 2]),
     'a difference': ((_at - datetime(9999, 12, 31)) < timedelta(days=1), [1, 2, 3, 4]),
-    'a year of three digits': (text("since != '001-01-01'"), [2, 4]),
+    'text, a column of a subquery': (
+        text("id IN (SELECT id FROM (SELECT id, until - 1 AS until FROM dtb_test_last_docs) o WHERE until < '9999-12-31')"),
+        [1, 2, 3, 4],
+    ),
+    'a value in values() too': (
+        and_(_until <= _twice, _until.not_in(select(values(column('v', Date), name='v').data([(_twice,)]).c.v))),
+        [1, 2],
+    ),
+    'text with a zone before the year': (text("until != '31 Dec 23:59 UTC 9999'"), [1, 2]),
     'a Julian day': (text("until <> 'J5373484'"), [1, 2]),
     'text, a backslash before': (text(r"note <> E'it\'s' AND until != '9999-12-31'"), [1, 2]),
     'text, a comment in a comment': (text("id > 0 /* a /* b */ it's */ AND until != '9999-12-31'"), [1, 2]),
@@ -369,6 +393,12 @@ ANSWERED: Forms = {
     'text: a comment': (text("id < 3 /* no end is '9999-12-31' */"), [1, 2]),
     'text: a name': (text('"9999-12-31" < 3'), [1, 2]),
     'text: a postcode': (text("note <> '110001' AND id < 3"), [1, 2]),
+    'a code in SQL text': (text("note <> '001-001' AND note <> '0001-001' AND id < 3"), [1, 2]),
+    'a code beside a column of a subquery': (
+        _D.id.in_(select(_rows.c.id).where(_rows.c.note != '01-01-001')),
+        [1, 2, 3, 4, 5],
+    ),
+    'a text beside a type of the app over text': (_D.code != LAST, [1, 2, 3, 5]),
     'a postcode in a function': (and_(func.trim(_D.note) != '110001', _D.id < 3), [1, 2]),
     'text: a later day of that year': (text("until < '9999-12-30' AND id < 3"), [1, 2]),
     'text: a number': (text('id < 3 AND id <> 9999'), [1, 2]),
@@ -412,7 +442,7 @@ async def test_a_limit_that_is_wrong_for_one_kind_of_rows_is_refused_through_asy
     await async_session.run_sync(_store)
     message = await _refusal(async_session, _table(), scope=REFUSED[form][0])
     advice, other = 'date(9999, 1, 1)', 'date(2, 1, 1)'
-    assert (other if form in REFUSED_FIRST or form == 'a year of three digits' else advice) in message
+    assert (other if form in REFUSED_FIRST else advice) in message
 
 
 _ended = kids.c.until != END
