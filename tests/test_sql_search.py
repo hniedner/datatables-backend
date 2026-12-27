@@ -1847,3 +1847,30 @@ def test_an_enum_deeper_in_the_apps_types_is_sent_what_their_binders_are_to_conv
     by_size = SQLTable(sizes, [Column('id'), Column('n', fold_case=False)])
     assert by_size.fetch_sync(request('id', 'n', **criterion('n', '=', 'small')), source).error is None
     assert 'small' in source.values
+
+
+class Unsaid(UserDefinedType[str]):
+    """A type of the app's that does not say which Python type it reads as, as none did before SQLAlchemy 2.1."""
+
+    cache_ok = True
+
+    @property
+    def python_type(self) -> type[str]:
+        raise NotImplementedError
+
+    def get_col_spec(self, **_: Any) -> str:
+        return 'VARCHAR(10)'
+
+
+def test_a_column_whose_type_names_no_python_type_is_matched_as_its_text(session: Session):
+    """SPEC-F9.22: catches the type's `NotImplementedError` raised to the caller in place of the matching row."""
+    tags = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('kind', Unsaid()),
+    )
+    tags.create(session.connection())
+    session.execute(tags.insert(), [{'id': 1, 'kind': 'ash'}, {'id': 2, 'kind': 'oak'}])
+    table = SQLTable(tags, [Column('id'), Column('kind')])
+    assert ids(table.fetch_sync(request('id', 'kind', **criterion('kind', '=', 'oak')), session)) == [2]

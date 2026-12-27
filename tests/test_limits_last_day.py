@@ -722,7 +722,8 @@ async def test_the_refusal_names_the_argument_and_what_to_write_wherever_the_lim
     await async_session.run_sync(_store)
     table, given, argument = PLACES[place]
     message = await _refusal(async_session, table(), **given)
-    assert [part for part in (argument, 'may show', 'hide', 'date(9999, 1, 1)') if part not in message] == [], message
+    named = (f'{argument} compares', 'may show', 'hide', 'date(9999, 1, 1)')
+    assert [part for part in named if part not in message] == [], message
     assert 'secret-word' not in message
 
 
