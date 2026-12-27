@@ -413,6 +413,7 @@ REFUSED_FIRST: Forms = {
     '== BEGIN': (_since == BEGIN, [1, 3]),
     '<= BEGIN': (_since <= BEGIN, [1, 3]),
     'DateTime > min': (_at > FIRST_MOMENT, [2, 3, 4]),
+    'DateTime not_in min': (_at.not_in([FIRST_MOMENT]), [2, 3, 4]),
     "text != '0001-01-01'": (text("since != '0001-01-01'"), [2, 4]),
 }
 #: As PostgreSQL alone reads it
