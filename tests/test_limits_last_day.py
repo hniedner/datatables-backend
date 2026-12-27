@@ -15,6 +15,7 @@ from datetime import date
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
+from enum import IntFlag
 import operator
 from random import Random
 import time
@@ -284,6 +285,13 @@ class DayBefore(TypeDecorator[date]):
 
     def bind_expression(self, bindparam: Any) -> Any:
         return cast(bindparam, Date) - 1
+
+
+class Right(IntFlag):
+    """What a user of the app may do."""
+
+    READ = 1
+    WRITE = 2
 
 
 class Trimmed(TypeDecorator[str]):
@@ -733,6 +741,7 @@ ANSWERED: Forms = {
 }
 POSTGRESQL_ANSWERED: Forms = {
     'beside a pattern': (and_(_until <= END, _D.note.regexp_match('^k')), [1, 2, 3]),
+    'a member of a flag, which holds itself': (and_(_until <= END, _D.id == Right.READ), [1]),
     'beside an array': (and_(_until <= END, _D.id == func.any(array([1, 3]))), [1, 3]),
     '<= the last moment in a zone': (
         _at_tz <= datetime(9999, 12, 31, 18, 59, 59, 999999, timezone(timedelta(hours=-5))),

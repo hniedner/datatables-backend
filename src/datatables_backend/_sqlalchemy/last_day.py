@@ -295,13 +295,18 @@ class _SizedIterable(Protocol):
     def __iter__(self) -> Iterator[object]: ...
 
 
-def _items(value: object) -> Iterator[object]:
-    """``value``, or what an array, a composite or a range holds, at any depth."""
-    held = _held_in(value)
+#: How deep an array of arrays or a composite in one is read: PostgreSQL's arrays have at most 6 dimensions
+_DEEPEST = 8
+
+
+def _items(value: object, depth: int = _DEEPEST) -> Iterator[object]:
+    """``value``, or what an array, a composite or a range holds. No deeper than ``depth``, as a value may hold itself:
+    a member of an ``enum.IntFlag`` does."""
+    held = _held_in(value) if depth else None
     if held is None:
         yield value
     else:
-        yield from chain.from_iterable(map(_items, held))
+        yield from chain.from_iterable(_items(each, depth - 1) for each in held)
 
 
 def _held_in(value: object) -> Iterable[object] | None:
