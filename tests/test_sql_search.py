@@ -658,6 +658,15 @@ def test_search_text_over_the_word_bound_is_counted_with_no_column_to_search(ses
     assert refused(response, 'too_many_words')
 
 
+def test_a_day_after_the_last_day_is_answered_before_a_search_box_with_no_column_to_search(session: Session):
+    """PRD-E3: no column to search is a mistake of step 4, so the day of step 3 is answered though it is read
+    last."""
+    unmarked: dict[str, dict[str, Any]] = {name: {'searchable': False} for name in ALL}  # read by the search box only
+    body = {**glob('x'), **criterion('born', '>', '9999-12-31')}
+    response = table.fetch_sync(request(*ALL, flags=unmarked, **body), session)
+    assert refused(response, 'invalid_date')
+
+
 def test_a_trailing_blank_is_part_of_the_text_a_substring_condition_matches(session: Session):
     """SPEC-F11.10 (#263): PRD-F11 matches a substring, so a blank at the end of a stored value counts: `ends` `a`
     finds `a` but not `a `, and `contains` and `ends` a blank find the two values that end in one. SQL Server's LIKE
