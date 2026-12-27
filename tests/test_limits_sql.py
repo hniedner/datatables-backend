@@ -557,8 +557,19 @@ NAMED: dict[str, Any] = {
 }  # fmt: skip
 
 
+def left_alone(limit: Limit | None) -> Limit | None:
+    """What SQLAlchemy makes of ``limit``: one condition without parentheses where only it stays beside `true()` in an
+    `and_()`, or beside `false()` in an `or_()`."""
+    if limit is None or isinstance(limit, str):
+        return limit
+    parts: Any = [left_alone(each) for each in limit[1:]]
+    stay = [each for each in parts if each != {'and': 'true', 'or': 'false'}.get(limit[0])]
+    return stay[0] if limit[0] != 'not' and len(stay) == 1 else (limit[0], *parts)
+
+
 def opens(limit: Limit | None) -> bool:
-    """Whether ``limit`` holds an OR in text beside another condition, or in a `not_()`."""
+    """Whether ``limit``, as SQLAlchemy writes it, holds an OR in text beside another condition, or in a `not_()`."""
+    limit = left_alone(limit)
     if limit is None or isinstance(limit, str):
         return limit in OPEN_INSIDE
     wide = OPEN | ({'a type'} if limit[0] == 'not' else set[str]())  # which an `and_()` puts in parentheses itself
@@ -1005,6 +1016,9 @@ FAULTS = {
     'ranked beside text': Case(replace(UNFILTERED, ranked=[2, 1, 13]), SEEDS, 'alias', None, ('text with an or', None)),
     'text inside a limit': Case(
         UNFILTERED, SEEDS, 'table', None, (('and', 'text with an or', 'a boolean'), ('not', 'a literal column'))
+    ),
+    'a condition left alone in an or': Case(
+        UNFILTERED, SEEDS, 'table', None, ('tenant 1', ('not', ('or', 'false', 'a type')))
     ),
     'one name in two limits': Case(
         UNFILTERED, SEEDS, 'subquery', 'a named value', ('the same name in text', 'a value by params')
