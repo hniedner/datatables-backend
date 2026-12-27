@@ -88,9 +88,9 @@ def _a_day(year: str, month: str, name: str, day: str, others: str) -> re.Patter
     return re.compile(rf'(?<![a-z0-9])(?:{"|".join((others, *spelled))})(?!\d)')
 
 
-#: The first day by its full numbers alone, as `001-001` is a code
+#: The first day by its full numbers, or with slashes, as .NET writes its first date: `001-001` is a code
 _LAST = _a_day('0*9999', '12', 'dec(?:ember)?', '31', '99991231|0*9999-12-30[t ]24|j0*5373484')
-_FIRST = _a_day('0001', '01', 'jan(?:uary)?', '0?1', '00010101|j0*1721426')
+_FIRST = _a_day('0001', '01', 'jan(?:uary)?', '0?1', '00010101|0?1/0?1/0001|0001/0?1/0?1|j0*1721426')
 _BLANKS = re.compile(r'\s+')
 
 

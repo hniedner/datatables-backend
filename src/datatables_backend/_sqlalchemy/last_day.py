@@ -48,6 +48,7 @@ from .last_day_text import days_in_text
 from .open_text import is_of_the_app
 from .sent import sent_as
 from .shared_names import QUERY_TEXT
+from .stored import defines
 from .stored import stored_on
 
 if TYPE_CHECKING:
@@ -279,9 +280,14 @@ def _is_a_column_of_a_table(element: object) -> TypeGuard[Column[object]]:
     return isinstance(table, Table)
 
 
+_WRITES_SQL = frozenset(('bind_expression', 'column_expression'))
+
+
 def _a_text_or_a_moment(column: Column[object], value: object, sent: _Values, dialect: Dialect) -> Iterator[int]:
     """A text beside a column of texts, and a moment beside one of moments that asyncpg does not send as infinity: these
-    are no day there."""
+    are no day there. A type of the app's that writes SQL around its text may make a day of it."""
+    if defines(column.type, _WRITES_SQL):
+        return
     if _is_no_day(sent.get(id(value), _ORDINARY), stored_on(column.type, dialect), plain=_is_plain(value)):
         yield id(value)
 

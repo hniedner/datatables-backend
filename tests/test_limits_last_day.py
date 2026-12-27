@@ -121,6 +121,19 @@ kids = Table(
 )
 
 
+class AsDay(TypeDecorator[str]):
+    """Text of the app's that the database is told to read as a day."""
+
+    impl = String
+    cache_ok = True
+
+    def bind_expression(self, bindparam: Any) -> Any:
+        return cast(bindparam, Date)
+
+
+_by_text = Table(docs.name, MetaData(), SQLColumn('id', Integer), SQLColumn('until', AsDay)).alias('by_text')
+
+
 class Doc:
     id: Any = None
     kids: Any = None
@@ -271,6 +284,10 @@ REFUSED_FIRST: Forms = {
     'DateTime > min': (_at > FIRST_MOMENT, [2, 3, 4]),
     "text != '0001-01-01'": (text("since != '0001-01-01'"), [2, 4]),
 }
+#: As PostgreSQL alone reads it
+POSTGRESQL_FIRST: Forms = {
+    "text != '1/1/0001'": (text("since != '1/1/0001'"), [2, 4]),
+}
 #: By the day as SQL text
 REFUSED_TEXT: Forms = {
     'text !=': (text("until != '9999-12-31'"), [1, 2]),
@@ -336,6 +353,10 @@ POSTGRESQL_REFUSED: Forms = {
     'text in two casts': (_until != cast(cast(LAST, String), Date), [1, 2]),
     'order of arrays': (array([_until]) > literal([END], ARRAY(Date)), [5]),
     'a condition of a relationship': (_D.id.in_(select(Doc.id).join(Doc.lasting)), [1, 2, 4]),
+    'a column of a type that reads its text as a day': (
+        _D.id.in_(select(_by_text.c.id).where(_by_text.c.until != LAST)),
+        [1, 2],
+    ),
     'cast of a text': (_until != cast(literal('9999-12-31', String), Date), [1, 2]),
     'text() with a text': (text('until != CAST(:e AS DATE)').bindparams(e='9999-12-31'), [1, 2]),
     'array': (_until == func.any(literal([END, SIXTH], ARRAY(Date))), [2, 3, 4]),
@@ -408,7 +429,7 @@ POSTGRESQL_ANSWERED: Forms = {
     'text < ::date': (text("until < '9999-12-31'::date"), [1, 2]),
     'text >= CAST': (text("until >= CAST('9999-12-31' AS DATE)"), [3, 4]),
 }
-REFUSED = REFUSED_LAST | REFUSED_FIRST | REFUSED_TEXT | POSTGRESQL_REFUSED | ZONELESS
+REFUSED = REFUSED_LAST | REFUSED_FIRST | REFUSED_TEXT | POSTGRESQL_REFUSED | POSTGRESQL_FIRST | ZONELESS
 
 # -- the tests ---
 
@@ -442,7 +463,7 @@ async def test_a_limit_that_is_wrong_for_one_kind_of_rows_is_refused_through_asy
     await async_session.run_sync(_store)
     message = await _refusal(async_session, _table(), scope=REFUSED[form][0])
     advice, other = 'date(9999, 1, 1)', 'date(2, 1, 1)'
-    assert (other if form in REFUSED_FIRST else advice) in message
+    assert (other if form in REFUSED_FIRST | POSTGRESQL_FIRST else advice) in message
 
 
 _ended = kids.c.until != END
@@ -647,7 +668,7 @@ async def test_every_other_driver_answers_the_same_limits(session: Session, asyn
         pytest.skip('asyncpg refuses these limits; the sync driver of this leg answers them')
     forms = REFUSED_LAST | REFUSED_FIRST | REFUSED_TEXT | ANSWERED
     if session.get_bind().dialect.name == 'postgresql':
-        forms |= POSTGRESQL_REFUSED | POSTGRESQL_ANSWERED
+        forms |= POSTGRESQL_REFUSED | POSTGRESQL_FIRST | POSTGRESQL_ANSWERED
     if mode == 'sync':
         _store(session)
         assert await _wrong(session, forms) == {}
