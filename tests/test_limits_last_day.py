@@ -621,10 +621,7 @@ ANSWERED: Forms = {
     'in or_': (or_(_until > END, _D.id == 5), [5]),
     'beside a comparison of two columns': (and_(_until <= END, _until > _since), [1, 2, 3, 4]),
     'beside a comparison without a column': (and_(_until <= END, func.current_date() > date(2020, 1, 1)), [1, 2, 3, 4]),
-    'beside a list for a function of a column': (
-        and_(_until <= END, func.lower(_D.note).in_(['kiwi', 'plum'])),
-        [1, 2, 3],
-    ),
+    'beside a list for a column as text': (and_(_until <= END, cast(_D.id, String).in_(['1', '3', '5'])), [1, 3]),
     'beside a moment for a day': (and_(_until <= END, _since > datetime(2024, 6, 1)), [4]),
     'beside today between two days': (
         and_(_until <= END, func.current_date().between(date(2020, 1, 1), date(9000, 1, 1))),
