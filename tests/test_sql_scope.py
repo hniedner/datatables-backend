@@ -11,8 +11,10 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import datetime
+import enum
 from functools import reduce
 from itertools import product
+import json
 import operator
 from pathlib import Path
 import re
@@ -120,6 +122,7 @@ from .conftest import OLD_NAMES
 from .conftest import AsyncStore
 from .conftest import Store
 from .conftest import VecEngines
+from .conftest import criterion
 from .conftest import nearest
 from .conftest import ranking
 from .conftest import request
@@ -1003,6 +1006,20 @@ def test_the_message_for_a_mapped_class_names_the_way_to_its_own_rows(db: Databa
         for each in (select(Manager).subquery(), Manager.__table__)
     ]
     assert shown == [[2], [1, 2]]
+
+
+@pytest.mark.parametrize('how', ['a class that shares its table', 'a subquery joined by its column'])
+def test_an_or_of_a_select_that_a_limit_reads_is_refused(db: Databases, how: str):
+    """PRD-F31: SQLAlchemy adds a subclass's own condition beside the one of its `select()`, and shows of a joined
+    subquery its column alone. Catches the `OR` in either not found, and rows shown that the limit leaves out."""
+    either = text('id = 1 OR id = 2')
+    if how == 'a class that shares its table':
+        limit = people.c.id.in_(select(Manager.id).where(either))
+    else:
+        joined = select(people.c.id.label('found')).where(either, people.c.tenant > 0).subquery()
+        limit = people.c.id == joined.c.found
+    with pytest.raises(SchemaError, match='holds SQL text with an OR beside another condition'):
+        table_of(people).fetch_sync(request('id'), db.session, scope=limit)
 
 
 #: Documents of two tenants, numbered by each from 1, and their chunks, each of one reader
@@ -3979,6 +3996,55 @@ def test_a_value_the_driver_takes_as_an_object_of_its_own_is_in_the_cache_key(db
     db.sent.clear()
     _ = _shown(table, db.session, scope=literal(b'a', LargeBinary) == literal(b'a', LargeBinary))
     assert sum('count(' in each for each in db.sent) == 1  # the filtered count alone
+
+
+def test_a_list_whose_name_the_driver_cannot_take_keeps_its_total(db: Databases):
+    """PRD-C15: SQLAlchemy sends a name with a dot under another. Catches the list looked up by the one and held by the
+    other, which raises."""
+    table = _cached()
+    for given in ([1], [1, 2], [1]):
+        limit = people.c.id.in_(bindparam('org.id', given, expanding=True))
+        assert _shown(table, db.session, scope=limit)[0] == len(given)
+
+
+def test_an_engines_serializer_is_asked_for_json_alone(db: Databases):
+    """PRD-C15: catches the engine's `json_serializer` called for a value that is no JSON, as bytes, which raises in one
+    that takes JSON objects alone."""
+
+    def objects_alone(given: object) -> str:
+        assert isinstance(given, dict)
+        return json.dumps(given)
+
+    engine = create_engine('sqlite://', json_serializer=objects_alone)
+    values = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True))
+    table = SQLTable(values, [Column('id')], total_cache=TotalCache(60))
+    with Session(engine) as session:
+        values.create(session.connection())
+        session.execute(values.insert(), [{'id': 1}])
+        limit = literal(b'a', LargeBinary) == literal(b'a', LargeBinary)
+        assert table.fetch_sync(request('id'), session, scope=limit).recordsTotal == 1
+    engine.dispose()
+
+
+def test_a_member_of_an_enum_that_a_type_of_the_apps_returns_is_sent():
+    """PRD-D15: over a native PostgreSQL enum of a Python `Enum`, a type of the app's may return a member, which is stored
+    under its label. Catches the member compared with the labels as it is, and the value left out."""
+
+    class Size(enum.Enum):
+        SMALL = 1
+
+    class Upper(TypeDecorator[str]):
+        impl = SQLEnum(Size, name='size')
+        cache_ok = True
+
+        def process_bind_param(self, value: str | None, dialect: Dialect) -> Any:
+            return None if value is None else Size[value.upper()]
+
+    sizes = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', Upper()))
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(sizes, [Column('id'), Column('n', fold_case=False)])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '=', 'small')), source).error is None
+    assert 'small' in source.values
 
 
 def test_a_value_that_is_a_tuple_keeps_its_cache(db: Databases):

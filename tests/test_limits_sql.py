@@ -1295,6 +1295,40 @@ def test_a_construct_that_a_later_sqlalchemy_brings_is_read_by_the_sql_it_gives(
         shown(leg, and_(Later(), docs.c.tenant == 1))
 
 
+#: SQL texts whose `OR` stands outside every parenthesis, as some database reads them
+OUTSIDE = {
+    'behind a quote that a backslash may end': r"s <> '\') OR (1 = 1",
+    'an xor, which MySQL has': 'tenant = 1 XOR owner = 1',
+    'behind a pair': '(tenant = 1) OR owner = 1',
+    'behind a pair of full width, which Oracle reads': '\uff08tenant = 1\uff09 OR owner = 1',
+    'behind a parenthesis closed in full width': 'tenant = (1\uff09 OR owner = 1',
+}
+#: SQL texts that end no condition around them
+INSIDE = {
+    'an or in a pair of full width': '\uff08tenant = 1 OR owner = 1\uff09',
+    'a pair closed in full width': "(tenant = 1\uff09 AND s = 'a'",
+    'a pair around a quote with a backslash': r"(s <> 'a\b')",
+    'a comment ended by a line break': 'id > 1 -- mine\n',
+    'a comment over two lines': 'id > 1 /* this or\n that */',
+    'a name that ends in or behind a letter beyond ASCII': 'se\u00f1or = 1',
+    'such a name behind a quote with a backslash': "s <> 'a\\b' AND se\u00f1or = 1",
+}
+
+
+@pytest.mark.parametrize('sql', OUTSIDE.values(), ids=OUTSIDE)
+def test_an_or_outside_every_parenthesis_is_refused_when_the_table_is_built(sql: str):
+    """PRD-F31: catches the `OR` taken for one inside parentheses, a quote or a comment, and the rows that the other
+    conditions leave out shown."""
+    with pytest.raises(SchemaError, match='holds SQL text with an OR beside another condition'):
+        SQLTable(docs, [Column('id')], base_filter=and_(text(sql), docs.c.id > 0))
+
+
+@pytest.mark.parametrize('sql', INSIDE.values(), ids=INSIDE)
+def test_sql_text_that_ends_no_condition_is_taken(sql: str):
+    """PRD-F31: catches a right limit refused, so that the app cannot be built."""
+    SQLTable(docs, [Column('id')], base_filter=and_(text(sql), docs.c.id > 0))
+
+
 def test_a_value_given_by_a_callable_is_read_after_a_plain_one(leg: Leg):
     """PRD-F31: `bindparam('id', callable_=...)` limits as the value it gives, also where the same condition with a plain
     value was sent before. Catches SQLAlchemy's kept statement used for it: NULL is sent, and `is_distinct_from` shows
@@ -1389,3 +1423,16 @@ def test_what_the_engines_json_serializer_makes_of_a_value_is_in_the_cache_key(s
         totals.append(table.fetch_sync(request('id'), asked, scope=limit).recordsTotal)
     engine.dispose()
     assert totals == [1, 2, 1, 1]
+
+
+def test_a_json_value_keeps_its_total_on_an_engine_without_a_serializer_of_its_own(session: Session):
+    """PRD-C15 on psycopg 3, whose driver writes the JSON itself: with no `json_serializer` of the engine's there is
+    nothing to ask for what it writes. Catches the missing one called, which raises."""
+    if session.get_bind().dialect.driver != 'psycopg':
+        pytest.skip('only psycopg is handed the JSON as an object of its own')
+    rows = Table('dtb_test_limits_json', MetaData(), SQLColumn('id', Integer, primary_key=True, autoincrement=False))
+    rows.create(session.connection())
+    session.execute(rows.insert(), [{'id': 1}, {'id': 2}])
+    table = SQLTable(rows, [Column('id')], total_cache=TotalCache(600))
+    limit = rows.c.id <= cast(literal({'most': 1}, postgresql.JSONB())['most'].astext, Integer)
+    assert [table.fetch_sync(request('id'), session, scope=limit).recordsTotal for _ in range(2)] == [1, 1]
