@@ -303,6 +303,7 @@ REFUSED_LAST: Forms = {
     'tuple': (tuple_(_D.id, _until).in_([(3, END), (2, END)]), [3]),
     'case': (case((_until == END, 1), else_=0) == 0, [1, 2, 5]),
     'nullif': (func.nullif(_until, END).is_not(None), [1, 2]),
+    'nullif > day': (func.nullif(_until, END) > FIFTH, [2]),
     'coalesce < END': (_open_end < END, [1, 2]),
     'one coalesce, right and wrong': (and_(_open_end >= SIXTH, _open_end != _last_held), [2]),
     'one coalesce, wrong and right': (and_(_open_end != _last_held, _open_end >= SIXTH), [2]),
