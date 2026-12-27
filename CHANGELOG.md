@@ -5,13 +5,30 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
-**Upgrade impact:** through asyncpg, a limit of yours that compares with the last or the first day there is (`date.max`, 9999-12-31, `date.min`, `datetime.max`, `datetime.min`), wherever the day stands in it and also as SQL text, raises `SchemaError` now, but for the few comparisons named below. So does `coalesce(until, datetime.max) >= day` of a `Date` column, though it is right: write `date.max` there. Every other driver answers as before.
+**A security release, of fixes alone.** It closes ways in which a limit of yours (`base_filter`, `scope`) could show rows that it is to hide: with the last day there is, 9999-12-31, through asyncpg, and limits that are always true. Some limits that ran with 2.8.2 are refused therefore. This list comes first, as an app pinned to 2.8 gets this release without asking for it.
 
-### Refused now
+### What worked with 2.8.2 and is refused or answered differently now
 
-- **PostgreSQL through asyncpg: `docs.c.until < date(9999, 12, 31)`, `!=`, `==`, `in_()` and their like in a `base_filter`, a `scope`, the source, a child table or the condition of a `full_text_search`.** asyncpg sends that day as `infinity`, so the limit could show the rows it is to hide. **Write `date(9999, 1, 1)`**: `<` for what has ended, `>=` for what is open; at the other end `date(2, 1, 1)`. `until <= date.max`, `until.between(day, date.max)` and `coalesce(until, date.max) >= day` of a table's column are right and stay; in SQL text every limit with the day is refused, also a right one: write `'9999-01-01'` there. The check runs at the first request, and an app's tests on SQLite do not find it: run each table once through asyncpg, as each kind of user. [All of it](docs/databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity).
-- `scope=literal(1, Boolean)`, which shows every row, as `literal(True)` is.
-- In a `MongoTable`, more limits that every document meets: an `$expr` of `$mergeObjects`, `$arrayToObject`, `$allElementsTrue` of an empty list or `$not` of `False`, and a `$jsonSchema` without a rule.
+| With 2.8.2 | Now | What to do | Why in a patch |
+| --- | --- | --- | --- |
+| PostgreSQL through **asyncpg**: a limit that compares with `date.max`, `date.min`, `datetime.max` or `datetime.min` by `<`, `!=`, `not_in()` and their like, as `until < date.max` | `SchemaError` at a request | `until < date(9999, 1, 1)` for what has ended, `>=` for what is open; `date(2, 1, 1)` at the other end | closes a security hole: rows to be hidden were shown |
+| The same day in such a limit within SQL text, a NOT, a CASE, a subquery, a function, a source, a child table or the condition of a `full_text_search`, also where it was right | `SchemaError` at a request | the same; in SQL text `'9999-01-01'` | the same: the library cannot tell the right ones |
+| `scope=literal(1, Boolean)`, which shows every row | `SchemaError` | `None` for no limit | closes a security hole |
+| `MongoTable`: a limit that every document meets, as an `$expr` of `$mergeObjects`, `$arrayToObject`, `$allElementsTrue` of an empty list, `$anyElementTrue` of `[True]` or `$not` of `False`, or a `$jsonSchema` that asks for nothing or for an object | `SchemaError` | `None` for no limit | closes a security hole |
+| A total or a list kept in a shared store, where a limit holds a JSON value and the engine is psycopg's | counted anew once after the upgrade | nothing | closes a security hole: two users could share a total |
+| SQLite: a search, `=` or a list by `12:30:00.000000` found the `Time` that the table shows as `12:30:00` | it finds none | ask for the text that the table shows | corrects a wrong answer |
+| OpenSearch, Elasticsearch: the order by a column with `number='integer'` mixed rows without a value with -2147483648; decimals in the field were ordered by their fractions | rows without a value come below; decimals are ordered as whole numbers; a field mapped as `keyword` is searched twice for each sorted request | declare `number` as the field is mapped | corrects a wrong answer |
+| A filter for a fraction on your own type over an integer, as cents: `= 1.25` found nothing, `> 1.25` nearly every row | what the table shows; where the type raises a `ValueError` for the fraction, `invalid_filter`; an amount too large for the column is `invalid_number` | nothing | corrects a wrong answer |
+| Your own type over a `Uuid(as_uuid=False)`: `!= abc`, a text that is no UUID, found every row, and failed on PostgreSQL | `invalid_filter`, as on a plain `Uuid` | nothing | one rule on every database |
+| `DjangoTable`: an unreachable MySQL, an expression that the server does not have, or wrong SQL text of a default manager failed when the table was built | it fails at the first request | ask each table once in your tests | building a table asks no server, as the guide says |
+
+**The check for the last day runs at a request, only through asyncpg, and an app's tests on SQLite do not find it:** run each table once through asyncpg, as each kind of user.
+
+**These go on as before:** `until == date.max`, `until.in_([date.max])` and `until >= date.max` (at the other end `since == date.min`, `since <= date.min`), alone as a limit or joined by `and_()` and `or_()`, as `or_(until.is_(None), until == date.max)`. They are right where asyncpg stored the rows, and leave out the rows that hold the plain day, which SQL and other drivers store. The log says so once for each table, by the new WARNING `datatables_limit_misses_the_last_day`; `until >= date(9999, 1, 1)` finds both. `until <= date.max`, `until.between(day, date.max)` and `coalesce(until, date.max) >= day` are right for both and stay. [All of it](docs/databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity).
+
+**Upgrade impact:** the table above. Every other driver than asyncpg answers a limit with the last day as before.
+
+**Security:** this release completes the fix of [GHSA-5gm9-f46w-397w](https://github.com/hniedner/datatables-backend/security/advisories/GHSA-5gm9-f46w-397w) for the last day there is; the advisory names what to write until you upgrade.
 
 ### Fixed
 
@@ -20,7 +37,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - A number is held against the range of the type that a variant inside a `TypeDecorator` stores, where that is the wider one.
 - SQL: a filter for a text that a `TypeDecorator` of yours does not take, for which its `process_bind_param` raises `ValueError`, as SQLAlchemy's GUID recipe does of a text that is no UUID, is answered `invalid_filter`. The request failed.
 - SQL: a filter with a fraction on a `TypeDecorator` of yours over an integer, as an amount kept as whole cents, finds what the table shows. `= 1.25` found nothing and `> 1.25` every row, while `> 1` was right. An amount too large for the column is answered `invalid_number`.
-- SQL: a filter for a day works on a `TypeDecorator` of yours that keeps moments of UTC in a `DateTime` column without a time zone, as `TZDateTime` of SQLAlchemy's guide. The request failed, or, where the type itself reads a moment without a zone in the process's zone, the day was moved by it. A day or a number that such a type refuses with a `ValueError` is answered `invalid_filter`.
+- SQL: a filter for a day works on a `TypeDecorator` of yours that raises for a moment without a time zone, as `TZDateTime` of SQLAlchemy's guide. The request failed. A day or a number that such a type refuses with a `ValueError` is answered `invalid_filter`.
 - `DjangoTable` on PostgreSQL with psycopg 3: a filter for the smallest number of a column's type works.
 - `DjangoTable` on MySQL and MariaDB: a table with an annotation that aggregates, as `Count('orders')`, opened a connection while it was built. In an async app the first request to each new process failed with `SynchronousOnlyOperation`, and with the database down the module could not be imported. No table asks a server while it is built now, on PostgreSQL neither, where an annotation whose SQL turns on the server's version did. **2.8.2 and earlier have this too. Until you upgrade,** build such a table at its first use: a function with `functools.cache` that returns the table, called in the view, in an async view as `await sync_to_async(orders_table)()`. What only the server's answer shows to be impossible, as an annotation of `UUID7` on MySQL, is refused at the first request now, not while the table is built.
 - `DjangoTable`: a QuerySet that compares a count or a window function with an empty list shows no row, in place of Django's `EmptyResultSet`.
@@ -33,6 +50,8 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Known limits
 
+- **A filter for a day on a `TypeDecorator` of yours that calls `astimezone()` on a moment without a zone,** in a process whose zone is not UTC: the day is moved by that zone, as in earlier releases. Let the type raise for such a moment or take it for UTC. [More](docs/databases.md#a-day-on-a-type-of-your-own-over-a-datetime).
+- `options=True` on a column whose type gives members of a plain `Enum` raises a `TypeError` at the first request, as members have no order. An integer type with a narrower variant for a database that has true ranges is held to the wider one, so a filter for a number between the two fails the request.
 - **A number of 27 or more digits, on a `TypeDecorator` of yours over a `Numeric` that rounds to two places with `Decimal.quantize`:** Python raises `decimal.InvalidOperation` in your type, and the request fails, in earlier releases too. Raise a `ValueError` from it in `process_bind_param`, and the filter is answered `invalid_filter`.
 - **A number with more decimal places than the column, on a `TypeDecorator` of yours over a `Numeric`, through asyncpg:** it is rounded on its way, as with SQLAlchemy alone and in every earlier release. On two places a user's filter `= 1.255` finds 1.26 and `> 1.255` misses it; `1.25` is right, and so is every number on a plain `Numeric` column. Where users ask with more places, build the table on a source that reads the column as a plain one: `rows = select(items.c.id, type_coerce(items.c.price, Numeric(12, 2)).label('price')).subquery()`, then `SQLTable(rows, ...)`. [All of it](docs/databases.md#a-number-on-a-type-of-your-own-over-a-numeric-may-be-rounded-on-its-way).
 

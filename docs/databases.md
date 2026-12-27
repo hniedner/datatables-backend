@@ -47,21 +47,25 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 ### asyncpg sends the day 9999-12-31 as `infinity`
 
-- **What you see:** `SchemaError` for a limit of yours that compares with that day. asyncpg writes Python's `date.max`,
+- **What you see:** `SchemaError` for a limit of yours that compares with that day and could show too many rows. asyncpg writes Python's `date.max`,
   9999-12-31, as PostgreSQL's `infinity`, and `date.min`, 0001-01-01, as `-infinity`, whoever calls it. `infinity` is
   after every day, so a `Date` column that holds the plain day never equals it: with SQLAlchemy alone
   `until < date(9999, 12, 31)` shows rows it is to hide, without an error. The library cannot tell which of the two your
   rows hold, as asyncpg reads both as the same day. So in a `base_filter`, a `scope`, the source, a child table or the
   condition of a `full_text_search` it refuses every limit that holds the day, wherever it stands and also in SQL text
-  or a comment there. Only these comparisons of a table's own `Date` column pass, each right for both kinds, and the
+  or a comment there. One kind passes with a WARNING, as it can only miss rows: `until == date.max`, `until.in_([date.max])` and
+  `until >= date.max` of a table's own column (`since == date.min`, `since <= date.min` at the other end), alone as the
+  `base_filter` or the `scope` or joined there by `and_()` and `or_()`, as in `or_(until.is_(None), until == date.max)`. They find
+  the rows that asyncpg stored and leave out those that hold the plain day; the log says so once for each table and
+  argument (`datatables_limit_misses_the_last_day`). Apart from these, only these comparisons of a table's own `Date` column pass, each right for both kinds, and the
   same with `datetime.max` and `datetime.min` for a `DateTime` column, with `tzinfo=UTC` where it has a time zone
   (`date.max` beside such a column is refused, as asyncpg makes infinity of it and any other driver midnight):
-  `until <= date.max`, `until > date.max`, `until.between(day, date.max)` and `coalesce(until, date.max) >= day`, also by
+  `until <= date.max`, `until > date.max`, `until.between(day, date.max)` and `coalesce(until, date.max) >= day` (or with `datetime.max`), also by
   `<`, `=` and their like, where `day` is another day, `func.current_date()` or `func.now()`; at the other end
   `since >= date.min`, `since < date.min`, `since.between(date.min, day)` and `coalesce(since, date.min) <= day`. A text
   compared with a text column alone, by a comparison or a list, passes too, and beside a `DateTime` column a moment of
   the last day in whole seconds, as `23:59:59`, with a time zone where the column has one. Any other limit is refused though it may be right, as a `between()` with a
-  `coalesce()` for a bound, `coalesce(until, datetime.max) >= day` of a `Date` column, or SQL text that holds the numbers
+  `coalesce()` for a bound, or SQL text that holds the numbers
   9999, 12, 31 in a row and a quoted text: write it with 9999-01-01.
   A user's filter counts both as that day. An order by the column puts the rows of `infinity` after those of the plain
   day, though their cells look the same.
@@ -1654,9 +1658,13 @@ This is a limit of the databases, not of the library: the library sends the numb
 ### A day on a type of your own over a `DateTime`
 
 - **What you see:** on a column whose SQLAlchemy type is a `TypeDecorator` over a `DateTime` without a time zone, as one
-  that takes moments with a zone and stores UTC, a day begins at the midnight that is stored: with a type that stores
-  UTC it is the UTC day, also where the table shows the moment in another zone. A type that shows another time without a
-  zone (`process_result_value` adds two hours, say) is given the midnight, and the day is the one shown.
+  that takes moments with a zone and stores UTC, the type is given the day's midnight without a zone and says which
+  moment that is: one that takes it for Berlin's time gives Berlin's day. For a type that raises for a moment without a
+  zone, as `TZDateTime` of SQLAlchemy's guide, a day begins at the midnight that is stored: with a type that stores UTC
+  it is the UTC day, also where the table shows the moment in another zone.
+- **What the library cannot tell:** a type that calls `astimezone()` on a moment without a zone reads it in the zone of
+  the process, so on a server whose zone is not UTC the day is moved by it. Let such a type raise for a moment without
+  a zone, or take it for UTC (`value.replace(tzinfo=UTC)`), or run the process in UTC.
   The search box and a column search read the stored text, so there a day is always the one stored.
 - **How it is known:** `tests/test_types_of_the_app.py`, on every database.
 - **Requirement:** PRD-F21.

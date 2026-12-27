@@ -1196,7 +1196,7 @@ column of any other type; so is such an alternative of a categorical filter.
 
 Dates are matched by day: `=`, `<`, `<=`, `>`, `>=` and `between` refer to whole days, for date and datetime columns
 alike. For a timezone-aware column the day is its UTC day, on every backend (OpenSearch included). Under a
-`TypeDecorator` that keeps an aware moment in a column without a time zone, it is the day of the moment as stored. A timezone-aware
+`TypeDecorator` over a column without a time zone the type says which moment a day's midnight, given without a zone, is; for one that raises for such a moment, the day is that of the moment as stored. A timezone-aware
 column is a SQL column whose type carries a time zone (e.g. `DateTime(timezone=True)`), or any OpenSearch date column,
 which OpenSearch stores as a UTC instant. On SQLite, in a MySQL `DATETIME` and in the Oracle `DATE` SQLAlchemy creates
 for a `DateTime(timezone=True)`, which store no offset, the stored time is read as UTC, so the app must write UTC there:
@@ -1383,7 +1383,7 @@ where any limit holds a subquery, SQL text or a construct of the app's. Through 
 first day of Python (`date.max`, `datetime.max`, `date.min`, `datetime.min`) as `infinity` and `-infinity`, so does one
 of them wherever it stands, as a value or in SQL text, in a limit, the source, a child table's source or the condition of a full-text
 pair, but for a few comparisons of a column that answer alike for a row that holds the day itself and one that holds
-infinity. A type or a construct of the app's is asked for
+infinity. A comparison that can only miss the rows of the day itself (`==`, `in_()`, `>=` the last day, `<=` the first) passes with one WARNING for each argument, `datatables_limit_misses_the_last_day`, where it is `base_filter` or `scope` or a part of it joined by AND and OR alone. A type or a construct of the app's is asked for
 its SQL for the request's own database alone, once it is connected. What the app's own SQL means besides, the library
 does not judge.
 

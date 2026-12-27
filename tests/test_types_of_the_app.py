@@ -816,33 +816,60 @@ def _moments(session: Session, kind: Any) -> SQLTable:
 
 
 @pytest.mark.parametrize(
-    'kind',
+    ('process', 'kind'),
     [
-        Moment,
-        Disallowed,
-        Converted,
-        InTokyo,
-        OnlyWritten,
-        Silent,
-        Spelled,
-        ChosenHere,
-        InHavana,
-        LeavesTheZone,
-        OnlyRead,
+        ('America/Los_Angeles', Moment),
+        ('America/Los_Angeles', Disallowed),
+        ('America/Los_Angeles', InTokyo),
+        ('America/Los_Angeles', OnlyWritten),
+        ('America/Los_Angeles', InHavana),
+        ('America/Los_Angeles', OnlyRead),
+        ('UTC', Converted),
+        ('UTC', Silent),
+        ('UTC', Spelled),
+        ('UTC', ChosenHere),
+        ('UTC', LeavesTheZone),
     ],
 )
 def test_a_day_on_a_moment_kept_without_its_zone_is_the_day_the_table_shows(
-    session: Session, monkeypatch: pytest.MonkeyPatch, kind: Any
+    session: Session, monkeypatch: pytest.MonkeyPatch, process: str, kind: Any
 ):
-    """PRD-F21: catches the day's midnight handed over without a zone, for which SQLAlchemy's own recipe raises and
-    another type moves the day by the process's zone, a wrong answer without an error."""
-    monkeypatch.setenv('TZ', 'America/Los_Angeles')
+    """PRD-F21: catches the day's midnight handed over without a zone to a type that raises for it, as SQLAlchemy's own
+    recipe does, and one of the process's zone for such a type. Another type reads it itself, `Converted` and those
+    after it in the zone of the process, which the guide says to keep at UTC then."""
+    monkeypatch.setenv('TZ', process)
     time.tzset()
     try:
         _days_are_found(session, _moments(session, kind))
     finally:
         monkeypatch.undo()
         time.tzset()
+
+
+class InBerlin(TypeDecorator[datetime]):
+    """One that takes a moment without a zone for Berlin's time, keeps UTC and shows Berlin's time with its zone."""
+
+    impl = DateTime
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        if value is None:
+            return None
+        return (value if value.tzinfo else value.replace(tzinfo=BERLIN)).astimezone(UTC).replace(tzinfo=None)
+
+    def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        return None if value is None else value.replace(tzinfo=UTC).astimezone(BERLIN)
+
+
+BERLIN = ZoneInfo('Europe/Berlin')
+
+
+def test_a_type_that_takes_a_moment_without_a_zone_says_which_midnight_begins_the_day(session: Session):
+    """PRD-F21: the second row is stored at 23:59:59 and shown at 0:59:59 on the next day. Catches the midnight as
+    stored given in place of the type's, which finds a row of the next day and leaves one out: 2.8.2 was right."""
+    table = _moments(session, InBerlin)
+    for day, found in (('2024-03-05', [1]), ('2024-03-06', [2, 3])):
+        assert ids(table.fetch_sync(request('id', 'v', **criterion('v', '=', day)), session)) == found
 
 
 def test_a_day_whose_midnight_the_types_zone_leaves_out_begins_where_it_is_stored(session: Session):

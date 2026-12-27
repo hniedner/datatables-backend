@@ -493,6 +493,8 @@ class SQLTable:
         self._child_text: ChildText | None = _check_child_text(child_text, full_text_search, self._tie_breakers[0])
         _check_text_limits(self._joined, self._child_text, self._full_text)
         #: The row fields of a search by meaning, the distance and the nearest child's columns (#602), None for none
+        #: The limits that a WARNING has named already (``refuse_the_last_day``)
+        self._warned: set[str] = set()
         self._shown: Shown | None = _shown_of(self._columns, self._vector_search, self._child)
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
@@ -1219,21 +1221,22 @@ class SQLTable:
         refuse_a_table_tied(
             given, self._source, dialect
         )  # for which SQLAlchemy writes the subqueries, so the names first
-        refuse_the_last_day(self._app_conditions(given), dialect)
+        refuse_the_last_day(self._app_conditions(given), dialect, self._warned)
         return limits
 
-    def _app_conditions(self, limits: Mapping[str, Limit | None]) -> Iterator[tuple[str, Select[int]]]:
+    def _app_conditions(self, limits: Mapping[str, Limit | None]) -> Iterator[tuple[str, Select[int], Limit | None]]:
         """Each place in which the app decides what rows there are, by its argument's name: the sources first, as every
-        other statement here holds the table's."""
-        children = {'child_vectors': self._child, 'child_text': self._child_text}
-        sources = {'source': self._source} | {name: child.source for name, child in children.items() if child}
-        yield from ((name, select(literal(1)).select_from(source)) for name, source in sources.items())
-        condition, _ = self._full_text or (None, None)
-        yield from map(self._under, _given({**limits, 'full_text_search': condition}))
+        other statement here holds the table's. A base filter and a scope stand beside the statement they go under."""
+        yield from ((name, select(literal(1)).select_from(source), None) for name, source in self._sources())
+        own = select(literal(1)).select_from(self._source)
+        yield from ((name, own, limit) for name, limit in _given(limits))
+        if self._full_text is not None:
+            yield 'full_text_search', own.where(self._full_text[0]), None
 
-    def _under(self, named: tuple[str, Limit]) -> tuple[str, Select[int]]:
-        name, limit = named
-        return name, select(literal(1)).select_from(self._source).where(limit)
+    def _sources(self) -> Iterator[tuple[str, FromClause]]:
+        yield 'source', self._source
+        children = {'child_vectors': self._child, 'child_text': self._child_text}
+        yield from ((name, child.source) for name, child in children.items() if child)
 
     def _of_refused(self, columns: Sequence[Column], scope: Limit | None, dialect: Dialect) -> dict[str, Listed]:
         """The lists that a refused request is answered with (``_plain``)."""

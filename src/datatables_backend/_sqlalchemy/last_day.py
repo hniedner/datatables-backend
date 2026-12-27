@@ -4,7 +4,9 @@ asyncpg sends ``date.max`` and ``datetime.max`` as PostgreSQL's ``infinity`` and
 ``-infinity``. A row that holds the plain day 9999-12-31 is not the same as one that holds ``infinity``, so ``until !=
 date.max`` shows rows it is to hide, and asyncpg reads both as one day. So a limit that holds such a day is refused,
 wherever it stands. Only a comparison of one of the shapes of ``_is_safe`` is cut out first, as a whole: it is as true
-for the one kind of row as for the other, so it may stand anywhere.
+for the one kind of row as for the other, so it may stand anywhere. And one that can only miss rows, as ``until ==
+date.max`` (``_only_misses``), passes with a WARNING where it is a part of ``base_filter`` or ``scope`` that nothing
+negates: it works where asyncpg stored the rows, and never shows one that it is to hide.
 
 What it cannot see: a day the database makes (``make_date(9999, 12, 31)``), one in a view or a policy, one joined from
 pieces of text, and an asyncpg codec of the app's own."""
@@ -19,6 +21,7 @@ from datetime import date
 from datetime import datetime
 from functools import partial
 from itertools import chain
+import logging
 from typing import TYPE_CHECKING
 from typing import TypeGuard
 from typing import cast
@@ -33,6 +36,7 @@ from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy.sql import functions
 from sqlalchemy.sql import operators
+from sqlalchemy.sql.elements import BooleanClauseList
 from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import ExpressionClauseList
 from sqlalchemy.sql.elements import Grouping
@@ -50,11 +54,16 @@ from .stored import defines
 from .stored import stored_on
 
 if TYPE_CHECKING:
+    from sqlalchemy import ColumnElement
+    from sqlalchemy import Select
     from sqlalchemy.engine import Dialect
     from sqlalchemy.sql.cache_key import CacheKey
     from sqlalchemy.sql.compiler import SQLCompiler
 
+    from .declaration import Limit
     from .last_day_text import End
+
+log = logging.getLogger('datatables_backend')
 
 type _Bind = BindParameter[object]
 #: What asyncpg is given for each value of a statement, by the value's key: one, or more where that is a list or a range
@@ -74,19 +83,48 @@ _ELSE: dict[End, str] = {
 }
 
 
-def refuse_the_last_day(statements: Iterable[tuple[str, ClauseElement]], dialect: Dialect) -> None:
+_MISSED = (
+    'The limit compares with 9999-12-31 or 0001-01-01, which asyncpg sends as infinity: it leaves out the rows that '
+    'hold the day itself. Compare with date(9999, 1, 1), >= for no end, or with date(2, 1, 1), < for no beginning.'
+)
+
+
+def refuse_the_last_day(
+    statements: Iterable[tuple[str, Select[int], Limit | None]],
+    dialect: Dialect,
+    warned: set[str],
+) -> None:
     """Raise ``SchemaError`` where one of ``statements``, each with the name of the app's argument it holds, holds the
-    last or the first day through asyncpg outside the shapes that are safe."""
+    last or the first day through asyncpg outside the shapes that are safe. The limit beside a statement is the
+    ``base_filter`` or the ``scope`` that it is to be put under: what can only miss rows there passes, with one WARNING
+    for each name that ``warned`` does not hold yet."""
     if dialect.driver != 'asyncpg':
         return
-    for argument, statement in statements:
-        found = _unsure(statement, dialect)
+    for argument, statement, limit in statements:
+        found = _unsure(statement, dialect) if limit is None else _shown_by(argument, statement, limit, dialect, warned)
         if found is not None:
             raise SchemaError(
                 f'{argument} compares with the {found} day there is, which asyncpg sends as infinity and reads back '
                 'as that day: the limit may show rows that it is to hide, by whether a row holds the day itself or '
                 f'infinity. Write {_WRITE[found]}. That is right for both. {_ELSE[found]}'
             )
+
+
+def _under(statement: Select[int], conditions: Iterable[Limit | ClauseElement]) -> Select[int]:
+    return statement.where(*cast('Iterable[ColumnElement[bool]]', conditions))
+
+
+def _shown_by(argument: str, statement: Select[int], limit: Limit, dialect: Dialect, warned: set[str]) -> End | None:
+    """The end of time that ``limit``, put under ``statement``, may show too many rows by. What can only miss rows is
+    left out, with one WARNING."""
+    found = _unsure(_under(statement, [limit]), dialect)
+    if found is None:
+        return None
+    found = _unsure(_under(statement, _parts_that_show(limit, dialect)), dialect)
+    if found is None and argument not in warned:
+        warned.add(argument)
+        log.warning('datatables_limit_misses_the_last_day', extra={'argument': argument, 'fix': _MISSED})
+    return found
 
 
 def _unsure(statement: ClauseElement, dialect: Dialect) -> End | None:
@@ -107,7 +145,7 @@ def _outside_the_shapes(statement: ClauseElement, held: End, dialect: Dialect) -
     if any(map(_is_written_by_the_app, parts_of(statement, frozenset()))):
         return held
     try:
-        given = {bind.key: list(_as_given(bind, value, dialect)) for bind, value in _values_sent(statement, dialect)}
+        given = _given_in(statement, dialect)
         rest = cloned_traverse(statement, {'maintain_key': True}, {'binary': partial(_cut, given, dialect)})
         return _first_end(_values_sent(rest, dialect), dialect)
     except Exception:
@@ -129,6 +167,67 @@ def _cut(given: _Values, dialect: Dialect, copied: BinaryExpression[object]) -> 
         copied.left, copied.operator, copied.right = column, operators.eq, column
 
 
+# -- what can only miss rows ---
+
+
+def _parts_that_show(limit: Limit, dialect: Dialect) -> list[ClauseElement]:
+    """The parts of ``limit`` that are left once those are taken out that can only miss rows (``_only_misses``): all of
+    it where the app writes SQL for a part of it, or where a part cannot be read."""
+    whole = cast('ClauseElement', limit)
+    if any(map(_is_written_by_the_app, parts_of(whole, frozenset()))):
+        return [whole]
+    try:
+        given = _given_in(whole, dialect)
+        return [part for part in _joined_by(whole) if not _only_misses(part, given, dialect)]
+    except Exception:
+        return [whole]
+
+
+def _joined_by(limit: object) -> Iterator[ClauseElement]:
+    """The conditions that ``limit`` joins by AND and OR alone, so that a row which one of them misses can be missed by
+    ``limit`` and never shown. Nothing under a NOT, a CASE or a subquery."""
+    held = _bare(limit)
+    if type(held) is BooleanClauseList and held.operator in (operators.and_, operators.or_):
+        yield from chain.from_iterable(map(_joined_by, cast('Iterable[object]', held.clauses)))
+    else:
+        yield cast('ClauseElement', held)
+
+
+def _only_misses(part: object, given: _Values, dialect: Dialect) -> bool:
+    """Whether ``part`` is ``column == day``, ``column.in_([day, ...])``, ``column >= last`` or ``column <= first``:
+    asyncpg sends the day as infinity, which no row of the day itself equals or passes."""
+    if not isinstance(part, BinaryExpression):
+        return False
+    comparison = cast('BinaryExpression[object]', part)
+    left, right, operator = _bare(comparison.left), _bare(comparison.right), cast('object', comparison.operator)
+    if operator is operators.in_op:
+        return _are_days_beside(left, right, given, dialect)
+    turned = _TURNED.get(operator)
+    return _misses(left, operator, right, given, dialect) or _misses(right, turned, left, given, dialect)
+
+
+#: The comparisons that miss the rows of the day itself, by the end on their right
+_MISSING: dict[End, tuple[object, ...]] = {
+    'last': (operators.eq, operators.ge),
+    'first': (operators.eq, operators.le),
+}
+
+
+def _misses(column: object, operator: object, value: object, given: _Values, dialect: Dialect) -> bool:
+    end = _end_beside(column, value, given, dialect)
+    return end is not None and operator in _MISSING[end]
+
+
+def _are_days_beside(column: object, element: object, given: _Values, dialect: Dialect) -> bool:
+    """Whether ``element`` is a list of values that ``column`` holds as they are: days beside days, moments beside
+    moments."""
+    values = _values_as_sent(element, given)
+    if not (values and _is_a_column(column)):
+        return False
+    kept, sent = _stored_by(column, element, dialect)
+    return all(_holds_both(kept, sent, value) for value in values)
+
+
 # -- the values ---
 
 
@@ -138,6 +237,10 @@ def _values_sent(statement: ClauseElement, dialect: Dialect) -> Iterator[tuple[_
     compiled = cast('SQLCompiler', statement.compile(dialect=dialect))
     values = cast('Mapping[str, object]', compiled.construct_params({QUERY_TEXT: None}, escape_names=False))
     return ((bind, values[name]) for bind, name in cast('Mapping[_Bind, str]', compiled.bind_names).items())
+
+
+def _given_in(statement: ClauseElement, dialect: Dialect) -> _Values:
+    return {bind.key: list(_as_given(bind, value, dialect)) for bind, value in _values_sent(statement, dialect)}
 
 
 def _values_of(compiled: SQLCompiler, key: CacheKey | None) -> Iterator[tuple[_Bind, object]]:
@@ -260,7 +363,18 @@ def _is_open_ended(element: object, given: _Values, dialect: Dialect) -> bool:
     if len(taken) != _A_COLUMN_AND_A_DAY:
         return False
     column, day = taken
-    return _end_beside(column, day, given, dialect) is not None or _is_no_day_beside(column, day, given, dialect)
+    if _end_beside(column, day, given, dialect) is not None:
+        return True
+    return any(beside(column, day, given, dialect) for beside in (_is_no_day_beside, _is_the_moment_beside_a_day))
+
+
+def _is_the_moment_beside_a_day(column: object, element: object, given: _Values, dialect: Dialect) -> bool:
+    """Whether ``element`` is ``datetime.max`` or ``datetime.min`` for the missing day of ``column``, which any driver
+    sends as a moment beyond every ordinary day."""
+    if not _is_a_column(column) or _value(element, given) not in _MOMENTS:
+        return False
+    kept, sent = _stored_by(column, element, dialect)
+    return isinstance(kept, Date) and isinstance(sent, DateTime)
 
 
 def _taken_by(element: object) -> list[object]:
@@ -283,8 +397,7 @@ def _end_beside(column: object, element: object, given: _Values, dialect: Dialec
     value = _value(element, given)
     if not (isinstance(value, date) and _is_a_column(column)):
         return None
-    alike = all(_holds_such(kind, value) for kind in _stored_by(column, element, dialect))
-    return _end_sent_for(value) if alike else None
+    return _end_sent_for(value) if _holds_both(*_stored_by(column, element, dialect), value) else None
 
 
 def _end_sent_for(value: date) -> End | None:
@@ -295,6 +408,10 @@ def _end_sent_for(value: date) -> End | None:
 def _stored_by(column: Column[object], element: object, dialect: Dialect) -> tuple[object, object]:
     """What ``column`` and the value ``element`` are to the database."""
     return stored_on(column.type, dialect), stored_on(cast('_Bind', element).type, dialect)
+
+
+def _holds_both(kept: object, sent: object, value: object) -> bool:
+    return isinstance(value, date) and _holds_such(kept, value) and _holds_such(sent, value)
 
 
 def _holds_such(kind: object, value: date) -> bool:

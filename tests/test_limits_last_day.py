@@ -15,6 +15,7 @@ from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 import operator
+from random import Random
 from typing import Any
 from typing import ClassVar
 
@@ -38,6 +39,7 @@ from sqlalchemy import cast
 from sqlalchemy import column
 from sqlalchemy import event
 from sqlalchemy import exists
+from sqlalchemy import false
 from sqlalchemy import func
 from sqlalchemy import literal
 from sqlalchemy import literal_column
@@ -349,6 +351,7 @@ _either = union_all(
 ).subquery()
 _read = text('SELECT id, until::text AS note FROM dtb_test_last_docs').columns(_D.id, _D.note).subquery()
 _one, _shared, _twice = literal(END), literal(END), literal(END)
+_shared_number = literal(3)
 _called: Any = bindparam('called', callable_=lambda: END, type_=Date())
 type Forms = dict[str, tuple[Any, list[int]]]
 
@@ -356,10 +359,7 @@ type Forms = dict[str, tuple[Any, list[int]]]
 REFUSED_LAST: Forms = {
     '<': (_until < END, [1, 2]),
     '!=': (_until != END, [1, 2]),
-    '==': (_until == END, [3, 4]),
-    '>=': (_until >= END, [3, 4]),
     'day > column': (literal(END) > _until, [1, 2]),
-    'in_': (_until.in_([END, SIXTH]), [2, 3, 4]),
     'not_in': (_until.not_in([END]), [1, 2]),
     'not_(==)': (not_(_until == END), [1, 2]),
     'between(END, END)': (_until.between(END, END), [3, 4]),
@@ -393,6 +393,7 @@ REFUSED_LAST: Forms = {
     'a construct of the app that turns a comparison': (Turned(_until <= END), [1, 2]),
     'a select of the app that turns a comparison': (_D.id.in_(TurnedSelect(_D.id).where(_until <= END)), [1, 2]),
     'TypeDecorator': (_marked < NO_END, [1, 2]),
+    '== of a column taken for another type': (_marked == NO_END, [3, 4]),
     'and_': (and_(_D.id > 1, _until < END), [2]),
     'or_': (or_(_until < END, _D.id == 5), [1, 2, 5]),
     'one value, right and wrong': (and_(_since <= _one, _until < _one), [1, 2]),
@@ -402,6 +403,19 @@ REFUSED_LAST: Forms = {
     'exists': (exists().where(kids.c.doc_id == _D.id, kids.c.until < END), [1, 2, 4]),
     'any()': (Doc.kids.any(Kid.until < END), [1, 2, 4]),
     'not any()': (~Doc.kids.any(Kid.until == END), [1, 2, 5]),
+    'any(==)': (Doc.kids.any(Kid.until == END), [3, 4]),
+    '== in a select': (_D.id.in_(select(_D.id).where(_until == END)), [3, 4]),
+    '== in a NOT around an or_': (not_(or_(_until == END, _D.id == 1)), [2]),
+    '== in a NOT around an and_': (not_(and_(_until == END, _D.id == 3)), [1, 2, 4, 5]),
+    '== in a NOT in an and_': (and_(_D.id < 4, not_(or_(_until == END, _D.id == 1))), [2]),
+    '== beside !=': (or_(_until == END, _until != END), [1, 2, 3, 4]),
+    '== and the same value beside <': (or_(_until == _one, _until < _one), [1, 2, 3, 4]),
+    '== compared with a truth': ((_until == END).is_(false()), [1, 2]),
+    '== in a construct of the app': (and_(Unlike(_D.id, _shared_number), _until == END), [4]),
+    '== of a callable': (_until == _called, [3, 4]),
+    '== of the day written out': (_until == _bound('le', END, literal_execute=True), [3, 4]),
+    '== of a function': (func.greatest(_until, _since) == END, [3, 4]),
+    'in_ with another kind': (_until.in_(bindparam('mixed', [END, LAST_MOMENT], DateTime, expanding=True)), [3, 4]),
     'DateTime <': (_at < LAST_MOMENT, [1, 2, 4]),
     'DateTime !=': (_at != LAST_MOMENT, [1, 2, 4]),
     'coalesce of a moment and a day': (func.coalesce(_at, END) <= SIXTH, [1]),
@@ -411,8 +425,6 @@ REFUSED_FIRST: Forms = {
     '> BEGIN': (_since > BEGIN, [2, 4]),
     '!= BEGIN': (_since != BEGIN, [2, 4]),
     'between(BEGIN, BEGIN)': (_since.between(BEGIN, literal(date.min)), [1, 3]),
-    '== BEGIN': (_since == BEGIN, [1, 3]),
-    '<= BEGIN': (_since <= BEGIN, [1, 3]),
     'DateTime > min': (_at > FIRST_MOMENT, [2, 3, 4]),
     'DateTime not_in min': (_at.not_in([FIRST_MOMENT]), [2, 3, 4]),
     "text != '0001-01-01'": (text("since != '0001-01-01'"), [2, 4]),
@@ -607,6 +619,8 @@ ANSWERED: Forms = {
     '>= BEGIN': (_since >= BEGIN, [1, 2, 3, 4]),
     '< BEGIN': (_since < BEGIN, []),
     'between(BEGIN, a)': (_since.between(BEGIN, JAN), [1, 2, 3]),
+    'coalesce with the last moment': (func.coalesce(_until, LAST_MOMENT) >= SIXTH, [2, 3, 4, 5]),
+    'coalesce with the first moment': (func.coalesce(_since, FIRST_MOMENT) <= JAN, [1, 2, 3, 5]),
     'coalesce =': (_open_end == SIXTH, [2]),
     'coalesce !=': (_open_end != SIXTH, [1, 3, 4, 5]),
     'coalesce <': (_open_end < SIXTH, [1]),
@@ -669,6 +683,21 @@ POSTGRESQL_ANSWERED: Forms = {
         _at_tz <= datetime(9999, 12, 31, 18, 59, 59, 999999, timezone(timedelta(hours=-5))),
         [1, 2, 3, 4],
     ),
+}
+#: What can only miss rows: right where asyncpg stored them, and no row too many where they hold the day itself
+MISSES: Forms = {
+    '==': (_until == END, [3, 4]),
+    'day == column': (literal(END) == _until, [3, 4]),
+    '>=': (_until >= END, [3, 4]),
+    'day <= column': (literal(END) <= _until, [3, 4]),
+    'in_': (_until.in_([END, SIXTH]), [2, 3, 4]),
+    'still open': (or_(_until.is_(None), _until == END), [3, 4, 5]),
+    'still open, for some': (and_(_D.id > 3, or_(_until.is_(None), _until == END)), [4, 5]),
+    'beside what is right for both': (and_(_until == END, _open_end >= SIXTH), [3, 4]),
+    '== BEGIN': (_since == BEGIN, [1, 3]),
+    '<= BEGIN': (_since <= BEGIN, [1, 3]),
+    'the last moment': (_at == LAST_MOMENT, [3]),
+    'the last moment with a time zone': (_at_tz.in_([LAST_MOMENT.replace(tzinfo=UTC)]), [3]),
 }
 REFUSED = (
     REFUSED_LAST
@@ -793,6 +822,73 @@ async def test_a_limit_that_is_right_for_both_kinds_of_rows_is_answered_through_
     assert (_ids(response), response.recordsTotal) == (kept, len(kept))
 
 
+@ON_ASYNCPG
+@pytest.mark.parametrize('argument', ['scope', 'base_filter'])
+@pytest.mark.parametrize('form', MISSES)
+async def test_a_limit_that_can_only_miss_rows_is_answered_with_one_warning(
+    async_session: AsyncSession, caplog: pytest.LogCaptureFixture, form: str, argument: str
+):
+    """PRD-F31: it worked for an app whose rows asyncpg stored, and shows no row too many. Catches such an app
+    stopped, a row that the limit is to hide, a warning for each request, and one that does not say what to write."""
+    limit, kept = MISSES[form]
+    table = _table(**({argument: limit} if argument == 'base_filter' else {}))
+    given = {argument: limit} if argument == 'scope' else {}
+    await async_session.run_sync(_store, 'infinity')
+    assert _ids(await table.fetch(request('id'), async_session, **given)) == kept
+    await async_session.rollback()
+    await async_session.run_sync(_store)
+    missing = _ids(await table.fetch(request('id'), async_session, **given))
+    assert set(missing) < set(kept)
+    (warning,) = caplog.records
+    told: Any = warning
+    assert (warning.getMessage(), told.argument) == ('datatables_limit_misses_the_last_day', argument)
+    assert 'date(9999, 1, 1)' in told.fix
+
+
+#: Conditions to be joined, those that can only miss rows and those that may show one too many among them
+JOINED: tuple[Any, ...] = (
+    _until == END, _until.in_([END, SIXTH]), _until >= END, _since == BEGIN, _since <= BEGIN, _at == LAST_MOMENT,
+    _until != END, _until < END, _until.not_in([END]), _since > BEGIN, _until <= END, _until > END,
+    _open_end >= SIXTH, _until.is_(None), _D.id > 2, _D.id < 4,
+)  # fmt: skip
+
+
+def _joined(choose: Random, depth: int) -> Any:
+    if not depth or choose.random() < 0.25:
+        return choose.choice(JOINED)
+    how = choose.choice([and_, or_, not_])
+    parts = [_joined(choose, depth - 1) for _ in range(1 if how is not_ else choose.choice([2, 3]))]
+    return how(*parts)
+
+
+@ON_ASYNCPG
+async def test_no_joined_limit_that_passes_shows_a_row_too_many(session: Session, async_session: AsyncSession):
+    """PRD-F31, the invariant of what may only miss rows: under any NOT, AND and OR, whatever is let through is right
+    for rows that asyncpg stored and shows, of rows that hold the day itself, none that psycopg hides. Catches a part
+    let through where something negates it."""
+    choose = Random(20261227)  # noqa: S311  # the same limits in each run
+    limits = [_joined(choose, 3) for _ in range(250)]
+    kept: dict[str, list[Any]] = {}
+    for stored in ('plain', 'infinity'):
+        async with async_session.begin_nested() as rows:
+            await async_session.run_sync(_store, stored)
+            kept[stored] = [await _kept_as_scope(async_session, limit) for limit in limits]
+            await rows.rollback()
+    _store(session)
+    right = [set(_ids(_table().fetch_sync(request('id'), session, scope=limit))) for limit in limits]
+    passed = [each for each in zip(right, kept['plain'], kept['infinity'], limits, strict=True) if each[1] is not None]
+    assert [str(limit) for hidden, plain, stored, limit in passed if not plain <= hidden or stored != hidden] == []
+    missed = [limit for hidden, plain, _, limit in passed if plain != hidden]
+    assert (len(missed) > 20, len(limits) - len(passed) > 50) == (True, True)  # both kinds are among them
+
+
+async def _kept_as_scope(session: AsyncSession, limit: Any) -> set[int] | None:
+    try:
+        return set(_ids(await _table().fetch(request('id'), session, scope=limit)))
+    except SchemaError:
+        return None
+
+
 #: What a comparison may have on either side: the columns, what may be made of them, and values near both ends
 SIDES: dict[str, Any] = {
     'until': _until,
@@ -801,6 +897,7 @@ SIDES: dict[str, Any] = {
     'at_tz': _at_tz,
     'coalesce(until, END)': _open_end,
     'coalesce(since, BEGIN)': _open_start,
+    'coalesce(until, last moment)': func.coalesce(_until, LAST_MOMENT),
     'coalesce(at, last moment)': func.coalesce(_at, LAST_MOMENT),
     'until as text': cast(_until, String),
     'until as a moment': cast(_until, DateTime),
@@ -984,7 +1081,7 @@ async def test_every_other_driver_answers_the_same_limits(session: Session, asyn
     the day itself."""
     if mode == 'async' and ASYNCPG:
         pytest.skip('asyncpg refuses these limits; the sync driver of this leg answers them')
-    forms = REFUSED_LAST | REFUSED_FIRST | REFUSED_TEXT | REFUSED_THOUGH_RIGHT | ANSWERED
+    forms = MISSES | REFUSED_LAST | REFUSED_FIRST | REFUSED_TEXT | REFUSED_THOUGH_RIGHT | ANSWERED
     if session.get_bind().dialect.name == 'postgresql':
         forms |= POSTGRESQL_REFUSED | POSTGRESQL_FIRST | POSTGRESQL_ANSWERED
     if mode == 'sync':

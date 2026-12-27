@@ -612,7 +612,7 @@ mapped by itself has the whole value in `owner.keyword`. `None` is the way to pa
 And to get it right:
 
 - **PostgreSQL through asyncpg: compare with 9999-01-01, not with 9999-12-31, the day many tables use for "no end".** `docs.c.until < date(9999, 1, 1)` is what has ended, `docs.c.until >= date(9999, 1, 1)` what is open. asyncpg sends 9999-12-31, Python's `date.max`, as PostgreSQL's `infinity`, with SQLAlchemy alone too, and a row may hold either, so `until < date.max` or `!=`
-  could show the open rows that the limit is to hide: the library refuses every limit that holds that day with `SchemaError`, also in SQL text. It lets through only a few comparisons that are right for both, `docs.c.until <= date.max` and `func.coalesce(docs.c.until, date.max) >= today`. At the other end, `date.min`, compare with `date(2, 1, 1)`: `<` for no beginning, `>=` for a real one. On a `DateTime` column
+  could show the open rows that the limit is to hide: the library refuses such a limit with `SchemaError`, also in SQL text. It lets through a few comparisons that are right for both, `docs.c.until <= date.max` and `func.coalesce(docs.c.until, date.max) >= today`. `docs.c.until == date.max`, `in_()` and `>=` pass too, with a WARNING in the log: they show no row too many, but leave out the open rows that hold the plain day. At the other end, `date.min`, compare with `date(2, 1, 1)`: `<` for no beginning, `>=` for a real one. On a `DateTime` column
   the same holds for `datetime.max` and `datetime.min`: compare with `datetime(9999, 1, 1)` and `datetime(2, 1, 1)`, with `tzinfo=UTC` where the column has a time zone. An app that reads every table through psycopg is not asked. [What the library cannot see, and which of your rows hold which](databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity).
 - Give each request a mapping of its own on OpenSearch and MongoDB. A scope is copied when the request starts to run, and `asyncio.gather` starts later than the loop that filled one mapping for each user.
 - **SQLAlchemy drops a condition without a word** in `Doc.shares.and_(Share.user_id == me).any()`: the `and_()` is left out, and every shared document is shown. Write `Doc.shares.any(Share.user_id == me)`.
@@ -2672,7 +2672,7 @@ Source: PRD section 5 (DuckDB runs `fetch_sync` only); `docs/databases.md`.
 ## The library's log in structlog
 
 The library logs through the standard library's `logging`, under the logger `datatables_backend`: a user's mistake, a
-malformed request, a mapping check that could not run and an untested backend at WARNING, and an OpenSearch or
+malformed request, a mapping check that could not run, a limit that may leave out rows (`datatables_limit_misses_the_last_day`) and an untested backend at WARNING, and an OpenSearch or
 Elasticsearch answer that is partial or cannot be verified at ERROR (the `opensearch_answer_*` events, under those names
 for both). Each record's message starts with a fixed event name (such as
 `datatables_number_unreadable`) and its fields are record attributes (such as `error_code`, `column`, `parameter`,

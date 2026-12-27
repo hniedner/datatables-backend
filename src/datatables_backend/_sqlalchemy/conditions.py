@@ -74,7 +74,7 @@ from .._plan import folds
 from .._plan import mistake
 from .._plan import without_trailing_zeros
 from .converted import AsStored
-from .converted import shows_as_stored
+from .converted import takes_no_plain_moment
 from .converted import whole_beside
 from .functions import DayStart
 from .functions import cast_text
@@ -713,14 +713,22 @@ def _start(column: Expr, day: date, declared: Column, dialect: Dialect) -> date 
 
 
 def _midnight_of(column: Expr, day: date, declared: Column, dialect: Dialect) -> DayStart:
-    """The midnight that begins ``day``, in UTC where the datetime ``column`` carries a zone; under a type of the app's
-    as the column stores it (``shows_as_stored``)."""
+    """The midnight that begins ``day``, in UTC where the datetime ``column`` carries a zone. A type of the app's that
+    takes a moment without a zone is given the bare midnight and says which one it is; for one that raises for it, the
+    midnight is the one that the column stores."""
     midnight, stored = datetime(day.year, day.month, day.day), stored_on(column.type, dialect)
-    if _aware(_day_type(column, dialect)):
+    raises = takes_no_plain_moment(column.type, midnight, dialect)
+    if _aware(_moments_of(column, dialect, raises=raises)):
         return DayStart(utc_midnight(_given(column, midnight.replace(tzinfo=UTC), declared, dialect)))
-    if isinstance(stored, DateTime) and shows_as_stored(column.type, midnight, dialect):
+    if raises and isinstance(stored, DateTime):
         return DayStart(literal(midnight, stored))
     return DayStart(_given(column, midnight, declared, dialect))
+
+
+def _moments_of(column: Expr, dialect: Dialect, *, raises: bool) -> TypeEngine[object]:
+    """The type that says whether a bound carries a zone: what the app's type is over, where it takes a moment without
+    one, else what this database stores."""
+    return stored_type(column) if isinstance(column.type, TypeDecorator) and not raises else _day_type(column, dialect)
 
 
 def _given(column: Expr, value: datetime, declared: Column, dialect: Dialect) -> Expr:

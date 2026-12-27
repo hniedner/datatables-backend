@@ -4,7 +4,6 @@ column may hold 1.25 as 125 cents, or a moment with its zone as UTC without one 
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
 from decimal import Decimal
 from decimal import InvalidOperation
 import math
@@ -21,6 +20,8 @@ from .sent import reads
 from .stored import defines
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from sqlalchemy.engine import Dialect
 
 #: SQL of the type's own around a value, of which only the database knows what it makes
@@ -115,14 +116,10 @@ def _number(value: object) -> Decimal | None:
     return read if read.is_finite() else None
 
 
-def shows_as_stored(kind: TypeEngine[object], midnight: datetime, dialect: Dialect) -> bool:
-    """Whether a column of the app's type ``kind`` over a moment without a time zone begins a day where it stores
-    ``midnight``: unless SQL of the type's stands around its values, or the table shows another time for it, which is
-    no matter of its zone. What the type makes of a ``midnight`` it is given may be moved by the process's own zone."""
-    if not isinstance(kind, TypeDecorator) or defines(kind, _WRITES_SQL):
-        return False
-    read = _tried(read_by_the_app, kind, midnight, dialect)
-    return not isinstance(read, datetime) or read.tzinfo is not None or read == midnight
+def takes_no_plain_moment(kind: TypeEngine[object], midnight: datetime, dialect: Dialect) -> bool:
+    """Whether the app's type ``kind`` raises for ``midnight``, a moment without a time zone, as SQLAlchemy's recipe
+    for UTC does. A type that takes it says itself which moment it is."""
+    return isinstance(kind, TypeDecorator) and _tried(bound_by_the_app, kind, midnight, dialect) is None
 
 
 def _tried(
