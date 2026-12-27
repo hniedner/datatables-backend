@@ -41,6 +41,7 @@ from sqlalchemy.sql.visitors import cloned_traverse
 from ..protocol import SchemaError
 from .compiled import compiled_once
 from .last_day_text import day_named
+from .last_day_text import day_written
 from .open_text import class_of
 from .open_text import parts_of
 from .sent import sent_as
@@ -65,6 +66,14 @@ _WRITE: dict[End, str] = {
 }
 
 
+_ELSE: dict[End, str] = {
+    'last': "In SQL text write '9999-01-01'. A text that is no day passes where a column of texts alone is compared "
+    'with it.',
+    'first': "In SQL text write '0002-01-01'. A text that is no day passes where a column of texts alone is compared "
+    'with it.',
+}
+
+
 def refuse_the_last_day(statements: Iterable[tuple[str, ClauseElement]], dialect: Dialect) -> None:
     """Raise ``SchemaError`` where one of ``statements``, each with the name of the app's argument it holds, holds the
     last or the first day through asyncpg outside the shapes that are safe."""
@@ -76,14 +85,14 @@ def refuse_the_last_day(statements: Iterable[tuple[str, ClauseElement]], dialect
             raise SchemaError(
                 f'{argument} compares with the {found} day there is, which asyncpg sends as infinity and reads back '
                 'as that day: the limit may show rows that it is to hide, by whether a row holds the day itself or '
-                f'infinity. Write {_WRITE[found]}. That is right for both.'
+                f'infinity. Write {_WRITE[found]}. That is right for both. {_ELSE[found]}'
             )
 
 
 def _unsure(statement: ClauseElement, dialect: Dialect) -> End | None:
     """The end of time that ``statement`` holds, in its text or outside the safe shapes, None for none."""
     compiled, key = compiled_once(statement, dialect)
-    written = day_named(str(compiled))
+    written = day_written(str(compiled))
     if written is not None:
         return written
     # The values alone first, as nearly no limit holds such a day and the rest costs more
@@ -231,7 +240,7 @@ def _is_safe(comparison: BinaryExpression[object], given: _Values, dialect: Dial
 def _reads_alike(one: object, operator: object, value: object, given: _Values, dialect: Dialect) -> bool:
     if not _is_a_column(one):
         return _is_open_ended(one, given, dialect) and (class_of(value) in _NOW or _is_ordinary(value, given))
-    end = _end_at(value, given, dialect)
+    end = _end_beside(one, value, given, dialect)
     return _is_no_day_beside(one, value, given, dialect) if end is None else operator in _ALIKE[end]
 
 
@@ -239,19 +248,19 @@ def _is_between(column: object, pair: object, given: _Values, dialect: Dialect) 
     if not (_is_a_column(column) and isinstance(pair, ExpressionClauseList)):
         return False
     lower, upper = map(_bare, cast('Iterable[object]', pair.clauses))
-    return _is_bound(lower, 'first', given, dialect) and _is_bound(upper, 'last', given, dialect)
-
-
-def _is_bound(element: object, end: End, given: _Values, dialect: Dialect) -> bool:
-    return _is_ordinary(element, given) or _end_at(element, given, dialect) == end
+    return all(
+        _is_ordinary(bound, given) or _end_beside(column, bound, given, dialect) == end
+        for bound, end in ((lower, 'first'), (upper, 'last'))
+    )
 
 
 def _is_open_ended(element: object, given: _Values, dialect: Dialect) -> bool:
-    """Whether ``element`` is ``coalesce(column, last)``, or the first day."""
+    """Whether ``element`` is ``coalesce(column, last)``, or the first day, or a moment of it that is sent as itself."""
     taken = _taken_by(element)
-    return (
-        len(taken) == _A_COLUMN_AND_A_DAY and _is_a_column(taken[0]) and _end_at(taken[1], given, dialect) is not None
-    )
+    if len(taken) != _A_COLUMN_AND_A_DAY:
+        return False
+    column, day = taken
+    return _end_beside(column, day, given, dialect) is not None or _is_no_day_beside(column, day, given, dialect)
 
 
 def _taken_by(element: object) -> list[object]:
@@ -267,50 +276,67 @@ def _is_ordinary(element: object, given: _Values) -> bool:
     return isinstance(value, date) and not _ends_at(value)
 
 
-def _end_at(element: object, given: _Values, dialect: Dialect) -> End | None:
-    """The end of time for which asyncpg surely sends ``element`` as infinity: a day as a ``Date``, the one moment, by
-    UTC where it has a zone, as a ``DateTime``."""
+def _end_beside(column: object, element: object, given: _Values, dialect: Dialect) -> End | None:
+    """The end of time that ``element`` is beside ``column``, where asyncpg surely sends it as infinity and any other
+    driver means the end by it too: a day beside days, and the one moment, by UTC where it has a zone, beside moments
+    with a zone or without one, as it has. ``date.max`` beside a moment is that day's midnight elsewhere."""
     value = _value(element, given)
-    if not isinstance(value, date):
+    if not (isinstance(value, date) and _is_a_column(column)):
         return None
-    kind = stored_on(cast('_Bind', element).type, dialect)
+    alike = all(_holds_such(kind, value) for kind in _stored_by(column, element, dialect))
+    return _end_sent_for(value) if alike else None
+
+
+def _end_sent_for(value: date) -> End | None:
+    """The end that asyncpg sends as infinity for a day, or for the one moment."""
+    return _MOMENTS.get(_in_utc(value)) if isinstance(value, datetime) else _DAYS.get(value.toordinal())
+
+
+def _stored_by(column: Column[object], element: object, dialect: Dialect) -> list[object]:
+    """What ``column`` and the value ``element`` are to the database."""
+    return [stored_on(kind, dialect) for kind in (column.type, cast('_Bind', element).type)]
+
+
+def _holds_such(kind: object, value: date) -> bool:
     if isinstance(value, datetime):
-        return _MOMENTS.get(_in_utc(value)) if isinstance(kind, DateTime) else None
-    return _DAYS.get(value.toordinal()) if isinstance(kind, Date) else None
+        return isinstance(kind, DateTime) and kind.timezone == (value.tzinfo is not None)
+    return isinstance(kind, Date)
 
 
 def _is_no_day_beside(column: object, element: object, given: _Values, dialect: Dialect) -> bool:
     """Whether ``element`` is a text, or a list of them, beside a column of texts, or beside one of moments a moment
-    without a fraction of a second, which ``datetime.max`` has: these are no end of time there. A type of the app's that
-    writes SQL may make a day of it."""
-    if not _is_a_column(column) or defines(column.type, _WRITES_SQL):
+    without a fraction of a second, which ``datetime.max`` has, or a list of them: these are no end of time there. A
+    type of the app's that writes SQL may make a day of it."""
+    values = _values_as_sent(element, given)
+    if not (values and _is_a_column(column)) or defines(column.type, _WRITES_SQL):
         return False
-    kind = stored_on(column.type, dialect)
-    return _are_texts(element, given) if isinstance(kind, String) else _is_a_whole_second(element, kind, given)
+    kinds = _stored_by(column, element, dialect)
+    return _are_texts(values, kinds) or _are_whole_seconds(values, kinds)
 
 
-def _are_texts(element: object, given: _Values) -> bool:
+def _values_as_sent(element: object, given: _Values) -> list[object]:
     if not isinstance(element, BindParameter) or _is_made_as_sent(cast('_Bind', element)):
-        return False
-    return all(isinstance(each, str) for each in given.get(cast('_Bind', element).key, [None]))
+        return []
+    return given.get(cast('_Bind', element).key, [])
 
 
-def _is_a_whole_second(element: object, kind: object, given: _Values) -> bool:
-    value = _value(element, given)
-    return isinstance(kind, DateTime) and isinstance(value, datetime) and value.year > 1 and not value.microsecond
+def _are_texts(values: Iterable[object], kinds: Iterable[object]) -> bool:
+    return isinstance(next(iter(kinds)), String) and all(isinstance(value, str) for value in values)
+
+
+def _are_whole_seconds(values: Iterable[object], kinds: Iterable[object]) -> bool:
+    return all(isinstance(kind, DateTime) for kind in kinds) and all(map(_is_a_whole_second, values))
+
+
+def _is_a_whole_second(value: object) -> bool:
+    return isinstance(value, datetime) and value.year > 1 and not value.microsecond
 
 
 def _value(element: object, given: _Values) -> object:
     """What ``element`` is sent as, where it is one value sent as it is, else None."""
-    if not isinstance(element, BindParameter) or _is_sent_otherwise(cast('_Bind', element)):
-        return None
-    held = given.get(cast('_Bind', element).key, [])
-    return held[0] if len(held) == 1 else None
-
-
-def _is_sent_otherwise(bind: _Bind) -> bool:
-    """Whether ``bind`` is written into the SQL, where the last day is no infinity, or made as it is sent."""
-    return bind.literal_execute or _is_made_as_sent(bind)
+    held = _values_as_sent(element, given)
+    # Written into the SQL the last day is no infinity
+    return held[0] if len(held) == 1 and not cast('_Bind', element).literal_execute else None
 
 
 def _is_made_as_sent(bind: _Bind) -> bool:

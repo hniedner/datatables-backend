@@ -404,6 +404,7 @@ REFUSED_LAST: Forms = {
     'not any()': (~Doc.kids.any(Kid.until == END), [1, 2, 5]),
     'DateTime <': (_at < LAST_MOMENT, [1, 2, 4]),
     'DateTime !=': (_at != LAST_MOMENT, [1, 2, 4]),
+    'coalesce of a moment and a day': (func.coalesce(_at, END) <= SIXTH, [1]),
 }
 REFUSED_FIRST: Forms = {
     'valid on a day, by between': (literal(JAN).between(_open_start, _open_end), [1, 2, 3, 5]),
@@ -459,7 +460,6 @@ REFUSED_THOUGH_RIGHT: Forms = {
     'text >=': (text("until >= '9999-12-31'"), [3, 4]),
     'text coalesce >= today': (text("coalesce(until, '9999-12-31') >= CURRENT_DATE"), [3, 4, 5]),
     'text: a comment': (text("id < 3 /* no end is '9999-12-31' */"), [1, 2]),
-    'text: a name': (text('"9999-12-31" < 3'), [1, 2]),
 }
 #: What PostgreSQL alone reads
 POSTGRESQL_REFUSED: Forms = {
@@ -480,6 +480,9 @@ POSTGRESQL_REFUSED: Forms = {
     'a column of a union': (_D.id.in_(select(_either.c.id).where(_either.c.note != LAST)), [1, 2]),
     'a column of SQL text': (_D.id.in_(select(_read.c.id).where(_read.c.note != LAST)), [1, 2]),
     'a day beside a DateTime': (_at != END, [1, 2, 3]),
+    'a day at most beside a moment': (_at <= END, [1, 2, 4]),
+    'a moment between two days': (_at.between(SIXTH, END), [2, 4]),
+    'a moment sent as a day': (_at < _bound('sent', datetime(9999, 12, 31)), [1, 2]),
     'a day that a type of the app writes SQL around': (_until <= bindparam('b', END, DayBefore), [1, 2]),
     'text, a day after the last': (text("until >= '9999-12-31'::date + 1"), []),
     'an operator of the app, beside a moment': (
@@ -573,6 +576,7 @@ POSTGRESQL_REFUSED: Forms = {
 #: What other drivers send as another moment: by the session's zone, or with its time also as a `Date` (psycopg2)
 BY_DRIVER: Forms = {
     'the last moment without a zone': (_at_tz != LAST_MOMENT, []),
+    'at most the last moment without a zone': (_at_tz <= LAST_MOMENT, []),
     'a datetime of the day': (_until != _bound('day', datetime(9999, 12, 31, 8)), [1, 2]),
 }
 #: Right for the plain day and for infinity
@@ -613,8 +617,19 @@ ANSWERED: Forms = {
     '9999-01-01': (_until < date(9999, 1, 1), [1, 2]),
     '0002-01-01': (_since < date(2, 1, 1), [1, 3]),
     'midnight of the last day': (_at != datetime(9999, 12, 31), [1, 2, 3]),
+    'midnight of the last day or another moment': (
+        _at.not_in([datetime(9999, 12, 31), datetime(2024, 3, 6, 12)]),
+        [1, 3],
+    ),
+    'coalesce of the last second': (
+        func.coalesce(_at, datetime(9999, 12, 31, 23, 59, 59)) >= datetime(2024, 3, 7),
+        [3, 4, 5],
+    ),
+    'text: three numbers': (text('id IN (9999, 12, 31, 1)'), [1]),
+    'text: a number of the day': (text('id < 3 AND id <> 99991231'), [1, 2]),
     'a second before the last moment': (_at >= datetime(9999, 12, 31, 23, 59, 58), [3]),
     'a text column': (_D.note != LAST, [1, 2, 3, 5]),
+    'text: a name': (text('"9999-12-31" < 3'), [1, 2]),
     'text: a postcode': (text("note <> '110001' AND id < 3"), [1, 2]),
     'a code in SQL text': (text("note <> '001-001' AND note <> '0001-001' AND id < 3"), [1, 2]),
     'a code beside a column of a subquery': (
@@ -675,8 +690,9 @@ async def test_a_limit_that_is_wrong_for_one_kind_of_rows_is_refused_through_asy
     rows the limit is to hide. The message gives the day that is right for both kinds, at the limit's own end."""
     await async_session.run_sync(_store)
     message = await _refusal(async_session, _table(), scope=REFUSED[form][0])
-    advice, other = 'date(9999, 1, 1)', 'date(2, 1, 1)'
-    assert (other if form in REFUSED_FIRST | POSTGRESQL_FIRST else advice) in message
+    first = form in REFUSED_FIRST | POSTGRESQL_FIRST
+    assert ('date(2, 1, 1)' if first else 'date(9999, 1, 1)') in message
+    assert ("In SQL text write '0002-01-01'" if first else "In SQL text write '9999-01-01'") in message
 
 
 _ended = kids.c.until != END
@@ -800,10 +816,12 @@ COMPARED: dict[str, Callable[[Any, Any], Any]] = {
 
 @ON_ASYNCPG
 @pytest.mark.parametrize('side', SIDES)
-async def test_every_comparison_that_passes_keeps_the_same_rows_of_both_kinds(async_session: AsyncSession, side: str):
+async def test_every_comparison_that_passes_keeps_the_same_rows_of_both_kinds(
+    session: Session, async_session: AsyncSession, side: str
+):
     """PRD-F31, the invariant behind the forms above: whatever is let through answers alike for the day itself and for
-    infinity. Catches a side, a value and a comparison that no form names. What the driver or the database refuses is
-    no answer."""
+    infinity, and as psycopg, which sends the day itself, answers over the day itself. Catches a side, a value and a
+    comparison that no form names. What a driver or the database refuses is no answer."""
     kept: dict[str, list[dict[str, list[int]]]] = {}
     for stored in ('plain', 'infinity'):
         async with async_session.begin_nested() as rows:
@@ -817,6 +835,25 @@ async def test_every_comparison_that_passes_keeps_the_same_rows_of_both_kinds(as
             await rows.rollback()
     assert {form: both for form, both in kept.items() if both[0] != both[1]} == {}
     assert any(isinstance(both[0], list) for both in kept.values())
+    _store(session)
+    others = {
+        f'{how} {name}': _kept_by_psycopg(session, compare(SIDES[side], value))
+        for name, value in VALUES.items()
+        for how, compare in COMPARED.items()
+        if isinstance(kept.get(f'{how} {name}', [None])[0], list) and not _by_the_zone(side, value)
+    }
+    assert others == {form: kept[form][0] for form in others}
+
+
+def _by_the_zone(side: str, value: object) -> bool:
+    """Whether the session's zone decides what ``value`` is beside ``side``, for which each driver has its own."""
+    aware = isinstance(value, datetime) and value.tzinfo is not None
+    return aware != (side == 'at_tz')
+
+
+def _kept_by_psycopg(session: Session, limit: Any) -> list[int]:
+    with session.begin_nested():
+        return _ids(_table().fetch_sync(request('id'), session, scope=_D.id.in_(select(_D.id).where(limit))))
 
 
 async def _kept(session: AsyncSession, limit: Callable[[], Any]) -> Any:

@@ -36,3 +36,12 @@ def day_named(value: object) -> End | None:
     if _LAST.search(read):
         return 'last'
     return 'first' if _FIRST.search(read) else None
+
+
+#: What begins a text in PostgreSQL's SQL: without one, `9999, 12, 31` are numbers and `sales_99991231` is a table
+_BEGINS_A_TEXT = re.compile(r"'|\$\w*\$")
+
+
+def day_written(sql: str) -> End | None:
+    """The same of a statement: anywhere in one that holds a text."""
+    return day_named(sql) if _BEGINS_A_TEXT.search(sql) else None

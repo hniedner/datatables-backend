@@ -34,6 +34,7 @@ from sqlalchemy import SelectBase
 from sqlalchemy import SQLColumnExpression
 from sqlalchemy import TableValuedAlias
 from sqlalchemy import TextClause
+from sqlalchemy import TypeDecorator
 from sqlalchemy import UnaryExpression
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import BooleanClauseList
@@ -284,7 +285,13 @@ def _is_a_bound_true(limit: ClauseElement) -> bool:
     value: object = getattr(limit, 'value', None)
     if value is True:
         return True
-    return isinstance(getattr(limit, 'type', None), Boolean) and isinstance(value, Hashable) and bool(value == 1)
+    return _is_boolean(getattr(limit, 'type', None)) and isinstance(value, Hashable) and bool(value == 1)
+
+
+def _is_boolean(kind: object) -> bool:
+    while isinstance(kind, TypeDecorator):
+        kind = cast('object', kind.impl_instance)
+    return isinstance(kind, Boolean)
 
 
 #: The type of what SQLAlchemy knows none of, such as SQL text

@@ -53,11 +53,14 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `until < date(9999, 12, 31)` shows rows it is to hide, without an error. The library cannot tell which of the two your
   rows hold, as asyncpg reads both as the same day. So in a `base_filter`, a `scope`, the source, a child table or the
   condition of a `full_text_search` it refuses every limit that holds the day, wherever it stands and also in SQL text
-  or a comment there. Only these comparisons of a table's own column pass, each right for both kinds:
+  or a comment there. Only these comparisons of a table's own `Date` column pass, each right for both kinds, and the
+  same with `datetime.max` and `datetime.min` for a `DateTime` column, with `tzinfo=UTC` where it has a time zone
+  (`date.max` beside such a column is refused, as asyncpg makes infinity of it and any other driver midnight):
   `until <= date.max`, `until > date.max`, `until.between(day, date.max)` and `coalesce(until, date.max) >= day`, also by
   `<`, `=` and their like, where `day` is another day, `func.current_date()` or `func.now()`; at the other end
   `since >= date.min`, `since < date.min`, `since.between(date.min, day)` and `coalesce(since, date.min) <= day`. A text
-  beside a text column passes too. Any other limit is refused though it may be right, as a `between()` with a
+  compared with a text column alone, by a comparison or a list, passes too, and beside a `DateTime` column a moment of
+  the last day in whole seconds, as `23:59:59`. Any other limit is refused though it may be right, as a `between()` with a
   `coalesce()` for a bound: write it with 9999-01-01.
   A user's filter counts both as that day. An order by the column puts the rows of `infinity` after those of the plain
   day, though their cells look the same.
