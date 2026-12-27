@@ -1603,7 +1603,9 @@ class AsAddress(HoldsAddress):
     cache_ok = True
 
     def process_bind_param(self, value: str | None, dialect: Dialect) -> Any:
-        return ipaddress.ip_address(value) if value and dialect.name == 'postgresql' and value[0].isdigit() else value
+        # psycopg2 takes no such object
+        takes = dialect.name == 'postgresql' and dialect.driver != 'psycopg2'
+        return ipaddress.ip_address(value) if takes and value and value[0].isdigit() else value
 
 
 class Size(TypeDecorator[str]):

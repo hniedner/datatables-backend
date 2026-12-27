@@ -1462,7 +1462,9 @@ def test_the_lowest_number_of_an_integer_field_is_found(books: None, kind: str):
     held = book.objects.get(title='Plain').pk
     _ = book.objects.filter(pk=held).update(pages=max(lowest, -(2**31)))
     field = getattr(db, kind)()
-    number = Cast('pages', output_field=field) * (2**32 if bits == 64 else 1)
+    held_there = Cast('pages', output_field=field)
+    # -2**31 * 2**32, in two steps: MySQL finds the product itself out of range, though a BIGINT holds it
+    number = held_there * (2**32 - 1) + held_there if bits == 64 else held_there
     kinds = {'number': db.ExpressionWrapper(number, output_field=field)}
     table = django_table(book, [Column('id'), Column('number')], annotations=kinds)
 

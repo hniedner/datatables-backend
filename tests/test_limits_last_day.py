@@ -261,7 +261,6 @@ REFUSED_LAST: Forms = {
     'text() with a value': (text('until < :e').bindparams(_bound('e', END)), [1, 2]),
     'literal_execute !=': (_until != _bound('le', END, literal_execute=True), [1, 2]),
     'literal_execute <=': (_until <= _bound('le', END, literal_execute=True), [1, 2, 3, 4]),
-    'a datetime of the day': (_until != _bound('day', datetime(9999, 12, 31, 8)), [1, 2]),
     'a construct of the app': (and_(_until <= _shared, Unlike(_until, _shared)), [1, 2]),
     'TypeDecorator': (_marked < NO_END, [1, 2]),
     'and_': (and_(_D.id > 1, _until < END), [2]),
@@ -377,8 +376,11 @@ POSTGRESQL_REFUSED: Forms = {
         )
     },
 }  # fmt: skip
-#: In the session's zone: another moment, by the zone, for every driver but asyncpg, which sends infinity
-ZONELESS: Forms = {'the last moment without a zone': (_at_tz != LAST_MOMENT, [])}
+#: What other drivers send as another moment: by the session's zone, or with its time also as a `Date` (psycopg2)
+BY_DRIVER: Forms = {
+    'the last moment without a zone': (_at_tz != LAST_MOMENT, []),
+    'a datetime of the day': (_until != _bound('day', datetime(9999, 12, 31, 8)), [1, 2]),
+}
 #: Right for the plain day and for infinity
 ANSWERED: Forms = {
     '<= END': (_until <= END, [1, 2, 3, 4]),
@@ -429,7 +431,7 @@ POSTGRESQL_ANSWERED: Forms = {
     'text < ::date': (text("until < '9999-12-31'::date"), [1, 2]),
     'text >= CAST': (text("until >= CAST('9999-12-31' AS DATE)"), [3, 4]),
 }
-REFUSED = REFUSED_LAST | REFUSED_FIRST | REFUSED_TEXT | POSTGRESQL_REFUSED | POSTGRESQL_FIRST | ZONELESS
+REFUSED = REFUSED_LAST | REFUSED_FIRST | REFUSED_TEXT | POSTGRESQL_REFUSED | POSTGRESQL_FIRST | BY_DRIVER
 
 # -- the tests ---
 
