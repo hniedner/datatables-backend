@@ -20,6 +20,7 @@ from typing import cast
 from typing import override
 import uuid
 
+from sqlalchemy import BindParameter
 from sqlalchemy import Boolean
 from sqlalchemy import Date
 from sqlalchemy import DateTime
@@ -79,10 +80,12 @@ from .functions import day_text
 from .functions import number_text
 from .functions import utc
 from .functions import utc_midnight
+from .sent import sent_as
 from .stored import Expr
 from .stored import integer_range
 from .stored import is_integer
 from .stored import python_type_of
+from .stored import stored_on
 from .stored import stored_type
 
 if TYPE_CHECKING:
@@ -283,7 +286,7 @@ def _number(column: Expr, value: int | Decimal, declared: Column, dialect: Diale
 
     The reason names ``declared`` and the bounds, which are the column's, not the user's; ``listed`` says the value is
     one of several (a list, or the two of a ``between``), as for ``parse_number``."""
-    sql_type = stored_type(column)
+    sql_type = stored_on(column.type, dialect)
     needed = filter_needs(declared, 'number', listed=listed)
     if is_integer(sql_type):
         return _integer(column, value, needed, declared, dialect)
@@ -349,7 +352,7 @@ def _integer(column: Expr, value: int | Decimal, needed: str, declared: Column, 
     if _fraction(value):
         return literal(_oracle_number(float(value), stored_type(column), needed, declared, dialect), Float())
     number = int(value)  # 8.0 is the whole number 8
-    low, high = integer_range(stored_type(column))
+    low, high = integer_range(stored_on(column.type, dialect))
     if not low <= number <= high:
         raise mistake('datatables_number_out_of_range', f'{needed} between {low} and {high}.', declared)
     return _duckdb_varint(column, number) if dialect.name == 'duckdb' and not _in_64_bits(number) else number
@@ -450,9 +453,7 @@ def empty_condition(column: Expr, declared: ColumnType, dialect: Dialect) -> Col
 
     The empty string is compared with what is stored, not sent through a ``TypeDecorator``, whose conversion is
     written for the values of its column and may refuse ``''``."""
-    stored: TypeEngine[object] = column.type
-    while isinstance(stored, TypeDecorator):
-        stored = stored.load_dialect_impl(dialect)
+    stored = stored_on(column.type, dialect)
     # Oracle stores '' as no value, and `= ''` is never true there
     if not _holds_empty_text(stored, declared) or dialect.name == 'oracle':
         return column.is_(None)
@@ -561,11 +562,32 @@ def _as_sent(declared: Column, column: Expr, dialect: Dialect) -> tuple[Expr, Co
     return column, labels
 
 
+class _Converted(Container[object]):
+    """The values that a type of the app's makes one of ``labels`` of."""
+
+    def __init__(self, labels: Container[object], kind: TypeEngine[object], dialect: Dialect) -> None:
+        self._labels: Container[object] = labels
+        self._bind: BindParameter[object] = literal(None, kind)
+        self._dialect: Dialect = dialect
+
+    @override
+    def __contains__(self, value: object) -> bool:
+        return all(each in self._labels for each in cast('list[object]', sent_as(self._bind, value, self._dialect)))
+
+
 def _postgresql_labels(sql_type: TypeEngine[object], dialect: Dialect) -> Container[object] | None:
     """The only values a PostgreSQL column of the type ``sql_type`` can match, as ``_as_sent`` says: an ``INET``'s or a
-    ``CIDR``'s addresses, a native enum's labels; None for any, and on any other database."""
+    ``CIDR``'s addresses, a native enum's labels, also where a ``TypeDecorator`` stores one; None for any, and on any
+    other database."""
     if dialect.name != 'postgresql':
         return None
+    labels = _labels_of(stored_on(sql_type, dialect))
+    if labels is None or not isinstance(sql_type, TypeDecorator):
+        return labels
+    return _Converted(labels, cast('TypeEngine[object]', sql_type), dialect)
+
+
+def _labels_of(sql_type: TypeEngine[object]) -> Container[object] | None:
     name = type(sql_type).__name__
     if name in {'INET', 'CIDR'}:
         return _Addresses(network=name == 'CIDR')

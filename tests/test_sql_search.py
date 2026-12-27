@@ -17,9 +17,11 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from sqlalchemy import BigInteger
 from sqlalchemy import ColumnElement
 from sqlalchemy import Date
 from sqlalchemy import DateTime
+from sqlalchemy import Enum
 from sqlalchemy import Float
 from sqlalchemy import FromClause
 from sqlalchemy import Integer
@@ -1566,3 +1568,95 @@ async def test_the_days_a_driver_stored_itself_answer_every_filter_through_it(le
 
     await leg.run(store)
     assert await leg.wrong(stamps, stored, LAST_DAY_FILTERS | FIRST_DAY_FILTERS | SEARCHED) == {}
+
+
+class LoadsAddress(TypeDecorator[str]):
+    """Text of the app's that PostgreSQL stores as an address."""
+
+    impl = String
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Dialect) -> TypeEngine[Any]:
+        return dialect.type_descriptor(postgresql.INET() if dialect.name == 'postgresql' else String(40))
+
+
+class HoldsAddress(TypeDecorator[str]):
+    """The same by a variant of the type inside."""
+
+    impl = String(40).with_variant(postgresql.INET(), 'postgresql')
+    cache_ok = True
+
+
+class FromHost(HoldsAddress):
+    """The same, which finds the address of a host by its name."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: str | None, dialect: Dialect) -> str | None:
+        return '10.0.0.1' if value == 'gate' else value
+
+
+class Size(TypeDecorator[str]):
+    """A PostgreSQL enum under a type of the app's."""
+
+    impl = Enum('small', 'large', name='dtb_test_size', validate_strings=False)
+    cache_ok = True
+
+
+class Wide(TypeDecorator[int]):
+    """A whole number that is wider on some databases."""
+
+    impl = Integer().with_variant(BigInteger(), 'postgresql', 'sqlite', 'mysql', 'mariadb', 'mssql')
+    cache_ok = True
+
+
+@pytest.mark.parametrize(
+    ('kind', 'held', 'found', 'missed'),
+    [
+        (LoadsAddress(), '10.0.0.1', '10.0.0.1', 'abc'),
+        (HoldsAddress(), '10.0.0.1', '10.0.0.1', 'abc'),
+        (FromHost(), '10.0.0.1', 'gate', 'abc'),
+        (Size(), 'small', 'small', 'abc'),
+    ],
+    ids=['loads-inet', 'holds-inet', 'converts-to-inet', 'enum'],
+)
+def test_a_text_no_row_can_hold_finds_none_under_a_type_of_the_apps(
+    session: Session, kind: TypeEngine[Any], held: str, found: str, missed: str
+):
+    """PRD-F9, SPEC-F9.22: PostgreSQL refuses to compare an `INET` or an enum with any other text. Catches the type the
+    app's own stores not seen, so that anyone's search for `abc` ends in the database's error; and an empty entry
+    compared with text there."""
+    tags = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('kind', kind),
+    )
+    tags.create(session.connection())
+    session.execute(tags.insert(), [{'id': 1, 'kind': held}, {'id': 2, 'kind': None}])
+    by_kind = SQLTable(tags, [Column('id'), Column('kind')])
+    answers = {
+        (condition, *values): ids(
+            by_kind.fetch_sync(request('id', 'kind', **criterion('kind', condition, *values)), session)
+        )
+        for condition, *values in (('=', found), ('=', missed), ('!=', missed), ('null',))
+    }
+    listed = by_kind.fetch_sync(request('id', 'kind', flags=columncontrol_list('kind', [found, missed])), session)
+    assert list(answers.values()) == [[1], [], [1, 2], [2]]
+    assert ids(listed) == [1]
+
+
+def test_a_number_that_a_variant_inside_a_type_of_the_apps_holds_is_found(session: Session):
+    """SPEC-F25.20: catches a row's own number refused by the range of the type the variant takes the place of."""
+    if session.get_bind().dialect.name in {'oracle', 'duckdb'}:
+        pytest.skip('the type has no variant there')
+    tags = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('wide', Wide()),
+    )
+    tags.create(session.connection())
+    session.execute(tags.insert().values(id=1, wide=5_000_000_000))
+    by_number = SQLTable(tags, [Column('id'), Column('wide')])
+    assert ids(by_number.fetch_sync(request('id', 'wide', **criterion('wide', '=', '5000000000')), session)) == [1]
