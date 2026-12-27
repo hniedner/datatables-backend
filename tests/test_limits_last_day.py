@@ -17,7 +17,9 @@ from datetime import timezone
 from typing import Any
 
 import pytest
+from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
+from sqlalchemy import ColumnElement
 from sqlalchemy import Date
 from sqlalchemy import DateTime
 from sqlalchemy import ForeignKey
@@ -44,9 +46,11 @@ from sqlalchemy import type_coerce
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import DATERANGE
 from sqlalchemy.dialects.postgresql import Range
+from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import registry
 from sqlalchemy.orm import relationship
@@ -98,7 +102,9 @@ kids = Table(
 
 
 class Doc:
+    id: Any = None
     kids: Any = None
+    lasting: Any = None
 
 
 class Kid:
@@ -107,7 +113,16 @@ class Kid:
 
 _mapped = registry()
 _mapped.map_imperatively(Kid, kids)
-_mapped.map_imperatively(Doc, docs, properties={'kids': relationship(Kid)})
+_mapped.map_imperatively(
+    Doc,
+    docs,
+    properties={
+        'kids': relationship(Kid),
+        'lasting': relationship(
+            Kid, primaryjoin=and_(kids.c.doc_id == docs.c.id, kids.c.until != date.max), viewonly=True
+        ),
+    },
+)
 
 LAST, FIRST = '9999-12-31', '0001-01-01'
 LATEST, EARLIEST = '9999-12-31 23:59:59.999999', '0001-01-01 00:00:00.000000'
@@ -156,6 +171,22 @@ class EndMark(TypeDecorator[date]):
         return END if value == date(2000, 1, 1) else value
 
 
+class Unlike(ColumnElement[bool]):
+    """A construct of the app's that does not show SQLAlchemy what it holds."""
+
+    inherit_cache = False
+    type = Boolean()
+
+    def __init__(self, one: Any, other: Any) -> None:
+        self.held = one, other
+
+
+@compiles(Unlike)
+def _unlike(element: Unlike, compiler: Any, **kw: Any) -> str:
+    one, other = (compiler.process(each, **kw) for each in element.held)
+    return f'({one} <> {other})'
+
+
 def _bound(name: str, value: Any, **options: Any) -> Any:
     return bindparam(name, value, Date, **options)
 
@@ -165,7 +196,7 @@ _until, _since, _at, _at_tz = _D.until, _D.since, _D.at, _D.at_tz
 _marked, NO_END = type_coerce(_until, EndMark), date(2000, 1, 1)
 _open_end, _open_start = func.coalesce(_until, END), func.coalesce(_since, BEGIN)
 _kid_ended = select(kids.c.doc_id).where(kids.c.until < END)
-_one = literal(END)
+_one, _shared = literal(END), literal(END)
 _called: Any = bindparam('called', callable_=lambda: END, type_=Date())
 type Forms = dict[str, tuple[Any, list[int]]]
 
@@ -192,6 +223,7 @@ REFUSED_LAST: Forms = {
     'literal_execute !=': (_until != _bound('le', END, literal_execute=True), [1, 2]),
     'literal_execute <=': (_until <= _bound('le', END, literal_execute=True), [1, 2, 3, 4]),
     'a datetime of the day': (_until != _bound('day', datetime(9999, 12, 31, 8)), [1, 2]),
+    'a construct of the app': (and_(_until <= _shared, Unlike(_until, _shared)), [1, 2]),
     'TypeDecorator': (_marked < NO_END, [1, 2]),
     'and_': (and_(_D.id > 1, _until < END), [2]),
     'or_': (or_(_until < END, _D.id == 5), [1, 2, 5]),
@@ -238,6 +270,21 @@ REFUSED_TEXT: Forms = {
 #: What PostgreSQL alone reads
 POSTGRESQL_REFUSED: Forms = {
     'cast': (_until < cast(END, Date), [1, 2]),
+    'a datetime beside a Date': (_until != datetime(9999, 12, 31), [1, 2]),
+    'a time of the day beside a Date': (_until >= datetime(9999, 12, 31, 23, 59, 59), []),
+    'a datetime at most beside a Date': (_until <= datetime(9999, 12, 31), [1, 2, 3, 4]),
+    'coalesce beside a datetime': (_open_end != datetime(9999, 12, 31), [1, 2]),
+    'text, a backslash before': (text(r"note <> E'it\'s' AND until != '9999-12-31'"), [1, 2]),
+    'text, a comment in a comment': (text("id > 0 /* a /* b */ it's */ AND until != '9999-12-31'"), [1, 2]),
+    'text of an array': (text("until <> ALL ('{9999-12-31}'::date[])"), [1, 2]),
+    'text of a range': (text("NOT (until <@ '[2024-01-01,9999-12-31]'::daterange)"), []),
+    'text with a weekday': (text("until != 'Fri, 31 Dec 9999'"), [1, 2]),
+    'text >= the end of the day': (text("at >= '9999-12-31 24:00:00'"), []),
+    'column as text': (cast(_until, String) != LAST, [1, 2]),
+    'text in a function': (_until != func.to_date(LAST, 'YYYY-MM-DD'), [1, 2]),
+    'text in two casts': (_until != cast(cast(LAST, String), Date), [1, 2]),
+    'order of arrays': (array([_until]) > literal([END], ARRAY(Date)), [5]),
+    'a condition of a relationship': (_D.id.in_(select(Doc.id).join(Doc.lasting)), [1, 2, 4]),
     'cast of a text': (_until != cast(literal('9999-12-31', String), Date), [1, 2]),
     'text() with a text': (text('until != CAST(:e AS DATE)').bindparams(e='9999-12-31'), [1, 2]),
     'array': (_until == func.any(literal([END, SIXTH], ARRAY(Date))), [2, 3, 4]),
@@ -293,6 +340,7 @@ ANSWERED: Forms = {
     'text: a comment': (text("id < 3 /* no end is '9999-12-31' */"), [1, 2]),
     'text: a name': (text('"9999-12-31" < 3'), [1, 2]),
     'text: JSON': (text("""id < 3 AND '{"until": "9999-12-31"}' <> note"""), [1, 2]),
+    'text: a later day of that year': (text("until < '9999-12-30' AND id < 3"), [1, 2]),
     'text: a number': (text('id < 3 AND id <> 9999'), [1, 2]),
 }
 POSTGRESQL_ANSWERED: Forms = {

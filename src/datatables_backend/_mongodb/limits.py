@@ -33,7 +33,13 @@ _GIVING_LISTS = frozenset({
 _OF_A_LIST: dict[str, Callable[[Iterable[bool]], bool]] = {'$allElementsTrue': all, '$anyElementTrue': any}
 #: What a ``$jsonSchema`` says that limits no document: a note, and that a document is an object
 _NOTES = frozenset({'title', 'description'})
-_TYPES = frozenset({'bsonType', 'type'})
+_OF_EVERY_DOCUMENT: tuple[tuple[str, object], ...] = (
+    ('bsonType', 'object'),
+    ('type', 'object'),
+    ('properties', {}),
+    ('patternProperties', {}),
+    ('dependencies', {}),
+)
 
 
 def filter_limit(limit: object, argument: str) -> Query | None:
@@ -124,7 +130,7 @@ def _is_any_schema(schema: object) -> bool:
     """Whether ``schema`` of a ``$jsonSchema`` is met by every document: empty, or of nothing but notes, empty rules (as
     ``properties`` of none) and the type of an object, which each document has."""
     rules = cast('Query', schema).items() if isinstance(schema, dict) else ((None, None),)
-    return all(name in _NOTES or rule == ('object' if name in _TYPES else {}) for name, rule in rules)
+    return all(name in _NOTES or (name, rule) in _OF_EVERY_DOCUMENT for name, rule in rules)
 
 
 def _is_true(expression: object) -> bool:

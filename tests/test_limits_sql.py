@@ -77,6 +77,7 @@ from sqlalchemy.orm import foreign
 from sqlalchemy.orm import registry
 from sqlalchemy.orm import relationship
 from sqlalchemy.orm import with_loader_criteria
+from sqlalchemy.sql.elements import Grouping
 from sqlalchemy.sql.functions import FunctionElement
 
 from datatables_backend import Column
@@ -1349,7 +1350,8 @@ async def test_a_limit_by_the_first_day_of_the_last_year_tells_open_rows_from_en
         assert (_ids(response), response.recordsTotal) == (expected, 2)
 
 
-def test_what_the_engines_json_serializer_makes_of_a_value_is_in_the_cache_key(session: Session):
+@pytest.mark.parametrize('listed', [False, True], ids=['a-value', 'a-list'])
+def test_what_the_engines_json_serializer_makes_of_a_value_is_in_the_cache_key(session: Session, listed: bool):
     """PRD-C15 on psycopg 3, whose driver writes the JSON itself with the engine's `json_serializer`, after the value
     has left SQLAlchemy: one that reads who asks sends two users two limits by the same value. Catches one user's total
     shown to the next. A value that nobody changes keeps its entry."""
@@ -1360,7 +1362,9 @@ def test_what_the_engines_json_serializer_makes_of_a_value_is_in_the_cache_key(s
     rows = Table('dtb_test_limits_json', MetaData(), SQLColumn('id', Integer, primary_key=True, autoincrement=False))
     store = TotalCache(600)
     table = SQLTable(rows, [Column('id')], total_cache=store)
-    limit = rows.c.id <= cast(literal({'most': 0}, postgresql.JSONB())['most'].astext, Integer)
+    kind = postgresql.JSONB()
+    given: Any = Grouping(literal([{'most': 0}], postgresql.ARRAY(kind)))[1] if listed else literal({'most': 0}, kind)
+    limit = rows.c.id <= cast(given['most'].astext, Integer)
     with Session(engine) as asked:
         rows.create(asked.connection())
         asked.execute(rows.insert(), [{'id': 1}, {'id': 2}, {'id': 3}])

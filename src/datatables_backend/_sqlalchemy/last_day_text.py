@@ -20,6 +20,8 @@ _QUOTED = re.compile(
     """,
     re.DOTALL | re.VERBOSE,
 )
+#: By which it is not sure where a text in quotes ends: a backslash, and a comment in a comment
+_IN_DOUBT = re.compile(r'\\|/\*(?:(?!\*/).)*/\*', re.DOTALL)
 _KIND = r'(?:date|timestamptz|timestamp(?:\s*\(\d\))?(?:\s+with(?:out)?\s+time\s+zone)?)'
 _NAME = r'(?:\w+|"(?:[^"]|"")*")(?:\.(?:\w+|"(?:[^"]|"")*"))*'
 _STARTS, _STOPS = r'(?:^|\(|\b(?:where|and|or|not)\b)\s*', r'\s*(?:$|\)|\b(?:and|or)\b)'
@@ -46,7 +48,10 @@ _BEFORE = 300
 
 def days_in_text(sql: str) -> list[End]:
     """The last and first days written in ``sql`` in a form not known to be right for both kinds of rows."""
-    return [end for quoted, end in _quoted_days(sql) if not _is_right(end, sql, quoted.span())]
+    if _IN_DOUBT.search(sql):
+        anywhere = _named_in(sql)
+        return [] if anywhere is None else [anywhere]
+    return [end for quoted, end in _quoted_days(sql) if not _is_right(end, sql, quoted)]
 
 
 def _quoted_days(sql: str) -> Iterator[tuple[re.Match[str], End]]:
@@ -55,33 +60,35 @@ def _quoted_days(sql: str) -> Iterator[tuple[re.Match[str], End]]:
             yield quoted, end
 
 
-def _is_right(end: End, sql: str, place: tuple[int, int]) -> bool:
-    start, stop = place
+def _is_right(end: End, sql: str, quoted: re.Match[str]) -> bool:
+    start, stop = quoted.span()
     before = sql[max(start - _BEFORE, 0) : start]
     # At the first day the right comparisons are others: refused, as date(2, 1, 1) is as short
     forms = (_DEFAULT_TEXT, *_RIGHT_TEXT) if end == 'last' else (_DEFAULT_TEXT,)
-    return any(opening.search(before) and closing.match(sql, stop) for opening, closing in forms)
+    alone = re.fullmatch(r"'(?:9999-12-31|0001-01-01)'", quoted[0]) is not None  # no time or zone, which may be past it
+    return alone and any(opening.search(before) and closing.match(sql, stop) for opening, closing in forms)
 
 
-#: A text that names a day and nothing else, by its parts: the year with a month and a day on either side of it, or
-#: eight digits. A time may follow
-def _parts(year: str, month: str, day: str, together: str) -> re.Pattern[str]:
-    beside = f'(?:{month} {day}|{day} {month})'
-    return re.compile(f'(?:{year}{together}|{year} {beside}|{beside} {year})(?: .*)?')
+def _a_day(year: str, month: str, day: str, others: str) -> re.Pattern[str]:
+    """The day in every order and spelling PostgreSQL reads, wherever it stands in a text: in a list or a range, with a
+    weekday, a time or a zone. ``others``: its spellings without signs, or by the day of the year."""
+    sign = '[^a-z0-9]{0,3}'
+    beside, time = f'(?:{month}{sign}{day}|{day}{sign}{month})', r'(?:[^a-z0-9]{1,3}[\d:.]+)?'
+    return re.compile(rf'(?<!\d)(?:{others}|{year}{sign}{beside}|{beside}{time}{sign}{year})(?!\d)')
 
 
-_LAST_PARTS = _parts('9999', '(?:12|dec|december)', '31', '1231')
-_FIRST_PARTS = _parts('0001', '(?:0?1|jan|january)', '0?1', '0101')
-_PART = re.compile(r'\d+|[a-z]+')
-_NO_DAY = re.compile(r'[^\w\s:.,/+-]')
+_LAST = _a_day('9999', '(?:12|dec(?:ember)?)', '31', '99991231|9999[^a-z0-9]?365')
+_FIRST = _a_day('0001', '(?:0?1|jan(?:uary)?)', '0?1', '00010101|0001[^a-z0-9]?001')
+#: A key of a JSON object, whose texts are data
+_A_KEY = re.compile(r'"\s*:')
 
 
 def day_named(value: object) -> End | None:
-    """The last or first day where ``value`` is a text that names nothing else, in any spelling PostgreSQL reads
-    (``9999-12-31``, ``99991231``, ``Dec 31, 9999``), also with a time."""
-    if not isinstance(value, str) or _NO_DAY.search(value):
-        return None
-    parts = ' '.join(_PART.findall(value.lower()))
-    if _LAST_PARTS.fullmatch(parts):
+    """The last or first day where ``value`` is a text that names it, also among others; None for a JSON object."""
+    return _named_in(value) if isinstance(value, str) and not _A_KEY.search(value) else None
+
+
+def _named_in(text: str) -> End | None:
+    if _LAST.search(text.lower()):
         return 'last'
-    return 'first' if _FIRST_PARTS.fullmatch(parts) else None
+    return 'first' if _FIRST.search(text.lower()) else None

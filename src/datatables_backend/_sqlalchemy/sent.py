@@ -76,13 +76,19 @@ def _processed(kind: TypeEngine[object], values: Sequence[object], dialect: Dial
     return sent if _is_told_by(sent, here) else [type(here).__name__, values, _serialized(here, sent, dialect)]
 
 
-def _serialized(kind: TypeEngine[object], sent: Sequence[object], dialect: Dialect) -> list[object] | None:
+def _serialized(kind: TypeEngine[object], sent: object, dialect: Dialect) -> object:
     """What the engine's ``json_serializer``, which may read who asks, makes of the objects psycopg is ``sent`` for a
-    JSON column: psycopg calls it itself, as it sends them. None where there is none, or no JSON."""
+    JSON column or a list of JSON: psycopg calls it itself, as it sends them. None where there is none, or no JSON."""
     write = cast('Callable[[object], object] | None', getattr(dialect, '_json_serializer', None))
-    if write is None or not isinstance(kind, JSON):
+    if write is None or not any(isinstance(each, JSON) for each in types_within(kind)):
         return None
-    return [write(cast('object', getattr(each, 'obj', None))) for each in sent]
+    return _each_written(sent, write)
+
+
+def _each_written(sent: object, write: Callable[[object], object]) -> object:
+    if isinstance(sent, list | tuple):
+        return [_each_written(each, write) for each in cast('Sequence[object]', sent)]
+    return write(cast('object', getattr(sent, 'obj', None)))
 
 
 def _by_its_processor(kind: TypeEngine[object], values: Sequence[object], dialect: Dialect) -> Sequence[object]:

@@ -263,6 +263,7 @@ async def test_an_or_with_a_part_that_asks_for_nothing_is_refused_beside_another
         {'$nor': [{}]},
         {'$jsonSchema': {'properties': {'owner': {'enum': [1]}}}},
         {'$jsonSchema': {'title': 'docs', 'required': ['owner']}},
+        {'$jsonSchema': {'not': {}}},
         {'$expr': {'$allElementsTrue': [[{'$eq': ['$tenant', 1]}, True]]}},
         {'$expr': {'$allElementsTrue': ['$approvals']}},
         {'$expr': {'$anyElementTrue': [[]]}},
