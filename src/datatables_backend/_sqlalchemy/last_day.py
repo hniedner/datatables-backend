@@ -49,6 +49,7 @@ from .last_day_text import day_named
 from .last_day_text import day_written
 from .open_text import class_of
 from .open_text import is_text
+from .open_text import own_operator
 from .open_text import parts_of
 from .sent import sent_as
 from .shared_names import QUERY_TEXT
@@ -174,6 +175,9 @@ def _cut(given: _Values, dialect: Dialect, copied: BinaryExpression[object]) -> 
 # -- what can only miss rows ---
 
 
+_JOINS = (operators.and_, operators.or_)
+
+
 def _parts_that_show(limit: ClauseElement, dialect: Dialect) -> list[ClauseElement]:
     """The parts of ``limit`` that are left once those are taken out that can only miss rows (``_only_misses``): all of
     it where a part holds SQL of the app's, which may open what another closes, or where a part cannot be read."""
@@ -187,7 +191,8 @@ def _parts_that_show(limit: ClauseElement, dialect: Dialect) -> list[ClauseEleme
 
 
 def _holds_sql_of_the_app(part: ClauseElement) -> bool:
-    return is_text(part) or _is_written_by_the_app(part)
+    """Whether ``part`` may hold a word of SQL that the app wrote, an operator of its own (``.op()``) too."""
+    return is_text(part) or _is_written_by_the_app(part) or any(map(str.isalpha, own_operator(part) or ''))
 
 
 def _joined_by(limit: object) -> Iterator[ClauseElement]:
@@ -196,7 +201,7 @@ def _joined_by(limit: object) -> Iterator[ClauseElement]:
     held = _bare(limit)
     while isinstance(held, Label):  # a mapped class's own name for the condition
         held = _bare(cast('object', held.element))
-    if class_of(held) is BooleanClauseList:
+    if class_of(held) is BooleanClauseList and getattr(held, 'operator', None) in _JOINS:
         yield from chain.from_iterable(
             map(_joined_by, cast('Iterable[object]', cast('BooleanClauseList', held).clauses))
         )

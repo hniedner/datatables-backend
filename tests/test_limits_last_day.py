@@ -423,6 +423,14 @@ REFUSED_LAST: Forms = {
         and_(text('id > 0 AND CASE WHEN true'), _until == END, text('true THEN false ELSE true END')),
         [1, 2, 5],
     ),
+    '== in a CASE that operators beside it open': (
+        and_(
+            _D.id.op('> 0 AND CASE WHEN 1 =', precedence=100)(1),
+            _until == END,
+            literal(True).op('THEN false ELSE true END AND true =', precedence=100)(True),
+        ),
+        [1, 2, 5],
+    ),
     'a coalesce beside a moment that a zone moves past the end': (
         func.coalesce(_until, LAST_MOMENT) <= datetime(9999, 12, 30, 12, tzinfo=UTC),
         [1, 2],
@@ -438,6 +446,10 @@ REFUSED_LAST: Forms = {
 REFUSED_FIRST: Forms = {
     'valid on a day, by between': (literal(JAN).between(_open_start, _open_end), [1, 2, 3, 5]),
     '> BEGIN': (_since > BEGIN, [2, 4]),
+    'a coalesce beside a moment that a zone moves past the beginning': (
+        func.coalesce(_since, FIRST_MOMENT) >= datetime(1, 1, 3, 12, tzinfo=UTC),
+        [2, 4],
+    ),
     '!= BEGIN': (_since != BEGIN, [2, 4]),
     'between(BEGIN, BEGIN)': (_since.between(BEGIN, literal(date.min)), [1, 3]),
     'DateTime > min': (_at > FIRST_MOMENT, [2, 3, 4]),
@@ -714,6 +726,7 @@ MISSES: Forms = {
     'still open, for some': (and_(_D.id > 3, or_(_until.is_(None), _until == END)), [4, 5]),
     'beside what is right for both': (and_(_until == END, _open_end >= SIXTH), [3, 4]),
     '== BEGIN': (_since == BEGIN, [1, 3]),
+    'beside an operator of the database': (and_(_until == END, _D.id.op('%')(2) == 1), [3]),
     '<= BEGIN': (_since <= BEGIN, [1, 3]),
     'the last moment': (_at == LAST_MOMENT, [3]),
     'the last moment with a time zone': (_at_tz.in_([LAST_MOMENT.replace(tzinfo=UTC)]), [3]),
