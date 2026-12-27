@@ -75,6 +75,7 @@ from ._plan import bounded_length
 from ._plan import check_declaration
 from ._plan import check_max_filtered_count
 from ._plan import declared_key
+from ._plan import mistake
 from ._plan import plan
 from ._plan import refused
 from ._plan import too_many_rows
@@ -489,6 +490,8 @@ class MongoTable:
         for node in request.filters:
             with mistakes.part():
                 compiled.append((node, clause_of(node)))
+        with mistakes.part():
+            _check_order(_sort(request, self._unique_key))
         mistakes.raise_first()
         return request, compiled
 
@@ -749,6 +752,19 @@ def _sort(request: Plan, key: tuple[Column, ...]) -> list[tuple[str, int]]:
     entries += [(column.source, descending) for column in key]
     first = dict(reversed(entries))  # each field with its first entry's direction, in the order of its first entry
     return [(field, _DIRECTION[first.pop(field)]) for field, _ in entries if field in first]
+
+
+#: The most fields MongoDB sorts by (MEASURED on 8.0.40: 33 fail, "too many compound keys")
+_MAX_SORTED = 32
+
+
+def _check_order(order: list[tuple[str, int]]) -> None:
+    """Raise the user's mistake for an order by more fields than MongoDB sorts by."""
+    if len(order) > _MAX_SORTED:
+        raise mistake(
+            'datatables_request_too_large',
+            f'The request sorts by too many columns: this table sorts by at most {_MAX_SORTED - 1}. Sort by fewer.',
+        )
 
 
 def _walked(value: object, convert: Callable[[object], object]) -> object:
