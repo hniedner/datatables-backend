@@ -232,11 +232,14 @@ REFUSED_TEXT: Forms = {
     ),
     'text in and_': (and_(_D.id > 1, text("until != '9999-12-31'")), [2]),
     'literal_column': (_until != literal_column("'9999-12-31'"), [1, 2]),
+    'text < a day less': (text("until - 1 < '9999-12-31'"), [1, 2, 3, 4]),
     'text of the last moment': (text("at != '9999-12-31 23:59:59.999999'"), [1, 2, 4]),
 }
 #: What PostgreSQL alone reads
 POSTGRESQL_REFUSED: Forms = {
     'cast': (_until < cast(END, Date), [1, 2]),
+    'cast of a text': (_until != cast(literal('9999-12-31', String), Date), [1, 2]),
+    'text() with a text': (text('until != CAST(:e AS DATE)').bindparams(e='9999-12-31'), [1, 2]),
     'array': (_until == func.any(literal([END, SIXTH], ARRAY(Date))), [2, 3, 4]),
     'Range': (literal(Range(SIXTH, END), DATERANGE).contains(_until), [2]),
     'the last moment in UTC': (_at_tz != LAST_MOMENT.replace(tzinfo=UTC), [1, 2, 4]),

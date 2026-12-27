@@ -365,6 +365,7 @@ def test_django_sees_every_statement_a_fetch_runs(books: None):
 
     table = books_table()
     params = every(*NAMES, search={'value': 'café'})  # a date column's text is searched too: SQL holding no `%`
+    table.fetch_sync(params, app().Book.objects.all())  # SQLAlchemy's first connect asks the server's settings, once
     with recorder('default') as recording, connection.execute_wrapper(wrapper):
         answer = table.fetch_sync(params, app().Book.objects.all())
     assert answered(answer) == [2]

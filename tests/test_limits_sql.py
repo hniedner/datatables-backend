@@ -1349,19 +1349,6 @@ async def test_a_limit_by_the_first_day_of_the_last_year_tells_open_rows_from_en
         assert (_ids(response), response.recordsTotal) == (expected, 2)
 
 
-async def test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity(async_session: AsyncSession):
-    """PRD-F31, today's result of the driver, which docs/usage.md warns of: asyncpg sends Python's `date.max` as
-    `infinity`, so a limit `until < 9999-12-31` shows the open rows that hold the plain day, with SQLAlchemy alone as
-    through the table. A failure here says that the driver or the library sends the day itself: correct the warning."""
-    if async_session.get_bind().dialect.driver != 'asyncpg':
-        pytest.skip('only asyncpg sends the last day as infinity')
-    stamps = await async_session.run_sync(partial(_open_ended, last='9999-12-31'))
-    ended = stamps.c.until < date.max
-    response = await SQLTable(stamps, [Column('id')]).fetch(request('id'), async_session, scope=ended)
-    alone = (await async_session.scalars(select(stamps.c.id).where(ended).order_by(stamps.c.id))).all()
-    assert _ids(response) == list(alone) == [*PAST, *LASTING]
-
-
 def test_what_the_engines_json_serializer_makes_of_a_value_is_in_the_cache_key(session: Session):
     """PRD-C15 on psycopg 3, whose driver writes the JSON itself with the engine's `json_serializer`, after the value
     has left SQLAlchemy: one that reads who asks sends two users two limits by the same value. Catches one user's total

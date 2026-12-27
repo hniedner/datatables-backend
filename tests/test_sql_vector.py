@@ -7122,9 +7122,9 @@ def plan_of(session: Session, statement: str, parameters: Any, settings: dict[st
 
 
 def limits(statement: str, parameters: Any) -> set[int]:
-    """The row limits of a statement as it was sent."""
-    named = [parameters[name] for name in re.findall(r'LIMIT %\((\w+)\)s', statement)]
-    return {int(each) for each in [*named, *re.findall(r'LIMIT (\d+)', statement)]}
+    """The row limits of a statement as it was sent; Django's connection is sent each value in parentheses."""
+    named = [parameters[name] for name in re.findall(r'LIMIT \(?%\((\w+)\)s', statement)]
+    return {int(each) for each in [*named, *re.findall(r'LIMIT \(?(\d+)', statement)]}
 
 
 def drawn_as(session: Session, statement: str, parameters: Any, probe_rows: int, index: str) -> str:

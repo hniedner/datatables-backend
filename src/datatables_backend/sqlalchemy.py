@@ -8,6 +8,7 @@ async with AsyncSession(engine) as session:
 from __future__ import annotations
 
 from collections.abc import Collection
+from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -105,6 +106,7 @@ from ._sqlalchemy.inside import seen_inside
 from ._sqlalchemy.joined_limits import grouped
 from ._sqlalchemy.joined_limits import set_apart
 from ._sqlalchemy.known import unknown_part
+from ._sqlalchemy.last_day import refuse_the_last_day
 from ._sqlalchemy.limits import check_limit
 from ._sqlalchemy.limits import joined_by
 from ._sqlalchemy.limits import own_tables
@@ -1206,17 +1208,32 @@ class SQLTable:
 
         Raises:
             SchemaError: SQLAlchemy would send the value of one for the other's, the source's or a child table's
-                (``refuse_shared_names``).
+                (``refuse_shared_names``), or one of them compares with the last or the first day through asyncpg
+                (``refuse_the_last_day``).
         """
         given = {'base_filter': self._base_filter, 'scope': scope}
         own = own_tables(self._source)
-        limits = [_beside_others(limit, name, own, dialect) for name, limit in given.items() if limit is not None]
+        limits = [_beside_others(limit, name, own, dialect) for name, limit in _given(given)]
         children = [exists(select(literal(1)).select_from(each).correlate(None)) for each in self._child_sources]
         _ = refuse_shared_names(select(literal(1)).select_from(self._source).where(*limits, *children), dialect)
         refuse_a_table_tied(
             given, self._source, dialect
         )  # for which SQLAlchemy writes the subqueries, so the names first
+        refuse_the_last_day(self._app_conditions(given), dialect)
         return limits
+
+    def _app_conditions(self, limits: Mapping[str, Limit | None]) -> Iterator[tuple[str, Select[int]]]:
+        """Each place in which the app decides what rows there are, by its argument's name: the sources first, as every
+        other statement here holds the table's."""
+        children = {'child_vectors': self._child, 'child_text': self._child_text}
+        sources = {'source': self._source} | {name: child.source for name, child in children.items() if child}
+        yield from ((name, select(literal(1)).select_from(source)) for name, source in sources.items())
+        condition, _ = self._full_text or (None, None)
+        yield from map(self._under, _given({**limits, 'full_text_search': condition}))
+
+    def _under(self, named: tuple[str, Limit]) -> tuple[str, Select[int]]:
+        name, limit = named
+        return name, select(literal(1)).select_from(self._source).where(limit)
 
     def _of_refused(self, columns: Sequence[Column], scope: Limit | None, dialect: Dialect) -> dict[str, Listed]:
         """The lists that a refused request is answered with (``_plain``)."""
@@ -1603,6 +1620,10 @@ async def _short(waits: Waits, nearest: Nearest, found: int, drawn: int | None) 
 
 
 # -- SQL helpers ---
+
+
+def _given(limits: Mapping[str, Limit | None]) -> Iterator[tuple[str, Limit]]:
+    return ((name, limit) for name, limit in limits.items() if limit is not None)
 
 
 def _beside_others(limit: Limit, argument: str, own: frozenset[FromClause], dialect: Dialect) -> Limit:
