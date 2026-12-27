@@ -15,6 +15,7 @@ from sqlalchemy import DateTime
 from sqlalchemy import Float
 from sqlalchemy import Numeric
 from sqlalchemy import String
+from sqlalchemy import Time
 from sqlalchemy import Uuid
 from sqlalchemy import case
 from sqlalchemy import cast as sql_cast
@@ -187,7 +188,8 @@ def _number_text_default(element: number_text, compiler: SQLCompiler, **kw: obje
 
 class cast_text(FunctionElement[str]):  # noqa: N801
     """A column that holds no text and no float, as text: the database's own ``CAST``, except on Oracle
-    (``_oracle_text``) and for a ``Uuid`` that may be stored as 32 hexadecimal digits (``_uuid_text``)."""
+    (``_oracle_text``), for a ``Uuid`` that may be stored as 32 hexadecimal digits (``_uuid_text``) and for a time of
+    day on SQLite (``_cast_text_sqlite``)."""
 
     type: TypeEngine[str] = String()
     inherit_cache: bool | None = True
@@ -199,6 +201,16 @@ def _cast_text_default(element: cast_text, compiler: SQLCompiler, **kw: object) 
     if _maybe_digits(column, compiler.dialect):
         return compiler.process(_uuid_text(column, compiler.dialect), **kw)
     return compiler.process(sql_cast(column, String), **kw)
+
+
+@compiles(cast_text, 'sqlite')
+def _cast_text_sqlite(element: cast_text, compiler: SQLCompiler, **kw: object) -> str:
+    """SQLAlchemy stores a ``Time`` on SQLite as text that always has six digits after the second
+    (``12:30:00.000000``); a cell shows a whole second without them, so they are taken off its text."""
+    text = _cast_text_default(element, compiler, **kw)
+    if isinstance(stored_type(element.clauses.clauses[0]), Time):
+        return f"replace({text}, '.000000', '')"
+    return text
 
 
 def _maybe_digits(column: ColumnElement[object], dialect: Dialect) -> bool:

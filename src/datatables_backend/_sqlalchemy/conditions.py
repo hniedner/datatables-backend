@@ -351,7 +351,16 @@ def _integer(column: Expr, value: int | Decimal, needed: str, declared: Column, 
     low, high = integer_range(stored_type(column))
     if not low <= number <= high:
         raise mistake('datatables_number_out_of_range', f'{needed} between {low} and {high}.', declared)
-    return number
+    return _duckdb_varint(column, number) if dialect.name == 'duckdb' and not _in_64_bits(number) else number
+
+
+def _duckdb_varint(column: Expr, number: int) -> _Compared:
+    """``number``, wider than 64 bits, for a DuckDB integer column: for a ``VARINT``, which holds whole numbers of any
+    length, as a cast of its text, since the driver binds at most 128 bits (MEASURED, DuckDB 2.0.1); for a narrower
+    type, and under a ``TypeDecorator``, which converts what it is given, as it is."""
+    if type(column.type).__name__ != 'VarInt':
+        return number
+    return sql_cast(literal(str(number), String()), column.type)
 
 
 def _fraction(value: int | Decimal) -> bool:

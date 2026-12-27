@@ -9,6 +9,7 @@ limits to the rows the test inserted (ids from 11, named by their position in th
 from collections.abc import Callable
 from collections.abc import Sequence
 from datetime import datetime
+from datetime import time as day_time
 from decimal import Decimal
 from typing import Any
 
@@ -20,6 +21,7 @@ from sqlalchemy import MetaData
 from sqlalchemy import Numeric
 from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy import Time
 from sqlalchemy import TypeDecorator
 from sqlalchemy import Uuid
 from sqlalchemy import create_engine
@@ -1126,6 +1128,71 @@ def test_a_type_of_the_apps_over_a_duckdb_decimal_is_given_the_number():
         response = table.fetch_sync(request('id', 'n', **criterion('n', '=', '1.5')), database_session)
     engine.dispose()
     assert ids(response) == [1]
+
+
+def test_a_duckdb_varint_is_compared_with_a_number_wider_than_the_driver_binds():
+    """PRD-F25 on DuckDB in memory: a `VARINT` holds whole numbers of any length, and DuckDB's driver binds 128 bits.
+    Catches a filter for a longer number, which any client can send, ending in the driver's error, and one compared as
+    a rounded float, which finds the neighbour."""
+    datatypes = pytest.importorskip('duckdb_engine.datatypes')
+    engine = create_engine('duckdb:///:memory:')
+    wide = Table(
+        'dtb_test_numbers',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('n', datatypes.VarInt()),
+    )
+    table = SQLTable(wide, [Column('id'), Column('n')])
+    with Session(engine) as database_session:
+        wide.create(database_session.connection())
+        stored = literal_column(f"'{2**200}'")
+        database_session.execute(wide.insert().values(id=1, n=5))
+        database_session.execute(wide.insert().values(id=2, n=stored))
+        found = {
+            (condition, value): ids(
+                table.fetch_sync(request('id', 'n', **criterion('n', condition, str(value))), database_session)
+            )
+            for condition, value in [
+                ('=', 5),
+                ('=', 2**200),
+                ('=', 2**200 + 1),
+                ('<', 2**200),
+                ('>', -(2**200)),
+                ('>=', 2**128),
+            ]
+        }
+        listed = table.fetch_sync(
+            request('id', 'n', flags=columncontrol_list('n', ['5', str(2**200)])), database_session
+        )
+    engine.dispose()
+    assert list(found.values()) == [[1], [2], [], [1], [1, 2], [2]]
+    assert ids(listed) == [1, 2]
+
+
+def test_a_time_on_sqlite_is_found_by_the_text_its_cell_shows():
+    """PRD-F23, PRD-D22: SQLAlchemy stores a `Time` on SQLite as `12:30:00.000000`, and the cell shows `12:30:00`.
+    Catches a whole second that `=` and a list find only as the text nobody sees, and a fraction cut off."""
+    engine = create_engine('sqlite://')
+    shifts = Table(
+        'dtb_test_shifts', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('starts', Time())
+    )
+    table = SQLTable(shifts, [Column('id'), Column('starts')])
+    with Session(engine) as database_session:
+        shifts.create(database_session.connection())
+        times = [day_time(12, 30), day_time(12, 30, 0, 500000), None]
+        database_session.execute(shifts.insert(), [{'id': i, 'starts': at} for i, at in enumerate(times, 1)])
+        shown = [row['starts'] for row in table.fetch_sync(request('id', 'starts'), database_session).to_dict()['data']]
+        found = [
+            ids(table.fetch_sync(request('id', 'starts', **body), database_session))
+            for body in (
+                criterion('starts', '=', shown[0]),
+                criterion('starts', '=', shown[1]),
+                {'flags': columncontrol_list('starts', [shown[0]])},
+                criterion('starts', 'contains', '12:30:00'),
+            )
+        ]
+    engine.dispose()
+    assert (shown, found) == (['12:30:00', '12:30:00.500000', None], [[1], [2], [1], [1, 2]])
 
 
 def test_a_number_past_mysqls_mediumint_is_the_users_mistake():

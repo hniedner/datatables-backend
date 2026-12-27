@@ -1713,6 +1713,8 @@ def stored_as_other_types(session: Session) -> tuple[SQLTable, dict[str, str]]:
     )
     if oracle_session:  # its CAST writes a date as the session's NLS_DATE_FORMAT says
         texts |= {'day': '2024-03-05', 'stamp': '2024-03-05 10:00:00'}
+    if session.get_bind().dialect.name == 'sqlite':
+        texts['clock'] = '10:30:00'  # as the cell shows it
     table = SQLTable(
         tags,
         [
