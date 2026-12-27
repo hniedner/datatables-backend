@@ -69,23 +69,25 @@ def _is_right(end: End, sql: str, quoted: re.Match[str]) -> bool:
     return alone and any(opening.search(before) and closing.match(sql, stop) for opening, closing in forms)
 
 
-def _a_day(year: str, month: str, day: str, others: str) -> re.Pattern[str]:
+def _a_day(year: str, month: str, name: str, day: str, others: str) -> re.Pattern[str]:
     """The day in every order and spelling PostgreSQL reads, wherever it stands in a text: in a list or a range, with a
-    weekday, a time or a zone. ``others``: its spellings without signs, or by the day of the year."""
-    sign = '[^a-z0-9]{0,3}'
-    beside, time = f'(?:{month}{sign}{day}|{day}{sign}{month})', r'(?:[^a-z0-9]{1,3}[\d:.]+)?'
-    return re.compile(rf'(?<!\d)(?:{others}|{year}{sign}{beside}|{beside}{time}{sign}{year})(?!\d)')
+    weekday, a time or a zone. ``others``: its spellings without signs, by the day of the year and as a Julian day."""
+    time = r'(?:[^a-z0-9]{1,3}[\d:.]+)?'
+    spelled = [
+        f'{year}{sign}{first}{sign}{second}|{first}{sign}{second}{time}{sign}{year}'
+        for named, sign in ((month, '[^a-z0-9]{1,3}'), (name, '[^a-z0-9]{0,3}'))
+        for first, second in ((named, day), (day, named))
+    ]
+    return re.compile(rf'(?<![a-z0-9])(?:{"|".join((others, *spelled))})(?!\d)')
 
 
-_LAST = _a_day('9999', '(?:12|dec(?:ember)?)', '31', '99991231|9999[^a-z0-9]?365')
-_FIRST = _a_day('0001', '(?:0?1|jan(?:uary)?)', '0?1', '00010101|0001[^a-z0-9]?001')
-#: A key of a JSON object, whose texts are data
-_A_KEY = re.compile(r'"\s*:')
+_LAST = _a_day('9999', '12', 'dec(?:ember)?', '31', '99991231|9999[^a-z0-9]?365|j5373484')
+_FIRST = _a_day('0001', '0?1', 'jan(?:uary)?', '0?1', '00010101|0001-001|j1721426')
 
 
 def day_named(value: object) -> End | None:
-    """The last or first day where ``value`` is a text that names it, also among others; None for a JSON object."""
-    return _named_in(value) if isinstance(value, str) and not _A_KEY.search(value) else None
+    """The last or first day where ``value`` is a text that names it, also among others."""
+    return _named_in(value) if isinstance(value, str) else None
 
 
 def _named_in(text: str) -> End | None:

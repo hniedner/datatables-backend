@@ -20,7 +20,6 @@ from typing import cast
 from typing import override
 import uuid
 
-from sqlalchemy import BindParameter
 from sqlalchemy import Boolean
 from sqlalchemy import Date
 from sqlalchemy import DateTime
@@ -80,7 +79,7 @@ from .functions import day_text
 from .functions import number_text
 from .functions import utc
 from .functions import utc_midnight
-from .sent import sent_as
+from .sent import bound_by_the_app
 from .stored import Expr
 from .stored import integer_range
 from .stored import is_integer
@@ -565,14 +564,17 @@ def _as_sent(declared: Column, column: Expr, dialect: Dialect) -> tuple[Expr, Co
 class _Converted(Container[object]):
     """The values that a type of the app's makes one of ``labels`` of."""
 
-    def __init__(self, labels: Container[object], kind: TypeEngine[object], dialect: Dialect) -> None:
+    def __init__(self, labels: Container[object], kind: TypeDecorator[object], dialect: Dialect) -> None:
         self._labels: Container[object] = labels
-        self._bind: BindParameter[object] = literal(None, kind)
+        self._kind: TypeDecorator[object] = kind
         self._dialect: Dialect = dialect
 
     @override
     def __contains__(self, value: object) -> bool:
-        return all(each in self._labels for each in cast('list[object]', sent_as(self._bind, value, self._dialect)))
+        try:
+            return bound_by_the_app(self._kind, value, self._dialect) in self._labels
+        except Exception:  # what the app's own refuses: SQLAlchemy raises for it as it sends it
+            return True
 
 
 def _postgresql_labels(sql_type: TypeEngine[object], dialect: Dialect) -> Container[object] | None:
@@ -584,7 +586,7 @@ def _postgresql_labels(sql_type: TypeEngine[object], dialect: Dialect) -> Contai
     labels = _labels_of(stored_on(sql_type, dialect))
     if labels is None or not isinstance(sql_type, TypeDecorator):
         return labels
-    return _Converted(labels, cast('TypeEngine[object]', sql_type), dialect)
+    return _Converted(labels, sql_type, dialect)
 
 
 def _labels_of(sql_type: TypeEngine[object]) -> Container[object] | None:

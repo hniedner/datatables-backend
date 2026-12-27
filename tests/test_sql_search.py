@@ -14,6 +14,7 @@ from datetime import datetime
 from datetime import time as day_time
 from datetime import timedelta
 from decimal import Decimal
+import ipaddress
 from typing import Any
 
 import pytest
@@ -1596,6 +1597,15 @@ class FromHost(HoldsAddress):
         return '10.0.0.1' if value == 'gate' else value
 
 
+class AsAddress(HoldsAddress):
+    """The same, which binds the driver's own object."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: str | None, dialect: Dialect) -> Any:
+        return ipaddress.ip_address(value) if value and dialect.name == 'postgresql' and value[0].isdigit() else value
+
+
 class Size(TypeDecorator[str]):
     """A PostgreSQL enum under a type of the app's."""
 
@@ -1616,9 +1626,10 @@ class Wide(TypeDecorator[int]):
         (LoadsAddress(), '10.0.0.1', '10.0.0.1', 'abc'),
         (HoldsAddress(), '10.0.0.1', '10.0.0.1', 'abc'),
         (FromHost(), '10.0.0.1', 'gate', 'abc'),
+        (AsAddress(), '10.0.0.1', '10.0.0.1', 'abc'),
         (Size(), 'small', 'small', 'abc'),
     ],
-    ids=['loads-inet', 'holds-inet', 'converts-to-inet', 'enum'],
+    ids=['loads-inet', 'holds-inet', 'converts-to-inet', 'binds-an-address', 'enum'],
 )
 def test_a_text_no_row_can_hold_finds_none_under_a_type_of_the_apps(
     session: Session, kind: TypeEngine[Any], held: str, found: str, missed: str

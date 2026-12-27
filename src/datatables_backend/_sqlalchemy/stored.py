@@ -82,6 +82,11 @@ def as_variant(column: Expr, dialect: Dialect) -> Expr:
     return cast('Expr', type_coerce(column, variant))
 
 
+def variant_on(declared: TypeEngine[object], dialect: Dialect) -> TypeEngine[object]:
+    """``declared``, or its variant on ``dialect``."""
+    return _variant_of(declared, dialect) or declared
+
+
 def _variant_of(declared: TypeEngine[object], dialect: Dialect) -> TypeEngine[object] | None:
     variants = cast('Mapping[str, TypeEngine[object]]', getattr(declared, '_variant_mapping', None) or {})
     return variants.get(dialect.name)

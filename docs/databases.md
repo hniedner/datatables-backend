@@ -73,7 +73,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   ([the guide](usage.md#a-filter-per-user-pass-it-to-fetch)), which is right for both kinds.
 - **What the library cannot see:** a day the database makes (`make_date(9999, 12, 31)`, `to_date()`), one joined from
   pieces of text, one in a view or a policy, a condition that a listener of yours adds, and an asyncpg codec of your own
-  that sends the plain day, for which it refuses a limit that is right. To be sure of these keep one kind of row: let
+  that sends the plain day, for which it refuses a limit that is right. Nor a part of the day:
+  `extract('year', until) = 9999` and `until::text LIKE '9999%'` do not find a row of `infinity`. To be sure of these keep one kind of row: let
   the database refuse the other, with every row changed once,
 
   ```sql

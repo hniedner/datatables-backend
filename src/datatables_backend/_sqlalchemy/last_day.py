@@ -27,7 +27,7 @@ from typing import cast
 
 from sqlalchemy import BinaryExpression
 from sqlalchemy import BindParameter
-from sqlalchemy import ColumnClause
+from sqlalchemy import Column
 from sqlalchemy import Date
 from sqlalchemy import DateTime
 from sqlalchemy import String
@@ -147,18 +147,21 @@ def _elements(statement: ClauseElement) -> list[ClauseElement]:
 
 class _Sent(NamedTuple):
     """What asyncpg is given for a value: the ends of time that a day, a moment or a text in it falls on, at any depth;
-    the end that it is surely sent as infinity for; and whether it is a text."""
+    the end that it is surely sent as infinity for; whether it is a text; and whether it is one moment that is surely
+    sent as itself."""
 
     ends: frozenset[End]
     infinite: End | None
     is_text: bool
+    is_a_moment: bool
 
 
 def _sent(bind: _Bind, value: object, dialect: Dialect) -> _Sent:
     held = list(_items(_as_given(bind, value, dialect)))
     ends = frozenset(cast('Iterator[End]', chain.from_iterable(map(_end_of, held))))
-    infinite = None if _is_a_list(value) or len(held) != 1 else _infinite(held[0], impl_of(bind.type))
-    return _Sent(ends, infinite, any(isinstance(each, str) for each in held))
+    alone = held[0] if len(held) == 1 and not _is_a_list(value) else None
+    infinite = _infinite(alone, impl_of(bind.type))
+    return _Sent(ends, infinite, any(isinstance(each, str) for each in held), _is_itself(alone))
 
 
 def _as_given(bind: _Bind, value: object, dialect: Dialect) -> object:
@@ -207,6 +210,15 @@ def _infinite(value: object, kind: TypeEngine[object]) -> End | None:
     return _infinite_moment(value, kind) if isinstance(kind, DateTime) and isinstance(value, datetime) else None
 
 
+def _is_itself(value: object) -> bool:
+    """Whether asyncpg sends ``value``, a moment or the midnight of a day, as itself: a naive last moment is infinity
+    also where the type has a time zone."""
+    if not isinstance(value, date):
+        return False
+    moment = value if isinstance(value, datetime) else datetime(value.year, value.month, value.day)
+    return _in_utc(moment) not in _MOMENTS and moment.replace(tzinfo=None) not in _MOMENTS
+
+
 def _infinite_moment(value: datetime, kind: DateTime) -> End | None:
     return _MOMENTS.get(_in_utc(value)) if kind.timezone == (value.tzinfo is not None) else None
 
@@ -218,7 +230,7 @@ def _in_utc(value: datetime) -> datetime:
         return value.replace(tzinfo=None)
 
 
-_ORDINARY = _Sent(frozenset(), None, is_text=False)
+_ORDINARY = _Sent(frozenset(), None, is_text=False, is_a_moment=False)
 
 
 # -- the forms that are right ---
@@ -241,7 +253,8 @@ def _right_in(comparison: BinaryExpression[object], sent: _Values) -> Iterator[i
     """The ``id()`` of each value that stands in ``comparison`` where it is right for both kinds of rows."""
     left, right = _bare(comparison.left), _bare(comparison.right)
     operator = cast('object', comparison.operator)
-    yield from _a_text_or_a_moment(left, right, sent)
+    if _is_a_column_of_a_table(left) and operators.is_comparison(comparison.operator):
+        yield from _a_text_or_a_moment(left, right, sent)
     if operator is operators.between_op:
         yield from _right_between(right, sent)
     elif operator in _TURNED:
@@ -249,19 +262,23 @@ def _right_in(comparison: BinaryExpression[object], sent: _Values) -> Iterator[i
         yield from _right_beside(right, _TURNED[operator], left, sent)
 
 
-def _a_text_or_a_moment(column: object, value: object, sent: _Values) -> Iterator[int]:
-    """A text beside a column of texts, and a moment beside one of moments that is not the one sent as infinity: these
-    are no day there, whatever they are compared by."""
-    if isinstance(column, ColumnClause) and _is_no_day(
-        value, sent.get(id(value), _ORDINARY), cast('object', column.type)
-    ):
+def _is_a_column_of_a_table(element: object) -> TypeGuard[Column[object]]:
+    """Whether ``element`` is a column whose type is the table's own: not one that a subquery makes of another, as of a
+    ``cast()``, nor SQL text."""
+    return isinstance(element, Column) and not element.is_literal
+
+
+def _a_text_or_a_moment(column: Column[object], value: object, sent: _Values) -> Iterator[int]:
+    """A text beside a column of texts, and a moment beside one of moments that asyncpg does not send as infinity: these
+    are no day there."""
+    if _is_no_day(sent.get(id(value), _ORDINARY), cast('object', column.type), plain=_is_plain(value)):
         yield id(value)
 
 
-def _is_no_day(value: object, found: _Sent, kind: object) -> bool:
+def _is_no_day(found: _Sent, kind: object, *, plain: bool) -> bool:
     if found.is_text:
         return isinstance(kind, String)
-    return isinstance(kind, DateTime) and found.infinite is None and _is_plain(value)
+    return isinstance(kind, DateTime) and found.is_a_moment and plain
 
 
 def _right_beside(column: object, operator: object, value: object, sent: _Values) -> Iterator[int]:

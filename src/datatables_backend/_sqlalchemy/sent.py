@@ -8,12 +8,14 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 from typing import cast
 
+from sqlalchemy import Enum
 from sqlalchemy.types import JSON
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
 
 from ..cache import exact_json
 from .stored import types_within
+from .stored import variant_on
 
 if TYPE_CHECKING:
     from sqlalchemy import BindParameter
@@ -101,9 +103,23 @@ def _is_told_by(sent: object, kind: TypeEngine[object]) -> bool:
 
 
 def _decorated(kind: TypeDecorator[object], values: Sequence[object], dialect: Dialect) -> object:
-    own = type(kind).process_bind_param is not TypeDecorator.process_bind_param  # pyright: ignore[reportUnknownMemberType]
-    held = [cast('object', kind.process_bind_param(value, dialect)) for value in values] if own else values
+    held = [cast('object', kind.process_bind_param(value, dialect)) for value in values] if _binds(kind) else values
     return _processed(kind.load_dialect_impl(dialect), held, dialect)
+
+
+def bound_by_the_app(kind: TypeDecorator[object], value: object, dialect: Dialect) -> object:
+    """What every ``TypeDecorator`` in ``kind`` makes of ``value`` before the type that ``dialect`` stores, which writes
+    a member of an ``Enum`` as its label."""
+    inside: TypeEngine[object] = kind
+    while isinstance(inside, TypeDecorator):
+        value = cast('object', inside.process_bind_param(value, dialect)) if _binds(inside) else value
+        inside = variant_on(inside.load_dialect_impl(dialect), dialect)
+    write = inside.bind_processor(dialect) if isinstance(inside, Enum) else None
+    return value if write is None else cast('object', write(value))
+
+
+def _binds(kind: TypeDecorator[object]) -> bool:
+    return type(kind).process_bind_param is not TypeDecorator.process_bind_param  # pyright: ignore[reportUnknownMemberType]
 
 
 def is_of_the_app(kind: TypeEngine[object]) -> bool:

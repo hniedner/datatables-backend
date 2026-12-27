@@ -45,6 +45,7 @@ from sqlalchemy import tuple_
 from sqlalchemy import type_coerce
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import DATERANGE
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.engine import Dialect
@@ -196,6 +197,7 @@ _until, _since, _at, _at_tz = _D.until, _D.since, _D.at, _D.at_tz
 _marked, NO_END = type_coerce(_until, EndMark), date(2000, 1, 1)
 _open_end, _open_start = func.coalesce(_until, END), func.coalesce(_since, BEGIN)
 _kid_ended = select(kids.c.doc_id).where(kids.c.until < END)
+_made = select(_D.id, cast(_until, String).label('u'), cast(_until, DateTime).label('m')).subquery()
 _one, _shared = literal(END), literal(END)
 _called: Any = bindparam('called', callable_=lambda: END, type_=Date())
 type Forms = dict[str, tuple[Any, list[int]]]
@@ -274,6 +276,15 @@ POSTGRESQL_REFUSED: Forms = {
     'a time of the day beside a Date': (_until >= datetime(9999, 12, 31, 23, 59, 59), []),
     'a datetime at most beside a Date': (_until <= datetime(9999, 12, 31), [1, 2, 3, 4]),
     'coalesce beside a datetime': (_open_end != datetime(9999, 12, 31), [1, 2]),
+    'text in JSON': (_until != cast(literal({'d': LAST}, JSONB)['d'].astext, Date), [1, 2]),
+    'a column made of another, as text': (_D.id.in_(select(_made.c.id).where(_made.c.u != LAST)), [1, 2]),
+    'a column made of another, as a moment': (
+        _D.id.in_(select(_made.c.id).where(_made.c.m != datetime(9999, 12, 31))),
+        [1, 2],
+    ),
+    'SQL text as a column': (literal_column('until::text', String) != LAST, [1, 2]),
+    'a difference': ((_at - datetime(9999, 12, 31)) < timedelta(days=1), [1, 2, 3, 4]),
+    'a Julian day': (text("until <> 'J5373484'"), [1, 2]),
     'text, a backslash before': (text(r"note <> E'it\'s' AND until != '9999-12-31'"), [1, 2]),
     'text, a comment in a comment': (text("id > 0 /* a /* b */ it's */ AND until != '9999-12-31'"), [1, 2]),
     'text of an array': (text("until <> ALL ('{9999-12-31}'::date[])"), [1, 2]),
@@ -305,6 +316,8 @@ POSTGRESQL_REFUSED: Forms = {
         )
     },
 }  # fmt: skip
+#: In the session's zone: another moment, by the zone, for every driver but asyncpg, which sends infinity
+ZONELESS: Forms = {'the last moment without a zone': (_at_tz != LAST_MOMENT, [])}
 #: Right for the plain day and for infinity
 ANSWERED: Forms = {
     '<= END': (_until <= END, [1, 2, 3, 4]),
@@ -339,7 +352,8 @@ ANSWERED: Forms = {
     'text coalesce >= today': (text("coalesce(until, '9999-12-31') >= CURRENT_DATE"), [3, 4, 5]),
     'text: a comment': (text("id < 3 /* no end is '9999-12-31' */"), [1, 2]),
     'text: a name': (text('"9999-12-31" < 3'), [1, 2]),
-    'text: JSON': (text("""id < 3 AND '{"until": "9999-12-31"}' <> note"""), [1, 2]),
+    'text: a postcode': (text("note <> '110001' AND id < 3"), [1, 2]),
+    'a postcode in a function': (and_(func.trim(_D.note) != '110001', _D.id < 3), [1, 2]),
     'text: a later day of that year': (text("until < '9999-12-30' AND id < 3"), [1, 2]),
     'text: a number': (text('id < 3 AND id <> 9999'), [1, 2]),
 }
@@ -348,7 +362,7 @@ POSTGRESQL_ANSWERED: Forms = {
     'text < ::date': (text("until < '9999-12-31'::date"), [1, 2]),
     'text >= CAST': (text("until >= CAST('9999-12-31' AS DATE)"), [3, 4]),
 }
-REFUSED = REFUSED_LAST | REFUSED_FIRST | REFUSED_TEXT | POSTGRESQL_REFUSED
+REFUSED = REFUSED_LAST | REFUSED_FIRST | REFUSED_TEXT | POSTGRESQL_REFUSED | ZONELESS
 
 # -- the tests ---
 
