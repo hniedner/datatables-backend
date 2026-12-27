@@ -5,7 +5,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
-**Upgrade impact:** through asyncpg, a limit of yours that compares with the last or the first day there is (`date.max`, 9999-12-31, `date.min`, `datetime.max`, `datetime.min`), wherever the day stands in it and also as SQL text, raises `SchemaError` now, but for the few comparisons named below. Every other driver answers as before.
+**Upgrade impact:** through asyncpg, a limit of yours that compares with the last or the first day there is (`date.max`, 9999-12-31, `date.min`, `datetime.max`, `datetime.min`), wherever the day stands in it and also as SQL text, raises `SchemaError` now, but for the few comparisons named below. So does `coalesce(until, datetime.max) >= day` of a `Date` column, though it is right: write `date.max` there. Every other driver answers as before.
 
 ### Refused now
 

@@ -52,6 +52,7 @@ from sqlalchemy.dialects import oracle
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects import sqlite
 from sqlalchemy.engine import Dialect
+from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import Column as SQLColumn
@@ -1378,6 +1379,25 @@ def test_a_text_that_a_type_of_the_apps_does_not_take_is_the_users_mistake(kind:
     assert response.errorCode == 'invalid_filter'
     assert '"n"' in str(response.error)
     assert not re.search('junk|size', str(response.error))
+
+
+def test_a_fault_in_a_type_of_the_apps_is_raised_as_sqlalchemy_raises_it(session: Session):
+    """PRD-F9: only a `ValueError` tells that the value is wrong. Catches a bug of the app's type told to the user as
+    their mistake, which hides it from the app's log."""
+
+    class Faulty(TypeDecorator[str]):
+        impl = String
+        cache_ok = True
+
+        def process_bind_param(self, value: str | None, dialect: Dialect) -> str | None:
+            return {'kiwi': 'kiwi'}[str(value)]
+
+    people = Table(
+        'dtb_test_people', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('name', Faulty())
+    )
+    table = SQLTable(people, [Column('id'), Column('name', fold_case=False)])
+    with pytest.raises(StatementError, match='KeyError'):
+        table.fetch_sync(request('id', 'name', **criterion('name', '=', 'plum')), session)
 
 
 def test_a_text_that_a_type_of_the_apps_takes_is_sent():

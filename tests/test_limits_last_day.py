@@ -483,6 +483,11 @@ POSTGRESQL_REFUSED: Forms = {
     'a day at most beside a moment': (_at <= END, [1, 2, 4]),
     'a moment between two days': (_at.between(SIXTH, END), [2, 4]),
     'a moment sent as a day': (_at < _bound('sent', datetime(9999, 12, 31)), [1, 2]),
+    'a moment without a zone beside one with': (_at_tz > literal(datetime(9999, 12, 31, 23, 59, 59), DateTime()), [3]),
+    'a moment with a zone beside one without': (
+        and_(_at >= literal(datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC), DateTime(timezone=True)), _D.id < 3),
+        [],
+    ),
     'a day that a type of the app writes SQL around': (_until <= bindparam('b', END, DayBefore), [1, 2]),
     'text, a day after the last': (text("until >= '9999-12-31'::date + 1"), []),
     'an operator of the app, beside a moment': (
@@ -610,6 +615,12 @@ ANSWERED: Forms = {
     'coalesce >= today': (_open_end >= func.current_date(), [3, 4, 5]),
     'coalesce > now': (func.coalesce(_at, LAST_MOMENT) > func.now(), [3, 4, 5]),
     'in or_': (or_(_until > END, _D.id == 5), [5]),
+    'beside a comparison of two columns': (and_(_until <= END, _until > _since), [1, 2, 3, 4]),
+    'beside a comparison without a column': (and_(_until <= END, func.current_date() > date(2020, 1, 1)), [1, 2, 3, 4]),
+    'beside today between two days': (
+        and_(_until <= END, func.current_date().between(date(2020, 1, 1), date(9000, 1, 1))),
+        [1, 2, 3, 4],
+    ),
     'in a subquery': (_D.id.in_(select(kids.c.doc_id).where(kids.c.until.between(SIXTH, END))), [2, 3, 4]),
     'in any()': (Doc.kids.any(func.coalesce(Kid.until, END) >= SIXTH), [2, 3, 4]),
     'DateTime <= max': (_at <= LAST_MOMENT, [1, 2, 3, 4]),

@@ -292,9 +292,9 @@ def _end_sent_for(value: date) -> End | None:
     return _MOMENTS.get(_in_utc(value)) if isinstance(value, datetime) else _DAYS.get(value.toordinal())
 
 
-def _stored_by(column: Column[object], element: object, dialect: Dialect) -> list[object]:
+def _stored_by(column: Column[object], element: object, dialect: Dialect) -> tuple[object, object]:
     """What ``column`` and the value ``element`` are to the database."""
-    return [stored_on(kind, dialect) for kind in (column.type, cast('_Bind', element).type)]
+    return stored_on(column.type, dialect), stored_on(cast('_Bind', element).type, dialect)
 
 
 def _holds_such(kind: object, value: date) -> bool:
@@ -310,8 +310,8 @@ def _is_no_day_beside(column: object, element: object, given: _Values, dialect: 
     values = _values_as_sent(element, given)
     if not (values and _is_a_column(column)) or defines(column.type, _WRITES_SQL):
         return False
-    kinds = _stored_by(column, element, dialect)
-    return _are_texts(values, kinds) or _are_whole_seconds(values, kinds)
+    kept, sent = _stored_by(column, element, dialect)
+    return _are_texts(values, kept) or _are_whole_seconds(values, kept, sent)
 
 
 def _values_as_sent(element: object, given: _Values) -> list[object]:
@@ -320,12 +320,18 @@ def _values_as_sent(element: object, given: _Values) -> list[object]:
     return given.get(cast('_Bind', element).key, [])
 
 
-def _are_texts(values: Iterable[object], kinds: Iterable[object]) -> bool:
-    return isinstance(next(iter(kinds)), String) and all(isinstance(value, str) for value in values)
+def _are_texts(values: Iterable[object], kept: object) -> bool:
+    return isinstance(kept, String) and all(isinstance(value, str) for value in values)
 
 
-def _are_whole_seconds(values: Iterable[object], kinds: Iterable[object]) -> bool:
-    return all(isinstance(kind, DateTime) for kind in kinds) and all(map(_is_a_whole_second, values))
+def _are_whole_seconds(values: Iterable[object], kept: object, sent: object) -> bool:
+    return _are_moments_alike(kept, sent) and all(map(_is_a_whole_second, values))
+
+
+def _are_moments_alike(kept: object, sent: object) -> bool:
+    """Whether both are moments with a time zone, or both without one: of two unlike ones the database moves one by the
+    session's zone, past the end of the last day too."""
+    return isinstance(kept, DateTime) and isinstance(sent, DateTime) and kept.timezone == sent.timezone
 
 
 def _is_a_whole_second(value: object) -> bool:

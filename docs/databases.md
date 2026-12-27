@@ -60,8 +60,9 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `<`, `=` and their like, where `day` is another day, `func.current_date()` or `func.now()`; at the other end
   `since >= date.min`, `since < date.min`, `since.between(date.min, day)` and `coalesce(since, date.min) <= day`. A text
   compared with a text column alone, by a comparison or a list, passes too, and beside a `DateTime` column a moment of
-  the last day in whole seconds, as `23:59:59`. Any other limit is refused though it may be right, as a `between()` with a
-  `coalesce()` for a bound: write it with 9999-01-01.
+  the last day in whole seconds, as `23:59:59`, with a time zone where the column has one. Any other limit is refused though it may be right, as a `between()` with a
+  `coalesce()` for a bound, `coalesce(until, datetime.max) >= day` of a `Date` column, or SQL text that holds the numbers
+  9999, 12, 31 in a row and a quoted text: write it with 9999-01-01.
   A user's filter counts both as that day. An order by the column puts the rows of `infinity` after those of the plain
   day, though their cells look the same.
 - **Which rows are which:** SQL, a migration, psycopg and most other programs store the plain day; asyncpg stores
@@ -85,7 +86,9 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   pieces of text, one in a view or a policy, a condition that a listener of yours adds, and an asyncpg codec of your own
   that sends the plain day, for which it refuses a limit that is right. Nor a part of the day:
   `extract('year', until) = 9999` and `until::text LIKE '9999%'` do not find a row of `infinity`. Nor another day that
-  stands for it, as in `until - 1 = '9999-12-30'`. Nor that a column holds days which your table
+  stands for it, as in `until - 1 = '9999-12-30'`. Nor that SQLAlchemy may send a moment as a day where your app compares
+  one column first with a value of the type `Date()` and then with one of `Date().with_variant(DateTime(), 'postgresql')`:
+  it keeps one statement for both. Nor that a column holds days which your table
   declares as `DateTime`. To be sure of these keep one kind of row: let
   the database refuse the other, with every row changed once,
 
