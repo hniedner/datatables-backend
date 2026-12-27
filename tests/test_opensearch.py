@@ -1311,7 +1311,7 @@ def test_sorting_uses_the_whole_string_and_puts_a_missing_value_lowest():
     table.fetch_sync(request(*NAMES, order=order), client)
     assert client.searches[0]['sort'] == [
         {'title.keyword': {'order': 'desc', 'missing': '_last', 'unmapped_type': 'keyword'}},
-        {'pages': {'order': 'asc', 'missing': '_first', 'unmapped_type': 'integer'}},
+        {'pages': {'order': 'asc', 'missing': '_first', 'numeric_type': 'long', 'unmapped_type': 'integer'}},
         {'id': {'order': 'desc', 'missing': '_last'}},  # PRD-O3: the key follows the first entry; it names no type
     ]
 
@@ -1350,7 +1350,7 @@ def test_an_order_on_analysed_text_is_refused_or_skipped_as_the_request_marks_it
     assert client.searches == []
     table.fetch_sync(request(*NAMES, flags={'body': {'orderable': False}}, order=order), client)
     assert client.searches[0]['sort'] == [
-        {'pages': {'order': 'asc', 'missing': '_first', 'unmapped_type': 'integer'}},
+        {'pages': {'order': 'asc', 'missing': '_first', 'numeric_type': 'long', 'unmapped_type': 'integer'}},
         {'id': {'order': 'asc', 'missing': '_first'}},
     ]
 
@@ -1386,7 +1386,7 @@ def keyed(key: str | tuple[str, ...], columns: list[Column] | None = None) -> Se
 ID_ASC = {'id': {'order': 'asc', 'missing': '_first'}}
 ID_DESC = {'id': {'order': 'desc', 'missing': '_last'}}
 TITLE_DESC = {'title.keyword': {'order': 'desc', 'missing': '_last', 'unmapped_type': 'keyword'}}
-PAGES_ASC = {'pages': {'order': 'asc', 'missing': '_first', 'unmapped_type': 'integer'}}
+PAGES_ASC = {'pages': {'order': 'asc', 'missing': '_first', 'numeric_type': 'long', 'unmapped_type': 'integer'}}
 #: As keys, the two name no type for an index without the field (SPEC-O2.6)
 TITLE_KEY_DESC = {'title.keyword': {'order': 'desc', 'missing': '_last'}}
 PAGES_KEY_ASC = {'pages': {'order': 'asc', 'missing': '_first'}}
@@ -1551,7 +1551,15 @@ def test_a_reversed_page_flips_every_entry_of_the_order_with_the_mode_each_one_h
     assert len(client.searches) == 1
     assert client.searches[0]['sort'] == [
         {'title.keyword': {'order': 'asc', 'missing': '_first', 'mode': 'max', 'unmapped_type': 'keyword'}},
-        {'pages': {'order': 'desc', 'missing': '_last', 'mode': 'min', 'unmapped_type': 'integer'}},
+        {
+            'pages': {
+                'order': 'desc',
+                'missing': '_last',
+                'mode': 'min',
+                'numeric_type': 'long',
+                'unmapped_type': 'integer',
+            }
+        },
         {'id': {'order': 'asc', 'missing': '_first', 'mode': 'max'}},
     ]
 

@@ -462,6 +462,38 @@ def test_a_page_sorted_by_a_date_nanos_field_ends_on_a_document_without_one(clie
     assert pages == {(direction, length): whole[direction][:length] for direction, length in pages}
 
 
+def test_a_document_without_a_number_sorts_below_the_lowest_an_integer_field_holds(client: SearchClient):
+    """PRD-O2: both engines sort a missing `integer` as -2147483648, so documents without a value stood among those
+    that hold it, by their key. Catches them mixed, in either direction, from the front of the list or its end."""
+    index = 'dtb-test-docs-lowest'
+    if client.indices.exists(index=index):
+        client.indices.delete(index=index)
+    properties = {'id': {'type': 'keyword'}, 'n': {'type': 'integer'}}
+    client.indices.create(index=index, body={'mappings': {'properties': properties}, 'settings': SETTINGS})
+    for key, body in {'a': {'n': -(2**31)}, 'b': {}, 'c': {'n': -(2**31)}, 'd': {}, 'e': {'n': 5}}.items():
+        client.index(index=index, id=key, body={'id': key, **body})
+    client.indices.refresh(index=index)
+    columns = [IndexColumn('id', text='keyword'), IndexColumn('n', type='number', number='integer')]
+    by_number = SearchTable(index, columns, unique_key='id')
+    pages = {
+        (direction, start): [
+            row['id']
+            for row in by_number.fetch_sync(
+                request('id', 'n', start=start, length=3, order=[{'column': 1, 'dir': direction}]), client
+            ).data
+        ]
+        for direction in ('asc', 'desc')
+        for start in (0, 3)
+    }
+    client.indices.delete(index=index)
+    assert pages == {
+        ('asc', 0): ['b', 'd', 'a'],
+        ('asc', 3): ['c', 'e'],
+        ('desc', 0): ['e', 'c', 'a'],
+        ('desc', 3): ['d', 'b'],
+    }
+
+
 def test_a_filter_for_a_day_a_nanosecond_field_cannot_hold_is_refused_and_one_at_its_ends_answered(
     client: SearchClient,
 ):
