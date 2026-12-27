@@ -33,6 +33,7 @@ from sqlalchemy import Table
 from sqlalchemy import create_engine
 from sqlalchemy import func
 from sqlalchemy import select
+from sqlalchemy import type_coerce
 from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects import oracle
 from sqlalchemy.dialects import postgresql
@@ -50,6 +51,7 @@ from .test_sql import refused
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Dialect
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 # -- amounts ---
 
@@ -414,6 +416,28 @@ class Exact(TypeDecorator[Decimal]):
 
     impl = Numeric(12, 2)
     cache_ok = True
+
+
+@pytest.mark.parametrize('mode', ['sync', 'async'])
+async def test_a_decimal_read_as_a_plain_one_is_compared_with_every_place(
+    session: Session, async_session: AsyncSession, mode: str
+):
+    """PRD-F25: what docs/databases.md and the changelog say to write where asyncpg rounds a number for a type of the
+    app's to the places of the column."""
+    held = _table(Exact, autoincrement=False)
+    stored = [{'id': key, 'n': Decimal(text)} for key, text in enumerate(('1.25', '1.26', '1.27'), 1)]
+    rows = select(held.c.id, type_coerce(held.c.n, Numeric(12, 2)).label('n')).subquery()
+    table = SQLTable(rows, [Column('id'), Column('n')])
+    asked = {value: request('id', 'n', **criterion('n', *value.split())) for value in ('= 1.255', '> 1.255', '= 1.25')}
+    if mode == 'sync':
+        held.create(session.connection())
+        session.execute(held.insert(), stored)
+        found = {value: ids(table.fetch_sync(params, session)) for value, params in asked.items()}
+    else:
+        await (await async_session.connection()).run_sync(held.create)
+        await async_session.execute(held.insert(), stored)
+        found = {value: ids(await table.fetch(params, async_session)) for value, params in asked.items()}
+    assert found == {'= 1.255': [], '> 1.255': [2, 3], '= 1.25': [1]}
 
 
 class Thirds(TypeDecorator[Decimal]):

@@ -30,6 +30,10 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - PostgreSQL with psycopg 3: what the engine's `json_serializer` makes of a value of your limit is in the key of a cache, so one that writes another value for each user no longer shares a total between them.
 - A `ranked` list of far more than 256 keys is refused at its 257th different key, before the rest is read.
 
+### Known limits
+
+- **A number with more decimal places than the column, on a `TypeDecorator` of yours over a `Numeric`, through asyncpg:** it is rounded on its way, as with SQLAlchemy alone and in every earlier release. On two places a user's filter `= 1.255` finds 1.26 and `> 1.255` misses it; `1.25` is right, and so is every number on a plain `Numeric` column. Where users ask with more places, build the table on a source that reads the column as a plain one: `rows = select(items.c.id, type_coerce(items.c.price, Numeric(12, 2)).label('price')).subquery()`, then `SQLTable(rows, ...)`. [All of it](docs/databases.md#a-number-on-a-type-of-your-own-over-a-numeric-may-be-rounded-on-its-way).
+
 ## [2.8.2] - 2026-12-27
 
 **A security release. Upgrade every version before it.** We checked the whole library for ways to show a user rows, counts or values that are not theirs, and for small requests that cost a lot. This release closes what we

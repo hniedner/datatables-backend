@@ -1637,9 +1637,18 @@ This is a limit of the databases, not of the library: the library sends the numb
   through your type and, through asyncpg, to the places of the column, as SQLAlchemy sends it. So on two places
   `= 1.255` finds 1.26 and `> 1.255` misses it, with asyncpg or with a type that rounds. A number of no more places than
   the column holds is right, and so is every number on a plain `Numeric` column.
-- **What to do:** nothing where users write amounts as the table shows them; else declare the column a plain `Numeric`
-  in the table you give the library.
-- **How it is known:** RUN 2026-12-27 on PostgreSQL 18 through asyncpg and psycopg, and on SQLite.
+- **What to do:** nothing where users write amounts as the table shows them. Else build the table on a source that reads
+  the column as a plain one; its cells are then the stored decimals, without your type:
+
+  ```python
+  price = type_coerce(items.c.price, Numeric(12, 2)).label('price')
+  rows = select(items.c.id, price).subquery()
+  table = SQLTable(rows, [Column('id'), Column('price')])
+  ```
+
+- **How it is known:** `tests/test_types_of_the_app.py` runs this source on every database
+  (`test_a_decimal_read_as_a_plain_one_is_compared_with_every_place`). The rounding is RUN 2026-12-27 on PostgreSQL 18
+  through asyncpg.
 - **Requirement:** PRD-F25.
 
 ### A day on a type of your own over a `DateTime`
