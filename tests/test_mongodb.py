@@ -1653,6 +1653,11 @@ async def test_a_word_that_a_request_repeats_is_sent_once():
         await fetch(MongoTable('people', plain), params, db)
         found.append(db.finds[0]['filter'])
     assert found[0] == found[1] == found[2]
+    for text in ('an', 'an an'):
+        db = database('sync')
+        await fetch(MongoTable('people', plain), request(*(each.name for each in plain), search={'value': text}), db)
+        found.append(db.finds[0]['filter'])
+    assert found[3] == found[4]
     hooked = [Column('name', search_value=lambda text: text)]
     db = database('sync')
     await fetch(MongoTable('people', hooked), request('name', search={'value': 'an', 'fixed': [{'term': 'an'}]}), db)

@@ -404,6 +404,8 @@ embedded = Table(
     [
         pytest.param({'max_exact_rows': 3}, False, ['approximate'], id='above the bound the index answers alone'),
         pytest.param({'max_exact_rows': 3, 'top_k': 3}, False, ['approximate', 'exact'], id='the index finds too few'),
+        pytest.param({'max_exact_rows': 5}, False, ['exact'], id='at the bound'),
+        pytest.param({'max_exact_rows': 6}, False, ['exact'], id='below the bound'),
         pytest.param({}, False, ['exact'], id='no bound set'),
         pytest.param({'max_exact_rows': 3}, True, ['exact'], id='child vectors'),
     ],
@@ -412,8 +414,8 @@ def test_on_oracle_a_set_max_exact_rows_draws_from_the_index_for_the_tables_own_
     options: dict[str, Any], of_children: bool, draws: list[str]
 ):
     """PRD-C21, PRD-D26 on Oracle (#691): where more rows than a set `max_exact_rows` have a vector, one `FETCH APPROX`
-    draw answers if it finds `top_k` rows, else the exact draw follows; with the bound unset, and under child vectors,
-    the exact draw is the only one. Catches an index never asked, one asked unbidden, and an exact draw sent beside a
+    draw answers if it finds `top_k` rows, else the exact draw follows; at or below the bound, with the bound unset,
+    and under child vectors, the exact draw is the only one. Catches an index never asked, one asked unbidden, and an exact draw sent beside a
     full answer of the index, or rows without a vector counted against the bound."""
     declared: dict[str, Any] = {'vector_search': VectorSearch('embedding', 3, **{'top_k': 2, **options})}
     if of_children:
@@ -448,18 +450,21 @@ class Catalogued(Canned):
 @pytest.mark.parametrize(
     ('shown', 'draws'), [(1, ['approximate']), (0, ['exact'])], ids=['with an index', 'without an index']
 )
+@pytest.mark.parametrize('by_source', [False, True], ids=["the request's filter", "the source's own filter"])
 def test_on_oracle_a_filtered_draw_takes_the_index_only_where_the_catalogue_shows_one_to_probe(
-    shown: int, draws: list[str]
+    by_source: bool, shown: int, draws: list[str]
 ):
-    """PRD-C21 on Oracle (#691): under a filter the index is probed only where the catalogue shows a unique key and an
-    HNSW index, else the exact draw answers. Catches a probe that measures every row for want of an index, and an index
-    there is never read."""
+    """PRD-C21 on Oracle (#691): under a filter, of the request or inside the source, the index is probed only where the
+    catalogue shows a unique key and an HNSW index, else the exact draw answers. Catches a probe that measures every
+    row for want of an index, an index there is never read, and a filtered source drawn from as if it were whole."""
     table = SQLTable(
-        embedded,
+        select(embedded).where(embedded.c.team == 'a').subquery('s') if by_source else embedded,
         [Column('id'), Column('label'), Column('team')],
+        unique_key='id',
         vector_search=VectorSearch('embedding', 3, top_k=2, max_exact_rows=3),
     )
     source: Any = Catalogued(oracledb.dialect(), shown)
-    params = request('id', 'label', 'team', column_search={'team': {'value': 'a'}})
+    filters = {} if by_source else {'column_search': {'team': {'value': 'a'}}}
+    params = request('id', 'label', 'team', **filters)
     assert table.fetch_sync(params, source, **nearest([1, 0, 0])).error is None
     assert oracle_draws(source) == draws, source.statements
