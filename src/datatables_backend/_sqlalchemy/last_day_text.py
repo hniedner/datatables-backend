@@ -81,8 +81,8 @@ def _a_day(year: str, month: str, name: str, day: str, others: str) -> re.Patter
     return re.compile(rf'(?<![a-z0-9])(?:{"|".join((others, *spelled))})(?!\d)')
 
 
-_LAST = _a_day('9999', '12', 'dec(?:ember)?', '31', '99991231|9999[^a-z0-9]?365|j5373484')
-_FIRST = _a_day('0001', '0?1', 'jan(?:uary)?', '0?1', '00010101|0001-001|j1721426')
+_LAST = _a_day('0*9999', '12', 'dec(?:ember)?', '31', '99991231|0*9999[^a-z0-9]?365|j0*5373484')
+_FIRST = _a_day('0{2,}1', '0?1', 'jan(?:uary)?', '0?1', '00010101|0{2,}1[^a-z0-9]001|j0*1721426')
 
 
 def day_named(value: object) -> End | None:

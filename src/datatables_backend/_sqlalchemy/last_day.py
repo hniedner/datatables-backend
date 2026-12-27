@@ -25,12 +25,14 @@ from typing import NamedTuple
 from typing import TypeGuard
 from typing import cast
 
+from sqlalchemy import Alias
 from sqlalchemy import BinaryExpression
 from sqlalchemy import BindParameter
 from sqlalchemy import Column
 from sqlalchemy import Date
 from sqlalchemy import DateTime
 from sqlalchemy import String
+from sqlalchemy import Table
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import ExpressionClauseList
@@ -44,7 +46,7 @@ from .last_day_text import days_in_text
 from .open_text import is_of_the_app
 from .sent import sent_as
 from .shared_names import QUERY_TEXT
-from .stored import impl_of
+from .stored import stored_on
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Dialect
@@ -160,8 +162,9 @@ def _sent(bind: _Bind, value: object, dialect: Dialect) -> _Sent:
     held = list(_items(_as_given(bind, value, dialect)))
     ends = frozenset(cast('Iterator[End]', chain.from_iterable(map(_end_of, held))))
     alone = held[0] if len(held) == 1 and not _is_a_list(value) else None
-    infinite = _infinite(alone, impl_of(bind.type))
-    return _Sent(ends, infinite, any(isinstance(each, str) for each in held), _is_itself(alone))
+    kind = stored_on(bind.type, dialect)
+    is_text = any(isinstance(each, str) for each in held)
+    return _Sent(ends, _infinite(alone, kind), is_text, isinstance(kind, DateTime) and _is_itself(alone))
 
 
 def _as_given(bind: _Bind, value: object, dialect: Dialect) -> object:
@@ -211,12 +214,9 @@ def _infinite(value: object, kind: TypeEngine[object]) -> End | None:
 
 
 def _is_itself(value: object) -> bool:
-    """Whether asyncpg sends ``value``, a moment or the midnight of a day, as itself: a naive last moment is infinity
-    also where the type has a time zone."""
-    if not isinstance(value, date):
-        return False
-    moment = value if isinstance(value, datetime) else datetime(value.year, value.month, value.day)
-    return _in_utc(moment) not in _MOMENTS and moment.replace(tzinfo=None) not in _MOMENTS
+    """Whether asyncpg sends the moment ``value`` as itself: a naive last moment is infinity also where the type has a
+    time zone."""
+    return isinstance(value, datetime) and _MOMENTS.keys().isdisjoint((_in_utc(value), value.replace(tzinfo=None)))
 
 
 def _infinite_moment(value: datetime, kind: DateTime) -> End | None:
@@ -263,9 +263,14 @@ def _right_in(comparison: BinaryExpression[object], sent: _Values) -> Iterator[i
 
 
 def _is_a_column_of_a_table(element: object) -> TypeGuard[Column[object]]:
-    """Whether ``element`` is a column whose type is the table's own: not one that a subquery makes of another, as of a
-    ``cast()``, nor SQL text."""
-    return isinstance(element, Column) and not element.is_literal
+    """Whether ``element`` is a column of a table, or of an alias of one, whose type is what the database holds: not one
+    of a subquery, a union or SQL text, which may be made of another, nor one whose type differs by database."""
+    if not isinstance(element, Column) or element.is_literal:
+        return False
+    table: object = element.table
+    while isinstance(table, Alias):
+        table = cast('object', table.element)
+    return isinstance(table, Table) and not getattr(cast('object', element.type), '_variant_mapping', None)
 
 
 def _a_text_or_a_moment(column: Column[object], value: object, sent: _Values) -> Iterator[int]:

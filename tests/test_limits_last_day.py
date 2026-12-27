@@ -43,6 +43,7 @@ from sqlalchemy import select
 from sqlalchemy import text
 from sqlalchemy import tuple_
 from sqlalchemy import type_coerce
+from sqlalchemy import union_all
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import DATERANGE
 from sqlalchemy.dialects.postgresql import JSONB
@@ -198,6 +199,10 @@ _marked, NO_END = type_coerce(_until, EndMark), date(2000, 1, 1)
 _open_end, _open_start = func.coalesce(_until, END), func.coalesce(_since, BEGIN)
 _kid_ended = select(kids.c.doc_id).where(kids.c.until < END)
 _made = select(_D.id, cast(_until, String).label('u'), cast(_until, DateTime).label('m')).subquery()
+_either = union_all(
+    select(_D.id, _D.note).where(_D.id < 0), select(_D.id, cast(_until, String)).where(_until.is_not(None))
+).subquery()
+_read = text('SELECT id, until::text AS note FROM dtb_test_last_docs').columns(_D.id, _D.note).subquery()
 _one, _shared = literal(END), literal(END)
 _called: Any = bindparam('called', callable_=lambda: END, type_=Date())
 type Forms = dict[str, tuple[Any, list[int]]]
@@ -282,8 +287,16 @@ POSTGRESQL_REFUSED: Forms = {
         _D.id.in_(select(_made.c.id).where(_made.c.m != datetime(9999, 12, 31))),
         [1, 2],
     ),
+    'a column of a union': (_D.id.in_(select(_either.c.id).where(_either.c.note != LAST)), [1, 2]),
+    'a column of SQL text': (_D.id.in_(select(_read.c.id).where(_read.c.note != LAST)), [1, 2]),
+    'a day beside a DateTime': (_at != END, [1, 2, 3]),
+    'a type that differs by database': (
+        _until.op('<>', is_comparison=True)(literal(datetime(9999, 12, 31), DateTime().with_variant(Date(), 'postgresql'))),
+        [1, 2],
+    ),
     'SQL text as a column': (literal_column('until::text', String) != LAST, [1, 2]),
     'a difference': ((_at - datetime(9999, 12, 31)) < timedelta(days=1), [1, 2, 3, 4]),
+    'a year of three digits': (text("since != '001-01-01'"), [2, 4]),
     'a Julian day': (text("until <> 'J5373484'"), [1, 2]),
     'text, a backslash before': (text(r"note <> E'it\'s' AND until != '9999-12-31'"), [1, 2]),
     'text, a comment in a comment': (text("id > 0 /* a /* b */ it's */ AND until != '9999-12-31'"), [1, 2]),
@@ -312,7 +325,7 @@ POSTGRESQL_REFUSED: Forms = {
         f'spelled {day}': (text(f'until != {day}'), [1, 2])
         for day in (
             "'99991231'", "'Dec 31, 9999'", "'12/31/9999'", "'31-Dec-9999'", "E'9999-12-31'", '$$9999-12-31$$',
-            "'9999-12-31 23:59:59'",
+            "'9999-12-31 23:59:59'", "'09999-12-31'",
         )
     },
 }  # fmt: skip
@@ -396,7 +409,7 @@ async def test_a_limit_that_is_wrong_for_one_kind_of_rows_is_refused_through_asy
     await async_session.run_sync(_store)
     message = await _refusal(async_session, _table(), scope=REFUSED[form][0])
     advice, other = 'date(9999, 1, 1)', 'date(2, 1, 1)'
-    assert (other if form in REFUSED_FIRST else advice) in message
+    assert (other if form in REFUSED_FIRST or form == 'a year of three digits' else advice) in message
 
 
 _ended = kids.c.until != END
