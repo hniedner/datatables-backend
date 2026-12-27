@@ -73,6 +73,9 @@ from .._plan import filter_needs
 from .._plan import folds
 from .._plan import mistake
 from .._plan import without_trailing_zeros
+from .converted import AsStored
+from .converted import as_taken
+from .converted import whole_beside
 from .functions import DayStart
 from .functions import cast_text
 from .functions import day_text
@@ -185,7 +188,7 @@ def _part_condition(node: Part, column: Expr, dialect: Dialect) -> ColumnElement
 
 def _equals_condition(node: AnyEquals, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     if node.type == 'number':
-        if _left_out(column, node.value):
+        if _left_out(column, node.value, dialect):
             return false()
         return column == _number(column, node.value, node.column, dialect, listed=False)
     if node.type == 'boolean':
@@ -226,41 +229,53 @@ def _range_condition(node: Range | Days, column: Expr, dialect: Dialect) -> Colu
     match node:
         case Range():
             several = node.lower is not None and node.upper is not None  # the two values of a `between`
-            lower, upper = _whole_bounds(node, column)
+            lower, upper = _whole_bounds(node, column, dialect)
             return _between(
                 column,
                 replace(node, lower=lower, upper=upper).comparisons(),
                 lambda value: _number(column, value, node.column, dialect, listed=several),
             )
         case Days():
-            return _days(column, node.start, node.end, dialect)
+            return _days(column, node.start, node.end, node.column, dialect)
         case _:  # pragma: no cover  # unreachable, as in filter_condition
             assert_never(node)
 
 
-def _whole_bounds(node: Range, column: Expr) -> tuple[Bound | None, Bound | None]:
+def _whole_bounds(node: Range, column: Expr, dialect: Dialect) -> tuple[Bound | None, Bound | None]:
     """The bounds of a number range. On a plain integer column a bound with a fraction is the whole number next to it
     inside the range, which every database compares exactly: ``< 7.5`` is ``<= 7`` and ``> 7.5`` is ``>= 8``. A float
     of the fraction may equal a whole number (8.0000000000000000001 is 8.0), and SQL Server's driver refuses a decimal
-    of more than 38 digits. A ``TypeDecorator`` over an integer may convert the number, so it keeps the fraction
-    (``_integer``)."""
-    if not is_integer(column.type):
+    of more than 38 digits. Under a ``TypeDecorator`` it is the whole number stored next to it (``whole_beside``)."""
+    if not is_integer(stored_type(column)):
         return node.lower, node.upper
-    return _inward(node.lower, math.ceil), _inward(node.upper, math.floor)
+    return _inward(node.lower, 1, column, dialect), _inward(node.upper, 0, column, dialect)
 
 
-def _inward(bound: Bound | None, whole: Callable[[Decimal], int]) -> Bound | None:
-    """``bound``, or the whole number ``whole`` rounds its fraction to, included."""
+def _inward(bound: Bound | None, side: int, column: Expr, dialect: Dialect) -> Bound | None:
+    """``bound``, or for one with a fraction what the column stores on that ``side`` of it (``_stored_beside``),
+    included unless it is the bound itself."""
     if bound is None or not isinstance(bound.value, Decimal) or not _fraction(bound.value):
         return bound
-    return Bound(whole(bound.value), True)
+    beside = _stored_beside(column, bound.value, dialect)
+    return Bound(beside[side], bound.included or beside[0] != beside[1])
 
 
-def _left_out(column: Expr, value: object) -> bool:
-    """Whether ``value`` is a number with a fraction on an integer column (also under a ``TypeDecorator``), which no
-    row equals: ``=`` matches nothing and a list leaves it out. Sent, it would be rounded on the way: PostgreSQL's cast
-    to INTEGER makes 31.4 31, and a float makes 8.0000000000000000001 8."""
-    return is_integer(stored_type(column)) and isinstance(value, Decimal) and _fraction(value)
+def _stored_beside(column: Expr, value: Decimal, dialect: Dialect) -> tuple[int | Decimal, int | Decimal]:
+    """What an integer column stores at or below ``value`` and at or above it; ``value`` itself, which is then compared
+    as a float (``_integer``), under a type of the app's that converts nothing or does not tell."""
+    if is_integer(column.type):
+        return math.floor(value), math.ceil(value)
+    return whole_beside(column.type, value, dialect) or (value, value)
+
+
+def _left_out(column: Expr, value: int | Decimal, dialect: Dialect) -> bool:
+    """Whether ``value`` is a number with a fraction on an integer column, which no row equals: ``=`` matches nothing
+    and a list leaves it out. Sent, it would be rounded on the way: PostgreSQL's cast to INTEGER makes 31.4 31, and a
+    float makes 8.0000000000000000001 8. A type of the app's may hold it all the same, as 1.25 in cents."""
+    if not (is_integer(stored_type(column)) and _fraction(value)):
+        return False
+    beside = whole_beside(column.type, value, dialect)
+    return beside is None or beside[0] != beside[1]
 
 
 def _number(column: Expr, value: int | Decimal, declared: Column, dialect: Dialect, *, listed: bool) -> _Compared:
@@ -278,8 +293,9 @@ def _number(column: Expr, value: int | Decimal, declared: Column, dialect: Diale
     A number goes as the column compares. To an exact ``Numeric`` column it goes as a ``Decimal`` with every digit
     written but a fraction's trailing zeros, when it has a point or an exponent or lies outside the signed 64-bit range
     that a driver sends a whole number in. A plain integer column never gets a fraction (``_whole_bounds``,
-    ``_left_out``); a ``TypeDecorator`` over an integer gets a range bound with one as the nearest float. A whole number
-    written with a point (``8.0``) goes to an integer column as that whole number.
+    ``_left_out``); under a ``TypeDecorator`` that converts it, it goes as what the type stores for it (``AsStored``),
+    under any other a range bound with one goes as the nearest float. A whole number written with a point (``8.0``) goes
+    to an integer column as that whole number.
     To any other column (a ``Float``, an expression without a type) it goes as the nearest float, which holds every
     number a request may carry (at most 255 characters, below 1.8e308).
 
@@ -289,6 +305,7 @@ def _number(column: Expr, value: int | Decimal, declared: Column, dialect: Diale
     needed = filter_needs(declared, 'number', listed=listed)
     if is_integer(sql_type):
         return _integer(column, value, needed, declared, dialect)
+    _refuse_unless_taken(declared, column.type, value, dialect)
     if isinstance(sql_type, Numeric) and not isinstance(sql_type, Float):  # a Float is a Numeric in SQLAlchemy 2.0
         return _exact_number(column, value, needed, declared, dialect)
     bound = value if _in_64_bits(value) else float(value)
@@ -345,16 +362,43 @@ def _check_oracle_number(value: float | Decimal, needed: str, declared: Column) 
 
 def _integer(column: Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> _Compared:
     """``value`` for an integer column: a whole number must lie in the column's range (``_number`` says how)."""
+    beside = _beside(column, value, dialect)
+    if beside is not None:
+        stored = _stored(column, beside[0], needed, declared, dialect)
+        return int(value) if _is_whole(value) else stored
+    if _is_whole(value):
+        _refuse_unless_taken(declared, column.type, int(value), dialect)
+        return _in_range(column, int(value), needed, declared, dialect)  # 8.0 is the whole number 8
     # Only a bound of a range under a TypeDecorator has a fraction here (`_whole_bounds`, `_left_out`). It is bound
     # as a float of its own: as the decorator's type, psycopg 3 and asyncpg would cast it to the impl's INTEGER,
     # which rounds 7.5 to 8
-    if _fraction(value):
-        return literal(_oracle_number(float(value), stored_type(column), needed, declared, dialect), Float())
-    number = int(value)  # 8.0 is the whole number 8
+    return literal(_oracle_number(float(value), stored_type(column), needed, declared, dialect), Float())
+
+
+def _is_whole(value: int | Decimal) -> bool:
+    """Whether ``value`` goes through the column's type: a fraction goes as stored, since some types of the app's make a
+    decimal of it, which no integer column takes."""
+    return not (isinstance(value, AsStored) or _fraction(value))
+
+
+def _in_range(column: Expr, number: int, needed: str, declared: Column, dialect: Dialect) -> _Compared:
     low, high = integer_range(stored_on(column.type, dialect))
     if not low <= number <= high:
         raise mistake('datatables_number_out_of_range', f'{needed} between {low} and {high}.', declared)
     return _duckdb_varint(column, number) if dialect.name == 'duckdb' and not _in_64_bits(number) else number
+
+
+def _beside(column: Expr, value: int | Decimal, dialect: Dialect) -> tuple[AsStored, AsStored] | None:
+    return (value, value) if isinstance(value, AsStored) else whole_beside(column.type, value, dialect)
+
+
+def _stored(column: Expr, number: AsStored, needed: str, declared: Column, dialect: Dialect) -> Expr:
+    """``number``, which a type of the app's made, as the integer column under it stores it, if that holds it."""
+    kind = stored_on(column.type, dialect)
+    low, high = integer_range(kind)
+    if not low <= number <= high:
+        raise mistake('datatables_number_out_of_range', f'{needed} that the column can hold.', declared)
+    return literal(int(number), kind)
 
 
 def _duckdb_varint(column: Expr, number: int) -> _Compared:
@@ -627,14 +671,16 @@ def _lower(column: Expr) -> Expr:
     return func.lower(_text(column))
 
 
-def _days(column: Expr, start: date | None, end: date | None, dialect: Dialect) -> ColumnElement[bool]:
+def _days(
+    column: Expr, start: date | None, end: date | None, declared: Column, dialect: Dialect
+) -> ColumnElement[bool]:
     """The column's day lies from ``start``, included, up to ``end``, not included, either of them open, whether it
     holds dates or datetimes."""
     parts: list[ColumnElement[bool]] = []
     if start is not None:
-        parts.append(_from_day(column, start, dialect))
+        parts.append(_from_day(column, start, declared, dialect))
     if end is not None:
-        parts.append(not_(_from_day(column, end, dialect)))
+        parts.append(not_(_from_day(column, end, declared, dialect)))
     return _all_of(column, parts)
 
 
@@ -643,28 +689,32 @@ _ENDS = (date.min, date.max)
 _LAST_BUT_ONE = date.max - timedelta(days=1)
 
 
-def _from_day(column: Expr, day: date, dialect: Dialect) -> ColumnElement[bool]:
+def _from_day(column: Expr, day: date, declared: Column, dialect: Dialect) -> ColumnElement[bool]:
     """The column's day is ``day`` or a later one. A ``Date`` column of the last day there is lies after the day before
     it, since asyncpg would send that day as ``infinity`` (``_ENDS``)."""
     if day == date.max and isinstance(stored_type(column), Date):
         return column > _LAST_BUT_ONE
-    return column >= _start(column, day, dialect)
+    return column >= _start(column, day, declared, dialect)
 
 
-def _start(column: Expr, day: date, dialect: Dialect) -> date | DayStart:
+def _start(column: Expr, day: date, declared: Column, dialect: Dialect) -> date | DayStart:
     """Where ``day`` begins as the column compares it: its midnight for a datetime, in UTC where the column carries a
     zone; and on PostgreSQL that of the last day there is for what has no type and may hold a time (``_ENDS``)."""
     sql_type = stored_type(column)
     if isinstance(sql_type, DateTime):
-        return _midnight(day, column.type, aware=_aware(sql_type))
+        return _midnight_of(column, day, declared, dialect)
     if (day, dialect.name) == (date.max, 'postgresql'):
-        return _midnight(day, cast('TypeEngine[object]', DateTime()), aware=False)
+        return DayStart(literal(datetime(day.year, day.month, day.day), DateTime()))
+    _refuse_unless_taken(declared, column.type, day, dialect)
     return day
 
 
-def _midnight(day: date, sql_type: TypeEngine[object], *, aware: bool) -> DayStart:
-    midnight = datetime(day.year, day.month, day.day)
-    bound = literal(midnight.replace(tzinfo=UTC) if aware else midnight, sql_type)
+def _midnight_of(column: Expr, day: date, declared: Column, dialect: Dialect) -> DayStart:
+    """The midnight that begins ``day`` as a value of the datetime ``column``'s own type (``as_taken``)."""
+    midnight, aware = datetime(day.year, day.month, day.day), _aware(stored_type(column))
+    value = midnight.replace(tzinfo=UTC) if aware else as_taken(column.type, midnight, dialect)
+    _refuse_unless_taken(declared, column.type, value, dialect)
+    bound = literal(value, column.type)
     return DayStart(utc_midnight(bound) if aware else bound)
 
 
@@ -674,7 +724,9 @@ def _dates_in(node: DateOneOf, column: Expr, dialect: Dialect) -> list[ColumnEle
     column of any other type, a datetime or one only declared a date, which may hold a time, gets the day's two bounds,
     as ``=`` gives it: two parameters each, which PRD-F38's bounds keep within every database's limit (PRD-C17)."""
     held = _listed_as_days(column, node.values)
-    ranges = [_days(column, *day_bounds(day), dialect) for day in node.values if day not in held]
+    for day in held:
+        _refuse_unless_taken(node.column, column.type, day, dialect)
+    ranges = [_days(column, *day_bounds(day), node.column, dialect) for day in node.values if day not in held]
     return [column.in_(held), *ranges] if held else ranges
 
 
@@ -689,7 +741,7 @@ def _numbers_in(node: NumberOneOf, column: Expr, dialect: Dialect) -> ColumnElem
     held = [
         _number(column, value, node.column, dialect, listed=True)
         for value in node.values
-        if not _left_out(column, value)
+        if not _left_out(column, value, dialect)
     ]
     return column.in_([typed_number(column, value) for value in held]) if held else false()
 
@@ -741,13 +793,13 @@ def _typed(declared: Column, column: Expr, value: object, dialect: Dialect, *, l
     return value.encode() if _binary(sql_type) else value
 
 
-def _refuse_unless_taken(declared: Column, kind: TypeEngine[object], value: str, dialect: Dialect) -> None:
+def _refuse_unless_taken(declared: Column, kind: TypeEngine[object], value: object, dialect: Dialect) -> None:
     if isinstance(kind, TypeDecorator) and not _is_taken(kind, value, dialect):
         fix = 'holds a value that the column cannot hold. Write it as the table shows it.'
         raise mistake('datatables_value_not_of_its_type', f'The filter on "{declared.name}" {fix}', declared)
 
 
-def _is_taken(kind: TypeDecorator[object], value: str, dialect: Dialect) -> bool:
+def _is_taken(kind: TypeDecorator[object], value: object, dialect: Dialect) -> bool:
     """Whether a type of the app's takes ``value``, which it tells by a ``ValueError``, as SQLAlchemy's GUID recipe does
     of a text that is no UUID; and whether what it makes of it is a UUID where a ``Uuid`` stores it. Any other error is
     the app's own, and is raised as SQLAlchemy sends the value."""

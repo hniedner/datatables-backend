@@ -118,6 +118,20 @@ def bound_by_the_app(kind: TypeDecorator[object], value: object, dialect: Dialec
     return value if write is None else cast('object', write(value))
 
 
+def read_by_the_app(kind: TypeEngine[object], value: object, dialect: Dialect) -> object:
+    """What every ``TypeDecorator`` in ``kind`` makes of ``value``, which the database holds, the innermost first."""
+    if not isinstance(kind, TypeDecorator):
+        return value
+    held = read_by_the_app(variant_on(kind.load_dialect_impl(dialect), dialect), value, dialect)
+    reads = type(kind).process_result_value is not TypeDecorator.process_result_value  # pyright: ignore[reportUnknownMemberType]
+    return cast('object', kind.process_result_value(held, dialect)) if reads else held
+
+
+def converts(kind: TypeDecorator[object]) -> bool:
+    """Whether a ``TypeDecorator`` in ``kind`` has code of the app's for the values it is given."""
+    return any(isinstance(each, TypeDecorator) and _binds(each) for each in types_within(kind))
+
+
 def _binds(kind: TypeDecorator[object]) -> bool:
     return type(kind).process_bind_param is not TypeDecorator.process_bind_param  # pyright: ignore[reportUnknownMemberType]
 

@@ -1060,8 +1060,8 @@ whose own SQL type is a string type or an `Enum`; a column with a type of its ow
 `Uuid`) and an expression declared without a type are compared and searched as sent, but an exact match on a `Uuid`
 column sends the UUID its value reads as in any case and spelling Python's `uuid.UUID` reads, and refuses a value that
 is no UUID with `invalid_filter` (sent as text, it fails the query where the type stores 32 hex digits, and its case and
-dashes would decide the match). So is a value for which a `TypeDecorator`'s `process_bind_param` raises a `ValueError`, or
-of which one over a `Uuid` makes no UUID; any other error of the app's type is raised. A number, boolean, date, time or PostgreSQL `INTERVAL` column declared `string` is
+dashes would decide the match). So is a value of any filter, a number or a day too, for which a `TypeDecorator`'s
+`process_bind_param` raises a `ValueError`, or of which one over a `Uuid` makes no UUID; any other error of the app's type is raised. A number, boolean, date, time or PostgreSQL `INTERVAL` column declared `string` is
 compared as its text, folded as a string column is (SPEC-D22.4), and on PostgreSQL a native `Enum` compared as sent
 finds no row for a value that is none of its labels (SPEC-D21.4).
 
@@ -1195,7 +1195,9 @@ column of any other type; so is such an alternative of a categorical filter.
 #### PRD-F21
 
 Dates are matched by day: `=`, `<`, `<=`, `>`, `>=` and `between` refer to whole days, for date and datetime columns
-alike. For a timezone-aware column the day is its UTC day, on every backend (OpenSearch included). A timezone-aware
+alike. For a timezone-aware column the day is its UTC day, on every backend (OpenSearch included). Under a
+`TypeDecorator` that keeps an aware moment in a column without a time zone, it is the day of the moment as stored, and
+the type is given its bounds with the zone it reads them with. A timezone-aware
 column is a SQL column whose type carries a time zone (e.g. `DateTime(timezone=True)`), or any OpenSearch date column,
 which OpenSearch stores as a UTC instant. On SQLite, in a MySQL `DATETIME` and in the Oracle `DATE` SQLAlchemy creates
 for a `DateTime(timezone=True)`, which store no offset, the stored time is read as UTC, so the app must write UTC there:
@@ -1259,8 +1261,10 @@ A number is parsed and bounded: a non-finite or non-numeric value is refused, an
 integer range. A number with a fraction is compared as that number against an integer column (`> 7.5` finds 8, `= 7.5`
 finds nothing), never cut to a whole one, and exactly on every database: a bound is the whole number next to it inside
 the range (`< 7.5` is `<= 7`, `> 7.5` is `>= 8`, and so checked against the column's range), and `=` or a list entry
-matches nothing, so the database never gets the fraction (not through a `TypeDecorator`, whose number goes as the
-nearest float, since it may convert it). An unsigned MySQL integer column is bounded by its unsigned range. On SQL
+matches nothing, so the database never gets the fraction. Under a `TypeDecorator` that converts its numbers (an amount
+kept as cents) a fraction is compared with what the type stores next to it, as its `process_bind_param` and
+`process_result_value` tell, and a number whose stored one the column cannot hold is out of range; under one that
+converts nothing, or does not tell, it goes as the nearest float. An unsigned MySQL integer column is bounded by its unsigned range. On SQL
 Server a number with more than 38 digits in all, before and after the decimal point (a fraction's trailing zeros not
 counted, nor a leading zero, the zero before the point of a number below one, for one; a zero between the point and the
 first digit counts), is out of range on a `Numeric` column, whatever precision the column declares (MEASURED 2026-11-22

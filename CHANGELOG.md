@@ -19,6 +19,8 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - PostgreSQL: `=`, `!=`, a list entry and a pane selection work on a column of SQLAlchemy's `Interval`; a text that an address or an enum column cannot hold finds no row also where a `TypeDecorator` of yours stores one, in place of the database's error.
 - A number is held against the range of the type that a variant inside a `TypeDecorator` stores, where that is the wider one.
 - SQL: a filter for a text that a `TypeDecorator` of yours does not take, for which its `process_bind_param` raises `ValueError`, as SQLAlchemy's GUID recipe does of a text that is no UUID, is answered `invalid_filter`. The request failed.
+- SQL: a filter with a fraction on a `TypeDecorator` of yours over an integer, as an amount kept as whole cents, finds what the table shows. `= 1.25` found nothing and `> 1.25` every row, while `> 1` was right. An amount too large for the column is answered `invalid_number`.
+- SQL: a filter for a day works on a `TypeDecorator` of yours that keeps moments of UTC in a `DateTime` column without a time zone, as `TZDateTime` of SQLAlchemy's guide. The request failed, or, where the type itself reads a moment without a zone in the process's zone, the day was moved by it. A day or a number that such a type refuses with a `ValueError` is answered `invalid_filter`.
 - `DjangoTable` on PostgreSQL with psycopg 3: a filter for the smallest number of a column's type works.
 - `DjangoTable`: a QuerySet that compares a count or a window function with an empty list shows no row, in place of Django's `EmptyResultSet`.
 - DuckDB: a `VarInt` column is compared with whole numbers of any length.

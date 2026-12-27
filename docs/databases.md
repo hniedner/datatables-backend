@@ -480,6 +480,13 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   is `b1f106c80cb` (https://github.com/postgres/postgres/commit/b1f106c80cbeb18d3a0219994d98a51a6eca8ede). Not run.
 - **Requirement:** none.
 
+### A `JSON` column cannot be ordered
+
+- **What you see:** a click on the header of a column of SQLAlchemy's `JSON` raises PostgreSQL's "could not identify an
+  ordering operator for type json". A `JSONB` column (`sqlalchemy.dialects.postgresql`) is ordered.
+- **What to do:** declare it `orderable=False`, or store `JSONB`.
+- **How it is known:** RUN 2026-12-27 on PostgreSQL 18 through psycopg.
+
 ## MySQL
 
 ### An exact match ignores trailing spaces under a PAD SPACE collation
@@ -1274,14 +1281,32 @@ unless an entry says otherwise.
   the refusal is pinned by the walk of `tests/test_sql_ranked.py`, which refuses a bare `Numeric` on every database.
 - **Requirement:** PRD-F48.
 
-### A `BLOB` column takes no exact match and no search
+### A `BLOB` column takes no exact match and no order
 
-- **What you see:** Oracle compares no `BLOB` with `=` and casts none to text (`ORA-00932`), so an exact match on a
-  `LargeBinary` column, and a search over it, fail the query and raise. Other databases compare a binary column with
-  the UTF-8 bytes of the value (PRD-F9).
-- **What to do:** declare such a column `searchable=False`.
-- **How it is known:** INFERRED from the SQL the library writes for Oracle (`col = :p`, and `CAST(col AS VARCHAR2(...))`
-  for a search); not run on a server.
+- **What you see:** Oracle neither compares a `BLOB` with `=` nor sorts by one, so an exact match on a `LargeBinary`
+  column and a click on its header fail the query and raise (`ORA-22848`, `ORA-22849`). Other databases compare a
+  binary column with the UTF-8 bytes of the value (PRD-F9).
+- **What to do:** declare such a column `searchable=False, orderable=False`.
+- **How it is known:** RUN 2026-12-27 on Oracle 23, where a search over the column's text is answered; an older one may
+  refuse that too (`ORA-00932`, not run).
+- **Requirement:** PRD-F9.
+
+### A long text (`CLOB`) takes no exact match, no order and no list
+
+- **What you see:** SQLAlchemy creates a `Text` or `UnicodeText` column as a `CLOB`, which Oracle neither compares with
+  `=` nor sorts nor groups by. So `=`, `!=`, a list, a pane, `options=True` and a click on the header fail the query and
+  raise (`ORA-22848`, `ORA-22849`). The search box, `contains`, `starts`, `ends`, their opposites and "empty" work.
+- **What to do:** store a text of up to 4,000 bytes in a `String(n)` column. For a longer one declare
+  `orderable=False`, give it no `options=True`, and offer only the search box and `contains`; or declare an expression
+  over it, which can do all of it on its first 1,000 characters:
+
+  ```python
+  start = func.dbms_lob.substr(docs.c.body, 1000, type_=String)
+  rows = select(docs.c.id, start.label('body')).subquery()
+  table = SQLTable(rows, [Column('id'), Column('body', options=True)])
+  ```
+
+- **How it is known:** RUN 2026-12-27 on Oracle 23.
 - **Requirement:** PRD-F9.
 
 ### An aware value is written without its offset
@@ -1292,7 +1317,7 @@ unless an entry says otherwise.
   `TIMESTAMP WITH TIME ZONE` (SQLAlchemy's `oracle.TIMESTAMP(timezone=True)`) stores an offset, but the one Oracle
   gives the written wall time is the session's: 23:59 UTC written from a session at -10:00 is stored as 23:59 -10:00.
   Such a column is matched by its UTC day (`SYS_EXTRACT_UTC`), as on PostgreSQL, so the app writes UTC under a UTC
-  session, or writes the offset in SQL (`FROM_TZ`). The library's own day bounds are given UTC with `FROM_TZ`, so a
+  session (`ALTER SESSION SET time_zone = '+00:00'`; python-oracledb refuses the name `'UTC'`, `DPY-3022`), or writes the offset in SQL (`FROM_TZ`). The library's own day bounds are given UTC with `FROM_TZ`, so a
   filter compares the instant the column stores. Rows come back as naive datetimes.
 - **Example:** `Column('seen', DateTime(timezone=True).with_variant(oracle.TIMESTAMP(timezone=True), 'oracle'))`
   keeps an offset on Oracle and the generic type elsewhere; the tests write their UTC times and then set the offset
@@ -1606,21 +1631,23 @@ This is a limit of the databases, not of the library: the library sends the numb
   Server are INFERRED.
 - **Requirement:** PRD-D8, PRD-D22.
 
-### A fraction on a `TypeDecorator` over an integer is compared as a float
+### A fraction on a type of your own over an integer
 
-This is a limit of the library: such a type converts what it is given, and a number with a fraction has no whole
-number to give it.
-
-- **What you see:** a number with a fraction (`> 7.5`) on a column whose SQLAlchemy type is a `TypeDecorator` over an
-  integer is compared as a float, without the decorator's conversion. Bound as the decorator's type, psycopg 3 and
-  asyncpg would cast it to the impl's `INTEGER`, which rounds it (`> 7.5` would miss 8).
-- **Example:** a decorator over `Integer` holding 8: `> 7.5` finds it, `= 7.5` finds nothing. A number too small for a
-  float is compared as 0 there (PRD-F25's nearest float): on a row holding 0, `< 1e-400` finds nothing, though 0 is
-  smaller, and `< 1e-300` finds it (RUN 2026-11-30 on SQLite 3.53.1).
-- **How it is known:** MEASURED 2026-11-24 as a compile (SQLAlchemy 2.1.9, psycopg 3.3.9 and asyncpg 0.32.0, the
-  versions locked at the time): psycopg 3 renders `col > %(p)s::INTEGER` and asyncpg `col > $1::INTEGER` for the
-  decorator's own bind, and no cast for a float bound as `Float`; the rounding of PostgreSQL's cast is INFERRED, and
-  CI's psycopg 3 leg shows it (`tests/test_sql.py`,
+- **What you see:** on a column whose SQLAlchemy type is a `TypeDecorator` over an integer that converts what it is
+  given (`process_bind_param`), as an amount kept as whole cents, a filter means what the table shows: `= 1.25` finds
+  the row of 125 cents, `> 1.255` begins at 126, and `= 1.255` finds nothing, whether your type rounds or cuts it. The
+  library asks the type what it stores for the number and reads that back with `process_result_value`. The type must
+  keep the order: the greater number stored for the greater one.
+- **What stays a comparison of the stored number with the nearest float:** a type without `process_bind_param`, where
+  both are the same number; and one that raises for a fraction, or writes SQL of its own (`bind_expression`), of which
+  the library cannot tell what is stored.
+- **Example:** a decorator over `Integer` that converts nothing and holds 8: `> 7.5` finds it, `= 7.5` finds nothing. A
+  number too small for a float is compared as 0 there (PRD-F25's nearest float): on a row holding 0, `< 1e-400` finds
+  nothing, though 0 is smaller, and `< 1e-300` finds it (RUN 2026-11-30 on SQLite 3.53.1).
+- **How it is known:** `tests/test_types_of_the_app.py` runs the cents on every database. MEASURED 2026-11-24 as a
+  compile (SQLAlchemy 2.1.9, psycopg 3.3.9 and asyncpg 0.32.0, the versions locked at the time): psycopg 3 renders
+  `col > %(p)s::INTEGER` and asyncpg `col > $1::INTEGER` for the decorator's own bind, which rounds 7.5 to 8, and no
+  cast for a float bound as `Float` (`tests/test_sql.py`,
   `test_a_fraction_on_a_converting_integer_type_is_compared_as_a_float`).
 - **Requirement:** PRD-F25.
 
