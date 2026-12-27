@@ -1383,7 +1383,7 @@ where any limit holds a subquery, SQL text or a construct of the app's. Through 
 first day of Python (`date.max`, `datetime.max`, `date.min`, `datetime.min`) as `infinity` and `-infinity`, so does one
 of them wherever it stands, as a value or in SQL text, in a limit, the source, a child table's source or the condition of a full-text
 pair, but for a few comparisons of a column that answer alike for a row that holds the day itself and one that holds
-infinity. A comparison that can only miss the rows of the day itself (`==`, `in_()`, `>=` the last day, `<=` the first) passes with one WARNING for each argument, `datatables_limit_misses_the_last_day`, where it is `base_filter` or `scope` or a part of it joined by AND and OR alone, with no SQL text in that limit. A type or a construct of the app's is asked for
+infinity. A comparison that can only miss the rows of the day itself (`==`, `in_()`, `>=` the last day, `<=` the first) passes with one WARNING for each argument, `datatables_limit_misses_the_last_day`, where it is `base_filter` or `scope` or a part of it joined by AND and OR alone, with no SQL text in that limit or the source, as which SQLAlchemy's own `*` and `1` in `exists()` and `count(*)` count too. A type or a construct of the app's is asked for
 its SQL for the request's own database alone, once it is connected. What the app's own SQL means besides, the library
 does not judge.
 

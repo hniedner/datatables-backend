@@ -1049,6 +1049,38 @@ async def test_a_limit_goes_on_over_a_subquery_that_hands_the_day_on(async_sessi
     await _refusal(async_session, _table(rows), scope=rows.c[name] != END)
 
 
+_held = exists().where(kids.c.doc_id == _D.id)
+_kids_held = select(func.count()).select_from(kids).where(kids.c.doc_id == _D.id).scalar_subquery()
+_counted = select(_D.id, _until, _kids_held.label('held')).subquery()
+_with_kids = select(_D.id, _until).where(_held).subquery()
+#: What stands beside a limit that can only miss rows and is taken for SQL text: the source, its day, the other condition
+BESIDE_ITS_OWN: dict[str, tuple[Any, Any, Any]] = {
+    'exists()': (docs, _until, _held),
+    'any()': (docs, _until, _Doc.kids.any()),
+    'a source with count(*)': (_counted, _counted.c.until, _counted.c.held > 0),
+    'a source with exists()': (_with_kids, _with_kids.c.until, _with_kids.c.id > 0),
+}
+
+
+@ON_ASYNCPG
+@pytest.mark.parametrize('beside', BESIDE_ITS_OWN)
+async def test_beside_exists_or_count_the_last_day_is_refused_and_the_advised_day_right(
+    async_session: AsyncSession, beside: str
+):
+    """PRD-F31: today's result, which the changelog names with this remedy: the library takes the `*` and the `1` that
+    SQLAlchemy writes for the app's SQL text. Catches advice that is refused too, or wrong for one kind of rows."""
+    source, day, other = BESIDE_ITS_OWN[beside]
+    table = _table(source)
+    for stored in ('plain', 'infinity'):
+        async with async_session.begin_nested() as begun:
+            await async_session.run_sync(_store, stored)
+            for limit in (day == END, day.in_([END]), day >= END):
+                await _refusal(async_session, table, scope=and_(other, limit))
+            advised = await table.fetch(request('id'), async_session, scope=and_(other, day >= date(9999, 1, 1)))
+            assert _ids(advised) == [3, 4]
+            await begun.rollback()
+
+
 _as_a_day: Any = type_coerce(_D.note, Date).label('until')
 _two = union_all(select(_D.id, _until), select(_D.id, cast(_D.note, Date).label('until')).where(_D.id < 0)).subquery()
 _written = text('SELECT id, until FROM dtb_test_last_docs').columns(_D.id, _until).subquery()

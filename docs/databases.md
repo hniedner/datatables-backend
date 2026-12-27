@@ -55,7 +55,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   condition of a `full_text_search` it refuses every limit that holds the day, wherever it stands and also in SQL text
   or a comment there. One kind passes with a WARNING, as it can only miss rows: `until == date.max`, `until.in_([date.max])` and
   `until >= date.max` of a table's column (`since == date.min`, `since <= date.min` at the other end), alone as the
-  `base_filter` or the `scope` or joined there by `and_()` and `or_()`, with no SQL text beside it, as in `or_(until.is_(None), until == date.max)`. They find
+  `base_filter` or the `scope` or joined there by `and_()` and `or_()`, with no SQL text beside it, as in `or_(until.is_(None), until == date.max)`. SQLAlchemy's own `exists()`, `.any()`, `.has()` and
+  `count(*)` count as SQL text here, in the limit and in the select that is the source: beside one of them write `until >= date(9999, 1, 1)`. They find
   the rows that asyncpg stored and leave out those that hold the plain day; the log says so once for each table and
   argument (`datatables_limit_misses_the_last_day`). A table's column is also one that a subquery or a CTE hands on as it is, as
   `rows.c.until` of `rows = select(Doc).subquery()`; one that a select makes (a `cast()`, a `case()`, a function), one of a union
@@ -90,7 +91,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   ([the guide](usage.md#a-filter-per-user-pass-it-to-fetch)), which is right for both kinds.
 - **What the library cannot see:** `'infinity'`, `isfinite()` and a day after the last, as `'10000-01-01'`, which it takes as
   meant; a day the database makes (`make_date(9999, 12, 31)`, `to_date()`), one joined from
-  pieces of text, one in a view or a policy, a condition that a listener of yours adds, and an asyncpg codec of your own
+  pieces of text, a moment that a union written as text, or a CTE by the name of another, puts under a `Date` column, one in a view or a policy, a condition that a listener of yours adds, and an asyncpg codec of your own
   that sends the plain day, for which it refuses a limit that is right. Nor a part of the day:
   `extract('year', until) = 9999` and `until::text LIKE '9999%'` do not find a row of `infinity`. Nor another day that
   stands for it, as in `until - 1 = '9999-12-30'`. Nor that SQLAlchemy may send a moment as a day where your app compares
