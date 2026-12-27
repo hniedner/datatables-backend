@@ -280,13 +280,13 @@ def _is_a_column_of_a_table(element: object) -> TypeGuard[Column[object]]:
     return isinstance(table, Table)
 
 
-_WRITES_SQL = frozenset(('bind_expression', 'column_expression'))
+_WRITES_SQL = frozenset(('bind_expression',))
 
 
 def _a_text_or_a_moment(column: Column[object], value: object, sent: _Values, dialect: Dialect) -> Iterator[int]:
     """A text beside a column of texts, and a moment beside one of moments that asyncpg does not send as infinity: these
     are no day there. A type of the app's that writes SQL around its text may make a day of it."""
-    if defines(column.type, _WRITES_SQL):
+    if defines(column.type, _WRITES_SQL) or _writes_sql(value):
         return
     if _is_no_day(sent.get(id(value), _ORDINARY), stored_on(column.type, dialect), plain=_is_plain(value)):
         yield id(value)
@@ -331,13 +331,17 @@ def _right_between(pair: object, sent: _Values) -> Iterator[int]:
             yield id(bound)
 
 
+def _writes_sql(value: object) -> bool:
+    return isinstance(value, BindParameter) and defines(cast('_Bind', value).type, _WRITES_SQL)
+
+
 def _is_plain(element: object) -> bool:
     """Whether ``element`` is one value sent as it is: not one written into the SQL, where the last day is no infinity,
-    nor a function's, which may give another when it is sent."""
+    nor a function's, which may give another when it is sent, nor one that a type of the app's writes SQL around."""
     if not isinstance(element, BindParameter):
         return False
     bind = cast('_Bind', element)
-    return not (bind.literal_execute or bind.expanding or bind.callable)
+    return not (bind.literal_execute or bind.expanding or bind.callable or _writes_sql(bind))
 
 
 def _bare(element: object) -> object:

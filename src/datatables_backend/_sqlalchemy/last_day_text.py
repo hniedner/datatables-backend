@@ -85,7 +85,8 @@ def _a_day(year: str, month: str, name: str, day: str, others: str) -> re.Patter
         for named, sign in ((month, '[^a-z0-9]{1,3}'), (name, '[^a-z0-9]{0,3}'))
         for first, second in ((named, day), (day, named))
     ]
-    return re.compile(rf'(?<![a-z0-9])(?:{"|".join((others, *spelled))})(?!\d)')
+    # Not a part of a longer path or code, as `2024/1/1/0001`
+    return re.compile(rf'(?<![a-z0-9])(?<![a-z0-9]/)(?:{"|".join((others, *spelled))})(?![\d/])')
 
 
 #: The first day by its full numbers, or with slashes, as .NET writes its first date: `001-001` is a code
