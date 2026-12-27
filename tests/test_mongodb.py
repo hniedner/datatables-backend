@@ -345,7 +345,8 @@ async def test_a_field_is_sorted_once_by_its_first_entry(mode: str):
 @MODES
 async def test_an_order_by_more_fields_than_mongodb_sorts_by_is_refused_before_any_call(mode: str):
     """PRD-C17: MongoDB sorts by at most 32 fields, the unique key among them. An order by 31 columns, or by 32 of which
-    one is the key, is sent; one more is the user's mistake, where the server's own error failed the request."""
+    one is the key, is sent; one more is the user's mistake, where the server's own error failed the request, and the message says how
+    many columns to sort by at most."""
     names = [f'c{place}' for place in range(32)]
     mongo = MongoTable('people', [Column('id', field='_id'), *map(Column, names)])
 
@@ -353,6 +354,8 @@ async def test_an_order_by_more_fields_than_mongodb_sorts_by_is_refused_before_a
         db = database(mode)
         order = [{'column': ['id', *names].index(name), 'dir': 'asc'} for name in by]
         response = await fetch(mongo, request('id', *names, order=order), db)
+        if response.error:
+            assert 'at most 31. Sort' in response.error
         return response.errorCode, len(db.finds[-1]['sort']) if db.calls else 0
 
     assert await ordered(*names[:31]) == (None, 32)

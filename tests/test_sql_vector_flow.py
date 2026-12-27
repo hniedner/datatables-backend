@@ -122,6 +122,9 @@ class Rows:
     def one(self) -> Any:
         return self.rows[0]
 
+    def one_or_none(self) -> Any:
+        return self.rows[0] if self.rows else None
+
     def scalar_one(self) -> Any:
         return self.rows[0][0]
 
@@ -411,7 +414,7 @@ def test_on_oracle_a_set_max_exact_rows_draws_from_the_index_for_the_tables_own_
     """PRD-C21, PRD-D26 on Oracle (#691): where more rows than a set `max_exact_rows` have a vector, one `FETCH APPROX`
     draw answers if it finds `top_k` rows, else the exact draw follows; with the bound unset, and under child vectors,
     the exact draw is the only one. Catches an index never asked, one asked unbidden, and an exact draw sent beside a
-    full answer of the index."""
+    full answer of the index, or rows without a vector counted against the bound."""
     declared: dict[str, Any] = {'vector_search': VectorSearch('embedding', 3, **{'top_k': 2, **options})}
     if of_children:
         declared['child_vectors'] = ChildVectors(chunks, 'parent_id')
@@ -419,5 +422,44 @@ def test_on_oracle_a_set_max_exact_rows_draws_from_the_index_for_the_tables_own_
     source: Any = Canned(oracledb.dialect())
     response = table.fetch_sync(request('id', 'label', 'team'), source, **nearest([1, 0, 0]))
     assert (response.error, ids(response)) == (None, [1, 2])
+    assert oracle_draws(source) == draws, source.statements
+    bounded = [each for each in source.statements if 'count(' in each and 'FETCH FIRST 4 ROWS' in each]
+    assert all('embedding IS NOT NULL' in each for each in bounded), bounded  # only rows with a vector are counted
+
+
+def oracle_draws(source: Canned) -> list[str]:
     drawn = [each for each in source.statements if 'VECTOR_DISTANCE' in each and 'count(' not in each]
-    assert ['approximate' if 'FETCH APPROX' in each else 'exact' for each in drawn] == draws, drawn
+    return ['approximate' if 'FETCH APPROX' in each else 'exact' for each in drawn]
+
+
+class Catalogued(Canned):
+    """``Canned`` whose catalogue shows a unique key and an HNSW index, or neither."""
+
+    def __init__(self, dialect: Dialect, shown: int) -> None:
+        super().__init__(dialect)
+        self.shown = shown
+
+    def execute(self, statement: Any, values: Any = None, **options: Any) -> Rows:
+        if 'all_ind' not in str(statement).lower():
+            return super().execute(statement, values, **options)
+        return Rows([(self.shown, self.shown)])
+
+
+@pytest.mark.parametrize(
+    ('shown', 'draws'), [(1, ['approximate']), (0, ['exact'])], ids=['with an index', 'without an index']
+)
+def test_on_oracle_a_filtered_draw_takes_the_index_only_where_the_catalogue_shows_one_to_probe(
+    shown: int, draws: list[str]
+):
+    """PRD-C21 on Oracle (#691): under a filter the index is probed only where the catalogue shows a unique key and an
+    HNSW index, else the exact draw answers. Catches a probe that measures every row for want of an index, and an index
+    there is never read."""
+    table = SQLTable(
+        embedded,
+        [Column('id'), Column('label'), Column('team')],
+        vector_search=VectorSearch('embedding', 3, top_k=2, max_exact_rows=3),
+    )
+    source: Any = Catalogued(oracledb.dialect(), shown)
+    params = request('id', 'label', 'team', column_search={'team': {'value': 'a'}})
+    assert table.fetch_sync(params, source, **nearest([1, 0, 0])).error is None
+    assert oracle_draws(source) == draws, source.statements

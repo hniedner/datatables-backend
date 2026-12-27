@@ -1432,6 +1432,17 @@ def test_a_key_of_several_columns_follows_the_order_one_after_the_other():
     assert client.searches[1]['sort'][1:] == [{'meta.author.keyword': {'order': 'desc', 'missing': '_last'}}, ID_DESC]
 
 
+def test_an_integer_kind_read_at_run_time_sorts_as_a_long_like_one_written_in_the_code():
+    """PRD-O2: an app that builds its columns from a file or a catalogue names the kind in a string of its own. Catches
+    such a column sorted as an `integer`, where the engine takes a missing value for the lowest number."""
+    kind = cast('NumberKind', ''.join(('inte', 'ger')))
+    columns = [IndexColumn('id', text='keyword'), IndexColumn('pages', type='number', number=kind)]
+    read = SearchTable('docs', columns, unique_key='id')
+    client = Client()
+    read.fetch_sync(request('id', 'pages', order=[{'column': 1, 'dir': 'asc'}]), client)
+    assert client.searches[0]['sort'] == [PAGES_ASC, ID_ASC]
+
+
 def test_a_key_declared_unorderable_still_breaks_ties_but_cannot_be_ordered_by():
     """SPEC-D11.1: `orderable=False` keeps the key out of the client's controls, not out of the tie-breaker."""
     hidden = keyed(
@@ -3605,6 +3616,9 @@ def test_a_day_a_nanosecond_field_cannot_hold_is_the_users_mistake_only_where_th
     for params in (request('created'), request('created', **criterion('created', '=', '2024-03-05'))):
         with pytest.raises(TransportError):
             table.fetch_sync(params, client, scope=limit)
+    before = 'the cluster failed for a reason that names no day'
+    with pytest.raises(TransportError):  # the text a user searched for is not taken for a day the engine named
+        table.fetch_sync(request('title', **criterion('title', '=', 'None')), client)
 
 
 class Unreachable(Client):
