@@ -9,6 +9,7 @@ import inspect
 from typing import TYPE_CHECKING
 from typing import cast
 
+from django.core.exceptions import EmptyResultSet
 from django.core.exceptions import FieldDoesNotExist
 from django.core.exceptions import FieldError
 from django.db import connections
@@ -529,10 +530,23 @@ def queryset_rows(queryset: QuerySet[Model], *, grouped: bool, windowed: bool) -
     filter is added to the keys it selects, and neither path keeps the model's ``Meta.ordering``, a sort PostgreSQL
     would not flatten."""
     query = cast('DjangoQuery', cast('object', queryset.query))
-    if query.is_empty():
+    if _is_empty(query, queryset.db):
         return _of_keys(queryset, [])  # as Django, which runs no SQL for it, whatever its text names
     chosen = _choosing(queryset, query, grouped=grouped, windowed=windowed)
     return queryset.order_by() if chosen is None else _of_keys(queryset, _keys_of(chosen))
+
+
+def _is_empty(query: DjangoQuery, alias: str) -> bool:
+    """Whether Django knows that ``query`` selects no row. Of a filter on an aggregate or a window function, as one
+    against an empty list, it knows only once it writes the SQL, which it then does not, whatever ``elide_empty`` says
+    (seen in 5.2 to 6.1)."""
+    if query.is_empty() or not (query.where.contains_aggregate or query.where.contains_over_clause):
+        return query.is_empty()
+    try:
+        _ = cast('DjangoQuery', cast('object', query.chain())).get_compiler(using=alias).as_sql()
+    except EmptyResultSet:
+        return True
+    return False
 
 
 def _choosing(

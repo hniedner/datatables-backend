@@ -1257,11 +1257,28 @@ def test_a_window_a_table_shows_counts_the_chosen_rows_of_a_grouped_queryset(
     assert [(row['id'], row['age']) for row in answer.data] == [(key, at) for at, key in enumerate(chosen, 1)]
 
 
+def tagged(models: Any) -> Any:
+    from django.db.models import Count
+
+    return models.Book.objects.annotate(tagged=Count('tags'))
+
+
+def numbered(models: Any) -> Any:
+    from django.db.models import F
+    from django.db.models import Window
+    from django.db.models.functions import RowNumber
+
+    return models.Book.objects.annotate(place=Window(RowNumber(), order_by=F('id').asc()))
+
+
 @pytest.mark.parametrize(
     'queryset',
     [
         pytest.param(lambda m: m.Book.objects.none(), id='none()'),
         pytest.param(lambda m: m.Book.objects.filter(pk__in=[]), id='a filter on an empty list'),
+        pytest.param(lambda m: tagged(m).filter(tagged__in=[]), id='a count in an empty list'),
+        pytest.param(lambda m: tagged(m).filter(tagged__in=[], pages__gt=1), id='a count in none, and a field'),
+        pytest.param(lambda m: numbered(m).filter(place__in=[]), id='a window function in an empty list'),
     ],
 )
 def test_a_queryset_django_knows_is_empty_answers_no_rows(books: None, queryset: Callable[[Any], Any]):
