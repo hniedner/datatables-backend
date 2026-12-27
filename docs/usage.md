@@ -70,6 +70,8 @@ def limit(connection, cursor, *_statement):
     cursor.connection.set_progress_handler(lambda: time.monotonic() > end, 10_000)
 ```
 
+On Oracle this limit ends the query in the database too, for every usual search, order and join we tried; one that pairs a small table with itself a dozen times worked on after the app had its error, 10 seconds later. Let a source you give the table join on keys.
+
 On an async engine write `create_async_engine` in the same place for PostgreSQL (psycopg), MySQL and MariaDB. For Oracle listen on `engine.sync_engine` and set `connection.driver_connection.call_timeout`. aioodbc (SQL Server) and
 aiosqlite offer no such setting: use a sync engine and `fetch_sync` for such a route. DuckDB has none either.
 
@@ -84,12 +86,14 @@ network was back, with SQLAlchemy and the driver alone too. Set a limit of the c
 
 | Driver | What to add | The request ended after |
 | --- | --- | --- |
-| psycopg, psycopg2, sync and async | `connect_args={'options': '-c statement_timeout=5000', 'keepalives_idle': 5, 'keepalives_interval': 2, 'keepalives_count': 3, 'tcp_user_timeout': 10000}` | 10 to 12 s |
-| asyncpg | `connect_args={'server_settings': {'statement_timeout': '5000'}, 'command_timeout': 10}`; it raises Python's `TimeoutError`, no `DBAPIError` | 12 s |
+| psycopg, psycopg2, sync and async | `connect_args={'options': '-c statement_timeout=5000', 'keepalives_idle': 5, 'keepalives_interval': 2, 'keepalives_count': 3, 'tcp_user_timeout': 10000, 'connect_timeout': 10}` | 10 to 12 s |
+| asyncpg | `connect_args={'server_settings': {'statement_timeout': '5000'}, 'command_timeout': 10, 'timeout': 10}`; it raises Python's `TimeoutError`, no `DBAPIError` | 12 s |
 | PyMySQL, mysqlclient | `'read_timeout': 10` in the `connect_args`, or in Django's `OPTIONS` | 10 s |
 | aiomysql, which has no such setting | `async with asyncio.timeout(10):` around `await table.fetch(...)` | 10 s |
 | aioodbc | nothing helped in the app: between two requests it waited longer than 150 s. Use pyodbc and `fetch_sync` | |
 | pyodbc, python-oracledb, PyMongo, the search clients | nothing: the limits above are the client's own | 5 to 15 s |
+
+**A new connection** to a server that takes it and then stays silent waits on its own: `connect_timeout` and asyncpg's `timeout` above end that after 10 s, and `read_timeout` does for PyMySQL and mysqlclient. python-oracledb waited longer than 45 s, also with its `tcp_connect_timeout`: put `asyncio.timeout(10)` around `fetch`; for `fetch_sync` we know no setting that ends it (tried on 2026-12-27).
 
 The app then gets an error for that request, and its next request on a network that is back is answered. `tcp_user_timeout` works on Linux alone. The line of psycopg does not end the wait for a database that hangs while its machine still answers; a limit on the request in your proxy does for the user. The lines were tried on 2026-12-26 on Linux through SQLAlchemy, with the packets dropped between two requests and in the middle of one; those of python-oracledb, PyMongo and the search clients with a network that held everything back.
 

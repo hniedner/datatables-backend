@@ -9632,8 +9632,8 @@ def _endless() -> SQLTable:
     """A table over every pairing of the people eighteen times over, which no server counts in a minute."""
     twins = [people.alias(f'p{number}') for number in range(18)]
     paired: Any = twins[0]
-    for twin in twins[1:]:
-        paired = paired.join(twin, twin.c.id + twins[0].c.id > 0)
+    for at in range(1, 18):
+        paired = paired.join(twins[at], twins[at].c.id + twins[at - 1].c.id > 0)
     source = select(twins[0].c.id.label('id'), (twins[1].c.id + twins[2].c.id).label('n')).select_from(paired)
     return SQLTable(source.subquery('endless'), [Column('id'), Column('n')], unique_key='id')
 
