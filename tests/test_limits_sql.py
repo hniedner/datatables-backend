@@ -23,6 +23,7 @@ from datetime import date
 from functools import partial
 from importlib import import_module
 from itertools import product
+import json
 import os
 from platform import python_version_tuple
 import sqlite3
@@ -67,6 +68,7 @@ from sqlalchemy import text
 from sqlalchemy import true
 from sqlalchemy import tuple_
 from sqlalchemy import type_coerce
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
@@ -1358,3 +1360,27 @@ async def test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity(async_se
     response = await SQLTable(stamps, [Column('id')]).fetch(request('id'), async_session, scope=ended)
     alone = (await async_session.scalars(select(stamps.c.id).where(ended).order_by(stamps.c.id))).all()
     assert _ids(response) == list(alone) == [*PAST, *LASTING]
+
+
+def test_what_the_engines_json_serializer_makes_of_a_value_is_in_the_cache_key(session: Session):
+    """PRD-C15 on psycopg 3, whose driver writes the JSON itself with the engine's `json_serializer`, after the value
+    has left SQLAlchemy: one that reads who asks sends two users two limits by the same value. Catches one user's total
+    shown to the next. A value that nobody changes keeps its entry."""
+    if session.get_bind().dialect.driver != 'psycopg':
+        pytest.skip('only psycopg writes the JSON after SQLAlchemy has sent the value')
+    asking = {'most': 1}
+    engine = create_engine(session.get_bind().engine.url, json_serializer=lambda _: json.dumps(asking))
+    rows = Table('dtb_test_limits_json', MetaData(), SQLColumn('id', Integer, primary_key=True, autoincrement=False))
+    store = TotalCache(600)
+    table = SQLTable(rows, [Column('id')], total_cache=store)
+    limit = rows.c.id <= cast(literal({'most': 0}, postgresql.JSONB())['most'].astext, Integer)
+    with Session(engine) as asked:
+        rows.create(asked.connection())
+        asked.execute(rows.insert(), [{'id': 1}, {'id': 2}, {'id': 3}])
+        totals = []
+        for asking['most'] in (1, 2, 1):
+            totals.append(table.fetch_sync(request('id'), asked, scope=limit).recordsTotal)
+        asked.execute(rows.delete())
+        totals.append(table.fetch_sync(request('id'), asked, scope=limit).recordsTotal)
+    engine.dispose()
+    assert totals == [1, 2, 1, 1]

@@ -1505,7 +1505,8 @@ def test_a_bound_true_is_no_limit_and_refused(db: Databases):
     """PRD-F31: `literal(user.is_admin)` and `or_(literal(True), ...)` show every row as `True` itself does. A bound
     `False` shows none, and beside a condition of an `and_()` each means what it says."""
     either = or_(people.c.id == 1, literal(True))
-    for limit in (literal(True), either, and_(literal(True), literal(True)), literal(True).label('open')):
+    flag = literal(1, Boolean)  # SQLAlchemy takes 1 for True where the type is a Boolean
+    for limit in (literal(True), either, and_(literal(True), literal(True)), literal(True).label('open'), flag):
         with pytest.raises(SchemaError, match='bound True'):
             table_of(people).fetch_sync(request('id'), db.session, scope=limit)
     with pytest.raises(SchemaError, match='base_filter is True, so every row would be shown'):
@@ -1513,6 +1514,7 @@ def test_a_bound_true_is_no_limit_and_refused(db: Databases):
     with pytest.raises(SchemaError, match=r'SQL text without a condition.*None for a user who may see'):
         table_of(people).fetch_sync(request('id'), db.session, scope=text(' AND '.join([])))
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=literal(False))) == []
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=literal(0, Boolean))) == []
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=not_(literal(True)))) == []
     for held in (and_(literal(True), people.c.id == 2), or_(literal(False), people.c.id == 2)):
         assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=held)) == [2]

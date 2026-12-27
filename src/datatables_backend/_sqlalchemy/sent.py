@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 from typing import cast
 
+from sqlalchemy.types import JSON
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
 
@@ -66,12 +67,22 @@ def _row(kinds: Sequence[TypeEngine[object]], row: Sequence[object], dialect: Di
 def _processed(kind: TypeEngine[object], values: Sequence[object], dialect: Dialect) -> object:
     """``values`` as ``kind`` sends them, asked for a list as a whole, which may be long. What SQLAlchemy's or a
     driver's own type makes of them is the same for everybody and may have no exact text (psycopg's ``Jsonb``): the
-    values themselves then stand for it, beside the type's name."""
+    values themselves then stand for it, beside the type's name, and what the engine's serializer makes of a JSON
+    (``_serialized``)."""
     here = kind.dialect_impl(dialect)
     if isinstance(here, TypeDecorator) and type(here).bind_processor is TypeDecorator.bind_processor:  # pyright: ignore[reportUnknownMemberType]
         return _decorated(here, values, dialect)
     sent = _by_its_processor(here, values, dialect)
-    return sent if _is_told_by(sent, here) else [type(here).__name__, values]
+    return sent if _is_told_by(sent, here) else [type(here).__name__, values, _serialized(here, sent, dialect)]
+
+
+def _serialized(kind: TypeEngine[object], sent: Sequence[object], dialect: Dialect) -> list[object] | None:
+    """What the engine's ``json_serializer``, which may read who asks, makes of the objects psycopg is ``sent`` for a
+    JSON column: psycopg calls it itself, as it sends them. None where there is none, or no JSON."""
+    write = cast('Callable[[object], object] | None', getattr(dialect, '_json_serializer', None))
+    if write is None or not isinstance(kind, JSON):
+        return None
+    return [write(cast('object', getattr(each, 'obj', None))) for each in sent]
 
 
 def _by_its_processor(kind: TypeEngine[object], values: Sequence[object], dialect: Dialect) -> Sequence[object]:
