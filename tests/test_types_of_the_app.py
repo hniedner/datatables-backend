@@ -14,6 +14,7 @@ from datetime import timezone
 from decimal import Decimal
 from enum import Enum
 from enum import IntEnum
+from enum import StrEnum
 import operator
 import time
 from typing import TYPE_CHECKING
@@ -25,6 +26,7 @@ from sqlalchemy import BigInteger
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import Date
 from sqlalchemy import DateTime
+from sqlalchemy import Enum as SQLEnum
 from sqlalchemy import Float
 from sqlalchemy import Integer
 from sqlalchemy import MetaData
@@ -793,15 +795,6 @@ def test_the_sql_that_a_type_writes_around_a_moment_stands_around_the_midnight()
     assert any('date_trunc' in statement for statement in source.statements)
 
 
-class LeavesTheZone(Moment):
-    """One that converts to UTC and leaves the zone on, which the column drops."""
-
-    cache_ok = True
-
-    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
-        return None if value is None else value.astimezone(UTC)
-
-
 class OnlyRead(Moment):
     """One that adds the zone as it reads, and stores what it is given."""
 
@@ -840,7 +833,6 @@ def _moments(session: Session, kind: Any) -> SQLTable:
         ('UTC', Silent),
         ('UTC', Spelled),
         ('UTC', ChosenHere),
-        ('UTC', LeavesTheZone),
     ],
 )
 def test_a_day_on_a_moment_kept_without_its_zone_is_the_day_the_table_shows(
@@ -995,3 +987,84 @@ def test_a_day_that_the_type_does_not_take_is_the_users_mistake(asked: dict[str,
     response = SQLTable(held, [Column('id'), Column('v')]).fetch_sync(request('id', 'v', **asked), source)
     assert response.errorCode == 'invalid_filter'
     assert 'Sunday' not in str(response.error)
+
+
+# -- values shown ---
+
+
+class YesNo(TypeDecorator[bool]):
+    """A flag kept as a letter."""
+
+    impl = String(1)
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> str | None:
+        return None if value is None else 'Y' if value else 'N'
+
+    def process_result_value(self, value: str | None, dialect: Dialect) -> bool | None:
+        return None if value is None else value == 'Y'
+
+
+class YesNoAsShown(YesNo):
+    """The guide's, which takes the text that the table shows."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> str | None:
+        return None if value is None else 'Y' if value in (True, 'true') else 'N'
+
+
+class Size(StrEnum):
+    SMALL = 'small'
+    LARGE = 'large'
+
+
+class Sized(TypeDecorator[Size]):
+    """The guide's way for an enum of the app's."""
+
+    impl = String(10)
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> str | None:
+        return None if value is None else Size(value).value
+
+    def process_result_value(self, value: str | None, dialect: Dialect) -> Size | None:
+        return None if value is None else Size(value)
+
+
+class Shade(Enum):
+    DARK = 'dark'
+    PALE = 'pale'
+
+
+OF_SQLALCHEMY = SQLEnum(Shade, native_enum=False, length=10, values_callable=lambda kind: [each.value for each in kind])
+
+
+@pytest.mark.parametrize(
+    ('kind', 'stored', 'shown'),
+    [
+        pytest.param(YesNoAsShown, ['Y', 'N', 'N'], {'true': [1], 'false': [2, 3]}, id='that takes the text shown'),
+        pytest.param(Sized, ['small', 'large', 'large'], {'small': [1], 'large': [2, 3]}, id='an enum of texts'),
+        pytest.param(OF_SQLALCHEMY, ['dark', 'pale', 'pale'], {'dark': [1], 'pale': [2, 3]}, id="SQLAlchemy's enum"),
+    ],
+)
+def test_a_pick_finds_the_rows_that_its_list_counts_on_a_type_of_the_apps(
+    session: Session, kind: Any, stored: list[str], shown: dict[str, list[int]]
+):
+    """PRD-R8: catches an entry whose pick finds other rows than it counts, by the ways that the guide gives."""
+    table = _held(session, kind, String(10), stored, options=True)
+    panes = {'cascade': False, 'viewCount': True, 'viewTotal': False}
+    answer = table.fetch_sync(request('id', 'n', searchPanes_options=panes), session)
+    assert answer.searchPanes is not None
+    assert {entry.value: entry.total for entry in answer.searchPanes.options['n']} == {
+        value: len(found) for value, found in shown.items()
+    }
+    for value, found in shown.items():
+        assert ids(table.fetch_sync(request('id', 'n', searchPanes={'n': [value]}), session)) == found
+
+
+def test_a_flag_whose_type_takes_the_text_false_for_true_finds_the_rows_of_true(session: Session):
+    """PRD-R8: today's result, a known limit that docs/databases.md names with its remedy. Fails once the library asks
+    such a type for the flag itself: then the entry there and in the changelog's known limits goes."""
+    table = _held(session, YesNo, String(10), ['Y', 'N', 'N'], options=True)
+    assert ids(table.fetch_sync(request('id', 'n', searchPanes={'n': ['false']}), session)) == [1]

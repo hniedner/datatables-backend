@@ -1617,6 +1617,20 @@ This is a limit of the databases, not of the library: the library sends the numb
   (<https://dev.mysql.com/doc/refman/8.4/en/numeric-type-syntax.html>, fetched 2026-11-24).
 - **Requirement:** PRD-F25.
 
+### MariaDB reads a standard deviation or a variance as missing where it is not
+
+This is a fault of the database, with plain SQL too.
+
+- **What you see:** on a source that groups a join and shows `STDDEV`, `STDDEV_SAMP` or `VARIANCE` of the joined rows (a
+  `DjangoTable` with an annotation of `StdDev` or `Variance`), a filter for empty or not empty finds wrong rows: MariaDB
+  answers `IS NULL` for the bare function wrongly. The cells are right, and so are averages, sums, the least and the
+  greatest.
+- **What to do:** add 0 to the function in your source (`STDDEV(l.q) + 0`), for which MariaDB counts rightly.
+- **Example:** 400 orders, of which 165 have no line: `SELECT count(*) FROM (... STDDEV_POP(l.q) s ... GROUP BY o.id) t
+  WHERE s IS NULL` gives 0 on MariaDB 12.3.3 and `HAVING STDDEV_POP(l.q) IS NULL` all 400; with `+ 0` it is 165.
+- **How it is known:** MEASURED 2026-12-27 with PyMySQL alone. MySQL 8.4 was right in a run through Django.
+- **Requirement:** PRD-F26.
+
 ### An interval is searched by each engine's own text of it
 
 - **What you see:** an interval column (SQLAlchemy's `Interval`, PostgreSQL's `INTERVAL`) is a string (PRD-D8), and a
@@ -1655,6 +1669,35 @@ This is a limit of the databases, not of the library: the library sends the numb
   through asyncpg.
 - **Requirement:** PRD-F25.
 
+### A type of your own that shows another value than it takes
+
+- **What you see:** on a column whose SQLAlchemy type is a `TypeDecorator`, the library gives the type the text that a
+  user picks or writes, which is the one that the table shows. A yes/no type over a text that stores `'Y' if value else
+  'N'` takes the text `false` for true, so a pick of `false` in a pane, `= false` and `!= false` find the wrong rows, without an
+  error. A type that gives members of a plain `enum.Enum` fails every request with `options=True` once two values are listed
+  (`TypeError`, as members have no order), and every filter, as it is given a text. An integer that the type shows as a
+  word is listed as that word, and a pick of it is answered `invalid_number`.
+- **What to do:** let `process_bind_param` take the text that the table shows:
+
+  ```python
+  class YesNo(TypeDecorator):
+      impl = String(1)
+      cache_ok = True
+
+      def process_bind_param(self, value, dialect):
+          return None if value is None else 'Y' if value in (True, 'true') else 'N'
+
+      def process_result_value(self, value, dialect):
+          return None if value is None else value == 'Y'
+  ```
+
+  For an enum use members that are texts (`enum.StrEnum`) and give `Color(value).value`, or SQLAlchemy's own type,
+  `Enum(Color, native_enum=False, values_callable=lambda kind: [member.value for member in kind])`. For an integer shown as a
+  word leave `options=True` out.
+- **How it is known:** `tests/test_types_of_the_app.py` runs both ways on every database, and holds the wrong answer as
+  today's result.
+- **Requirement:** PRD-R8.
+
 ### A day on a type of your own over a `DateTime`
 
 - **What you see:** on a column whose SQLAlchemy type is a `TypeDecorator` over a `DateTime` without a time zone, as one
@@ -1665,6 +1708,8 @@ This is a limit of the databases, not of the library: the library sends the numb
 - **What the library cannot tell:** a type that calls `astimezone()` on a moment without a zone reads it in the zone of
   the process, so on a server whose zone is not UTC the day is moved by it. Let such a type raise for a moment without
   a zone, or take it for UTC (`value.replace(tzinfo=UTC)`), or run the process in UTC.
+  And a type that leaves the zone on the value it gives to a column without one: PostgreSQL compares that in the zone of
+  the session. Take it off (`.replace(tzinfo=None)`).
   The search box and a column search read the stored text, so there a day is always the one stored.
 - **How it is known:** `tests/test_types_of_the_app.py`, on every database.
 - **Requirement:** PRD-F21.
