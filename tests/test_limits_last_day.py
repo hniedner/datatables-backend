@@ -447,6 +447,10 @@ REFUSED_LAST: Forms = {
         ),
         [1, 2, 5],
     ),
+    'a coalesce of a CASE that turns the day round': (
+        func.coalesce(case((_until == END, JAN), else_=_until), LAST_MOMENT) <= SIXTH,
+        [1, 2, 3, 4],
+    ),
     'in_ of a CASE that turns the day round': (
         case((_until == END, SIXTH), else_=END).in_([END]),
         [1, 2, 5],
@@ -934,7 +938,8 @@ async def test_a_limit_that_can_only_miss_rows_is_answered_with_one_warning(
     assert set(missing) < set(kept)
     (warning,) = caplog.records
     told: Any = warning
-    assert (warning.getMessage(), told.argument) == ('datatables_limit_misses_the_last_day', argument)
+    assert (warning.name, warning.getMessage()) == ('datatables_backend', 'datatables_limit_misses_the_last_day')
+    assert told.argument == argument
     assert 'date(9999, 1, 1)' in told.fix
 
 

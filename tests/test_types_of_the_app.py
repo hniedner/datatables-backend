@@ -703,7 +703,19 @@ class AsTextOfUtc(AsText):
         return super().process_bind_param(value, dialect)
 
 
-@pytest.mark.parametrize('kind', [AsText, AsTextOfUtc, AsSeconds, AsPlainSeconds])
+class AsSecondsOfUtc(AsSeconds):
+    """The same seconds, by a type that has no zone in its name and raises for a moment without one."""
+
+    impl = DateTime
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> Any:
+        if value is not None and value.tzinfo is None:
+            raise TypeError('tzinfo is required')
+        return super().process_bind_param(value, dialect)
+
+
+@pytest.mark.parametrize('kind', [AsText, AsTextOfUtc, AsSeconds, AsSecondsOfUtc, AsPlainSeconds])
 def test_a_day_is_given_as_a_moment_to_a_type_that_this_database_keeps_as_something_else(session: Session, kind: Any):
     """PRD-F21, on SQLite, whose types take any value: catches the bare day given to the type, for which the request
     fails."""
