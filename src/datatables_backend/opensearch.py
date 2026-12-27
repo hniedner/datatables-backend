@@ -58,6 +58,7 @@ from ._opensearch.clients import answer_body
 from ._opensearch.clients import ask_field_caps
 from ._opensearch.clients import ask_info
 from ._opensearch.clients import ask_info_async
+from ._opensearch.clients import day_not_held
 from ._opensearch.clients import forbidden
 from ._opensearch.clients import hit_id
 from ._opensearch.clients import is_elastic
@@ -131,6 +132,7 @@ from ._opensearch.vector_check import scripts_answered
 from ._opensearch.vector_check import scripts_answered_async
 from ._opensearch.vector_check import vector_fits
 from ._opensearch.vector_check import vector_not_checked
+from ._plan import DAY_NOT_HELD
 from ._plan import TOO_LARGE_FOR_THE_CLUSTER
 from ._plan import Filter
 from ._plan import Group
@@ -335,6 +337,8 @@ class _Request:
     key: str | None
     #: Every list the answer carries (PRD-R8)
     listing: Listing
+    #: The request's own filters and their clauses, without the app's limits
+    asked: list[tuple[Filter | Group, Query]]
     #: The query every list is read under: the base filter and the scope
     list_query: Query
     #: The counts of PRD-R8 are asked for and can differ from the totals
@@ -378,6 +382,17 @@ def _built(request: Plan, mistakes: Mistakes, text: str | None) -> list[tuple[Fi
         check_query_text(text)
     mistakes.raise_first()
     return clauses
+
+
+def _users_mistake(error: Exception, request: _Request) -> InvalidFilterError | None:
+    """The user's mistake that the engine alone could find, as it knows its own bounds; None for any other error, as of
+    a day that stands in the app's limits alone."""
+    if too_many_clauses(error):
+        return mistake('datatables_request_too_large', TOO_LARGE_FOR_THE_CLUSTER)
+    day = day_not_held(error)
+    if day is not None and f"'{day}'" in repr(request.asked):
+        return mistake('datatables_date_out_of_range', DAY_NOT_HELD)
+    return None
 
 
 def _paging(params: DTParams, request: Plan, drawn: bool, window: int) -> tuple[bool, int, int]:
@@ -626,10 +641,10 @@ class SearchTable:
         try:
             return await self._answered(params, request, waits)
         except Exception as error:
-            if not too_many_clauses(error):
+            found = _users_mistake(error, request)
+            if found is None:
                 raise
-            too_large = mistake('datatables_request_too_large', TOO_LARGE_FOR_THE_CLUSTER)
-            return await self._refused(params, too_large, (lists, scope), waits)
+            return await self._refused(params, found, (lists, scope), waits)
 
     async def _refused(
         self,
@@ -995,6 +1010,7 @@ class SearchTable:
             search=self._search_body(request, all_of(must), start, size),
             **self._counting(params, request, limits, filters=filters, counted=counted),
             listing=lists,
+            asked=clauses,
             last_pane=last_pane,
             ranked=request.ranked,
             by_rank=request.by_rank,

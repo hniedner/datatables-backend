@@ -462,6 +462,40 @@ def test_a_page_sorted_by_a_date_nanos_field_ends_on_a_document_without_one(clie
     assert pages == {(direction, length): whole[direction][:length] for direction, length in pages}
 
 
+def test_a_filter_for_a_day_a_nanosecond_field_cannot_hold_is_refused_and_one_at_its_ends_answered(
+    client: SearchClient,
+):
+    """PRD-F24, PRD-E2: both engines refuse a range of a `date_nanos` field outside 1970 to 2262 with a 400, in words of
+    their own, which the library reads. Catches the 400 raised, and the ends refused that the field holds."""
+    index = 'dtb-test-docs-nanos'
+    if client.indices.exists(index=index):
+        client.indices.delete(index=index)
+    properties = {'id': {'type': 'keyword'}, 'at': {'type': 'date_nanos'}}
+    client.indices.create(index=index, body={'mappings': {'properties': properties}, 'settings': SETTINGS})
+    for key, body in {'a': {'at': '1970-01-01'}, 'b': {}, 'c': {'at': '2262-04-10T10:00:00Z'}}.items():
+        client.index(index=index, id=key, body={'id': key, **body})
+    client.indices.refresh(index=index)
+    days = SearchTable(index, [IndexColumn('id', text='keyword'), Column('at', type='date')], unique_key='id')
+
+    def answer(condition: str, *values: str) -> object:
+        response = days.fetch_sync(request('id', 'at', **criterion('at', condition, *values)), client)
+        return response.errorCode or [row['id'] for row in response.data]
+
+    answers = {
+        (condition, day): answer(condition, day)
+        for condition in ('=', '!=', '<', '>=')
+        for day in ('1969-12-31', '1970-01-01', '2262-04-10', '2262-04-12', '9999-12-31')
+    }
+    client.indices.delete(index=index)
+    outside = {key: found for key, found in answers.items() if key[1] in ('1969-12-31', '2262-04-12', '9999-12-31')}
+    assert set(map(str, outside.values())) == {'invalid_date'}, outside
+    assert [answers['=', '1970-01-01'], answers['=', '2262-04-10'], answers['>=', '1970-01-01']] == [
+        ['a'],
+        ['c'],
+        ['a', 'c'],
+    ]
+
+
 def test_dates_in_a_keyword_field_are_sorted_as_text(client: SearchClient):
     """PRD-O2: a date column over a `keyword` field of ISO dates sorts by their text. Both engines refuse the
     `numeric_type` that a `date_nanos` field needs there. Catches that 400 raised, for a table 2.8.1 answered."""

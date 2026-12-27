@@ -3577,6 +3577,27 @@ async def test_a_search_the_cluster_finds_too_large_is_the_users_mistake(through
         await fetched(fails('the query cache holds a maxClauseCount that it cannot read', status=500))
 
 
+def test_a_day_a_nanosecond_field_cannot_hold_is_the_users_mistake_only_where_the_user_asked_for_it():
+    """PRD-F24, PRD-E2: a `date_nanos` field holds 1970 to 2262, and the engine refuses a filter of another day with a
+    400, by the reason it was MEASURED to give. Catches it raised, which the user sees as a failure of the server, and
+    the 400 of a day in the app's own limit told to the user."""
+    before = 'date[1969-12-31T00:00:00Z] is before the epoch in 1970 and cannot be stored in nanosecond resolution'
+
+    def fails(**_kw: Any) -> Any:
+        raise TransportError(400, 'search_phase_execution_exception', {'error': {'root_cause': [{'reason': before}]}})
+
+    client: Any = Client()
+    client.search = fails
+    asked = request('created', **criterion('created', '=', '1969-12-31'))
+    told = refused(table.fetch_sync(asked, client), 'invalid_date')
+    assert '1970-01-01 to 2262-04-10' in told
+    assert '1969' not in told
+    limit = {'range': {'created': {'gte': '1969-12-31'}}}
+    for params in (request('created'), request('created', **criterion('created', '=', '2024-03-05'))):
+        with pytest.raises(TransportError):
+            table.fetch_sync(params, client, scope=limit)
+
+
 class Unreachable(Client):
     """A cluster the transport cannot reach, for the one call it is asked to fail."""
 

@@ -105,6 +105,10 @@ REQUEST_TOO_LARGE = (
 TOO_LARGE_FOR_THE_CLUSTER = (
     f'The request is too large: it holds more conditions than the search cluster takes. {_FEWER}'
 )
+DAY_NOT_HELD = (
+    'A filter asks for a day outside 1970-01-01 to 2262-04-10, and its date column holds no other. '
+    'Use a day between them.'
+)
 SORT_NOT_OFFERED = 'The table was asked to sort by a column the server does not offer. Sort by another column.'
 FILTER_NOT_OFFERED = 'A filter is on a column the server does not offer. Remove that filter.'
 _HOLDS: Mapping[ColumnType, str] = {
