@@ -11,6 +11,7 @@ from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 from decimal import Decimal
+from enum import Enum
 import operator
 import time
 from typing import TYPE_CHECKING
@@ -105,6 +106,15 @@ class BelowByAFloat(Cents):
         return None if value is None else int(float(value) * 100)
 
 
+class UnroundedFloat(BelowByAFloat):
+    """The same, not cut: 1.15 is made 114.99999999999999, and 1.1 is made 110.00000000000001."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> Any:
+        return None if value is None else float(value) * 100
+
+
 class CentsOnThisDatabase(Cents):
     """The same, whose integer is chosen for the database and stands behind a decimal."""
 
@@ -144,7 +154,7 @@ class WrittenCents(Cents):
         return func.abs(bindparam, type_=Integer)
 
 
-AMOUNTS = tuple(map(Decimal, ('0.1', '0.99', '1', '1.25', '1.26', '2', '-1.25', '1.15')))
+AMOUNTS = tuple(map(Decimal, ('0.1', '0.99', '1', '1.25', '1.26', '2', '-1.25', '1.15', '1.1')))
 MEANT: dict[str, Callable[[Any, Any], bool]] = {
     '=': operator.eq,
     '!=': operator.ne,
@@ -155,17 +165,17 @@ MEANT: dict[str, Callable[[Any, Any], bool]] = {
 }
 
 
-def _held(session: Session, kind: Any, stored: Any, rows: Sequence[object]) -> SQLTable:
+def _held(session: Session, kind: Any, stored: Any, rows: Sequence[object], *, options: bool = False) -> SQLTable:
     """The rows 1, 2, ... hold ``rows``, each written as a ``stored``, past the type ``kind`` that reads them."""
     plain = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', stored))
     plain.create(session.connection())
     session.execute(plain.insert(), [{'id': key, 'n': held} for key, held in enumerate(rows, 1)])
     held = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', kind))
-    return SQLTable(held, [Column('id'), Column('n', options=stored is Integer)])
+    return SQLTable(held, [Column('id'), Column('n', options=options)])
 
 
-def _amounts(session: Session, kind: Any) -> SQLTable:
-    return _held(session, kind, Integer, [int(amount * 100) for amount in AMOUNTS])
+def _amounts(session: Session, kind: Any, *, options: bool = False) -> SQLTable:
+    return _held(session, kind, Integer, [int(amount * 100) for amount in AMOUNTS], options=options)
 
 
 def _wrong(session: Session, table: SQLTable, shown: Sequence[Any], asked: Sequence[str]) -> dict[str, Any]:
@@ -180,9 +190,9 @@ def _wrong(session: Session, table: SQLTable, shown: Sequence[Any], asked: Seque
     return wrong
 
 
-ASKED = ('0.1', '0.985', '1', '1.0', '1.15', '1.25', '1.251', '1.255', '1.259', '2.5', '3', '-1.255', '-1.25')
+ASKED = ('0.1', '1.1', '0.985', '1', '1.0', '1.15', '1.25', '1.251', '1.255', '1.259', '2.5', '3', '-1.255', '-1.25')
 OF_CENTS = (
-    Cents, CutCents, FloatCents, LooseCents, FloatsAlone, BelowByAFloat, CentsOnThisDatabase, AmountOverCents,
+    Cents, CutCents, FloatCents, LooseCents, FloatsAlone, BelowByAFloat, UnroundedFloat, CentsOnThisDatabase, AmountOverCents,
 )  # fmt: skip
 
 
@@ -193,7 +203,7 @@ def test_a_filter_on_an_amount_kept_as_cents_finds_what_the_table_shows(session:
     table = _amounts(session, kind)
     assert _wrong(session, table, AMOUNTS, ASKED) == {}
     between = request('id', 'n', **criterion('n', 'between', '0.985', '1.255'))
-    assert ids(table.fetch_sync(between, session)) == [2, 3, 4, 8]
+    assert ids(table.fetch_sync(between, session)) == [2, 3, 4, 8, 9]
     listed = request('id', 'n', column_search={'n': {'multi_values': ['1.25', '1.255', '2']}})
     assert ids(table.fetch_sync(listed, session)) == [4, 6]
 
@@ -252,6 +262,46 @@ def test_a_number_that_the_type_does_not_read_back_is_the_one_it_stores(session:
     assert _wrong(session, table, AMOUNTS, ['0.1', '1', '1.15', '1.25', '2.5', '-1.25']) == {}
 
 
+class Cut(TypeDecorator[int]):
+    """A whole number of the app's, made one of whatever it is given."""
+
+    impl = Integer
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        return None if value is None else int(value)
+
+
+class Rounded(Cut):
+    """The same, rounded."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        return None if value is None else round(value)
+
+
+class Level(Enum):
+    LOW = 7
+    HIGH = 8
+
+
+class Levels(Cut):
+    """The same, which the table shows as a member of an enum."""
+
+    cache_ok = True
+
+    def process_result_value(self, value: Any, dialect: Dialect) -> Any:
+        return None if value is None else Level(value)
+
+
+@pytest.mark.parametrize('kind', [Cut, Rounded, Levels])
+def test_a_fraction_equals_no_whole_number_that_the_type_cuts_it_to(session: Session, kind: Any):
+    """PRD-F25: catches 7.5 taken for the 7 or the 8 that a type makes of it and does not read back."""
+    table = _held(session, kind, Integer, [7, 8])
+    assert _wrong(session, table, [7, 8], ['7', '7.5', '7.6', '6.5', '8', '8.5', '-7.5']) == {}
+
+
 class FloatOnly(TypeDecorator[float]):
     """A measure of the app's that takes no `Decimal`."""
 
@@ -272,7 +322,7 @@ def test_a_type_over_a_float_is_given_a_float(session: Session):
 
 def test_every_amount_of_the_pane_finds_its_rows(session: Session):
     """PRD-F47: catches an option the library lists itself and then finds no row for."""
-    table = _amounts(session, Cents)
+    table = _amounts(session, Cents, options=True)
     panes = table.fetch_sync(request('id', 'n', searchPanes_options={'cascade': False}), session).to_dict()
     options = panes['searchPanes']['options']['n']
     assert len(options) == len(AMOUNTS)

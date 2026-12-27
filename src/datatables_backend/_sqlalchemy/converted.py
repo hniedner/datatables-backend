@@ -50,10 +50,33 @@ def whole_beside(kind: TypeEngine[object], value: int | Decimal, dialect: Dialec
 
 
 def _around(made: Decimal, kind: TypeDecorator[object], asked: Decimal, dialect: Dialect) -> tuple[AsStored, AsStored]:
-    """The whole numbers at or below and at or above ``made``, which ``kind`` makes of ``asked``."""
-    if made != made.to_integral_value():
-        return AsStored(math.floor(made)), AsStored(math.ceil(made))
-    return _next_to(AsStored(made), kind, asked, dialect)
+    """The whole numbers next to ``asked``, of which ``kind`` makes ``made``."""
+    below, above = AsStored(math.floor(made)), AsStored(math.ceil(made))
+    read = _read(kind, below, dialect)
+    if read is None:
+        return _untold(below, above, kind, asked, dialect)
+    if asked in (read, _read(kind, above, dialect)):  # a float on its way falls just beside it
+        return (below, below) if read == asked else (above, above)
+    return (below, above) if below != above else _next_to(below, read, kind, asked, dialect)
+
+
+def _untold(
+    below: AsStored, above: AsStored, kind: TypeDecorator[object], asked: Decimal, dialect: Dialect
+) -> tuple[AsStored, AsStored]:
+    """The same where ``kind`` does not say how it reads them: next to a fraction the whole numbers beside it, if
+    ``kind`` stores those as they are, else what it makes of ``asked``."""
+    whole = AsStored(math.floor(asked)), AsStored(math.ceil(asked))
+    return whole if whole[0] != whole[1] and _keeps(kind, whole, dialect) else (below, above)
+
+
+def _next_to(
+    stored: AsStored, read: Decimal, kind: TypeDecorator[object], asked: Decimal, dialect: Dialect
+) -> tuple[AsStored, AsStored]:
+    """``stored``, which reads as ``read``, and the whole number on the other side of ``asked``."""
+    other = AsStored(stored + (1 if read < asked else -1))
+    if _read(kind, other, dialect) == asked:
+        return other, other
+    return min(stored, other), max(stored, other)
 
 
 def _is_converting(kind: TypeEngine[object]) -> TypeGuard[TypeDecorator[object]]:
@@ -70,23 +93,15 @@ def _beside_the_fraction(
     kind: TypeDecorator[object], value: int | Decimal, dialect: Dialect
 ) -> tuple[AsStored, AsStored]:
     """The whole numbers next to ``value``, a fraction that ``kind`` does not take, where it stores them as they are."""
-    below, above = AsStored(math.floor(value)), AsStored(math.ceil(value))
-    if (_made(kind, int(below), dialect), _made(kind, int(above), dialect)) != (below, above):
+    whole = AsStored(math.floor(value)), AsStored(math.ceil(value))
+    if not _keeps(kind, whole, dialect):
         raise ValueError
-    return below, above
+    return whole
 
 
-def _next_to(
-    stored: AsStored, kind: TypeDecorator[object], asked: Decimal, dialect: Dialect
-) -> tuple[AsStored, AsStored]:
-    """``stored``, which ``kind`` makes of ``asked``, and the whole number on the other side of ``asked``."""
-    read = _read(kind, stored, dialect)
-    if read is None or read == asked:
-        return stored, stored
-    other = AsStored(stored + (1 if read < asked else -1))
-    if _read(kind, other, dialect) == asked:  # a float on its way fell just below it
-        return other, other
-    return min(stored, other), max(stored, other)
+def _keeps(kind: TypeDecorator[object], whole: tuple[AsStored, AsStored], dialect: Dialect) -> bool:
+    """Whether ``kind`` stores each number of ``whole`` as it is."""
+    return all(_made(kind, int(number), dialect) == number for number in whole)
 
 
 def _read(kind: TypeDecorator[object], stored: int, dialect: Dialect) -> Decimal | None:
