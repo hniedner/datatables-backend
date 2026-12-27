@@ -8,6 +8,7 @@ DTB_SQL_ASYNC_URL names it, the others on every leg of PostgreSQL and on SQLite.
 (``dtb_test_last_...``), created in a transaction that no test commits.
 """
 
+from collections import deque
 from collections.abc import Callable
 from datetime import UTC
 from datetime import date
@@ -16,6 +17,7 @@ from datetime import timedelta
 from datetime import timezone
 import operator
 from random import Random
+import time
 from typing import Any
 from typing import ClassVar
 
@@ -70,7 +72,10 @@ from sqlalchemy.orm import column_property
 from sqlalchemy.orm import registry
 from sqlalchemy.orm import relationship
 from sqlalchemy.orm import with_loader_criteria
+from sqlalchemy.sql import operators
+from sqlalchemy.sql.elements import BooleanClauseList
 from sqlalchemy.sql.visitors import InternalTraversal
+from sqlalchemy.types import NullType
 
 from datatables_backend import Column
 from datatables_backend import DTResponse
@@ -362,6 +367,9 @@ _shared_number = literal(3)
 _called: Any = bindparam('called', callable_=lambda: END, type_=Date())
 type Forms = dict[str, tuple[Any, list[int]]]
 
+#: As no function of SQLAlchemy makes one
+_by_hand: Any = getattr(BooleanClauseList, '_construct_raw')  # noqa: B009  # private
+
 #: By a bound value, of the last day
 REFUSED_LAST: Forms = {
     '<': (_until < END, [1, 2]),
@@ -431,14 +439,16 @@ REFUSED_LAST: Forms = {
         ),
         [1, 2, 5],
     ),
+    '== in a list built by hand': (
+        _by_hand(operators.ne, [(_until == END).self_group(), (_D.id > 0).self_group()]),
+        [1, 2],
+    ),
     'a coalesce beside a moment that a zone moves past the end': (
-        func.coalesce(_until, LAST_MOMENT) <= datetime(9999, 12, 30, 12, tzinfo=UTC),
+        func.coalesce(_until, LAST_MOMENT) <= datetime(9999, 12, 29, 12, tzinfo=UTC),
         [1, 2],
     ),
     '== of a callable': (_until == _called, [3, 4]),
     '== of the day written out': (_until == _bound('le', END, literal_execute=True), [3, 4]),
-    '== of a function': (func.greatest(_until, _since) == END, [3, 4]),
-    'in_ with another kind': (_until.in_(bindparam('mixed', [END, LAST_MOMENT], DateTime, expanding=True)), [3, 4]),
     'DateTime <': (_at < LAST_MOMENT, [1, 2, 4]),
     'DateTime !=': (_at != LAST_MOMENT, [1, 2, 4]),
     'coalesce of a moment and a day': (func.coalesce(_at, END) <= SIXTH, [1]),
@@ -459,6 +469,7 @@ REFUSED_FIRST: Forms = {
 #: As PostgreSQL alone reads it
 POSTGRESQL_FIRST: Forms = {
     "text != '1/1/0001'": (text("since != '1/1/0001'"), [2, 4]),
+    "text != '1.1.0001'": (text("since != '1.1.0001'"), [2, 4]),
     "text != 'Jan 1, 0001'": (text("since != 'Jan 1, 0001'"), [2, 4]),
     'text != the Julian day': (text("since != 'J1721426'"), [2, 4]),
 }
@@ -594,6 +605,8 @@ POSTGRESQL_REFUSED: Forms = {
     'cast of a text': (_until != cast(literal('9999-12-31', String), Date), [1, 2]),
     'text() with a text': (text('until != CAST(:e AS DATE)').bindparams(e='9999-12-31'), [1, 2]),
     'array': (_until == func.any(literal([END, SIXTH], ARRAY(Date))), [2, 3, 4]),
+    'in_ with another kind': (_until.in_(bindparam('mixed', [END, LAST_MOMENT], DateTime, expanding=True)), [3, 4]),
+    '== of a function': (func.greatest(_until, _since) == END, [3, 4]),
     'Range': (literal(Range(SIXTH, END), DATERANGE).contains(_until), [2]),
     'Range from the day': (literal(Range(END, None), DATERANGE).contains(_until), [3, 4]),
     'the last moment in UTC': (_at_tz != LAST_MOMENT.replace(tzinfo=UTC), [1, 2, 4]),
@@ -621,9 +634,16 @@ POSTGRESQL_REFUSED: Forms = {
         )
     },
 }  # fmt: skip
-#: What other drivers send as another moment: by the session's zone, or with its time also as a `Date` (psycopg2)
+#: What other drivers send as another moment (by the session's zone, or with its time also as a `Date`, as psycopg2),
+#: or do not send
 BY_DRIVER: Forms = {
     'the last moment without a zone': (_at_tz != LAST_MOMENT, []),
+    'the keys of a mapping': (_until != func.all(bindparam('x', {END: 1}.keys(), NullType())), []),
+    'a queue': (_until != func.all(bindparam('x', deque([END]), NullType())), []),
+    'a coalesce of a moment with a zone and the last one without': (
+        func.coalesce(_at_tz, LAST_MOMENT) >= datetime(2024, 1, 1, tzinfo=UTC),
+        [],
+    ),
     'at most the last moment without a zone': (_at_tz <= LAST_MOMENT, []),
     'a datetime of the day': (_until != _bound('day', datetime(9999, 12, 31, 8)), [1, 2]),
 }
@@ -646,6 +666,14 @@ ANSWERED: Forms = {
     '>= BEGIN': (_since >= BEGIN, [1, 2, 3, 4]),
     '< BEGIN': (_since < BEGIN, []),
     'between(BEGIN, a)': (_since.between(BEGIN, JAN), [1, 2, 3]),
+    'coalesce beside a moment with a zone three days before the end': (
+        func.coalesce(_until, LAST_MOMENT) <= datetime(9999, 12, 28, 12, tzinfo=UTC),
+        [1, 2],
+    ),
+    'coalesce beside a moment with a zone three days after the beginning': (
+        func.coalesce(_since, FIRST_MOMENT) >= datetime(1, 1, 4, 12, tzinfo=UTC),
+        [2, 4],
+    ),
     'coalesce with the last moment': (func.coalesce(_until, LAST_MOMENT) >= SIXTH, [2, 3, 4, 5]),
     'coalesce with the first moment': (func.coalesce(_since, FIRST_MOMENT) <= JAN, [1, 2, 3, 5]),
     'coalesce =': (_open_end == SIXTH, [2]),
@@ -1122,3 +1150,16 @@ async def test_every_other_driver_answers_the_same_limits(session: Session, asyn
     else:
         await async_session.run_sync(_store)
         assert await _wrong(async_session, forms) == {}
+
+
+@ON_ASYNCPG
+async def test_a_long_text_in_a_limit_costs_no_more_than_its_length(async_session: AsyncSession):
+    """PRD-F31: an app may put a user's own text into its scope, as the name of a folder. Catches a text of 48 KB that
+    keeps the server busy for seconds, by a pattern that is tried anew from each day in it."""
+    await async_session.run_sync(_store)
+    for piece in ('12.31.', '31 dec ', '9999-12.', '0', '1.1.', "'9999"):
+        named = ('-' + piece * 48_000)[:48_000]
+        began = time.process_time()
+        response = await _table().fetch(request('id'), async_session, scope=_D.note == named)
+        assert _ids(response) == []
+        assert time.process_time() - began < 1, piece

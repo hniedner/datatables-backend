@@ -23,8 +23,10 @@ from functools import partial
 from itertools import chain
 import logging
 from typing import TYPE_CHECKING
+from typing import Protocol
 from typing import TypeGuard
 from typing import cast
+from typing import runtime_checkable
 
 from sqlalchemy import Alias
 from sqlalchemy import BinaryExpression
@@ -287,14 +289,35 @@ def _as_given(bind: _Bind, value: object, dialect: Dialect) -> Iterator[object]:
         return _items(value)
 
 
+@runtime_checkable
+class _SizedIterable(Protocol):
+    def __len__(self) -> int: ...
+    def __iter__(self) -> Iterator[object]: ...
+
+
 def _items(value: object) -> Iterator[object]:
-    """``value``, or what a list, a tuple or a range holds, at any depth."""
-    if isinstance(value, list | tuple | set | frozenset):
-        yield from chain.from_iterable(map(_items, cast('Iterable[object]', value)))
-    elif hasattr(value, 'lower') and hasattr(value, 'upper') and not isinstance(value, str | bytes):
-        yield from _items([getattr(value, 'lower', None), getattr(value, 'upper', None)])
-    else:
+    """``value``, or what an array, a composite or a range holds, at any depth."""
+    held = _held_in(value)
+    if held is None:
         yield value
+    else:
+        yield from chain.from_iterable(map(_items, held))
+
+
+def _held_in(value: object) -> Iterable[object] | None:
+    """What ``value`` holds, None for one value: asyncpg takes any sized iterable for an array, and a mapping for a
+    composite."""
+    if isinstance(value, str | bytes | bytearray | memoryview):
+        return None
+    if isinstance(value, _SizedIterable):
+        return cast('Mapping[object, object]', value).values() if isinstance(value, Mapping) else value
+    return _bounds_of(value)
+
+
+def _bounds_of(value: object) -> list[object] | None:
+    """The ends of a range, None for another value and for a range without an end."""
+    bounds = [cast('object', getattr(value, name, None)) for name in ('lower', 'upper')]
+    return bounds if any(bound is not None for bound in bounds) else None
 
 
 def _ends_of(values: Iterable[object]) -> Iterator[End]:

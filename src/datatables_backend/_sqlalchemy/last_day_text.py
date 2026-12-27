@@ -12,7 +12,8 @@ type End = Literal['last', 'first']
 def _a_day(year: str, month: str, name: str, day: str, others: str) -> re.Pattern[str]:
     """The day in every order and spelling PostgreSQL reads, wherever it stands in a text: in a list or a range, with a
     weekday, a time or a zone. ``others``: its spellings without signs, by the day of the year and as a Julian day."""
-    time = r'(?:[^a-z0-9]{1,3}[\d:.]+(?: [a-z]+)?)?'
+    # Bounded, as a value may be the user's: with no bound a text of `12.31.12.31.` is read again from each of its days
+    time = r'(?:[^a-z0-9]{1,3}[\d:.]{1,40}(?: [a-z]{1,9})?)?'
     spelled = [
         f'{year}{sign}{first}{sign}{second}|{first}{sign}{second}{time}{sign}{year}'
         for named, sign in ((month, '[^a-z0-9]{1,3}'), (name, '[^a-z0-9]{0,3}'))
@@ -22,11 +23,11 @@ def _a_day(year: str, month: str, name: str, day: str, others: str) -> re.Patter
     return re.compile(rf'(?<![a-z0-9])(?<![a-z0-9]/)(?:{"|".join((others, *spelled))})(?![\d/])')
 
 
-#: The first day by its full numbers, or with slashes, as .NET writes its first date: `001-001` is a code
+#: The first day by its full numbers, or with slashes or points, as .NET writes its first date: `001-001` is a code
 _LAST = _a_day(
     '0*9999', '12', 'dec(?:ember)?', '31', r'99991231|0*9999[.-]365|0*9999-12-30[t ](?:24|23:59:60)|j0*5373484'
 )
-_FIRST = _a_day('0001', '01', 'jan(?:uary)?', '0?1', '00010101|0?1/0?1/0001|0001/0?1/0?1|j0*1721426')
+_FIRST = _a_day('0001', '01', 'jan(?:uary)?', '0?1', '00010101|0?1[/.]0?1[/.]0001|0001/0?1/0?1|j0*1721426')
 _BLANKS = re.compile(r'\s+')
 
 

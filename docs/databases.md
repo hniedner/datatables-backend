@@ -63,10 +63,11 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `until <= date.max`, `until > date.max`, `until.between(day, date.max)` and `coalesce(until, date.max) >= day` (or with `datetime.max`), also by
   `<`, `=` and their like, where `day` is another day, `func.current_date()` or `func.now()` (a moment with a time zone at least two days from the end); at the other end
   `since >= date.min`, `since < date.min`, `since.between(date.min, day)` and `coalesce(since, date.min) <= day`. A text
-  compared with a text column alone, by a comparison or a list, passes too, and beside a `DateTime` column a moment of
+  compared with a text column alone, by `==`, `!=`, `<` and their like, `in_()` and `not_in()`, passes too, and beside a `DateTime` column a moment of
   the last day in whole seconds, as `23:59:59`, with a time zone where the column has one. Any other limit is refused though it may be right, as a `between()` with a
   `coalesce()` for a bound, or SQL text that holds the numbers
-  9999, 12, 31 in a row and a quoted text: write it with 9999-01-01.
+  9999, 12, 31 in a row and a quoted text: write it with 9999-01-01. So is a code that reads as the day (`99991231`) by another
+  operator, as `startswith()`, or in a function, and in the name of a table beside a quoted text: compare the text column itself.
   A user's filter counts both as that day. An order by the column puts the rows of `infinity` after those of the plain
   day, though their cells look the same.
 - **Which rows are which:** SQL, a migration, psycopg and most other programs store the plain day; asyncpg stores
