@@ -633,6 +633,9 @@ ANSWERED: Forms = {
     'DateTime >= min': (_at >= FIRST_MOMENT, [1, 2, 3, 4]),
     '9999-01-01': (_until < date(9999, 1, 1), [1, 2]),
     '0002-01-01': (_since < date(2, 1, 1), [1, 3]),
+    '9999-01-01 beside a DateTime': (_at < datetime(9999, 1, 1), [1, 2]),
+    '9999-01-01 beside a DateTime, with a time zone': (_at_tz < datetime(9999, 1, 1, tzinfo=UTC), [1, 2]),
+    '0002-01-01 beside a DateTime': (_at < datetime(2, 1, 1), [1]),
     'midnight of the last day': (_at != datetime(9999, 12, 31), [1, 2, 3]),
     'midnight of the last day or another moment': (
         _at.not_in([datetime(9999, 12, 31), datetime(2024, 3, 6, 12), datetime(2, 1, 1)]),
