@@ -14,6 +14,7 @@ from datetime import datetime
 from datetime import time as day_time
 from datetime import timedelta
 from decimal import Decimal
+import enum
 import ipaddress
 from typing import Any
 
@@ -1795,3 +1796,30 @@ def test_a_number_that_a_variant_inside_a_type_of_the_apps_holds_is_found(sessio
     session.execute(tags.insert().values(id=1, wide=5_000_000_000))
     by_number = SQLTable(tags, [Column('id'), Column('wide')])
     assert ids(by_number.fetch_sync(request('id', 'wide', **criterion('wide', '=', '5000000000')), session)) == [1]
+
+
+class EnumSize(enum.Enum):
+    SMALL = 1
+    LARGE = 2
+
+
+class MembersOfText(TypeDecorator[Any]):
+    """A type of the app's that makes a member of a native enum of the text it is given."""
+
+    impl = Enum(EnumSize, name='size')
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> EnumSize | None:
+        return None if value is None else EnumSize[value.upper()]
+
+
+def test_text_that_a_type_of_the_apps_makes_an_enum_member_of_is_sent():
+    """PRD-D15: a native PostgreSQL enum stores a member as its label, so text the app's type makes a member of is a
+    value the column takes. Catches the member compared with the labels as it is, and the value left out."""
+    sizes = Table(
+        'dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', MembersOfText())
+    )
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(sizes, [Column('id'), Column('n', fold_case=False)])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '=', 'small')), source).error is None
+    assert 'small' in source.values

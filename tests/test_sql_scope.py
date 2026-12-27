@@ -3072,6 +3072,15 @@ def test_a_value_named_as_the_second_item_of_a_list_takes_no_place_in_it(db: Dat
         assert ids(answer) == [1, 2]
 
 
+def test_a_value_of_the_apps_named_as_that_of_a_users_search_leaves_the_search_answered(db: Databases):
+    """PRD-F31: SQLAlchemy names the value a search compares after its column, `name_1`. Catches the
+    library's own value left with such a name, by which a right limit that uses it is refused when a user searches."""
+    limit = people.c.id != bindparam('name_1', 0, type_=Integer)
+    table = SQLTable(people, [Column('id'), Column('name')], unique_key='id')
+    searched = request('id', 'name', column_search={'name': {'value': 'a'}})
+    assert table.fetch_sync(searched, db.session, scope=limit).error is None
+
+
 @pytest.mark.parametrize(
     ('listed', 'valued', 'items'),
     [('x', 'x_9', 2), ('a b', 'a b_9', 2), ('x', 'x_999', 300)],
