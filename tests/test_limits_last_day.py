@@ -14,6 +14,7 @@ from datetime import date
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
+import operator
 from typing import Any
 
 import pytest
@@ -51,6 +52,8 @@ from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
@@ -486,6 +489,77 @@ async def test_a_limit_that_is_right_for_both_kinds_of_rows_is_answered_through_
     limit, kept = (ANSWERED | POSTGRESQL_ANSWERED)[form]
     response = await _table().fetch(request('id'), async_session, scope=limit)
     assert (_ids(response), response.recordsTotal) == (kept, len(kept))
+
+
+#: What a comparison may have on either side: the columns, what may be made of them, and values near both ends
+SIDES: dict[str, Any] = {
+    'until': _until,
+    'since': _since,
+    'at': _at,
+    'at_tz': _at_tz,
+    'coalesce(until, END)': _open_end,
+    'coalesce(since, BEGIN)': _open_start,
+    'coalesce(at, last moment)': func.coalesce(_at, LAST_MOMENT),
+    'until as text': cast(_until, String),
+    'until as a moment': cast(_until, DateTime),
+    'at as a day': cast(_at, Date),
+    'until less a day': _until - 1,
+    'greatest': func.greatest(_until, _since),
+    'subquery column': _made.c.m,
+    'alias': docs.alias('again').c.until,
+}
+VALUES: dict[str, Any] = {
+    str(value): value
+    for value in (
+        END, BEGIN, SIXTH, date(9999, 12, 30), date(9999, 1, 1), LAST_MOMENT, FIRST_MOMENT, datetime(9999, 12, 31),
+        datetime(9999, 12, 31, 12), datetime(1, 1, 1, 12), LAST_MOMENT.replace(tzinfo=UTC),
+        FIRST_MOMENT.replace(tzinfo=UTC), datetime(9999, 12, 31, tzinfo=UTC), LAST, FIRST, 'Dec 31, 9999', '2024-03-06',
+    )
+}  # fmt: skip
+COMPARED: dict[str, Callable[[Any, Any], Any]] = {
+    '<': operator.lt,
+    '<=': operator.le,
+    '>': operator.gt,
+    '>=': operator.ge,
+    '==': operator.eq,
+    '!=': operator.ne,
+    'turned': lambda side, value: value <= side,
+    'not <=': lambda side, value: not_(side <= value),
+    'in': lambda side, value: side.in_([value, value]),
+    'between to': lambda side, value: side.between(SIXTH, value),
+    'between from': lambda side, value: side.between(value, SIXTH),
+    'distinct': lambda side, value: side.is_distinct_from(value),
+    'or none': lambda side, value: or_(side.is_(None), side <= value),
+}
+
+
+@ON_ASYNCPG
+@pytest.mark.parametrize('side', SIDES)
+async def test_every_comparison_that_passes_keeps_the_same_rows_of_both_kinds(async_session: AsyncSession, side: str):
+    """PRD-F31, the invariant behind the forms above: whatever is let through answers alike for the day itself and for
+    infinity. Catches a side, a value and a comparison that no form names. What the driver or the database refuses is
+    no answer."""
+    kept: dict[str, list[dict[str, list[int]]]] = {}
+    for stored in ('plain', 'infinity'):
+        async with async_session.begin_nested() as rows:
+            await async_session.run_sync(_store, stored)
+            for name, value in VALUES.items():
+                if (side, name) == ('until less a day', '9999-12-30'):
+                    continue  # reads the last day by another one, which no check of the values can see
+                for how, compare in COMPARED.items():
+                    answered = await _kept(async_session, lambda c=compare, v=value: c(SIDES[side], v))
+                    kept.setdefault(f'{how} {name}', []).append(answered)
+            await rows.rollback()
+    assert {form: both for form, both in kept.items() if both[0] != both[1]} == {}
+    assert any(isinstance(both[0], list) for both in kept.values())
+
+
+async def _kept(session: AsyncSession, limit: Callable[[], Any]) -> Any:
+    try:
+        async with session.begin_nested():
+            return _ids(await _table().fetch(request('id'), session, scope=_D.id.in_(select(_D.id).where(limit()))))
+    except (SchemaError, DBAPIError, TypeError, ArgumentError) as error:
+        return type(error).__name__
 
 
 #: Every way a user sends the day
