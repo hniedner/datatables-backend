@@ -25,6 +25,7 @@ from sqlalchemy import DateTime
 from sqlalchemy import Enum
 from sqlalchemy import Float
 from sqlalchemy import Integer
+from sqlalchemy import Interval
 from sqlalchemy import Numeric
 from sqlalchemy import String
 from sqlalchemy import Time
@@ -496,8 +497,8 @@ def _folds(declared: Column, column: Expr) -> bool:
 
 
 #: The SQL types of a column that holds no text and has no conversion of its own: a number, a boolean, a date or a time,
-#: a PostgreSQL ``INTERVAL`` (SQLAlchemy's ``Interval`` is a ``TypeDecorator``)
-_NO_TEXT = (Integer, Numeric, Boolean, Date, DateTime, Time, INTERVAL)
+#: a PostgreSQL ``INTERVAL``, and SQLAlchemy's ``Interval``, a ``TypeDecorator`` that takes a ``timedelta`` alone
+_NO_TEXT = (Integer, Numeric, Boolean, Date, DateTime, Time, INTERVAL, Interval)
 
 
 #: The SQL types an exact match sends the value to as it is, as any text is one they can hold or a value they read:
@@ -545,7 +546,7 @@ def _as_sent(declared: Column, column: Expr, dialect: Dialect) -> tuple[Expr, Co
         return column, None
     sql_type: TypeEngine[object] = column.type
     labels = _postgresql_labels(sql_type, dialect)
-    if labels is None and not isinstance(sql_type, _SENT_AS_IS) and not _binary(sql_type):
+    if labels is None and not _takes_text(sql_type):
         return cast('Expr', _text(column)), None
     return column, labels
 
@@ -561,6 +562,12 @@ def _postgresql_labels(sql_type: TypeEngine[object], dialect: Dialect) -> Contai
     if isinstance(sql_type, Enum) and bool(getattr(sql_type, 'native_enum', False)):
         return cast('Enum', sql_type).enums
     return None
+
+
+def _takes_text(sql_type: TypeEngine[object]) -> bool:
+    """Whether an exact match sends a value to a column of this type (``_SENT_AS_IS``, ``_binary``); SQLAlchemy's
+    ``Interval`` is a ``TypeDecorator`` that takes no text."""
+    return _binary(sql_type) or (isinstance(sql_type, _SENT_AS_IS) and not isinstance(sql_type, Interval))
 
 
 def _binary(sql_type: TypeEngine[object]) -> bool:

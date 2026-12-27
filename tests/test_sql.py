@@ -1672,6 +1672,7 @@ NO_TEXT_COLUMNS: dict[str, tuple[TypeEngine[Any], object, object]] = {
     'flag': (Boolean(), True, False),
     'day': (Date(), date(2024, 3, 5), date(2024, 3, 6)),
     'stamp': (DateTime(), datetime(2024, 3, 5, 10, 0), datetime(2024, 3, 6, 10, 0)),
+    'lapse': (Interval(), timedelta(days=1, hours=2), timedelta(minutes=5)),
     'clock': (Time(), day_time(10, 30), day_time(11, 30)),  # not `at`: DuckDB reads `at TIME` as `AT TIME ZONE`
 }
 
@@ -1742,6 +1743,7 @@ def test_an_exact_match_on_a_column_declared_string_compares_the_text_the_databa
         (criterion(name, '!=', 'abc'), [1, 2, 3]),
         ({'column_search': {name: {'multi_values': [text, 'abc']}}}, [1]),
         ({'flags': columncontrol_list(name, [text, 'abc'])}, [1]),
+        ({'searchPanes': {name: [text, 'abc']}}, [1]),
     ]:
         assert ids(table.fetch_sync(request('id', name, **body), session)) == expected, (body, text)
 
