@@ -338,6 +338,20 @@ def test_a_fraction_equals_no_whole_number_that_the_type_cuts_it_to(session: Ses
     assert _wrong(session, table, [7, 8], ['7', '7.5', '7.6', '6.5', '8', '8.5']) == {}
 
 
+def test_the_smallest_amount_that_a_type_does_not_read_back_is_the_one_it_stores(session: Session):
+    """PRD-F25: catches 0.01, stored as 1, taken for a number between 0 and 1 that the type cut."""
+    table = _held(session, OnlyBound, Integer, [0, 1, 2])
+    shown = [Decimal(0), Decimal('0.01'), Decimal('0.02')]
+    assert _wrong(session, table, shown, ['0', '0.01', '0.02', '1']) == {}
+
+
+def test_an_amount_at_the_end_of_the_columns_range_is_answered(session: Session):
+    """PRD-F25: the last cents that 32 bits hold. Catches either end refused with those beyond it."""
+    shown = [Decimal('-21474836.48'), Decimal('21474836.47')]
+    table = _held(session, Cents, Integer, [-(2**31), 2**31 - 1])
+    assert _wrong(session, table, shown, ['-21474836.48', '21474836.47']) == {}
+
+
 class FloatOnly(TypeDecorator[float]):
     """A measure of the app's that takes no `Decimal`."""
 
@@ -499,6 +513,38 @@ class NotBelowZero(Cents):
         return super().process_bind_param(value, dialect)
 
 
+class BelowTen(Cents):
+    """Cents of a price, which is below ten."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        if value is not None and value >= 10:
+            raise ValueError(f'{value} is too much')
+        return super().process_bind_param(value, dialect)
+
+
+class UnitsAlone(Cents):
+    """Cents of a price in whole units, which takes no fraction."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        if value is not None and value != int(value):
+            raise ValueError(f'{value} is no whole price')
+        return super().process_bind_param(value, dialect)
+
+
+@pytest.mark.parametrize('condition', ['=', '!=', '<', '>=', '>'])
+@pytest.mark.parametrize(('kind', 'value'), [(BelowTen, '12.5'), (BelowTen, '12'), (UnitsAlone, '1.5')])
+def test_a_number_beyond_those_that_a_converting_type_takes_is_the_users_mistake(kind: Any, value: str, condition: str):
+    """PRD-F9, PRD-F25: catches 12.5 or 1.5 compared with the cents, a wrong answer without an error."""
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(_table(kind), [Column('id'), Column('n')])
+    response = table.fetch_sync(request('id', 'n', **criterion('n', condition, value)), source)
+    assert response.errorCode == 'invalid_filter'
+
+
 @pytest.mark.parametrize('condition', ['=', '!=', '<', '>='])
 def test_a_fraction_that_a_converting_type_does_not_take_is_the_users_mistake(condition: str):
     """PRD-F9, PRD-F25: catches the fraction compared with the cents, a wrong answer without an error."""
@@ -570,7 +616,16 @@ class Silent(Moment):
     without_a_zone = None
 
     def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
-        return value
+        return None if value is None else value.replace(fold=0)  # another object of the same time
+
+
+class Spelled(Silent):
+    """The same, which the table shows as a text."""
+
+    cache_ok = True
+
+    def process_result_value(self, value: Any, dialect: Dialect) -> Any:
+        return None if value is None else value.isoformat()
 
 
 class AsText(Moment):
@@ -659,6 +714,44 @@ def test_a_moment_that_the_table_shows_moved_is_found_by_the_day_shown(session: 
     assert ids(table.fetch_sync(request('id', 'v', **criterion('v', '=', '2024-03-06')), session)) == [2, 3]
 
 
+class HoursBefore(Moment):
+    """One that keeps a time two hours after the one that the table shows."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        return None if value is None else value + timedelta(hours=2)
+
+    def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        return None if value is None else value - timedelta(hours=2)
+
+
+def test_a_moment_that_the_table_shows_earlier_is_found_by_the_day_shown(session: Session):
+    """PRD-F21: the first row is stored at 0:00 and shown on the day before."""
+    table = _moments(session, HoursBefore)
+    assert ids(table.fetch_sync(request('id', 'v', **criterion('v', '=', '2024-03-04')), session)) == [1]
+    assert ids(table.fetch_sync(request('id', 'v', **criterion('v', '=', '2024-03-05')), session)) == [2]
+    assert ids(table.fetch_sync(request('id', 'v', **criterion('v', '=', '2024-03-06')), session)) == [3]
+
+
+class WrittenMoment(TypeDecorator[datetime]):
+    """One around whose value the type writes SQL."""
+
+    impl = DateTime
+    cache_ok = True
+
+    def bind_expression(self, bindparam: Any) -> Any:
+        return func.date_trunc('hour', bindparam)
+
+
+def test_the_sql_that_a_type_writes_around_a_moment_stands_around_the_midnight():
+    """PRD-F21: only the database knows what such SQL makes of it. Catches the type passed over."""
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(_table(WrittenMoment), [Column('id'), Column('n')])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '>=', '2024-03-05')), source).error is None
+    assert any('date_trunc' in statement for statement in source.statements)
+
+
 class LeavesTheZone(Moment):
     """One that converts to UTC and leaves the zone on, which the column drops."""
 
@@ -694,7 +787,20 @@ def _moments(session: Session, kind: Any) -> SQLTable:
 
 
 @pytest.mark.parametrize(
-    'kind', [Moment, Disallowed, Converted, InTokyo, OnlyWritten, Silent, ChosenHere, InHavana, LeavesTheZone, OnlyRead]
+    'kind',
+    [
+        Moment,
+        Disallowed,
+        Converted,
+        InTokyo,
+        OnlyWritten,
+        Silent,
+        Spelled,
+        ChosenHere,
+        InHavana,
+        LeavesTheZone,
+        OnlyRead,
+    ],
 )
 def test_a_day_on_a_moment_kept_without_its_zone_is_the_day_the_table_shows(
     session: Session, monkeypatch: pytest.MonkeyPatch, kind: Any
