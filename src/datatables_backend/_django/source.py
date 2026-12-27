@@ -15,6 +15,7 @@ from typing import final
 from typing import override
 
 from django.conf import settings
+from django.core.exceptions import EmptyResultSet
 from django.core.exceptions import FieldError
 from django.core.exceptions import SynchronousOnlyOperation
 from django.core.exceptions import ValidationError
@@ -124,15 +125,15 @@ class _AsksTheServerError(Exception):
 
 def written(query: DjangoQuery, alias: str) -> tuple[str, Sequence[object]]:
     """Django's SQL of ``query`` for the database ``alias``, and its parameters. While a table is built, none for a
-    query about which Django asks the server (its settings for an aggregate on MySQL, its version for some functions):
-    the first request writes it."""
+    query about which Django asks the server (its settings for an aggregate on MySQL, its version for some functions),
+    or which it finds to be empty: the first request writes it."""
     if not is_building():
         return query.get_compiler(using=alias, elide_empty=False).as_sql()
     apart = connections.create_connection(alias)
     apart.connect = _refuse_to_connect
     try:
         return query.get_compiler(connection=apart, elide_empty=False).as_sql()
-    except (_AsksTheServerError, SynchronousOnlyOperation):
+    except (_AsksTheServerError, SynchronousOnlyOperation, EmptyResultSet):
         return '', ()
 
 

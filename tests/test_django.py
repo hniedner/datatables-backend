@@ -772,13 +772,15 @@ def _with_default_rows(monkeypatch: pytest.MonkeyPatch, rows: Callable[[Any], An
     monkeypatch.setitem(vars(app().Book._meta), 'default_manager', chosen)
 
 
-@pytest.mark.parametrize('rows', ['plain', 'filtered by an aggregate beside a window', 'chosen by SQL text', 'locked'])
+@pytest.mark.parametrize(
+    'rows', ['plain', 'filtered by an aggregate beside a window', 'none by a window', 'chosen by SQL text', 'locked']
+)
 @pytest.mark.parametrize('shown', ['an aggregate', 'by version', 'not everywhere', 'SQL text'])
 def test_a_table_is_built_without_a_connection(relations: None, monkeypatch: pytest.MonkeyPatch, shown: str, rows: str):
     """PRD-J1: a view's module builds its table when it is imported: in Django's async server that is inside the first
     request, where Django refuses to connect, and before a fork the workers would share the connection. Catches a
     table that asks the server which SQL to write, that takes another server's answer for it and refuses what this one
-    has, or that lets the server read the default manager's rows."""
+    has, that lets the server read the default manager's rows, or that Django's own error for an empty one ends."""
     from django.db.models import IntegerField
     from django.db.models.expressions import RawSQL
 
@@ -793,6 +795,7 @@ def test_a_table_is_built_without_a_connection(relations: None, monkeypatch: pyt
         'filtered by an aggregate beside a window': lambda every_row: every_row.annotate(
             n=count_of('tags'), place=place_of_each_author()
         ).filter(n__gt=1),
+        'none by a window': lambda every_row: every_row.annotate(place=place_of_each_author()).filter(place__in=[]),
         'chosen by SQL text': lambda every_row: every_row.extra(where=['pages > 5']),
         'locked': lambda every_row: every_row.select_for_update(),
     }
