@@ -41,8 +41,10 @@ from sqlalchemy.types import NullType
 
 from .._sqlalchemy.inside import Origin
 from ..protocol import SchemaError
+from .connection import writes_for
 
 if TYPE_CHECKING:
+    from django.db.backends.base.base import BaseDatabaseWrapper
     from django.db.models import Field
     from django.db.models import Model
     from django.db.models import QuerySet
@@ -98,7 +100,7 @@ class DjangoQuery(Protocol):
     def chain(self) -> DjangoQuery: ...
     def is_empty(self) -> bool: ...
     def bump_prefix(self, _other: DjangoQuery, /) -> None: ...
-    def get_compiler(self, using: str, *, elide_empty: bool = ...) -> _Compiler: ...
+    def get_compiler(self, *, connection: BaseDatabaseWrapper, elide_empty: bool = ...) -> _Compiler: ...
 
 
 #: What Django raises for an expression of an unknown field, or with a value its field or lookup refuses
@@ -152,7 +154,7 @@ def selectable(
     ``stored`` is what a probe of the nearest rows reads (``Origin.stored``), and ``_leaves_out`` says whether the SQL
     leaves rows out (PRD-C21)."""
     query = cast('DjangoQuery', cast('object', values.query))
-    sql, params = query.get_compiler(using=values.db, elide_empty=False).as_sql()
+    sql, params = query.get_compiler(connection=writes_for(values.db), elide_empty=False).as_sql()
     bound = [bindparam(f'{binds}{index}', value, type_=NullType()) for index, value in enumerate(params)]
     typed = [_typed(alias, query.annotations[alias], vector) for alias in query.annotations if alias.startswith('dtb_')]
     origin = Origin(_leaves_out(query), stored, query.model._meta.db_table)

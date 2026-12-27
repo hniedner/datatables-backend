@@ -706,6 +706,89 @@ def test_a_filter_on_an_aggregate_beside_a_window_function_is_refused_on_mariadb
             answers_as_django(placed)
 
 
+@contextmanager
+def no_server() -> Iterator[Any]:
+    """Django's `default` connection replaced by one like it that has not asked the server anything and cannot."""
+    from django.db import connections
+
+    def refused(_: Any) -> None:
+        raise AssertionError('a connection was opened')
+
+    kept = connections['default']
+    connections['default'] = silent = kept.copy()
+    try:
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(type(kept), 'connect', refused)
+            yield silent
+    finally:
+        connections['default'] = kept
+
+
+def _of_the_server() -> Any:
+    """An expression whose SQL turns on the server's version, as Django's own `AnyValue` and `UUID7` are written."""
+    from django.db.models import Func
+    from django.db.models import IntegerField
+
+    class ByVersion(Func):
+        template = '(%(expressions)s)'
+
+        def as_postgresql(self, compiler: Any, connection: Any) -> Any:
+            assert connection.pg_version >= 140000
+            return self.as_sql(compiler, connection)
+
+        def as_mysql(self, compiler: Any, connection: Any) -> Any:
+            assert connection.mysql_version >= (8,)
+            return self.as_sql(compiler, connection)
+
+    return ByVersion('pages', output_field=IntegerField())
+
+
+def _with_default_rows(monkeypatch: pytest.MonkeyPatch, rows: Callable[[Any], Any]) -> None:
+    """Let Book's default manager give `rows` of its QuerySet, as an app's own does."""
+    from django.db.models import Manager
+
+    class Chosen(Manager[Any]):
+        def get_queryset(self) -> Any:
+            return rows(super().get_queryset())
+
+    chosen = Chosen()
+    chosen.model = app().Book
+    monkeypatch.setitem(vars(app().Book._meta), 'default_manager', chosen)
+
+
+@pytest.mark.parametrize('rows', ['plain', 'filtered by an aggregate beside a window', 'chosen by SQL text'])
+@pytest.mark.parametrize('shown', ['an aggregate', 'by version', 'SQL text'])
+def test_a_table_is_built_without_a_connection(relations: None, monkeypatch: pytest.MonkeyPatch, shown: str, rows: str):
+    """PRD-J1: a view's module builds its table when it is imported: in Django's async server that is inside the first
+    request, where Django refuses to connect, and before a fork the workers would share the connection. Catches a
+    table that asks the server which SQL to write, or lets it read the default manager's rows, and one that keeps what
+    it took for the server's answer, so that a request is written for another server."""
+    from django.db.models import IntegerField
+    from django.db.models.expressions import RawSQL
+
+    added = {
+        'an aggregate': count_of('tags'),
+        'by version': _of_the_server(),
+        'SQL text': RawSQL('pages + 0', (), IntegerField()),
+    }
+    chosen: dict[str, Callable[[Any], Any]] = {
+        'plain': lambda every_row: every_row,
+        'filtered by an aggregate beside a window': lambda every_row: every_row.annotate(
+            n=count_of('tags'), place=place_of_each_author()
+        ).filter(n__gt=1),
+        'chosen by SQL text': lambda every_row: every_row.extra(where=['pages > 5']),
+    }
+    book = app().Book
+    with monkeypatch.context() as patched, no_server() as silent:
+        _with_default_rows(patched, chosen[rows])
+        asked = {'mysql_server_data', 'pg_version'} & set(vars(silent))
+        table = django_table(book, [Column('id'), Column('extra')], annotations={'extra': added[shown]})
+        assert {'mysql_server_data', 'pg_version'} & set(vars(silent)) == asked == set()
+    expected = list(book.objects.annotate(extra=added[shown]).order_by('pk').values_list('pk', 'extra'))
+    answer = table.fetch_sync(every('id', 'extra'), book.objects.all())
+    assert [(row['id'], row['extra']) for row in answer.data] == expected
+
+
 def test_a_database_the_table_does_not_answer_from_is_refused_naming_it(
     relations: None, monkeypatch: pytest.MonkeyPatch
 ):
@@ -2277,7 +2360,8 @@ def test_a_nearest_childs_filter_is_read_on_the_querysets_database_and_not_by_th
     """PRD-D26, #682: an expression in `nearest_child_filter` that Django writes otherwise for each database (its
     `as_sql` is given the connection) is written for the QuerySet's, here a PostgreSQL alias beside a default database of
     any kind; `check_vector_search_sync` does not read it, as it looks the chunks' own table up. Breaks when the chunks
-    are read on the default alias, whose SQL the QuerySet's database may refuse, when a request leaves the filter out,
+    are read on the default alias, whose SQL the QuerySet's database may refuse, when a table asks a server how to write
+    the filter while it is built, when a request leaves the filter out,
     and when the check is given the filtered chunks, a select whose vector column and index it cannot look up."""
     from django.db import OperationalError
     from django.db.models import BooleanField
@@ -2289,15 +2373,18 @@ def test_a_nearest_childs_filter_is_read_on_the_querysets_database_and_not_by_th
     class Written(Func):
         def as_sql(self, compiler: Any, connection: Any, **_: Any) -> tuple[str, list[Any]]:
             written.append(connection.alias)
+            asked = {'postgresql': 'pg_version', 'mysql': 'mysql_version'}.get(connection.vendor)
+            assert asked is None or getattr(connection, asked)
             return '1 = 1', []
 
     document = app().VecDocument
-    table = django_table(
-        document,
-        [Column('id')],
-        vector_search=VectorSearch('chunks__meaning', 3),
-        nearest_child_filter=Q(Written(output_field=BooleanField())),
-    )
+    with no_server():
+        table = django_table(
+            document,
+            [Column('id')],
+            vector_search=VectorSearch('chunks__meaning', 3),
+            nearest_child_filter=Q(Written(output_field=BooleanField())),
+        )
     rows = document.objects.using(unreachable).all()
     written.clear()  # the table was built on the default alias
     with pytest.raises(OperationalError):

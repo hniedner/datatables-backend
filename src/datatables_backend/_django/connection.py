@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Generator
 from collections.abc import Mapping
 from collections.abc import Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
 from datetime import datetime
 from datetime import time
@@ -122,9 +125,55 @@ def _mysql(wrapper: BaseDatabaseWrapper) -> tuple[str, dict[str, object]]:
     return f'{"mariadb" if is_mariadb(wrapper.alias) else "mysql"}+{_MYSQLDB}', {}
 
 
-def is_mariadb(alias: str) -> bool:
+#: What Django asks a server for before it writes some SQL (an aggregate's on MySQL), as answered by one that takes
+#: everything, by vendor
+_TAKES_ALL: dict[str, dict[str, object]] = {
+    'mysql': {
+        'mysql_server_data': {
+            'version': '99.0.0-MariaDB',
+            'sql_mode': '',
+            'default_storage_engine': 'InnoDB',
+            'sql_auto_is_null': False,
+            'lower_case_table_names': False,
+            'has_zoneinfo_database': True,
+        }
+    },
+    'postgresql': {'pg_version': 990000},
+}
+_BUILDING: ContextVar[bool] = ContextVar('dtb_building', default=False)
+
+
+@contextmanager
+def without_a_server() -> Generator[None]:
+    """While a table is built, its SQL is written only to be checked, and no server is asked for it: a view's module
+    builds the table on import, which can be in an event loop, before a fork or while the database is down."""
+    before = _BUILDING.set(True)
+    try:
+        yield
+    finally:
+        _BUILDING.reset(before)
+
+
+def is_building() -> bool:
+    return _BUILDING.get()
+
+
+def writes_for(alias: str) -> BaseDatabaseWrapper:
+    """The connection that Django writes SQL for: its own of ``alias``, or while a table is built another of the same
+    settings, which is told the server's answers and never connects."""
     wrapper = connections[alias]
-    if wrapper.vendor != 'mysql':
+    told = _TAKES_ALL.get(wrapper.vendor)
+    if told is None or not is_building():
+        return wrapper
+    apart = connections.create_connection(alias)
+    vars(apart).update(told)
+    return apart
+
+
+def is_mariadb(alias: str) -> bool:
+    """Whether Django's server is MariaDB; no while a table is built, as each request asks again."""
+    wrapper = connections[alias]
+    if wrapper.vendor != 'mysql' or is_building():
         return False
     wrapper.ensure_connection()  # `mysql_is_mariadb` reads the open connection, else opens one of its own
     return cast('_MySQLBackend', cast('object', wrapper)).mysql_is_mariadb

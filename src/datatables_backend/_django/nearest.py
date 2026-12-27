@@ -21,6 +21,7 @@ from ..columns import Column
 from ..columns import VectorSearch
 from ..protocol import SchemaError
 from ..sqlalchemy import ChildVectors
+from .connection import writes_for
 from .declaration import repeats_rows
 from .source import REFUSED
 from .source import VECTOR
@@ -84,7 +85,8 @@ class NearestChild:
         try:
             kept = rows.filter(self.only)
             query = cast('DjangoQuery', cast('object', kept.query))
-            _ = query.get_compiler(using=kept.db, elide_empty=False).as_sql()  # some fields read a value only here
+            # some fields read a value only here
+            _ = query.get_compiler(connection=writes_for(kept.db), elide_empty=False).as_sql()
         except REFUSED as found:
             raise SchemaError(f'nearest_child_filter is no filter of {self.related.__name__}: {found}') from None
         if repeats_rows(query):
