@@ -50,7 +50,6 @@ from .test_sql import refused
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Dialect
-    from sqlalchemy.ext.asyncio import AsyncSession
 
 # -- amounts ---
 
@@ -417,37 +416,6 @@ class Exact(TypeDecorator[Decimal]):
     cache_ok = True
 
 
-class Quantized(Exact):
-    """The same, which takes a `Decimal` alone, as `quantize` does."""
-
-    cache_ok = True
-
-    def process_bind_param(self, value: Any, dialect: Dialect) -> Decimal | None:
-        return None if value is None else value.quantize(Decimal('0.001'))
-
-
-@pytest.mark.parametrize('mode', ['sync', 'async'])
-@pytest.mark.parametrize('kind', [Exact, Quantized])
-async def test_a_number_is_not_rounded_to_the_places_of_the_type(
-    session: Session, async_session: AsyncSession, mode: str, kind: Any
-):
-    """PRD-F25: catches asyncpg's cast of the number to NUMERIC(12, 2), which makes 1.26 of 1.255, and a whole number
-    sent as an `int` to a type that takes a `Decimal`."""
-    wrong = {}
-    if mode == 'sync':
-        table = _held(session, kind, Numeric(12, 2), AMOUNTS)
-    else:
-        table = await async_session.run_sync(_held, kind, Numeric(12, 2), AMOUNTS)
-    for condition, compare in MEANT.items():
-        for value in ('1', '1.25', '1.255', '1.264'):
-            asked = request('id', 'n', **criterion('n', condition, value))
-            answer = table.fetch_sync(asked, session) if mode == 'sync' else await table.fetch(asked, async_session)
-            right = [key for key, held in enumerate(AMOUNTS, 1) if compare(held, Decimal(value))]
-            if ids(answer) != right:
-                wrong[f'{condition} {value}'] = (ids(answer), right)
-    assert wrong == {}
-
-
 class Thirds(TypeDecorator[Decimal]):
     """A number kept as a third of it, for which Python makes 28 digits."""
 
@@ -463,7 +431,7 @@ class Thirds(TypeDecorator[Decimal]):
 
 def test_a_number_that_the_type_makes_longer_is_answered_on_duckdb():
     """PRD-F25 on DuckDB in memory, which compares decimals of 38 digits in all: catches `> 5` refused for the digits of
-    its third."""
+    its third, and those digits cut, where a number equals one that it is not."""
     pytest.importorskip('duckdb_engine')
     engine = create_engine('duckdb:///:memory:')
     with Session(engine) as session:
@@ -474,8 +442,6 @@ def test_a_number_that_the_type_makes_longer_is_answered_on_duckdb():
         for condition, found in (('>', [2]), ('<', [1]), ('=', [])):
             asked = request('id', 'n', **criterion('n', condition, '5'))
             assert ids(table.fetch_sync(asked, session)) == found
-        long = request('id', 'n', **criterion('n', '>', '1' * 60))
-        assert table.fetch_sync(long, session).errorCode == 'invalid_number'
     engine.dispose()
 
 
@@ -494,7 +460,8 @@ def test_a_number_that_the_driver_does_not_send_is_refused_under_a_type_that_wri
     source: Any = Compiling(dialect)
     table = SQLTable(_table(WrittenExact), [Column('id'), Column('n')])
     assert table.fetch_sync(request('id', 'n', **criterion('n', '<', '1e200')), source).errorCode == 'invalid_number'
-    assert table.fetch_sync(request('id', 'n', **criterion('n', '<', '1.25')), source).error is None
+    for value in ('1.25', '1.25' + '0' * 40):
+        assert table.fetch_sync(request('id', 'n', **criterion('n', '<', value)), source).error is None
 
 
 class NotBelowZero(Cents):

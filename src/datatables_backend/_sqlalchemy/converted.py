@@ -101,14 +101,6 @@ def _beside_the_fraction(
     return whole
 
 
-def exact_number(kind: TypeEngine[object], value: int | Decimal, dialect: Dialect) -> Decimal | None:
-    """The number that a column of the app's type ``kind`` over a decimal stores for ``value``, which no driver has cut
-    to the places of that decimal; None where the type does not tell."""
-    if not isinstance(kind, TypeDecorator) or defines(kind, _WRITES_SQL):
-        return None
-    return _made(kind, value, dialect) if converts(kind) else Decimal(value)
-
-
 def _read(kind: TypeDecorator[object], stored: int, dialect: Dialect) -> Decimal | None:
     """The number that the table shows for ``stored``; None where ``kind`` leaves it as it is, or makes no number."""
     return _number(_tried(read_by_the_app, kind, int(stored), dialect)) if reads(kind) else None

@@ -10,7 +10,6 @@ from datetime import UTC
 from datetime import date
 from datetime import datetime
 from datetime import timedelta
-from decimal import Context
 from decimal import Decimal
 import ipaddress
 import math
@@ -75,7 +74,6 @@ from .._plan import folds
 from .._plan import mistake
 from .._plan import without_trailing_zeros
 from .converted import AsStored
-from .converted import exact_number
 from .converted import shows_as_stored
 from .converted import whole_beside
 from .functions import DayStart
@@ -106,7 +104,6 @@ type _Compared = int | float | Decimal | Expr
 _MSSQL_DECIMAL_DIGITS = 38
 #: The most digits a DuckDB DECIMAL holds
 _DUCKDB_DECIMAL_DIGITS = 38
-_EVERY_DIGIT = Context(prec=2 * _DUCKDB_DECIMAL_DIGITS)
 #: What an Oracle NUMBER holds, and so what python-oracledb binds as one (a float too): a size below 1e126, none
 #: nearer to zero than 1e-130 but zero itself, and 40 significant digits (MEASURED, python-oracledb 26.2.0, thin mode)
 _ORACLE_NUMBER_BELOW = Decimal('1e126')
@@ -317,50 +314,22 @@ def _number(column: Expr, value: int | Decimal, declared: Column, dialect: Diale
     if is_integer(sql_type):
         return _integer(column, value, needed, declared, dialect)
     if isinstance(sql_type, Numeric) and not isinstance(sql_type, Float):  # a Float is a Numeric in SQLAlchemy 2.0
-        return _exact_number(column, value, needed, declared, dialect)
+        compared = _exact_number(column, value, needed, declared, dialect)
+        _refuse_unless_taken(declared, column.type, compared, dialect)
+        return compared
     bound = value if _in_64_bits(value) else float(value)
     _refuse_unless_taken(declared, column.type, bound, dialect)
     return _oracle_number(bound, sql_type, needed, declared, dialect)
 
 
 def _exact_number(column: Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> _Compared:
-    """``value`` for a column that compares exactly (``_number`` says how). Under a type of the app's it is the number
-    that the type makes of it, bound as a decimal of its own: as the type's, asyncpg would round it to the places of the
-    column."""
-    if not isinstance(column.type, TypeDecorator):
-        return _as_decimal(column, value, needed, declared, dialect)
-    made = exact_number(column.type, value, dialect)
-    if made is None:
-        _refuse_unless_taken(declared, column.type, value, dialect)
-        _ = _decimal(
-            _oracle_number(value, stored_on(column.type, dialect), needed, declared, dialect), needed, declared, dialect
-        )
-        return value
-    compared = _as_decimal(column, _in_places(column, made, dialect), needed, declared, dialect)
-    return compared if isinstance(compared, ClauseElement) else literal(Decimal(compared), Numeric())
-
-
-def _in_places(column: Expr, made: Decimal, dialect: Dialect) -> Decimal:
-    """``made``, which a type of the app's made of the user's number, on DuckDB cut to the digits after the point that
-    it compares beside the column (``_duckdb_decimal``): a third of 5 has 28 of them."""
-    if dialect.name != 'duckdb':
-        return made
-    whole, scale = _duckdb_digits(stored_on(column.type, dialect))
-    room = _DUCKDB_DECIMAL_DIGITS - max(whole, made.adjusted() + 1)
-    # Python's own context holds 28 digits
-    return made.quantize(Decimal(1).scaleb(-room), context=_EVERY_DIGIT) if room >= scale else made
-
-
-def _as_decimal(
-    column: Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect
-) -> int | Decimal | Expr:
-    """``value`` as a decimal column compares it, without a fraction's trailing zeros."""
-    value = _oracle_number(value, stored_on(column.type, dialect), needed, declared, dialect)
+    """``value`` for a column that compares exactly (``_number`` says how), without a fraction's trailing zeros."""
+    value = _oracle_number(value, stored_type(column), needed, declared, dialect)
     if isinstance(value, Decimal):
         value = without_trailing_zeros(value)
-    if dialect.name == 'duckdb':
-        return _duckdb_decimal(column, value, needed, declared, dialect)
-    return _decimal(value, needed, declared, dialect)
+    if dialect.name == 'duckdb' and not isinstance(column.type, TypeDecorator):  # a decorator converts what it gets
+        return _duckdb_decimal(column, value, needed, declared)
+    return _decimal(column, value, needed, declared, dialect)
 
 
 def _in_64_bits(value: object) -> bool:
@@ -449,8 +418,10 @@ def _fraction(value: int | Decimal) -> bool:
     return isinstance(value, Decimal) and value != value.to_integral_value()
 
 
-def _decimal(value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> int | Decimal | Expr:
-    """``value``, already without a fraction's trailing zeros (``_as_decimal``), for a column that compares exactly:
+def _decimal(
+    column: Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect
+) -> int | Decimal | Expr:
+    """``value``, already without a fraction's trailing zeros (``_exact_number``), for a column that compares exactly:
     an ``int`` within 64 bits as that ``int`` (the driver's own integer), any other number as a ``Decimal`` with every
     digit written. SQL Server refuses a number of more than 38 digits in all, counted without those zeros, which is the
     user's mistake here (``_number``)."""
@@ -463,19 +434,21 @@ def _decimal(value: int | Decimal, needed: str, declared: Column, dialect: Diale
         )
     if _in_64_bits(value):
         return value
+    if isinstance(column.type, TypeDecorator):  # it converts what it is given, so the column's own type must see it
+        return Decimal(value)
     # Bound as a scale-free NUMERIC: asyncpg would cast a Decimal compared with the column to the column's own
     # NUMERIC(p, s), and a number with more digits than that overflowed it
     return literal(Decimal(value), Numeric())
 
 
-def _duckdb_decimal(column: Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> Expr:
+def _duckdb_decimal(column: Expr, value: int | Decimal, needed: str, declared: Column) -> Expr:
     """``value`` for a DuckDB ``DECIMAL`` column, as a cast of its text, so that no driver turns it into a float
     (duckdb-engine leaves SQLAlchemy's ``supports_native_decimal`` off, which binds a ``Decimal`` as one).
 
     DuckDB compares two decimals in one type that holds both, of at most 38 digits: the more digits before the point of
     the two and the more after it. A comparison that needs more fails the query (MEASURED, DuckDB 2.0.1), so such a
     number is the user's mistake here."""
-    column_whole, column_scale = _duckdb_digits(stored_on(column.type, dialect))
+    column_whole, column_scale = _duckdb_digits(stored_type(column))
     exact = without_trailing_zeros(Decimal(value))
     _, digits, exponent = exact.as_tuple()
     scale = max(-int(exponent), 0)

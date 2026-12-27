@@ -1631,6 +1631,17 @@ This is a limit of the databases, not of the library: the library sends the numb
   Server are INFERRED.
 - **Requirement:** PRD-D8, PRD-D22.
 
+### A number on a type of your own over a `Numeric` may be rounded on its way
+
+- **What you see:** on a column whose SQLAlchemy type is a `TypeDecorator` over a `Numeric`, a filter's number goes
+  through your type and, through asyncpg, to the places of the column, as SQLAlchemy sends it. So on two places
+  `= 1.255` finds 1.26 and `> 1.255` misses it, with asyncpg or with a type that rounds. A number of no more places than
+  the column holds is right, and so is every number on a plain `Numeric` column.
+- **What to do:** nothing where users write amounts as the table shows them; else declare the column a plain `Numeric`
+  in the table you give the library.
+- **How it is known:** RUN 2026-12-27 on PostgreSQL 18 through asyncpg and psycopg, and on SQLite.
+- **Requirement:** PRD-F25.
+
 ### A day on a type of your own over a `DateTime`
 
 - **What you see:** on a column whose SQLAlchemy type is a `TypeDecorator` over a `DateTime` without a time zone, as one
@@ -1651,8 +1662,7 @@ This is a limit of the databases, not of the library: the library sends the numb
   cannot hold `invalid_number`.
 - **What the library cannot tell:** where the type has no `process_result_value`, or makes a text of the number, as
   `$1.25`, what it stores is taken as it is. So `= 1.255` finds the cent it is rounded to, and with a type that keeps
-  every number within 0 and 100 `= 150` finds 100. Give such a type a `process_result_value`. A type over a `Numeric`
-  is taken at its word with one too. Where the type shows several stored numbers as one, as seconds in whole minutes,
+  every number within 0 and 100 `= 150` finds 100. Give such a type a `process_result_value`. Where the type shows several stored numbers as one, as seconds in whole minutes,
   `= 1` finds the one that it stores for 1, not all that show 1: filter by an expression in SQL instead.
   Where the type writes SQL of its own (`bind_expression`), a fraction is compared with the stored number as a float,
   which is right only if that SQL keeps the number.

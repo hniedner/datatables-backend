@@ -1260,8 +1260,8 @@ A number is parsed and bounded: a non-finite or non-numeric value is refused, an
 integer range. A number with a fraction is compared as that number against an integer column (`> 7.5` finds 8, `= 7.5`
 finds nothing), never cut to a whole one, and exactly on every database: a bound is the whole number next to it inside
 the range (`< 7.5` is `<= 7`, `> 7.5` is `>= 8`, and so checked against the column's range), and `=` or a list entry
-matches nothing, so the database never gets the fraction. Under a `TypeDecorator` that converts its numbers (an amount
-kept as cents) a number is compared with what the type stores next to it, as its `process_bind_param` and
+matches nothing, so the database never gets the fraction. Under a `TypeDecorator` that converts its numbers to
+integers (an amount kept as cents) a number is compared with what the type stores next to it, as its `process_bind_param` and
 `process_result_value` tell, and one whose stored number the column cannot hold is out of range; under one that
 converts nothing, or writes SQL of its own, a fraction goes as the nearest float. An unsigned MySQL integer column is bounded by its unsigned range. On SQL
 Server a number with more than 38 digits in all, before and after the decimal point (a fraction's trailing zeros not
