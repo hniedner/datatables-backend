@@ -52,6 +52,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.schema import Column as SQLColumn
 from sqlalchemy.types import NullType
 from sqlalchemy.types import TypeEngine
+from sqlalchemy.types import UserDefinedType
 
 from datatables_backend import Column
 from datatables_backend import DTParams
@@ -1048,11 +1049,24 @@ def _one_column(sql_type: Any) -> Table:
         (oracle.dialect(), Float(), '1e126', False),
         (oracle.dialect(), Numeric(), '1' * 40, True),
         (oracle.dialect(), Numeric(), '1' * 41, False),
+        (oracle.dialect(), Float(), '1e127', False),
+        (oracle.dialect(), Numeric(), '1e-131', False),
         (oracle.dialect(), oracle.BINARY_DOUBLE(), '1e200', True),
         (mysql.dialect(), Float(), '1e200', True),
         (postgresql.dialect(), Float(), '1e200', True),
     ],
-    ids=['number', 'float', 'too-large', '40-digits', '41-digits', 'binary-double', 'mysql', 'postgresql'],
+    ids=[
+        'number',
+        'float',
+        'too-large',
+        '40-digits',
+        '41-digits',
+        'larger-still',
+        'too-small',
+        'binary-double',
+        'mysql',
+        'postgresql',
+    ],
 )
 def test_only_oracle_refuses_a_number_that_its_number_type_cannot_hold(
     dialect: Dialect, sql_type: Any, value: str, answered: bool
@@ -1096,6 +1110,21 @@ def test_a_column_that_is_not_exact_is_sent_a_float_however_long_the_number(sql_
     assert table.fetch_sync(request('id', 'n', **criterion('n', '=', '1e38')), source).error is None
     assert {type(value) for value in source.values if value == 1e38} == {float}
     assert source.decimals == []
+
+
+def test_a_whole_number_that_no_float_holds_is_found_in_an_expression_without_a_type():
+    """PRD-F25 on SQLite: within 64 bits a whole number is sent as that integer. Catches it sent as the nearest float,
+    which finds the row next to it."""
+    engine = create_engine('sqlite://')
+    numbers = _one_column(Integer)
+    with Session(engine) as database_session:
+        numbers.create(database_session.connection())
+        database_session.execute(numbers.insert(), [{'id': 1, 'n': 2**53}, {'id': 2, 'n': 2**53 + 1}])
+        untyped = select(numbers.c.id, literal_column('n').label('n')).subquery()
+        table = SQLTable(untyped, [Column('id'), Column('n', type='number')])
+        response = table.fetch_sync(request('id', 'n', **criterion('n', '=', str(2**53 + 1))), database_session)
+    engine.dispose()
+    assert ids(response) == [2]
 
 
 def test_the_lowest_whole_number_of_64_bits_is_sent_as_an_integer():
@@ -1154,6 +1183,63 @@ def test_a_type_of_the_apps_over_a_duckdb_decimal_is_given_the_number():
         response = table.fetch_sync(request('id', 'n', **criterion('n', '=', '1.5')), database_session)
     engine.dispose()
     assert ids(response) == [1]
+
+
+def test_a_type_of_the_apps_over_a_duckdb_hugeint_is_given_a_number_wider_than_64_bits():
+    """PRD-D15, PRD-F25 on DuckDB in memory: a `TypeDecorator` converts what it is given, whatever its name. Catches the
+    number cast past it, which finds no row."""
+    datatypes = pytest.importorskip('duckdb_engine.datatypes')
+
+    class WideCents(TypeDecorator[int]):
+        impl = datatypes.HugeInteger
+        cache_ok = True
+
+        def process_bind_param(self, value: int | None, dialect: Dialect) -> int | None:
+            return None if value is None else value * 100
+
+    engine = create_engine('duckdb:///:memory:')
+    amounts = Table(
+        'dtb_test_numbers',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('n', WideCents()),
+    )
+    with Session(engine) as database_session:
+        amounts.create(database_session.connection())
+        database_session.execute(amounts.insert().values(id=1, n=2**70))
+        table = SQLTable(amounts, [Column('id'), Column('n')])
+        response = table.fetch_sync(request('id', 'n', **criterion('n', '=', str(2**70))), database_session)
+    engine.dispose()
+    assert ids(response) == [1]
+
+
+class DayNumber(UserDefinedType[date]):
+    """A day of the app's, stored as its number."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **_: Any) -> str:
+        return 'INTEGER'
+
+    def bind_processor(self, dialect: Dialect) -> Any:
+        def number(value: date | None) -> int | None:
+            return None if value is None else value.toordinal()
+
+        return number
+
+
+def test_the_last_day_there_is_is_compared_through_a_type_of_the_apps():
+    """PRD-F21 on SQLite: the day a filter asks for goes through the column's own type, the last one too. Catches that
+    day sent past the type, which finds no row."""
+    engine = create_engine('sqlite://')
+    days = _one_column(DayNumber())
+    with Session(engine) as database_session:
+        days.create(database_session.connection())
+        database_session.execute(days.insert(), [{'id': 1, 'n': date(2024, 3, 5)}, {'id': 2, 'n': date.max}])
+        table = SQLTable(days, [Column('id'), Column('n', type='date')])
+        response = table.fetch_sync(request('id', 'n', **criterion('n', '=', '9999-12-31')), database_session)
+    engine.dispose()
+    assert ids(response) == [2]
 
 
 def test_a_duckdb_varint_is_compared_with_a_number_wider_than_the_driver_binds():

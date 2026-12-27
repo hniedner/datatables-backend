@@ -685,15 +685,17 @@ def test_a_filter_on_an_aggregate_beside_a_window_function_is_refused_on_mariadb
 ):
     """PRD-F31: MariaDB 12.3 can leave the filter out of a QuerySet that has both, and which rows it then gives turns on
     the order. Catches these rows shown, and the QuerySet refused on the others."""
-    if DJANGO_VENDOR == 'mariadb':  # the library asks the server, which must say so
-        mariadb = True
-    elif mariadb:  # else the library asks the database, which is no MariaDB
-        monkeypatch.setattr('datatables_backend._django.declaration.is_mariadb', lambda _alias: True)
+    mariadb = mariadb or DJANGO_VENDOR == 'mariadb'
     counted = app().Book.objects.annotate(n=count_of('tags')).filter(n__gt=1)
     answers_as_django(counted)
     answers_as_django(
         app().Book.objects.annotate(n=count_of('tags'), place=place_of_each_author())
     )  # no filter to lose
+    if mariadb and DJANGO_VENDOR != 'mariadb':  # as Django's MySQL backend tells of a MariaDB server
+        from django.db import connections
+
+        monkeypatch.setattr(connections['default'], 'vendor', 'mysql')
+        monkeypatch.setattr(connections['default'], 'mysql_is_mariadb', True, raising=False)
     shown = counted.annotate(place=place_of_each_author())
     filtered_on = counted.alias(place=place_of_each_author()).filter(place=1)  # the window in the filter alone
     for placed in (shown, filtered_on):
@@ -781,10 +783,14 @@ def _written(rows: Any, name: str, how: str) -> Any:
     class Ours(BooleanField):  # pyright: ignore[reportMissingTypeArgument]  # no generic when it runs
         """A field class of the app's, which writes SQL around its value."""
 
-        def get_placeholder_sql(self, value: object, compiler: object, connection: object) -> tuple[str, tuple[object]]:
-            return f"(%s AND {_OWNER} = '{name}')", (value,)
+        if VERSION >= (6, 1):
 
-        if VERSION < (6, 1):
+            def get_placeholder_sql(
+                self, value: object, compiler: object, connection: object
+            ) -> tuple[str, tuple[object]]:
+                return f"(%s AND {_OWNER} = '{name}')", (value,)
+
+        else:  # the one hook Django 5.2 knows
 
             def get_placeholder(self, value: object, compiler: object, connection: object) -> str:
                 return f"(%s AND {_OWNER} = '{name}')"
