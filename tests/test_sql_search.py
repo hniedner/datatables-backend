@@ -26,6 +26,7 @@ from sqlalchemy import Enum
 from sqlalchemy import Float
 from sqlalchemy import FromClause
 from sqlalchemy import Integer
+from sqlalchemy import Interval
 from sqlalchemy import MetaData
 from sqlalchemy import Numeric
 from sqlalchemy import Select
@@ -1051,6 +1052,7 @@ def _one_column(sql_type: Any) -> Table:
         (oracle.dialect(), Numeric(), '1' * 41, False),
         (oracle.dialect(), Float(), '1e127', False),
         (oracle.dialect(), Numeric(), '1e-131', False),
+        (oracle.dialect(), Numeric(), '1e-130', True),
         (oracle.dialect(), oracle.BINARY_DOUBLE(), '1e200', True),
         (mysql.dialect(), Float(), '1e200', True),
         (postgresql.dialect(), Float(), '1e200', True),
@@ -1063,6 +1065,7 @@ def _one_column(sql_type: Any) -> Table:
         '41-digits',
         'larger-still',
         'too-small',
+        'smallest',
         'binary-double',
         'mysql',
         'postgresql',
@@ -1185,24 +1188,26 @@ def test_a_type_of_the_apps_over_a_duckdb_decimal_is_given_the_number():
     assert ids(response) == [1]
 
 
-def test_a_type_of_the_apps_over_a_duckdb_hugeint_is_given_a_number_wider_than_64_bits():
+@pytest.mark.parametrize('name', ['AmountInCents', 'WideCents'])
+def test_a_type_of_the_apps_over_a_duckdb_hugeint_is_given_a_number_wider_than_64_bits(name: str):
     """PRD-D15, PRD-F25 on DuckDB in memory: a `TypeDecorator` converts what it is given, whatever its name. Catches the
     number cast past it, which finds no row."""
     datatypes = pytest.importorskip('duckdb_engine.datatypes')
 
-    class WideCents(TypeDecorator[int]):
+    class Hundredfold(TypeDecorator[int]):
         impl = datatypes.HugeInteger
         cache_ok = True
 
         def process_bind_param(self, value: int | None, dialect: Dialect) -> int | None:
             return None if value is None else value * 100
 
+    kind: type[TypeDecorator[int]] = type(name, (Hundredfold,), {'cache_ok': True})
     engine = create_engine('duckdb:///:memory:')
     amounts = Table(
         'dtb_test_numbers',
         MetaData(),
         SQLColumn('id', Integer, primary_key=True, autoincrement=False),
-        SQLColumn('n', WideCents()),
+        SQLColumn('n', kind()),
     )
     with Session(engine) as database_session:
         amounts.create(database_session.connection())
@@ -1211,6 +1216,25 @@ def test_a_type_of_the_apps_over_a_duckdb_hugeint_is_given_a_number_wider_than_6
         response = table.fetch_sync(request('id', 'n', **criterion('n', '=', str(2**70))), database_session)
     engine.dispose()
     assert ids(response) == [1]
+
+
+def test_a_native_enum_that_validates_its_strings_is_sent_only_its_labels():
+    """PRD-F9, compiled for PostgreSQL: a client's text that is no label matches nothing and is not sent. Catches it
+    sent, where the enum's own binder raises and the request fails."""
+    sizes = _one_column(Enum('SMALL', 'LARGE', name='size', validate_strings=True))
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(sizes, [Column('id'), Column('n', fold_case=False)])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '=', 'medium')), source).error is None
+    assert 'medium' not in source.values
+
+
+def test_an_exact_match_on_an_interval_compares_its_text_on_postgresql():
+    """SPEC-D22.3, compiled: an interval takes no text, so `=` compares its text. Catches the text sent to SQLAlchemy's
+    `Interval` itself, which the PostgreSQL leg alone would show failing."""
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(_one_column(Interval()), [Column('id'), Column('n', fold_case=False)])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '=', '1 day')), source).error is None
+    assert [statement for statement in source.statements if 'CAST(' in statement]
 
 
 class DayNumber(UserDefinedType[date]):
