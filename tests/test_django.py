@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -891,10 +892,28 @@ def test_sql_text_that_names_a_table_the_queryset_does_not_join_is_an_error_as_i
     assert table.fetch_sync(every('id'), _written(deeds.objects.none(), name, 'extra')).recordsTotal == 0
 
 
+def _sqlite_orders_by_no_outer_column() -> bool:
+    """Whether the tests run on a SQLite that finds no column of the statement around a subquery in the subquery's own
+    ORDER BY: 3.46.1 does not, 3.53.1 does."""
+    from django.db import connection
+
+    if connection.vendor != 'sqlite':
+        return False
+    inner = 'SELECT 1 FROM (SELECT 1 AS n) AS held ORDER BY around.k LIMIT 1'
+    try:
+        with sqlite3.connect(':memory:') as plain:
+            _ = plain.execute(f'SELECT ({inner}) FROM (SELECT 1 AS k) AS around')  # noqa: S608  # the test's own SQL
+    except sqlite3.OperationalError:
+        return True
+    return False
+
+
 @pytest.mark.parametrize('how', ['its order', 'its columns', 'a combined one'])
 def test_sql_text_of_a_subquery_reads_the_joins_of_the_queryset_around_it(deeds: Any, how: str):
     """PRD-J1: text in a part of a subquery that is no condition of it names the owner of the row around it. Catches a
     part of a query that is not looked into, where the text reads the creator, a column of the table."""
+    from django.db import DatabaseError
+    from django.db import transaction
     from django.db.models import CharField
     from django.db.models import Subquery
 
@@ -911,6 +930,13 @@ def test_sql_text_of_a_subquery_reads_the_joins_of_the_queryset_around_it(deeds:
     rows = deeds.objects.select_related('owner').annotate(told=Subquery(inner, output_field=CharField()))
     wanted = sorted(deeds.objects.filter(owner__name=owner).values_list('pk', flat=True))
     table = django_table(deeds, [Column('id'), Column('by', field='creator__name')])
+    if how == 'its order' and _sqlite_orders_by_no_outer_column():
+        # Django alone fails there too: the table hands its error on and shows no row
+        with pytest.raises(DatabaseError, match='no such column'), transaction.atomic():
+            _ = list(rows.filter(told=value))
+        with pytest.raises(DatabaseError, match='no such column'), transaction.atomic():
+            _ = table.fetch_sync(every('id', 'by'), rows.filter(told=value))
+        return
     answer = table.fetch_sync(every('id', 'by'), rows.filter(told=value))
     assert sorted(row['id'] for row in answer.data) == wanted
 
