@@ -20,6 +20,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy import BigInteger
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import Date
 from sqlalchemy import DateTime
@@ -27,10 +28,15 @@ from sqlalchemy import Float
 from sqlalchemy import Integer
 from sqlalchemy import MetaData
 from sqlalchemy import Numeric
+from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy import create_engine
 from sqlalchemy import func
 from sqlalchemy import select
+from sqlalchemy.dialects import mssql
+from sqlalchemy.dialects import oracle
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.orm import Session
 from sqlalchemy.types import TypeDecorator
 
 from datatables_backend import Column
@@ -45,7 +51,6 @@ from .test_sql import refused
 if TYPE_CHECKING:
     from sqlalchemy.engine import Dialect
     from sqlalchemy.ext.asyncio import AsyncSession
-    from sqlalchemy.orm import Session
 
 # -- amounts ---
 
@@ -166,6 +171,10 @@ MEANT: dict[str, Callable[[Any, Any], bool]] = {
     '>': operator.gt,
     '>=': operator.ge,
 }
+
+
+def _table(kind: Any, **key: Any) -> Table:
+    return Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True, **key), SQLColumn('n', kind))
 
 
 def _held(session: Session, kind: Any, stored: Any, rows: Sequence[object], *, options: bool = False) -> SQLTable:
@@ -439,6 +448,55 @@ async def test_a_number_is_not_rounded_to_the_places_of_the_type(
     assert wrong == {}
 
 
+class Thirds(TypeDecorator[Decimal]):
+    """A number kept as a third of it, for which Python makes 28 digits."""
+
+    impl = Numeric(18, 2)
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> Decimal | None:
+        return None if value is None else Decimal(value) / 3
+
+    def process_result_value(self, value: Any, dialect: Dialect) -> Decimal | None:
+        return None if value is None else Decimal(value) * 3
+
+
+def test_a_number_that_the_type_makes_longer_is_answered_on_duckdb():
+    """PRD-F25 on DuckDB in memory, which compares decimals of 38 digits in all: catches `> 5` refused for the digits of
+    its third."""
+    pytest.importorskip('duckdb_engine')
+    engine = create_engine('duckdb:///:memory:')
+    with Session(engine) as session:
+        plain = _table(Numeric(18, 2), autoincrement=False)
+        plain.create(session.connection())
+        session.execute(plain.insert(), [{'id': 1, 'n': Decimal('1.66')}, {'id': 2, 'n': Decimal('1.67')}])
+        table = SQLTable(_table(Thirds, autoincrement=False), [Column('id'), Column('n')])
+        for condition, found in (('>', [2]), ('<', [1]), ('=', [])):
+            asked = request('id', 'n', **criterion('n', condition, '5'))
+            assert ids(table.fetch_sync(asked, session)) == found
+        long = request('id', 'n', **criterion('n', '>', '1' * 60))
+        assert table.fetch_sync(long, session).errorCode == 'invalid_number'
+    engine.dispose()
+
+
+class WrittenExact(Exact):
+    """An amount around which the type writes SQL."""
+
+    cache_ok = True
+
+    def bind_expression(self, bindparam: Any) -> Any:
+        return func.abs(bindparam, type_=Numeric(12, 2))
+
+
+@pytest.mark.parametrize('dialect', [mssql.dialect(), oracle.dialect()], ids=['mssql', 'oracle'])
+def test_a_number_that_the_driver_does_not_send_is_refused_under_a_type_that_writes_sql(dialect: Dialect):
+    """PRD-F25: catches 1e200 handed to a driver that refuses it, a failed request."""
+    source: Any = Compiling(dialect)
+    table = SQLTable(_table(WrittenExact), [Column('id'), Column('n')])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '<', '1e200')), source).errorCode == 'invalid_number'
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '<', '1.25')), source).error is None
+
+
 class NotBelowZero(Cents):
     """Cents of a price, which is never below zero."""
 
@@ -524,6 +582,62 @@ class Silent(Moment):
         return value
 
 
+class AsText(Moment):
+    """One that this database keeps as a text of UTC."""
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Dialect) -> Any:
+        return dialect.type_descriptor(String(40))
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> Any:
+        return None if value is None else value.astimezone(UTC).isoformat()
+
+    def process_result_value(self, value: Any, dialect: Dialect) -> datetime | None:
+        return None if value is None else datetime.fromisoformat(value)
+
+
+class AsSeconds(Moment):
+    """One that this database keeps as the seconds since 1970."""
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Dialect) -> Any:
+        return dialect.type_descriptor(BigInteger())
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> Any:
+        return None if value is None else int(value.timestamp())
+
+    def process_result_value(self, value: Any, dialect: Dialect) -> datetime | None:
+        return None if value is None else datetime.fromtimestamp(value, UTC)
+
+
+@pytest.mark.parametrize('kind', [AsText, AsSeconds])
+def test_a_day_is_given_as_a_moment_to_a_type_that_this_database_keeps_as_something_else(session: Session, kind: Any):
+    """PRD-F21, on SQLite, whose types take any value: catches the bare day given to the type, for which the request
+    fails."""
+    if session.get_bind().dialect.name != 'sqlite':
+        pytest.skip('a text and a number are compared with no TIMESTAMP elsewhere')
+    held = _table(kind)
+    held.create(session.connection())
+    rows = [None if moment is None else moment.replace(tzinfo=UTC) for moment in STORED]
+    session.execute(held.insert(), [{'id': key, 'n': moment} for key, moment in enumerate(rows, 1)])
+    table = SQLTable(held, [Column('id'), Column('n', type='date')])
+    for condition, day, found in (('=', '2024-03-05', [1, 2]), ('>', '2024-03-05', [3]), ('<=', '2024-03-05', [1, 2])):
+        assert ids(table.fetch_sync(request('id', 'n', **criterion('n', condition, day)), session)) == found
+
+
+class ChosenHere(Silent):
+    """`Silent`, over a moment that is chosen for the database, and a new one each time it is asked."""
+
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Dialect) -> Any:
+        return dialect.type_descriptor(DateTime())
+
+
 class InHavana(Moment):
     """One that keeps the time of Havana and does not say so. There the clock jumps from 0:00 to 1:00 on 10 March 2024."""
 
@@ -589,7 +703,7 @@ def _moments(session: Session, kind: Any) -> SQLTable:
 
 
 @pytest.mark.parametrize(
-    'kind', [Moment, Disallowed, Converted, InTokyo, OnlyWritten, Silent, InHavana, LeavesTheZone, OnlyRead]
+    'kind', [Moment, Disallowed, Converted, InTokyo, OnlyWritten, Silent, ChosenHere, InHavana, LeavesTheZone, OnlyRead]
 )
 def test_a_day_on_a_moment_kept_without_its_zone_is_the_day_the_table_shows(
     session: Session, monkeypatch: pytest.MonkeyPatch, kind: Any

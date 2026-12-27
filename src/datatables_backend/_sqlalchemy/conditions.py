@@ -10,6 +10,7 @@ from datetime import UTC
 from datetime import date
 from datetime import datetime
 from datetime import timedelta
+from decimal import Context
 from decimal import Decimal
 import ipaddress
 import math
@@ -105,6 +106,7 @@ type _Compared = int | float | Decimal | Expr
 _MSSQL_DECIMAL_DIGITS = 38
 #: The most digits a DuckDB DECIMAL holds
 _DUCKDB_DECIMAL_DIGITS = 38
+_EVERY_DIGIT = Context(prec=2 * _DUCKDB_DECIMAL_DIGITS)
 #: What an Oracle NUMBER holds, and so what python-oracledb binds as one (a float too): a size below 1e126, none
 #: nearer to zero than 1e-130 but zero itself, and 40 significant digits (MEASURED, python-oracledb 26.2.0, thin mode)
 _ORACLE_NUMBER_BELOW = Decimal('1e126')
@@ -176,7 +178,7 @@ def _values_condition(node: AnyEquals | AnyOneOf, column: Expr, dialect: Dialect
 
 def _contains_condition(node: Contains, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     pattern = f'%{_escape_like(node.value, dialect)}%'
-    sql_type = stored_on(column.type, dialect)
+    sql_type = _day_type(column, dialect)
     if isinstance(sql_type, Date | DateTime):
         return day_text(utc(column) if _aware(sql_type) else column).ilike(pattern, escape='\\')
     return _text(column).ilike(pattern, escape='\\')
@@ -330,9 +332,23 @@ def _exact_number(column: Expr, value: int | Decimal, needed: str, declared: Col
     made = exact_number(column.type, value, dialect)
     if made is None:
         _refuse_unless_taken(declared, column.type, value, dialect)
+        _ = _decimal(
+            _oracle_number(value, stored_on(column.type, dialect), needed, declared, dialect), needed, declared, dialect
+        )
         return value
-    compared = _as_decimal(column, made, needed, declared, dialect)
+    compared = _as_decimal(column, _in_places(column, made, dialect), needed, declared, dialect)
     return compared if isinstance(compared, ClauseElement) else literal(Decimal(compared), Numeric())
+
+
+def _in_places(column: Expr, made: Decimal, dialect: Dialect) -> Decimal:
+    """``made``, which a type of the app's made of the user's number, on DuckDB cut to the digits after the point that
+    it compares beside the column (``_duckdb_decimal``): a third of 5 has 28 of them."""
+    if dialect.name != 'duckdb':
+        return made
+    whole, scale = _duckdb_digits(stored_on(column.type, dialect))
+    room = _DUCKDB_DECIMAL_DIGITS - max(whole, made.adjusted() + 1)
+    # Python's own context holds 28 digits
+    return made.quantize(Decimal(1).scaleb(-room), context=_EVERY_DIGIT) if room >= scale else made
 
 
 def _as_decimal(
@@ -706,7 +722,7 @@ _LAST_BUT_ONE = date.max - timedelta(days=1)
 def _from_day(column: Expr, day: date, declared: Column, dialect: Dialect) -> ColumnElement[bool]:
     """The column's day is ``day`` or a later one. A ``Date`` column of the last day there is lies after the day before
     it, since asyncpg would send that day as ``infinity`` (``_ENDS``)."""
-    if day == date.max and isinstance(stored_on(column.type, dialect), Date):
+    if day == date.max and isinstance(_day_type(column, dialect), Date):
         return column > _LAST_BUT_ONE
     return column >= _start(column, day, declared, dialect)
 
@@ -714,7 +730,7 @@ def _from_day(column: Expr, day: date, declared: Column, dialect: Dialect) -> Co
 def _start(column: Expr, day: date, declared: Column, dialect: Dialect) -> date | DayStart:
     """Where ``day`` begins as the column compares it: its midnight for a datetime, in UTC where the column carries a
     zone; and on PostgreSQL that of the last day there is for what has no type and may hold a time (``_ENDS``)."""
-    sql_type = stored_on(column.type, dialect)
+    sql_type = _day_type(column, dialect)
     if isinstance(sql_type, DateTime):
         return _midnight_of(column, day, declared, dialect)
     if (day, dialect.name) == (date.max, 'postgresql'):
@@ -727,9 +743,9 @@ def _midnight_of(column: Expr, day: date, declared: Column, dialect: Dialect) ->
     """The midnight that begins ``day``, in UTC where the datetime ``column`` carries a zone; under a type of the app's
     as the column stores it (``shows_as_stored``)."""
     midnight, stored = datetime(day.year, day.month, day.day), stored_on(column.type, dialect)
-    if _aware(stored):
+    if _aware(_day_type(column, dialect)):
         return DayStart(utc_midnight(_given(column, midnight.replace(tzinfo=UTC), declared, dialect)))
-    if shows_as_stored(column.type, midnight, dialect):
+    if isinstance(stored, DateTime) and shows_as_stored(column.type, midnight, dialect):
         return DayStart(literal(midnight, stored))
     return DayStart(_given(column, midnight, declared, dialect))
 
@@ -753,7 +769,7 @@ def _dates_in(node: DateOneOf, column: Expr, dialect: Dialect) -> list[ColumnEle
 
 
 def _listed_as_days(column: Expr, days: Sequence[date], dialect: Dialect) -> list[date]:
-    return [day for day in days if day not in _ENDS] if isinstance(stored_on(column.type, dialect), Date) else []
+    return [day for day in days if day not in _ENDS] if isinstance(_day_type(column, dialect), Date) else []
 
 
 def _numbers_in(node: NumberOneOf, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
@@ -853,6 +869,13 @@ def _read_uuid(declared: Column, value: str, *, as_uuid: bool, listed: bool) -> 
 
 #: The UUID a refusal shows as an example: RFC 4122's own
 _A_UUID = 'f81d4fae-7dec-11d0-a765-00a0c91e6bf6'
+
+
+def _day_type(column: Expr, dialect: Dialect) -> TypeEngine[object]:
+    """What the column stores on ``dialect``, or what it stores by default where that is no day: a type of the app's may
+    keep a moment as a text or a number on some databases, and takes a moment there too."""
+    stored = stored_on(column.type, dialect)
+    return stored if isinstance(stored, Date | DateTime) else stored_type(column)
 
 
 def _aware(sql_type: TypeEngine[object]) -> bool:
