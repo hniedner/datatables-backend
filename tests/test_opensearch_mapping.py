@@ -453,6 +453,7 @@ def test_a_refused_privilege_returns_false_and_logs_once_what_to_grant(caplog: p
     assert 'refused (403)' in record.getMessage()
     assert 'may not reach that index' in record.getMessage()
     assert record.exc_info is None
+    assert record.__dict__['index'] == 'docs'
     assert 'secret-user' not in repr(vars(record))
 
 

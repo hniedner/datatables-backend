@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -514,6 +515,7 @@ def orm() -> Any:
     names: dict[str, Any] = {name: getattr(models, name) for name in RELATED_MODELS}
     names |= {
         'Q': db.Q, 'F': db.F, 'Count': db.Count, 'Exists': db.Exists, 'OuterRef': db.OuterRef,
+        'Subquery': db.Subquery,
         'FilteredRelation': db.FilteredRelation, 'Length': Length, 'RawSQL': RawSQL,
         'english_match': staticmethod(english_match),
     }  # fmt: skip
@@ -594,6 +596,558 @@ SINGLE_ROW_QUERYSETS: list[Any] = [
         id='filter on a window function, the newest of each author',
     ),
 ]
+
+
+GROUPED_BY_MORE: dict[str, Callable[[Any], Any]] = {
+    'a value across': lambda m: m.Book.objects.annotate(tag=m.F('tags__name'), n=m.Count('tags')).filter(n__gt=1),
+    'one of one': lambda m: m.Book.objects.annotate(tag=m.F('tags__name'), n=m.Count('tags')).filter(n=1),
+    'in a subquery': lambda m: m.Book.objects.annotate(
+        named=m.Exists(m.Tag.objects.filter(name=m.OuterRef('tags__name'), name__gt='t1')), n=m.Count('tags')
+    ).filter(n=1),
+    'beside a limit': lambda m: m.Book.objects.annotate(tag=m.F('tags__name'), n=m.Count('shelves')).filter(
+        m.Q(tag='t1') | m.Q(title='Plain'), n__gt=1
+    ),
+    'in a subquery alone': lambda m: m.Book.objects.annotate(
+        named=m.Subquery(m.Tag.objects.filter(pk=m.OuterRef('tags__pk')).values('name')[:1]), n=m.Count('tags')
+    ).filter(n__gt=1),
+    'in a query alone': lambda m: m.Book.objects.annotate(
+        named=m.Tag.objects.filter(pk=m.OuterRef('tags__pk')).values('name')[:1], n=m.Count('tags')
+    ).filter(n__gt=1),
+    'in the filter': lambda m: m.Book.objects.annotate(n=m.Count('tags')).filter(
+        m.Q(n__gt=2) | m.Q(shelves__name__startswith='s')
+    ),
+    'compared in the filter': lambda m: m.Book.objects.annotate(n=m.Count('tags')).filter(n__gt=m.F('shelves__pk')),
+    'by its author': lambda m: m.Book.objects.annotate(who=m.F('author__name'), n=m.Count('tags')).filter(n__gt=1),
+}
+
+
+@pytest.mark.parametrize('name', GROUPED_BY_MORE)
+def test_a_grouped_queryset_shows_the_rows_that_django_gives(relations: None, name: str):
+    """PRD-F31, PRD-J1: a limit on an aggregate counts within the groups that the QuerySet's own annotations make.
+    Catches these left out of the groups, so that the table shows and counts rows the QuerySet hides."""
+    book = app().Book
+    queryset = GROUPED_BY_MORE[name](orm())
+    given = {each.pk for each in queryset}
+    answer = django_table(book, [Column('id')]).fetch_sync(every('id'), queryset)
+    assert ([row['id'] for row in answer.data], answer.recordsTotal) == (sorted(given), len(given))
+    assert len(given) < book.objects.count()
+    advised = book.objects.filter(pk__in=[each.pk for each in queryset])  # what the advisory says for older versions
+    assert books_table().fetch_sync(every(*NAMES), advised).recordsTotal == len(given)
+
+
+@pytest.mark.parametrize('shown', ['an aggregate', 'a window function'])
+def test_a_grouped_queryset_keeps_its_filters_beside_what_the_table_computes(relations: None, shown: str):
+    """PRD-F31: catches an `exclude()` that MySQL 8.4 loses in a subquery that groups, where the table's annotations
+    aggregate, and a filter on an aggregate that MariaDB 12.3 loses beside a window function of the table's."""
+    from django.db.models import Count
+    from django.db.models import F
+    from django.db.models import Window
+    from django.db.models.functions import RowNumber
+
+    book = app().Book
+    for number in range(40):  # MySQL's semijoin needs some rows
+        made = book.objects.create(title=f'b{number}', author=app().Author.objects.order_by('pk')[number % 2])
+        made.tags.set(app().Tag.objects.order_by('pk')[: number % 4])
+    computed = Count('tags') if shown == 'an aggregate' else Window(RowNumber(), order_by=F('id').asc())
+    table = django_table(
+        book, [Column('id'), Column('who', field='author__name'), Column('n')], annotations={'n': computed}
+    )
+    limited = book.objects.annotate(c=Count('tags'))
+    for queryset in (
+        limited.filter(c__gt=1),
+        limited.exclude(tags__name__startswith='t2').filter(author__book__title__contains='b'),
+    ):
+        given = sorted({each.pk for each in queryset})
+        answer = table.fetch_sync(every('id', 'who', 'n', length=-1), queryset)
+        assert ([row['id'] for row in answer.data], answer.recordsTotal) == (given, len(given))
+        assert 0 < len(given) < book.objects.count()
+
+
+def test_a_place_among_the_groups_of_a_queryset_chooses_the_rows_that_django_gives(relations: None):
+    """PRD-F31: a QuerySet that groups by a tag's name and keeps the second row of each author, beside a window function
+    that the table shows. Catches the tag left out, so that the second book is taken for the second row."""
+    queryset = app().Book.objects.annotate(tag=orm().F('tags__name'), n=count_of('tags'), place=place_of_each_author())
+    table = django_table(app().Book, [Column('id'), Column('own')], annotations={'own': place_of_each_author()})
+    differ = 0
+    for place in (1, 2, 3):
+        given = sorted({each.pk for each in queryset.filter(place=place)})
+        answer = table.fetch_sync(every('id', 'own'), queryset.filter(place=place))
+        assert [row['id'] for row in answer.data] == given
+        plain = app().Book.objects.annotate(place=place_of_each_author()).filter(place=place)
+        differ += given != sorted(each.pk for each in plain)
+    assert differ  # the case is real
+
+
+@pytest.mark.parametrize('mariadb', [False, True])
+def test_a_filter_on_an_aggregate_beside_a_window_function_is_refused_on_mariadb(
+    relations: None, monkeypatch: pytest.MonkeyPatch, mariadb: bool
+):
+    """PRD-F31: MariaDB 12.3 can leave the filter out of a QuerySet that has both, and which rows it then gives turns on
+    the order. Catches these rows shown, and the QuerySet refused on the others."""
+    if DJANGO_VENDOR == 'mariadb':  # the library asks the server, which must say so
+        mariadb = True
+    elif mariadb:  # else the library asks the database, which is no MariaDB
+        monkeypatch.setattr('datatables_backend._django.declaration.is_mariadb', lambda _alias: True)
+    counted = app().Book.objects.annotate(n=count_of('tags')).filter(n__gt=1)
+    answers_as_django(counted)
+    answers_as_django(
+        app().Book.objects.annotate(n=count_of('tags'), place=place_of_each_author())
+    )  # no filter to lose
+    shown = counted.annotate(place=place_of_each_author())
+    filtered_on = counted.alias(place=place_of_each_author()).filter(place=1)  # the window in the filter alone
+    for placed in (shown, filtered_on):
+        if mariadb:
+            with pytest.raises(SchemaError, match='MariaDB can leave out that filter'):
+                books_table().fetch_sync(every(*NAMES), placed)
+        else:
+            answers_as_django(placed)
+
+
+def test_a_database_the_table_does_not_answer_from_is_refused_naming_it(
+    relations: None, monkeypatch: pytest.MonkeyPatch
+):
+    """PRD-J1: as SQL Server through another project's backend, whose vendor sorts before `mysql`. Catches it asked
+    whether it is MariaDB, which only Django's MySQL backend tells, so that the app gets an `AttributeError` for the
+    refusal."""
+    from django.db import connections
+
+    monkeypatch.setattr(connections['default'], 'vendor', 'microsoft')
+    placed = app().Book.objects.annotate(n=count_of('tags'), place=place_of_each_author()).filter(n__gt=1)
+    with pytest.raises(SchemaError, match='this database is microsoft'):
+        books_table().fetch_sync(every(*NAMES), placed)
+
+
+def test_sql_text_in_a_queryset_reads_the_tables_of_that_queryset(relations: None):
+    """PRD-J1 #523: the view filters across the tags and names their table in `extra(where=...)` or `RawSQL`, and the table
+    counts the tags, so the rows are found by the QuerySet's keys. Catches those in a subquery whose tables Django
+    renames and the text does not: it then reads the table's own join, here counting one tag of three, and with two
+    keys to one model showing the rows of another owner."""
+    from django.db.models import Count
+
+    m = orm()
+    counted = django_table(app().Book, [Column('title'), Column('n')], annotations={'n': Count('tags__name')})
+    tagged = m.Book.objects.filter(tags__name__isnull=False)
+    wanted = [(book.title, book.tags.count()) for book in m.Book.objects.filter(tags__name='t1').order_by('title')]
+    assert max(count for _, count in wanted) > 1
+    for rows in (
+        tagged.extra(where=['dtb_test_dj_tag.name = %s'], params=['t1']).distinct(),
+        tagged.annotate(tag=m.RawSQL('dtb_test_dj_tag.name', [])).filter(tag='t1').distinct(),
+    ):
+        answer = counted.fetch_sync(every('title', 'n'), rows)
+        assert [(row['title'], row['n']) for row in answer.data] == wanted
+
+
+@pytest.fixture
+def deeds(books: None) -> Iterator[Any]:
+    """Deeds of two authors, each created by the other or by its owner."""
+    from django.db import connection
+
+    model = app().Deed
+    with connection.schema_editor() as editor:
+        if model._meta.db_table in connection.introspection.table_names():
+            editor.delete_model(model)
+        editor.create_model(model)
+    first, second = app().Author.objects.order_by('id')[:2]
+    for owner, creator in ((first, second), (second, first), (first, first), (second, first)):
+        model.objects.create(owner=owner, creator=creator).readers.add(first, second)
+    yield model
+    with connection.schema_editor() as editor:
+        editor.delete_model(model)
+
+
+#: How a view joins the owner, whose table its SQL text then names
+JOINED = {
+    'select_related': lambda rows: rows.select_related('owner'),
+    'an order': lambda rows: rows.order_by('owner__name', 'id'),
+    'a filter': lambda rows: rows.filter(owner__name__isnull=False),
+    'a distinct': lambda rows: rows.select_related('owner').distinct(),
+}
+_OWNER = 'dtb_test_dj_author.name'
+
+
+def _written(rows: Any, name: str, how: str) -> Any:
+    """``rows`` whose owner has ``name``, in each way Django takes a piece of SQL from an app."""
+    from django import VERSION
+    from django.db.models import BooleanField
+    from django.db.models import Exists
+    from django.db.models import Func
+    from django.db.models import Subquery
+    from django.db.models import Value
+    from django.db.models.expressions import CombinedExpression
+    from django.db.models.functions import Coalesce
+    from django.db.models.functions import Lower
+
+    class Ours(BooleanField):  # pyright: ignore[reportMissingTypeArgument]  # no generic when it runs
+        """A field class of the app's, which writes SQL around its value."""
+
+        def get_placeholder_sql(self, value: object, compiler: object, connection: object) -> tuple[str, tuple[object]]:
+            return f"(%s AND {_OWNER} = '{name}')", (value,)
+
+        if VERSION < (6, 1):
+
+            def get_placeholder(self, value: object, compiler: object, connection: object) -> str:
+                return f"(%s AND {_OWNER} = '{name}')"
+
+    class IsOwner(Lower):
+        """An expression of the app's, which needs to give Django nothing."""
+
+        def as_sql(self, *_how: Any, **_kw: Any) -> tuple[str, list[Any]]:
+            return f"({_OWNER} = '{name}')", []
+
+    m, flag = orm(), BooleanField()
+    alone: Any = Value(True, output_field=flag)
+    alone.as_sql = lambda *_, **__: (f"({_OWNER} = '{name}')", ())
+    names = app().Author.objects.filter(name=name)
+    # each as `rows` came, never evaluated: an evaluated QuerySet knows its joins, one a view passes does not
+    return {
+        'extra': lambda: rows.extra(where=[f'{_OWNER} = %s'], params=[name]),  # noqa: S610  # the app's own SQL
+        'raw': lambda: rows.filter(m.RawSQL(f'{_OWNER} = %s', [name], output_field=flag)),
+        'template': lambda: rows.filter(Func(Value(name), template=f'({_OWNER} = %(expressions)s)', output_field=flag)),
+        'function': lambda: rows.filter(Func(Value(name), function=f'{_OWNER} = ', output_field=flag)),
+        'joiner': lambda: rows.filter(
+            Coalesce(Value(1), Value(name), function='', arg_joiner=f' = 1 AND {_OWNER} = ', output_field=flag)
+        ),
+        'function alone': lambda: rows.filter(
+            Coalesce(Value(name), Value(name), function=f'{_OWNER} = COALESCE', output_field=flag)
+        ),
+        'joiner alone': lambda: rows.filter(
+            Coalesce(Value(None), Value(name), arg_joiner=f', {_OWNER} = ', output_field=flag)
+        ),
+        'a class': lambda: rows.filter(IsOwner(Value(name), output_field=flag)),
+        'connector': lambda: rows.filter(
+            CombinedExpression(Value(1), f'= 1 AND {_OWNER} =', Value(name), output_field=flag)
+        ),
+        'a field': lambda: rows.filter(Coalesce(Value(True, output_field=Ours()), Value(False), output_field=flag)),
+        'one instance': lambda: rows.filter(Coalesce(alone, Value(False), output_field=flag)),
+        'exists': lambda: rows.filter(
+            Exists(names, template=f"({_OWNER} = '{name}' AND EXISTS(%(subquery)s))")  # no quote in a name
+        ),
+        'subquery': lambda: rows.filter(
+            Subquery(names.values('name'), template=f'({_OWNER} IN (%(subquery)s))', output_field=flag)
+        ),
+    }[how]()
+
+
+WRITTEN = (
+    'extra', 'raw', 'template', 'function', 'joiner', 'connector', 'exists', 'subquery', 'a field', 'one instance',
+    'function alone', 'joiner alone', 'a class',
+)  # fmt: skip
+
+
+@pytest.mark.parametrize('how', WRITTEN)
+@pytest.mark.parametrize('joined', JOINED)
+def test_sql_text_reads_the_joins_of_the_queryset_it_stands_in(deeds: Any, joined: str, how: str):
+    """PRD-J1: a view shows a user the deeds they own, by SQL text that names the owner's table, and the table has a
+    column of the creator, also an author. Catches the owner's join left out: the creator's then takes its name, and
+    the user sees the deeds they created and others own."""
+    from django.db.models import Count
+
+    name = app().Author.objects.order_by('id')[0].name
+    wanted = sorted(deeds.objects.filter(owner__name=name).values_list('pk', flat=True))
+    assert len(wanted) == 2
+    by = [Column('id'), Column('by', field='creator__name')]
+    plain = django_table(deeds, by)
+    counting = django_table(deeds, [*by, Column('n')], annotations={'n': Count('readers')})
+    for table, names in ((plain, ['id', 'by']), (counting, ['id', 'by', 'n'])):
+        answer = table.fetch_sync(every(*names), _written(JOINED[joined](deeds.objects.all()), name, how))
+        assert (sorted(row['id'] for row in answer.data), answer.recordsTotal) == (wanted, 2)
+        assert {row.get('n', 2) for row in answer.data} == {2}
+
+
+def test_the_keys_of_the_rows_themselves_are_those_that_the_text_lets_through(deeds: Any):
+    """What the advisory tells an app that cannot upgrade: read the rows, not `values_list()`, which leaves the owner's
+    join out. Catches advice that shows another owner's rows."""
+    owner = deeds.objects.order_by('pk').first().owner
+    rows = deeds.objects.select_related('owner').order_by('creator__name')
+    rows = rows.extra(where=[f'{_OWNER} = %s'], params=[owner.name])  # noqa: S610  # the app's own SQL
+    kept = deeds.objects.filter(pk__in=[row.pk for row in rows])
+    right = set(deeds.objects.filter(owner=owner).values_list('pk', flat=True))
+    assert set(kept.values_list('pk', flat=True)) == right
+
+
+def test_sql_text_that_names_a_table_the_queryset_does_not_join_is_an_error_as_in_django(deeds: Any):
+    """PRD-J1: Django alone fails on it. Catches the text answered by a join of the table's own column."""
+    from django.db import DatabaseError
+    from django.db import transaction
+    from django.db.models import IntegerField
+    from sqlalchemy.exc import DBAPIError
+
+    name = app().Author.objects.order_by('id')[0].name
+    rows = _written(deeds.objects.all(), name, 'extra')
+    with pytest.raises(DatabaseError), transaction.atomic():
+        _ = list(rows)
+    table = django_table(deeds, [Column('id'), Column('by', field='creator__name')])
+    with pytest.raises((DBAPIError, DatabaseError)), transaction.atomic():
+        table.fetch_sync(every('id', 'by'), _written(deeds.objects.all(), name, 'extra'))
+    # a column of SQL text names the rows' own table, which then cannot get another name
+    twice = {'twice': orm().RawSQL('dtb_test_dj_deed.id * 2', [], output_field=IntegerField())}
+    table = django_table(deeds, [Column('id'), Column('by', field='creator__name'), Column('twice')], annotations=twice)
+    with pytest.raises((DBAPIError, DatabaseError)), transaction.atomic():
+        table.fetch_sync(every('id', 'by', 'twice'), _written(deeds.objects.all(), name, 'extra'))
+    joined = _written(deeds.objects.select_related('owner'), name, 'extra')
+    answer = table.fetch_sync(every('id', 'by', 'twice'), joined)
+    wanted = sorted(deeds.objects.filter(owner__name=name).values_list('pk', flat=True))
+    assert sorted((row['id'], row['twice']) for row in answer.data) == [(key, key * 2) for key in wanted]
+    # Django runs no SQL for none(), so nothing is wrong with it
+    assert table.fetch_sync(every('id'), _written(deeds.objects.none(), name, 'extra')).recordsTotal == 0
+
+
+def _sqlite_orders_by_no_outer_column() -> bool:
+    """Whether the tests run on a SQLite that finds no column of the statement around a subquery in the subquery's own
+    ORDER BY: 3.46.1 does not, 3.53.1 does."""
+    from django.db import connection
+
+    if connection.vendor != 'sqlite':
+        return False
+    inner = 'SELECT 1 FROM (SELECT 1 AS n) AS held ORDER BY around.k LIMIT 1'
+    try:
+        with sqlite3.connect(':memory:') as plain:
+            _ = plain.execute(f'SELECT ({inner}) FROM (SELECT 1 AS k) AS around')  # noqa: S608  # the test's own SQL
+    except sqlite3.OperationalError:
+        return True
+    return False
+
+
+@pytest.mark.parametrize('how', ['its order', 'its columns', 'a combined one'])
+def test_sql_text_of_a_subquery_reads_the_joins_of_the_queryset_around_it(deeds: Any, how: str):
+    """PRD-J1: text in a part of a subquery that is no condition of it names the owner of the row around it. Catches a
+    part of a query that is not looked into, where the text reads the creator, a column of the table."""
+    from django.db import DatabaseError
+    from django.db import transaction
+    from django.db.models import CharField
+    from django.db.models import Subquery
+
+    owner = app().Author.objects.order_by('id')[0].name
+    for name in ('first', 'second'):
+        app().Tag.objects.create(name=name, book=app().Book.objects.order_by('pk')[0])
+    tags, told = app().Tag.objects.filter(name__in=['first', 'second']), orm().RawSQL(_OWNER, [])
+    turned = orm().RawSQL(f'CASE WHEN {_OWNER} = %s THEN id ELSE -id END', [owner])
+    inner, value = {
+        'its order': (tags.order_by(turned).values('name')[:1], 'first'),
+        'its columns': (tags.extra(select={'told': _OWNER}).values('told')[:1], owner),  # noqa: S610  # the app's own SQL
+        'a combined one': (tags.filter(pk=0).values('name').union(tags.annotate(told=told).values('told')), owner),
+    }[how]
+    rows = deeds.objects.select_related('owner').annotate(told=Subquery(inner, output_field=CharField()))
+    wanted = sorted(deeds.objects.filter(owner__name=owner).values_list('pk', flat=True))
+    table = django_table(deeds, [Column('id'), Column('by', field='creator__name')])
+    if how == 'its order' and _sqlite_orders_by_no_outer_column():
+        # Django alone fails there too: the table hands its error on and shows no row
+        with pytest.raises(DatabaseError, match='no such column'), transaction.atomic():
+            _ = list(rows.filter(told=value))
+        with pytest.raises(DatabaseError, match='no such column'), transaction.atomic():
+            _ = table.fetch_sync(every('id', 'by'), rows.filter(told=value))
+        return
+    answer = table.fetch_sync(every('id', 'by'), rows.filter(told=value))
+    assert sorted(row['id'] for row in answer.data) == wanted
+
+
+def test_a_name_that_django_gives_a_column_is_refused_beside_sql_text(deeds: Any):
+    """PRD-J1: beside SQL text the keys are read by the names Django gives the columns, `col1` first. Catches another
+    column of that name read as the key, which shows other rows. Any other name answers."""
+    from django.db.models import Value
+
+    owner = app().Author.objects.order_by('id')[0]
+    limited = deeds.objects.select_related('owner').extra(where=[f'{_OWNER} = %s'], params=[owner.name])  # noqa: S610  # the app's own SQL
+    table = django_table(deeds, [Column('id'), Column('by', field='creator__name')])
+    for taken in ('col1', 'COL1'):  # one name to SQLite and MySQL
+        with pytest.raises(SchemaError, match='Give that column another name'):
+            table.fetch_sync(every('id', 'by'), limited.extra(select={taken: 'dtb_test_dj_deed.owner_id'}))  # noqa: S610
+    answer = table.fetch_sync(every('id', 'by'), limited.extra(select={'mine': 'dtb_test_dj_deed.owner_id'}))
+    assert answer.recordsTotal == deeds.objects.filter(owner=owner).count() == 2
+    wide = limited.annotate(**{f'n{at}': Value(at) for at in range(300)})  # more columns than CPython interns
+    assert table.fetch_sync(every('id', 'by'), wide).recordsTotal == 2
+
+
+def test_what_django_writes_itself_is_no_sql_text(django_configured: None):
+    """PRD-J1: an ordinary QuerySet keeps its plan. Catches one sent the slower way, by its keys."""
+    from django.db.models import Case
+    from django.db.models import Count
+    from django.db.models import Exists
+    from django.db.models import F
+    from django.db.models import FilteredRelation
+    from django.db.models import IntegerField
+    from django.db.models import OuterRef
+    from django.db.models import Q
+    from django.db.models import Value
+    from django.db.models import When
+    from django.db.models import Window
+    from django.db.models.expressions import Col
+    from django.db.models.functions import Coalesce
+    from django.db.models.functions import Concat
+    from django.db.models.functions import Lower
+    from django.db.models.functions import RowNumber
+    from django.db.models.functions import TruncDate
+
+    from datatables_backend._django.sql_text import expression_holds_text
+    from datatables_backend._django.sql_text import holds_sql_text
+
+    books, tags = app().Book.objects, app().Tag.objects
+    number: Any = F('id')
+    ordinary = [
+        books.select_related('author').filter(Q(title__icontains='a') | ~Q(price__gt=1)),
+        books.filter(pk__in=books.filter(author__name='x').values('pk')).order_by(Lower('title').desc()),
+        books.annotate(n=Count('tags', filter=Q(tags__name='t'), distinct=True)).filter(n__gt=0),
+        books.annotate(at=TruncDate('stamped'), both=Concat('title', Value(' '), 'author__name')).filter(at=None),
+        books.filter(Exists(tags.filter(book=OuterRef('pk')))),
+        books.annotate(twice=F('price') * 2 + 1, bits=F('id').bitand(3)).filter(twice__gt=3),
+        books.annotate(rank=Window(RowNumber(), order_by=F('title').asc())).filter(rank__lt=3),
+        books.annotate(kind=Case(When(price=None, then=Value('free')), default=Coalesce('title', Value('')))),
+        books.filter(stamped__date='2024-01-01', stamped__year=2024, title__regex='a').order_by('title', '-id'),
+        books.annotate(less=F('price') - 1, part=F('price') / 2, power=F('id') ** 2, rest=F('id') % 2).filter(less=1),
+        books.annotate(other=number.bitxor(1)).filter(other=1),
+        books.annotate(one=F('id').bitor(1), two=F('id').bitleftshift(1), half=F('id').bitrightshift(1)).filter(one=1),
+    ]
+    assert [str(rows.query) for rows in ordinary if holds_sql_text(rows.query)] == []
+    joined = FilteredRelation('author', condition=Q(author__name=orm().RawSQL('%s', ['x'])))
+    assert holds_sql_text(books.annotate(of=joined).filter(of__isnull=False).query)
+
+    class Ours(IntegerField):  # pyright: ignore[reportMissingTypeArgument]  # no generic when it runs
+        def get_placeholder(self, *_given: Any) -> str:
+            return '%s'
+
+    assert expression_holds_text(Col('book', cast('Any', Ours())))
+
+
+def test_what_the_advisory_says_to_write_for_sql_text_on_an_older_version_is_right(books: None):
+    """The remedy of GHSA-5gm9-f46w-397w for such a QuerySet: the keys read first, which 2.8.1 answered rightly too
+    (run there on 2026-12-24)."""
+    from django.db.models import Count
+
+    m = orm()
+    counted = django_table(app().Book, [Column('title'), Column('n')], annotations={'n': Count('tags__name')})
+    rows = m.Book.objects.filter(tags__name__isnull=False).extra(where=['dtb_test_dj_tag.name = %s'], params=['t1'])
+    mine = m.Book.objects.filter(pk__in=list(rows.values_list('pk', flat=True)))
+    wanted = [(book.title, book.tags.count()) for book in m.Book.objects.filter(tags__name='t1').order_by('title')]
+    assert [(row['title'], row['n']) for row in counted.fetch_sync(every('title', 'n'), mine).data] == wanted
+
+
+@pytest.mark.parametrize(
+    'kind', ['extra', 'raw', 'func', 'of-a-column', 'in-a-when', 'in-an-or', 'in-a-subquery', 'now']
+)
+def test_a_queryset_that_asks_the_session_shares_no_cache_entry(books: None, kind: str):
+    """PRD-C15: SQL text in a QuerySet, or a function of the database, wherever it stands and whatever it is given, may say who asks, and two users'
+    statements are then the same. Catches one user's total and list shown to the next. `Now()` asks nobody, and the
+    entry is kept."""
+    from django.db import connection
+    from django.db.models import Case
+    from django.db.models import Func
+    from django.db.models import IntegerField
+    from django.db.models import Q
+    from django.db.models import When
+    from django.db.models.functions import Now
+
+    asking = [1]
+    connection.ensure_connection()
+    if connection.vendor != 'sqlite':
+        pytest.skip('the function of the database is made on SQLite')
+    connection.connection.create_function('who_asks', -1, lambda *_given: asking[0])
+    asked = Func(function='who_asks', output_field=IntegerField())
+    m = orm()
+    rows = {
+        'extra': m.Book.objects.extra(where=['id <= who_asks()']),
+        'raw': m.Book.objects.filter(id__lte=m.RawSQL('who_asks()', [])),
+        'func': m.Book.objects.filter(id__lte=asked),
+        'of-a-column': m.Book.objects.filter(id__lte=Func('id', function='who_asks', output_field=IntegerField())),
+        'in-a-when': m.Book.objects.annotate(mine=Case(When(id__lte=asked, then=1), default=0)).filter(mine=1),
+        'in-an-or': m.Book.objects.filter(Q(id__lte=asked) | Q(id__gt=99)),
+        'in-a-subquery': m.Book.objects.filter(pk__in=m.Book.objects.extra(where=['id <= who_asks()'])),
+        'now': m.Book.objects.filter(stamped__lte=Now()),
+    }[kind]
+    table = django_table(
+        app().Book,
+        [Column('id'), Column('title', options=True)],
+        total_cache=TotalCache(60),
+        options_cache=OptionsCache(60),
+    )
+    params = every('id', 'title', search={'value': 'zzz'})
+    totals = []
+    for asking[0] in (1, 3):
+        answer = table.fetch_sync(params, rows)
+        totals.append((answer.recordsTotal, len((answer.columnControl or {}).get('title', []))))
+    assert (totals == [(1, 1), (3, 3)]) == (kind != 'now'), totals
+    if kind == 'now':
+        m.Book.objects.filter(stamped__isnull=False).delete()
+        assert table.fetch_sync(params, rows).recordsTotal == totals[0][0] > 0
+
+
+def test_a_wrapper_of_djangos_connection_shares_no_cache_entry(books: None):
+    """PRD-C15: an `execute_wrapper` of the app's adds the user's rows to each statement, after the key was made. Catches
+    one user's total shown to the next."""
+    from django.db import connection
+
+    if connection.vendor != 'sqlite':
+        pytest.skip('the wrapper is written for the SQL of SQLite')
+    table = django_table(app().Book, [Column('id')], total_cache=TotalCache(60))
+    books_named, last = f'"{app().Book._meta.db_table}"', [1]
+
+    def limited(execute: Any, sql: str, *given: Any) -> Any:
+        mine = f'(SELECT * FROM {books_named} WHERE id <= {last[0]}) AS {books_named}'  # noqa: S608  # the test's own
+        return execute(sql.replace(f'FROM {books_named}', f'FROM {mine}'), *given)
+
+    totals = []
+    for last[0] in (1, 3):
+        with connection.execute_wrapper(limited):
+            searched = every('id', column_search={'id': {'value': '1'}})
+            totals.append(table.fetch_sync(searched, orm().Book.objects.all()).recordsTotal)
+    assert totals == [1, 3]
+
+
+def test_a_method_replaced_on_djangos_connection_keeps_the_caches_out(books: None, monkeypatch: pytest.MonkeyPatch):
+    """PRD-C15: as an app may do to add the user's rows to each statement. Catches a total kept under it, which the next
+    user is shown; without it the total is kept."""
+    from django.db import connection
+
+    store = Store()
+    table = django_table(app().Book, [Column('id')], total_cache=store)
+    searched = every('id', column_search={'id': {'value': '1'}})
+    with monkeypatch.context() as patched:
+        patched.setattr(connection, 'cursor', connection.cursor)
+        table.fetch_sync(searched, orm().Book.objects.all())
+    assert store.puts == 0
+    table.fetch_sync(searched, orm().Book.objects.all())
+    assert store.puts == 1
+
+
+def test_a_value_django_refuses_in_a_full_text_query_shows_no_text(books: None):
+    """PRD-F50, PRD-E8: `isdigit()` holds for `4²`, which no number field takes. Catches Django's own error, whose message
+    shows what the user typed."""
+    from django.db.models import Q
+    from django.db.models import Value
+
+    table = django_table(
+        app().Book,
+        [Column('id'), Column('title')],
+        full_text_search=FullTextSearch(
+            lambda typed: (Q(pages=typed) if typed.isdigit() else Q(title=typed), Value(1.0))
+        ),
+    )
+    with pytest.raises(TypeError, match='ValueError') as refused:
+        table.fetch_sync(every('id'), orm().Book.objects.all(), query_text='4²')
+    assert '4²' not in str(refused.value)
+    assert refused.value.__suppress_context__
+
+
+def test_the_ways_to_filter_across_a_many_valued_relation_that_are_advised_limit_the_rows(relations: None):
+    """SPEC-J1.6: what docs/django.md and the messages advise instead of a join over a many-valued relation, the keys or an
+    `Exists()` over `OuterRef('pk')`, shows and counts the books of one tag. Without `OuterRef`, today's result, it
+    shows every book. Catches advice that is accepted and shows every row."""
+    m, table = orm(), django_table(app().Book, [Column('title'), Column('id')])
+    tagged = m.Tag.objects.filter(name='t1')
+    books = m.Book.objects
+    wanted = sorted(books.filter(tags__name='t1').values_list('title', flat=True))
+    everything = sorted(books.values_list('title', flat=True))
+    assert 0 < len(wanted) < len(everything)
+    for rows, shown in (
+        (books.filter(pk__in=tagged.values('book')), wanted),
+        (books.filter(m.Exists(tagged.filter(book=m.OuterRef('pk')))), wanted),
+        (books.filter(m.Exists(tagged)), everything),
+    ):
+        answer = table.fetch_sync(every('title'), rows)
+        assert (sorted(answered(answer)), answer.recordsTotal, answer.recordsFiltered) == (
+            shown,
+            len(shown),
+            len(shown),
+        )
 
 
 def test_a_path_two_columns_show_is_selected_for_each_under_a_window_filter(relations: None):
@@ -693,6 +1247,39 @@ def test_a_window_a_table_shows_is_counted_before_the_filter_on_it(
     assert answer.errorCode is None, answer.error
     assert [[row[name] for name in ('id', 'title', *shown)] for row in answer.data] == expected
     assert [row['again'] for row in answer.data] == [row['title'] for row in answer.data]
+
+
+@pytest.mark.skipif(DJANGO_VENDOR == 'mariadb', reason='MariaDB refuses a filter on an aggregate beside a window')
+@pytest.mark.parametrize(
+    ('grouped', 'queryset'),
+    [
+        pytest.param(
+            False, lambda rows: rows.annotate(n=count_of('tags')).filter(n__gte=0), id='a filter on its count'
+        ),
+        pytest.param(True, lambda rows: rows.annotate(n=count_of('author')), id='a table that aggregates'),
+    ],
+)
+def test_a_window_a_table_shows_counts_the_chosen_rows_of_a_grouped_queryset(
+    relations: None, grouped: bool, queryset: Callable[[Any], Any]
+):
+    """PRD-J1: a QuerySet grouped by an aggregate and filtered on a window function is read by its keys, so a window
+    the table shows numbers the chosen rows alone. Breaks when the table selects from the QuerySet as it is, which
+    numbers the rows before its filter."""
+    from django.db.models import Count
+    from django.db.models import F
+    from django.db.models import Window
+    from django.db.models.functions import RowNumber
+
+    book = app().Book
+    shown = {'age': Window(RowNumber(), order_by=F('id').asc())}
+    shown |= {'tagged': Count('tags')} if grouped else {}
+    rows = queryset(book.objects.all()).annotate(rank=place_of_each_author()).filter(rank=2)
+    chosen = sorted(row.pk for row in rows)
+    assert chosen and chosen[0] != min(book.objects.values_list('pk', flat=True))  # the case is real
+    table = django_table(book, [Column('id'), *(Column(name) for name in shown)], annotations=shown)
+    answer = table.fetch_sync(every('id', *shown), rows)
+    assert answer.errorCode is None, answer.error
+    assert [(row['id'], row['age']) for row in answer.data] == [(key, at) for at, key in enumerate(chosen, 1)]
 
 
 @pytest.mark.parametrize(
@@ -1089,7 +1676,7 @@ def test_a_queryset_that_repeats_rows_is_refused_naming_distinct_and_answers_eac
     keys = [row.pk for row in rows]  # the objects, as the app reads them (values_list would group otherwise)
     assert len(keys) > len(set(keys))  # the case is real: the ORM gives a row twice
     table = django_table(getattr(models, model), [Column('id'), Column('name' if model == 'Author' else 'title')])
-    with pytest.raises(SchemaError, match=r'(?s)(?=.*\.distinct\(\)).*Exists'):
+    with pytest.raises(SchemaError, match=r'(?s)(?=.*\.distinct\(\)).*Exists.*OuterRef'):
         table.fetch_sync(every('id', 'name' if model == 'Author' else 'title'), rows)
     answer = table.fetch_sync(every('id', 'name' if model == 'Author' else 'title'), rows.distinct())
     assert answered(answer) == sorted(set(keys))
@@ -1140,15 +1727,20 @@ def test_an_annotation_across_a_many_valued_relation_is_refused_and_an_aggregate
     book) is refused too."""
     from django.db.models import Count
     from django.db.models import F
+    from django.db.models import OuterRef
+    from django.db.models import Subquery
     from django.db.models.functions import Upper
 
     book = app().Book
     assert book.objects.annotate(tag=F('tags__name')).count() > book.objects.count()  # the case is real
-    for declared in (
+    refused: list[dict[str, Any]] = [
         {'tag': F('tags__name')},
         {'n': Count('tags'), 'tag': F('tags__name')},  # beside an aggregate, which groups by the tag
         {'n': Count('tags'), 'tag': Upper('tags__name')},  # inside an expression
-    ):
+        {'n': Count('tags'), 'tag': Subquery(app().Tag.objects.filter(pk=OuterRef('tags__pk')).values('name')[:1])},
+        {'n': Count('tags'), 'tag': app().Tag.objects.filter(pk=OuterRef('tags__pk')).values('name')[:1]},
+    ]
+    for declared in refused:
         with pytest.raises(SchemaError, match='tags'):
             tagged = django_table(book, [Column('id'), Column('tag')], annotations=declared)
             tagged.fetch_sync(every('id', 'tag'), book.objects.all())
@@ -1464,13 +2056,19 @@ def test_a_plain_request_carries_the_distance_column_as_none_on_every_row(vec_ro
         pytest.param(lambda table, rows: table.check_vector_search_sync(rows), id='check_vector_search_sync'),
     ],
 )
+@pytest.mark.parametrize('vendor', [None, 'mysql', 'oracle'], ids=['this-database', 'mysql', 'oracle'])
 def test_a_search_by_meaning_on_another_database_than_postgresql_is_refused_before_any_statement(
-    vec_rows: None, asks: Callable[[Any, Any], object]
+    vec_rows: None, asks: Callable[[Any, Any], object], vendor: str | None, monkeypatch: pytest.MonkeyPatch
 ):
     """PRD-D25: on the leg's database, unless it is PostgreSQL, a request with a query vector and the declaration check
     raise `SchemaError`, naming PostgreSQL and `SQLTable`, and send nothing. Catches a database that `SQLTable` searches
     by meaning (MariaDB, #649) reached through DjangoTable, which has no test there and answered with the database's own
-    error for a column that is no vector."""
+    error for a column that is no vector. A vendor named stands in for a database of it, whose name need not sort
+    after PostgreSQL's."""
+    from django.db import connections
+
+    if vendor is not None:
+        monkeypatch.setattr(connections['default'], 'vendor', vendor)
     item = app().VecItem
     table = django_table(item, [Column('id')], vector_search=VectorSearch('v', 3))
     sent: list[str] = []
@@ -1524,6 +2122,7 @@ def test_a_nearest_childs_columns_and_filter_django_takes_are_taken(
         pytest.param('Folder', 'leaves__embedding', 'keyed_leaves__label', id='a field across another relation'),
         pytest.param('Folder', 'leaves__embedding', 'leaves__linked', id='a relation that has no column'),
         pytest.param('Author', 'book__title', 'book__code', id='a text field that converts in Python'),
+        pytest.param('Author', 'book__title', 'book__tags', id='a many-to-many relation'),
     ],
 )
 def test_a_nearest_childs_column_the_table_cannot_show_is_refused_when_it_is_built(
@@ -1902,7 +2501,7 @@ CHILD_TEXT_REFUSALS = [
     pytest.param(('Book', 'nope'), words_in('title'), SchemaError, ('child_text', 'nope'), id='no field of the model'),
     pytest.param(('Author', 'profile'), words_in('city'), SchemaError, ('child_text', 'profile'), id='a reverse one-to-one'),
     pytest.param(('Book', 'notes'), words_in('text'), SchemaError, ('child_text', 'notes'), id='a GenericRelation'),
-    pytest.param(('Book', 'tags__book'), words_in('title'), SchemaError, ('child_text', 'tags__book'), id='two hops'),
+    pytest.param(('Book', 'tags__book'), words_in('title'), SchemaError, ('child_text', 'tags__book', 'several hops'), id='two hops'),
     pytest.param(('Book', 'tags'), max_of('name'), SchemaError, ('full_text_search',), id='an aggregate in the pair'),
     pytest.param(
         ('Book', 'tags'), words_in('title'), SchemaError, ('child_text', 'tags'), id="a pair over the row's own field"
@@ -2018,6 +2617,21 @@ def test_child_rows_that_name_a_parent_whose_key_the_model_does_not_share_are_re
 UNSAID = 'kiwi-unsaid-678'
 
 
+def test_a_query_that_takes_the_text_for_a_fields_name_raises_without_it(books: None):
+    """PRD-F50: Django's own message would show the user's text and every field of the model."""
+    from django.core.exceptions import FieldError
+
+    def query(text: str) -> tuple[Any, Any]:
+        return orm().Q(title=orm().F('title' if text != UNSAID else text)), orm().F('id')
+
+    table = django_table(app().Book, [Column('id')], full_text_search=words_search(query))
+    with pytest.raises(FieldError, match='names a field that Book does not have') as refused:
+        table.fetch_sync(every('id'), app().Book.objects.all(), query_text=UNSAID)
+    assert refused.value.__suppress_context__
+    assert 'price' not in str(refused.value)
+    assert UNSAID not in str(refused.value)
+
+
 @pytest.mark.parametrize(
     ('relation', 'refused'),
     [
@@ -2116,6 +2730,86 @@ def test_an_alias_whose_database_changes_is_answered_and_cached_as_the_database_
         connections['other'].close()
         settings['NAME'] = named
     assert answer.recordsTotal == book.objects.count()
+
+
+@pytest.mark.parametrize(
+    ('name', 'options', 'shared'),
+    [
+        ('books', {}, True),
+        ('books', {'timeout': 9}, True),
+        (
+            'books',
+            dict.fromkeys(
+                (
+                    'transaction_mode',
+                    'isolation_level',
+                    'charset',
+                    'collation',
+                    'sql_mode',
+                    'use_unicode',
+                    'sslmode',
+                    'ssl_mode',
+                    'connect_timeout',
+                    'client_encoding',
+                    'application_name',
+                    'server_side_binding',
+                    'pool',
+                    'service',
+                    'passfile',
+                    'assume_role',
+                ),
+                False,
+            ),
+            True,
+        ),
+        ('books', {'init_command': "SET @pin = 'hunter2'"}, False),
+        (':memory:', {}, False),
+        ('file:books?mode=memory&cache=shared', {}, False),
+    ],
+)
+def test_the_settings_of_an_alias_stand_in_a_shared_key_only_where_they_are_plain(
+    books: None, monkeypatch: pytest.MonkeyPatch, name: str, options: dict[str, Any], shared: bool
+):
+    """PRD-C15: catches a digest of a secret in a key that a store shares, by which a guess at it can be tried: two
+    processes then make one key of it. Or two databases in memory taken for one. Those with plain settings share."""
+    from django.db import connections
+
+    from datatables_backend._django import connection
+
+    store, book = Store(), app().Book
+    table = django_table(book, [Column('id')], total_cache=store)
+    searched = every('id', column_search={'id': {'value': '1'}})
+    monkeypatch.setitem(connections['default'].settings_dict, 'OPTIONS', options)
+    monkeypatch.setitem(connections['default'].settings_dict, 'NAME', name)  # the open connection stays
+    for process in ('one', 'two'):
+        monkeypatch.setattr(connection, '_ENGINES', {})
+        monkeypatch.setattr(connection, '_PROCESS', process, raising=False)
+        table.fetch_sync(searched, book.objects.all(), cache_namespace='books')
+    assert store.puts == (1 if shared else 2)
+
+
+def test_two_aliases_under_one_namespace_share_no_total(other_books: None):
+    """PRD-C15: an app with a database for each tenant, chosen by a router or `using()`, that names one `cache_namespace`.
+    Catches one tenant's total shown to the next."""
+    book = app().Book
+    table = django_table(book, [Column('id')], total_cache=TotalCache(ttl=60))
+    searched = every('id', column_search={'id': {'value': '1'}})
+    totals = [
+        table.fetch_sync(searched, book.objects.using(alias).all(), cache_namespace='books').recordsTotal
+        for alias in ('default', 'other')
+    ]
+    assert totals == [book.objects.count(), 2]
+    assert totals[0] != 2
+
+
+def test_the_log_of_an_unused_cache_names_the_models_table(books: None, caplog: pytest.LogCaptureFixture):
+    """PRD-C15: catches one name for every model, so that only the first of an app's tables is ever told of."""
+    book = app().Book
+    table = django_table(book, [Column('id')], total_cache=TotalCache(ttl=60))
+    where = ['of_nobody_known(1) = 1']
+    with pytest.raises(Exception, match='of_nobody_known'):  # the database has no such function: told before it runs
+        table.fetch_sync(every('id'), book.objects.extra(where=where))  # noqa: S610  # the app's own SQL
+    assert [each.__dict__['table'] for each in caplog.records if 'asked' in each.__dict__] == [book._meta.db_table]
 
 
 def test_shared_caches_keep_the_totals_and_lists_of_two_databases_apart(other_books: None):
@@ -2376,6 +3070,35 @@ def test_an_aggregate_annotation_counts_on_the_querysets_own_database(books: Non
     assert answer.data == [{'title': 'Plain there', 'tag_count': 3}]
 
 
+@pytest.mark.skipif(DJANGO_VENDOR != 'sqlite', reason="SQLite's in-memory aliases hold the database in another zone")
+def test_rows_selected_by_key_are_read_in_the_zone_of_the_querysets_database(
+    books: None, monkeypatch: pytest.MonkeyPatch
+):
+    """SPEC-J1.10: a database of another alias whose `TIME_ZONE` is not the default's, read by the QuerySet's keys.
+    Breaks when the statement is written for the default database, which converts the stored times from its own zone
+    and shows another day."""
+    from django.db import connections
+    from django.db.models import Count
+    from django.db.models.functions import TruncDate
+
+    alias, models = IN_MEMORY[0], app()
+    monkeypatch.setitem(connections[alias].settings_dict, 'TIME_ZONE', 'America/Adak')
+    for derived in ('timezone', 'timezone_name'):  # Django derives both from TIME_ZONE once
+        monkeypatch.delitem(connections[alias].__dict__, derived, raising=False)
+    try:
+        recreate_tables(alias)
+        there = models.Book.objects.using(alias)
+        book = there.create(title='Plain there', stamped=datetime(2024, 3, 5, 8, 0, tzinfo=UTC))
+        book.tags.add(models.Tag.objects.using(alias).create(name='t1'))
+        shown = {'day': TruncDate('stamped'), 'tag_count': Count('tags')}
+        table = django_table(models.Book, [Column('id'), Column('day'), Column('tag_count')], annotations=shown)
+        answer = table.fetch_sync(every('id', 'day', 'tag_count'), there.filter(tags__name='t1').distinct())
+        assert answer.data == [{'id': book.pk, 'day': date(2024, 3, 5), 'tag_count': 1}]
+    finally:
+        for derived in ('timezone', 'timezone_name'):
+            connections[alias].__dict__.pop(derived, None)
+
+
 @ON_POSTGRESQL_ONLY
 def test_rows_selected_by_key_carry_no_default_order_of_the_model(books: None):
     """SPEC-J1.12 (#524): where the table selects the QuerySet's rows by key (a `DISTINCT ON` QuerySet), the model's
@@ -2414,6 +3137,39 @@ def test_a_literal_with_a_colon_in_the_querysets_own_sql_finds_what_django_finds
     assert expected
     answer = django_table(book, [Column('title')]).fetch_sync(every('title'), queryset)
     assert sorted(answered(answer)) == expected
+
+
+def _template(column: str) -> Any:
+    from django.db.models import Func
+
+    return Func(template=column)
+
+
+def _last_first(column: str) -> Any:
+    """An author's later book before the others, by a condition whose value is SQL text."""
+    from django.db.models import Case
+    from django.db.models import When
+
+    later = f"CASE WHEN {column} > '2024-01-02' THEN dtb_test_dj_book.title ELSE '' END"
+    return Case(When(orm().Q(title=orm().RawSQL(later, [])), then=0), default=1)  # the app's own SQL
+
+
+@ON_POSTGRESQL_ONLY
+@pytest.mark.parametrize('how', ['raw', 'template', 'extra', 'in a case'])
+def test_distinct_on_keeps_the_rows_that_an_order_in_sql_text_picks(books: None, how: str):
+    """PRD-J1: a view of each author's newest book, whose order is SQL text. Catches the QuerySet put into another, where
+    Django renames its table and the text reads the outer one: another book of the author is then shown."""
+    column, books_ = 'dtb_test_dj_book.published', app().Book.objects
+    ordered = {
+        'raw': lambda: books_.order_by('author', orm().RawSQL(column, []).desc()),
+        'template': lambda: books_.order_by('author', _template(column).desc()),
+        'extra': lambda: books_.extra(order_by=['author_id', f'-{column}']),
+        'in a case': lambda: books_.order_by('author', _last_first(column)),
+    }[how]()
+    queryset = ordered.distinct('author')
+    expected = sorted(queryset.values_list('pk', flat=True))
+    assert expected != sorted(books_.order_by('author', 'published').distinct('author').values_list('pk', flat=True))
+    assert sorted(answered(books_table().fetch_sync(every(*NAMES), queryset))) == expected
 
 
 @ON_POSTGRESQL_ONLY

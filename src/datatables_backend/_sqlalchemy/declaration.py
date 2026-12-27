@@ -36,11 +36,10 @@ from .._plan import check_name
 from .._plan import declared_key
 from .._plan import one_backend
 from ..protocol import SchemaError
+from .shared_names import QUERY_TEXT
 from .stored import Expr
 from .stored import sql_type_name
 from .stored import stored_type
-from .vector import QUERY_TEXT
-from .vector import TextQuery
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -50,6 +49,7 @@ if TYPE_CHECKING:
     from ..columns import Column
     from ..columns import ColumnType
     from ..columns import VectorSearch
+    from .vector import TextQuery
 
 #: A base filter or a scope: an expression (a mapped class's attribute too), or SQL text in ``text()``, which
 #: SQLAlchemy reads as a condition
@@ -121,15 +121,19 @@ def check_source(source: object) -> FromClause:
     given = f'the class {source.__name__}' if isinstance(source, type) else type(source).__name__
     name = source.__name__ if isinstance(source, type) else 'Model'
     raise TypeError(
-        f'source must be a table, a join or a subquery, not {given}: pass a mapped class as {name}.__table__ and a '
-        'select() as select(...).subquery().'
+        f'source must be a table, a join or a subquery, not {given}: pass a mapped class as select({name}).subquery() '
+        f'and a select() as select(...).subquery(). {name}.__table__ also holds the rows of other classes that share '
+        'the table (single-table inheritance) and those that a with_loader_criteria() of the session leaves out.'
     )
 
 
 def check_base_filter(base_filter: object) -> Limit | None:
     """``base_filter``, a SQL expression (SQL text in ``text()`` too) or None. SQLAlchemy refuses plain text, a table
-    or a ``select()`` only when a statement runs it, which is a user's request, so they are refused here."""
-    if base_filter is None or isinstance(base_filter, SQLColumnExpression | TextClause):  # an ORM attribute too
+    or a ``select()`` only when a statement runs it, which is a user's request, so they are refused here; ``True`` by
+    ``check_limit``, as a scope."""
+    if (
+        base_filter is None or base_filter is True or isinstance(base_filter, SQLColumnExpression | TextClause)
+    ):  # an ORM attribute too
         return cast('Limit | None', base_filter)
     raise TypeError(
         f'base_filter must be a SQL expression, not {type(base_filter).__name__}: build it from the columns '

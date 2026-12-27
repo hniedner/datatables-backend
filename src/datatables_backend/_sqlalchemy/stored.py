@@ -3,6 +3,9 @@ the expression types the other modules read."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from collections.abc import Mapping
+from itertools import chain
 from typing import TYPE_CHECKING
 from typing import cast
 
@@ -20,7 +23,7 @@ from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator
 
     from sqlalchemy.engine import Dialect
 
@@ -34,7 +37,35 @@ type RowsSelect = Select[*tuple[object, ...]]
 
 def impl_of(declared: TypeEngine[object]) -> TypeEngine[object]:
     """The type ``declared`` stores: a ``TypeDecorator``'s own, else itself."""
-    return cast('TypeEngine[object]', declared.impl_instance) if isinstance(declared, TypeDecorator) else declared
+    while isinstance(declared, TypeDecorator):  # one may decorate another
+        declared = cast('TypeEngine[object]', declared.impl_instance)
+    return declared
+
+
+def types_within(kind: object) -> Iterator[TypeEngine[object]]:
+    """``kind`` and every type inside it, whatever it calls them: a decorator's, a variant's for each database, an
+    array's items', those of a list of tuples."""
+    seen, waiting = set[int](), [kind]
+    while waiting:
+        each = waiting.pop()
+        if isinstance(each, TypeEngine) and id(cast('object', each)) not in seen:
+            seen.add(id(cast('object', each)))
+            yield cast('TypeEngine[object]', each)
+            waiting.extend(chain.from_iterable(map(_listed, vars(cast('object', each)).values())))
+
+
+def _listed(held: object) -> Iterable[object]:
+    """What an attribute of a type holds, in a list or a mapping or by itself."""
+    if isinstance(held, Mapping):
+        return cast('Mapping[object, object]', held).values()
+    return cast('Iterable[object]', held) if isinstance(held, list | tuple) else (held,)
+
+
+def defines(kind: TypeEngine[object], methods: frozenset[str]) -> bool:
+    """Whether a class of the app's in ``kind``, at any depth, defines one of ``methods``."""
+    classes = chain.from_iterable(type(each).__mro__ for each in types_within(kind))
+    written = (each for each in classes if not each.__module__.startswith(('sqlalchemy.', 'sqlmodel.')))
+    return any(not methods.isdisjoint(vars(each)) for each in written)
 
 
 def as_variant(column: Expr, dialect: Dialect) -> Expr:

@@ -15,14 +15,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import Column as SQLColumn
+from sqlalchemy import Select
+from sqlalchemy import Table
 from sqlalchemy import create_engine
 from sqlalchemy import event
+from sqlalchemy import select
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import async_scoped_session
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import scoped_session
 from sqlalchemy.orm import sessionmaker
@@ -106,6 +111,89 @@ def test_a_cache_answers_every_source_as_no_cache_does(database: tuple[Path, Eng
                 expected = answer(plain.fetch_sync(params, source))
             with _opened(SYNC_SOURCES[kind](engine, mapped)) as source:
                 assert answer(cached.fetch_sync(params, source)) == expected, (kind, mapped, body)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Person(Base):
+    __table__ = Table(
+        'dtb_test_people', Base.metadata, *(SQLColumn(c.name, c.type, primary_key=c.primary_key) for c in people.c)
+    )
+
+
+@pytest.mark.parametrize('by', ['mapper', 'statement'])
+def test_a_cache_follows_a_session_that_chooses_the_database_by_what_it_is_asked(
+    database: tuple[Path, Engine], by: str
+):
+    """PRD-C15: a session of the app's sends a mapped class, or any `select()`, to the database of the tenant and all
+    else to a shared one (SQLAlchemy's custom vertical partitioning). Catches the key read from the shared one, which
+    gives the second tenant the total and the lists of the first."""
+    _, engine = database
+    tenants = {False: engine, True: engine.execution_options(**OTHER)}
+
+    class Routed(Session):
+        def get_bind(self, mapper: Any = None, *, clause: Any = None, **_kw: Any) -> Any:
+            chosen = mapper is not None if by == 'mapper' else isinstance(clause, Select)
+            return tenants[self.info['mapped']] if chosen else engine
+
+    source = select(Person).subquery('persons') if by == 'mapper' else people
+    cached = SQLTable(source, COLUMNS, total_cache=TotalCache(ttl=60), options_cache=OptionsCache(ttl=60))
+    totals = []
+    for body in REQUESTS:
+        for mapped in (False, True):
+            with Routed(info={'mapped': mapped}) as session:
+                response = cached.fetch_sync(request('id', 'name', 'team', **body), session)
+            with Session(tenants[mapped]) as session:
+                assert answer(response) == answer(
+                    SQLTable(people, COLUMNS).fetch_sync(request('id', 'name', 'team', **body), session)
+                )
+            totals.append(response.recordsTotal)
+    assert totals == [5, 1, 5, 1]
+
+
+def test_a_session_that_chooses_the_database_by_the_mapper_is_asked_with_it(database: tuple[Path, Engine]):
+    """PRD-C15: a session of the app's finds a mapped class's database by its mapper alone. Catches a connection of a
+    cache key asked for without it, so that a request reaches for a database none of its statements runs on."""
+    path, engine = database
+    down = create_engine(f'sqlite:///{path / "gone" / "main.db"}')
+
+    class ByMapper(Session):
+        def get_bind(self, mapper: Any = None, **_kw: Any) -> Any:
+            return down if mapper is None else engine
+
+    cached = SQLTable(select(Person).subquery(), [Column('id')], total_cache=TotalCache(ttl=60))
+    with ByMapper() as session:
+        assert cached.fetch_sync(request('id'), session).recordsTotal == 5
+
+
+def _filled(path: Path, held: int) -> Any:
+    """An async engine of a SQLite file that holds the first ``held`` people."""
+    engine = create_engine(f'sqlite:///{path}')
+    with engine.begin() as connection:
+        people.metadata.create_all(connection)
+        connection.execute(people.insert(), ROWS[:held])
+    engine.dispose()
+    return create_async_engine(f'sqlite+aiosqlite:///{path}')
+
+
+async def test_a_cache_follows_an_async_session_that_chooses_the_database(tmp_path: Path):
+    """PRD-C15: as above, through an `AsyncSession` over two databases. Catches the key read from the shared one."""
+    engines = {name: _filled(tmp_path / f'{name}.db', held) for name, held in (('shared', 1), ('one', 3), ('two', 2))}
+
+    class Routed(Session):
+        def get_bind(self, mapper: Any = None, *, clause: Any = None, **_kw: Any) -> Any:
+            return engines[self.info['tenant'] if isinstance(clause, Select) else 'shared'].sync_engine
+
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60), options_cache=OptionsCache(ttl=60))
+    totals = []
+    for tenant in ('one', 'two', 'one'):
+        async with AsyncSession(sync_session_class=Routed, info={'tenant': tenant}) as session:
+            totals.append((await cached.fetch(request('id', search={'value': '1'}), session)).recordsTotal)
+    for engine in engines.values():
+        await engine.dispose()
+    assert totals == [3, 2, 3]
 
 
 @asynccontextmanager

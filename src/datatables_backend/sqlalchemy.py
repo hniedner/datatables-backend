@@ -32,6 +32,7 @@ from sqlalchemy import Table
 from sqlalchemy import and_
 from sqlalchemy import asc
 from sqlalchemy import desc
+from sqlalchemy import exists
 from sqlalchemy import func
 from sqlalchemy import literal
 from sqlalchemy import not_
@@ -44,7 +45,8 @@ from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import FromClause
 from sqlalchemy.sql import Select
-from sqlalchemy.sql.elements import TextClause  # noqa: TC002  # run time, as Column
+from sqlalchemy.sql.elements import ClauseElement
+from sqlalchemy.sql.elements import TextClause  # run time, as Column
 
 from ._lists import MAX_OPTIONS
 from ._lists import Listing
@@ -96,12 +98,18 @@ from ._sqlalchemy.exact import exact_draw
 from ._sqlalchemy.exact import exact_engine
 from ._sqlalchemy.exact import in_keys
 from ._sqlalchemy.exact import incapable
-from ._sqlalchemy.exact import server_unknown
-from ._sqlalchemy.exact import unanswered
+from ._sqlalchemy.exact import refuse_unanswered
 from ._sqlalchemy.inside import Probed
+from ._sqlalchemy.inside import called
 from ._sqlalchemy.inside import seen_inside
+from ._sqlalchemy.joined_limits import grouped
+from ._sqlalchemy.joined_limits import set_apart
+from ._sqlalchemy.known import unknown_part
 from ._sqlalchemy.limits import check_limit
+from ._sqlalchemy.limits import joined_by
 from ._sqlalchemy.limits import own_tables
+from ._sqlalchemy.limits import plain_element
+from ._sqlalchemy.limits import refuse_a_table_tied
 from ._sqlalchemy.lists import Counts
 from ._sqlalchemy.lists import Held
 from ._sqlalchemy.lists import Listed
@@ -112,6 +120,7 @@ from ._sqlalchemy.nearest import Shown
 from ._sqlalchemy.nearest import check_child_key
 from ._sqlalchemy.nearest import fields_statement
 from ._sqlalchemy.nearest import shown_fields
+from ._sqlalchemy.open_text import refuse_open_text
 from ._sqlalchemy.pgvector import check_scans
 from ._sqlalchemy.pgvector import distance
 from ._sqlalchemy.pgvector import fresh_condition
@@ -121,9 +130,15 @@ from ._sqlalchemy.ranked import ranked_key
 from ._sqlalchemy.running import AsyncSQL
 from ._sqlalchemy.running import SyncSQL
 from ._sqlalchemy.running import Waits
+from ._sqlalchemy.running import connected
 from ._sqlalchemy.running import dialect_of
+from ._sqlalchemy.running import is_shown_alike
 from ._sqlalchemy.running import note_untested
 from ._sqlalchemy.running import statements_key
+from ._sqlalchemy.shared_names import NEAREST_KEYS
+from ._sqlalchemy.shared_names import QUERY_TEXT
+from ._sqlalchemy.shared_names import named_apart
+from ._sqlalchemy.shared_names import refuse_shared_names
 from ._sqlalchemy.stored import Expr
 from ._sqlalchemy.stored import RowsSelect
 from ._sqlalchemy.stored import as_stored
@@ -132,9 +147,7 @@ from ._sqlalchemy.stored import impl_of
 from ._sqlalchemy.stored import sql_type_name
 from ._sqlalchemy.stored import stored_type
 from ._sqlalchemy.vector import LOST_ROWS
-from ._sqlalchemy.vector import NEAREST_KEYS
 from ._sqlalchemy.vector import PROBE_ROWS
-from ._sqlalchemy.vector import QUERY_TEXT
 from ._sqlalchemy.vector import Filtered
 from ._sqlalchemy.vector import Indexed
 from ._sqlalchemy.vector import Nearest
@@ -163,6 +176,7 @@ from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import drive
 from .cache import lists_of
+from .cache import note_uncached
 from .cache import require_sync_store
 from .cache import stored_total
 from .columns import Column  # noqa: TC001  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
@@ -240,7 +254,9 @@ class _Child:
         if not isinstance(self.source, FromClause):  # pyright: ignore[reportUnnecessaryIsInstance]  # an app's mistake
             raise TypeError(
                 f'{name} source must be a table, a join or a subquery, not {type(self.source).__name__}: pass '
-                'the child table, a mapped class as Model.__table__.'
+                'the child table, or a mapped class as select(Model).subquery(). Its Model.__table__ also holds the '
+                'rows of other classes that share the table (single-table inheritance) and those that a '
+                'with_loader_criteria() of the session leaves out.'
             )
         if not isinstance(self.parent_key, str):  # pyright: ignore[reportUnnecessaryIsInstance]  # an app's mistake
             raise TypeError(
@@ -368,7 +384,9 @@ class SQLTable:
     """A DataTables view of a SQL table, join or subquery. Build it once; ``fetch`` answers each request.
 
     Args:
-        source: The rows: a ``Table``, a mapped class's ``__table__``, a join or a subquery.
+        source: The rows: a ``Table``, a join or a subquery; of a mapped class ``select(Model).subquery()``, or its
+            ``__table__``, which holds the rows of every class that shares it and those that a
+            ``with_loader_criteria()`` of the session leaves out.
         columns: The columns the client may see, search and sort on; nothing else is selected.
         unique_key: The name of a declared column, or of several, whose values are unique for every row: the
             tie-breaker of every order, in place of the primary key. Without it, a source must have a primary key,
@@ -561,11 +579,8 @@ class SQLTable:
                 engine), or on Oracle through SQLAlchemy's cx_Oracle dialect; after every mistake above.
         """
         waits = AsyncSQL(source, self._source, check_cache_namespace(cache_namespace))
-        text = self._query_text(query_text, ranked, source)
-        vector = self._query_vector(query_vector, ranked, source)
-        keys = self._ranked(ranked, source)
         _ = check_limit(self._joined, scope, 'scope')
-        return await self._fetch(params, waits, scope, (keys, vector, text))
+        return await self._fetch(params, waits, scope, (ranked, query_vector, query_text))
 
     def fetch_sync(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
@@ -591,11 +606,8 @@ class SQLTable:
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
         waits = SyncSQL(source, self._source, check_cache_namespace(cache_namespace))
-        text = self._query_text(query_text, ranked, source)
-        vector = self._query_vector(query_vector, ranked, source)
-        keys = self._ranked(ranked, source)
         _ = check_limit(self._joined, scope, 'scope')
-        return drive(self._fetch(params, waits, scope, (keys, vector, text)))
+        return drive(self._fetch(params, waits, scope, (ranked, query_vector, query_text)))
 
     async def check_vector_search(self, source: AsyncSource) -> bool:
         """Check, on an ``AsyncSession`` or ``AsyncConnection``, that the database can answer the table's
@@ -637,63 +649,56 @@ class SQLTable:
         vectors = self._vectors, () if self._child else self._tie_breakers
         return drive(check_vector(SyncSQL(source, self._source), self._vector_search, vectors))
 
-    def _query_vector(self, vector: object, ranked: object, source: AsyncSource | SyncSource) -> Query | None:
-        """The app's query vector as floats, with the table's declaration (PRD-F49): the app's mistakes first, the
-        vector's and then the key column's, so that its own tests on SQLite find them, and then what the database
-        cannot answer (PRD-D25, ``unanswered``)."""
+    def _beside_the_request(
+        self, ranked: object, vector: object, text: object, dialect: Dialect
+    ) -> tuple[Query | None, str | None]:
+        """The app's query vector as floats, with the table's declaration (PRD-F49), and its query text, alone or beside
+        the vector (PRD-F50): the app's mistakes first, so that its own tests on SQLite find them, and then what the
+        database cannot answer, as far as its ``dialect`` alone tells (PRD-D25, ``refuse_unanswered``). The user's
+        mistakes are answered (``_statements``)."""
+        read = read_query_text(text, declared=self._full_text is not None, ranked=ranked is not None)
         if vector is None:
-            return None
+            return None, read
         checked = query_vector(vector, self._vector_search, ranked=ranked is not None)
-        dialect = dialect_of(source, self._source)
-        _ = ranked_key(ranked_key_column(self._tie_breakers, 'query_vector'), dialect, 'query_vector')
-        if not server_unknown(dialect):  # else ``_refused_on_connection``, once a connection tells the server
-            _refuse(dialect, checked)
-        return checked
+        refuse_unanswered(dialect, checked[0], subject='query_vector')
+        return checked, read
 
-    async def _refused_on_connection(self, waits: Waits, vector: Query | None) -> None:
-        """A query vector on MySQL's dialect before its first connection (``server_unknown``): the connection, which
-        tells a MariaDB server from MySQL, and then what ``_query_vector`` left, what the database cannot answer, before
-        any statement."""
-        if vector is None:
-            return
-        if server_unknown(dialect_of(waits.source, self._source)):
-            _ = await waits.running(self._source)
-        # also where the server is known by now: another request may have connected since ``_query_vector`` looked
-        _refuse(dialect_of(waits.source, self._source), vector)
-
-    def _query_text(self, text: object, ranked: object, source: AsyncSource | SyncSource) -> str | None:
-        """The app's query text, alone or fused with its query vector (PRD-F50): the app's mistakes raise here, before
-        the vector's dialect is checked, so that an app's tests on SQLite find them, the key column's included, which
-        the rows it keeps are read back by (``RankedKey``); the user's are answered (``_statements``)."""
-        declared = self._full_text is not None
-        read = read_query_text(text, declared=declared, ranked=ranked is not None)
-        if read is not None:
-            _ = ranked_key(
-                ranked_key_column(self._tie_breakers, 'query_text'), dialect_of(source, self._source), 'query_text'
-            )
-        return read
-
-    def _ranked(self, ranked: object, source: AsyncSource | SyncSource) -> tuple[object, ...] | None:
-        """The app's ranked list, each key once in the form the rows are ranked by on the source's database
-        (PRD-F48, ``RankedKey``)."""
+    def _with_keys(self, ranked: object, query: tuple[Query | None, str | None], dialect: Dialect) -> _Beside:
+        """What comes beside the request, once the database is connected, which the key column's type is read for: the
+        app's ranked list, each key once in the form the rows are ranked by there (PRD-F48, ``RankedKey``), and
+        ``query``, whose rows are read back by the same key."""
+        for name, given in (('query_text', query[1]), ('query_vector', query[0])):
+            if given is not None:
+                _ = ranked_key(ranked_key_column(self._tie_breakers, name), dialect, name)
+        if query[0] is not None:
+            refuse_unanswered(dialect, query[0][0], subject='query_vector')
         if ranked is None:
-            return None
-        column = ranked_key_column(self._tie_breakers)
-        return ranked_keys(ranked, ranked_key(column, dialect_of(source, self._source)).key)
+            return None, *query
+        return ranked_keys(ranked, ranked_key(ranked_key_column(self._tie_breakers), dialect).key), *query
 
-    async def _fetch(self, params: DTParams, waits: Waits, scope: Limit | None, beside: _Beside) -> DTResponse:
+    @cached_property
+    def _child_sources(self) -> tuple[FromClause, ...]:
+        """What the library joins to the source (``ChildVectors``, ``ChildText``), each a table or a subquery of the
+        app's."""
+        return tuple(child.source for child in (self._child, self._child_text) if child is not None)
+
+    async def _fetch(
+        self, params: DTParams, waits: Waits, scope: Limit | None, given: tuple[object, object, object]
+    ) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each statement runs through ``waits``. Beside the request come
-        the app's ranked list, its query vector and its query text."""
-        await self._refused_on_connection(waits, beside[1])
-        dialect = dialect_of(waits.source, self._source)
+        the app's ranked list, its query vector and its query text, as ``given``."""
+        query = self._beside_the_request(*given, dialect_of(waits))
+        dialect = await connected(waits)
+        beside = self._with_keys(given[0], query, dialect)
         note_untested(dialect)
         if beside[1] is not None and (refusal := await incapable(waits, dialect, subject='query_vector')) is not None:
             raise SchemaError(refusal)
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
+        waits.unknown = unknown_part((self._base_filter, scope), own_tables(self._source))
         try:
             statements = self._statements(params, dialect, scope, lists, beside)
         except InvalidFilterError as found:
-            plain = self._plain(lists.columns(refused=True), scope, dialect)
+            plain = self._of_refused(lists.columns(refused=True), scope, dialect)
             return await self._with_lists(refused(params, found), waits, lists, plain, {})
         total, counted, drawn = await self._counts(waits, statements)
         filtered, bounded = bounded_count(counted, self._bound, filters=not statements.unfiltered)
@@ -762,7 +767,7 @@ class SQLTable:
         nearest = cast('Nearest', statements.nearest)
         window = draw_window(drawn, nearest.window, by_rank=True)
         taken = draw_window(drawn, nearest.window, by_rank=nearest.by_rank)
-        result = await waits.execute(page.params({NEAREST_KEYS: self._bound_keys(waits, taken)}))
+        result = await waits.execute(page, {NEAREST_KEYS: self._bound_keys(waits, taken)})
         read = result.all()
         if nearest.by_rank:
             read = ranked_rows(read, window, lambda row: row[-1])
@@ -780,12 +785,12 @@ class SQLTable:
         if fields is None or not rows:
             return rows
         keys = [row[-1] for row in read]
-        found = (await waits.execute(fields.params({NEAREST_KEYS: self._bound_keys(waits, keys)}))).all()
+        found = (await waits.execute(fields, {NEAREST_KEYS: self._bound_keys(waits, keys)})).all()
         return cast('Shown', self._shown).filled_all(rows, keys, found)
 
     def _bound_keys(self, waits: Waits, keys: Sequence[object]) -> list[object]:
         """``keys``, a draw's, as a statement binds them (``bound_keys``: on Oracle padded)."""
-        return bound_keys(dialect_of(waits.source, self._source), keys)
+        return bound_keys(waits.dialect, keys)
 
     def _named(self, read: Sequence[Sequence[object]]) -> list[dict[str, object]]:
         """The rows ``read``, each its declared columns' values and then its key, as rows by the columns' names."""
@@ -814,7 +819,7 @@ class SQLTable:
         ranked, vector, text = beside
         mistakes = Mistakes()
         request = plan(params, self._columns, self._describe, mistakes, ranked)
-        limits = self._limits(scope)
+        limits = self._limits(scope, dialect)
         limited = select(*(self._sql(column).label(column.name) for column in self._columns)).select_from(self._source)
         filters = self._filters(request, limits, limited.where(*limits), dialect, mistakes)
         with mistakes.part():
@@ -827,11 +832,11 @@ class SQLTable:
         length = params.max_length if all_rows else params.length
         length = bounded_length(length, params.start, self._bound, filters=narrows)
         page, ranking, nearest = self._page_of(filters, dialect, (params.start, length), (vector, text))
-        fields = self._fields_of(vector, dialect)
+        fields = self._fields_of(vector, limits, dialect)
         # The panes' counts are built only for a request that asks for them (PRD-R8)
         asked = counts_asked(params, filtered=narrows)
         counts, last_nearest = self._pane_counts(filters, dialect, lists.panes, (vector, text)) if asked else ({}, None)
-        plain = self._plain(lists.columns(refused=False), scope, dialect)
+        plain = self._plain(lists.columns(refused=False), limits, dialect)
         return _Statements(
             total,
             filtered,
@@ -853,7 +858,7 @@ class SQLTable:
         under every count (PRD-F48), bound in the stored type, and the plan's (``_conditions``)."""
         key = None if request.ranked is None else ranked_key(self._tie_breakers[0], dialect)
         listed: list[ColumnElement[bool]] = (
-            [] if key is None else [key.column.in_([key.bound(each) for each in request.ranked or ()])]
+            [] if key is None else [named_apart(key.column.in_([key.bound(each) for each in request.ranked or ()]))]
         )
         return _Filters(request, limits, limited, self._conditions(request, dialect, mistakes), listed, key)
 
@@ -886,12 +891,12 @@ class SQLTable:
             page = self._ordered(keyed, request, dialect).offset(start).limit(length) if request.order else keyed
         return page, None, self._with_text(nearest, rows, dialect, text)
 
-    def _fields_of(self, vector: Query | None, dialect: Dialect) -> RowsSelect | None:
-        """The statement of the page's row fields under ``vector`` (#602, ``fields_statement``): over the rows whose
-        key is among the page's, bound as ``NEAREST_KEYS``, and their vectors with a usable distance, a number on
-        PostgreSQL (where the statement holds the vector, so it takes ``fresh_condition``), as the ``ExactEngine``
-        writes it elsewhere (``ExactEngine.usable``), on MariaDB and SQL Server filtered first (``ExactEngine.kept``).
-        None without a query vector or row fields."""
+    def _fields_of(self, vector: Query | None, limits: list[Limit], dialect: Dialect) -> RowsSelect | None:
+        """The statement of the page's row fields under ``vector`` (#602, ``fields_statement``): over the rows under
+        ``limits`` whose key is among the page's, bound as ``NEAREST_KEYS``, and their vectors with a usable distance,
+        a number on PostgreSQL (where the statement holds the vector, so it takes ``fresh_condition``), as the
+        ``ExactEngine`` writes it elsewhere (``ExactEngine.usable``), on MariaDB and SQL Server filtered first
+        (``ExactEngine.kept``). None without a query vector or row fields."""
         if vector is None or self._shown is None:
             return None
         declaration = vector[0]
@@ -903,8 +908,13 @@ class SQLTable:
             computed, fresh, usable, kept = distance(vector, vectors, dialect)[0], [fresh_condition()], a_number, None
         rows = (self._source, self._tie_breakers[0], self._drawn_key(dialect))
         with_vector = vectors.is_not(None) if exact is None else exact.has_vector(declaration, vectors)
-        conditions = [self._in_draw(dialect, by_vector=True), with_vector, *fresh]
+        conditions = [*self._beside_children(limits), self._in_draw(dialect, by_vector=True), with_vector, *fresh]
         return fields_statement(self._shown, rows, computed, (conditions, usable), kept=kept)
+
+    def _beside_children(self, limits: list[Limit]) -> list[ColumnElement[bool]]:
+        """``limits`` as they stand where the child vectors are joined to the rows (``set_apart``), else as they are."""
+        limiting = cast('list[ColumnElement[bool]]', limits)
+        return limiting if self._child is None else set_apart(limiting, self._tie_breakers[0], self._source)
 
     def _pane_counts(
         self,
@@ -1117,7 +1127,7 @@ class SQLTable:
         child = self._child if child is None else child
         if child is None:
             return rows
-        return rows.join(child.source, child.source.columns[child.parent_key] == self._tie_breakers[0])
+        return self._apart(rows).join(child.source, child.source.columns[child.parent_key] == self._tie_breakers[0])
 
     def _drawn_key(self, dialect: Dialect) -> Expr:
         """The key column as a draw reads it and the page reads it back: as the driver reads it on SQLite, where the
@@ -1134,8 +1144,11 @@ class SQLTable:
         if text is None or self._full_text is None:
             return nearest
         match, score = self._full_text
+        own = own_tables(self._source).union(*map(own_tables, self._child_sources))
+        match = _beside_others(match, "full_text_search's query", own, dialect)
         key = self._drawn_key(dialect)
         if self._child_text is None:
+            rows = self._beside_a_search(rows, cast('tuple[ClauseElement, ...]', (match, score)))
             # best first, a NULL score last, written as each database takes it (MySQL and SQL Server have no NULLS LAST)
             matched = rows.with_only_columns(key.label('k')).where(match).order_by(self._by(score, True, dialect), key)
             matched = matched.limit(nearest.top_k)
@@ -1143,7 +1156,20 @@ class SQLTable:
             scored = self._with_children(rows, self._child_text).with_only_columns(key.label('k'), score.label('s'))
             best_first = partial(self._by, descending=True, dialect=dialect)
             matched = best_children(scored.where(match), nearest.top_k, best_first, unflattened=_unflattened(dialect))
-        return replace(nearest, text=matched.params({QUERY_TEXT: text}))
+        return replace(nearest, text=matched, words=text)
+
+    def _beside_a_search(self, rows: RowsSelect, pair: tuple[ClauseElement, ...]) -> RowsSelect:
+        """``rows`` as they stand beside a full-text ``pair``: where it joins a table that no limit joins, a subquery of
+        a limit over that table would look at the one joined row (``set_apart``)."""
+        conditions = rows._where_criteria  # pyright: ignore[reportPrivateUsage]
+        reads_more = joined_by(pair, self._source) - joined_by(conditions, self._source)
+        return self._apart(rows) if reads_more else rows
+
+    def _apart(self, rows: RowsSelect) -> RowsSelect:
+        """The keys of ``rows``, whose conditions stand as they do beside a table that is joined (``set_apart``)."""
+        key, conditions = self._tie_breakers[0], rows._where_criteria  # pyright: ignore[reportPrivateUsage]
+        alone = cast('RowsSelect', cast('object', select(key).select_from(self._source)))
+        return alone.where(*set_apart(conditions, key, self._source))
 
     def _in_draw(self, dialect: Dialect, *, by_vector: bool) -> ColumnElement[bool]:
         """The rows whose key is among a draw's keys, a query vector's (``by_vector``) or a query text alone's, bound as
@@ -1175,13 +1201,29 @@ class SQLTable:
         keyed = filters.rows.add_columns(key.raw.label(_RANKED_KEY))
         return self._ordered(keyed, request, dialect), (key, request.ranked, start, length)
 
-    def _limits(self, scope: Limit | None) -> list[Limit]:
-        """The base filter and the scope, those that are set."""
-        return [limit for limit in (self._base_filter, scope) if limit is not None]
+    def _limits(self, scope: Limit | None, dialect: Dialect) -> list[Limit]:
+        """The base filter and the scope, those that are set, each as it stands beside the other (``grouped``).
 
-    def _plain(self, columns: Sequence[Column], scope: Limit | None, dialect: Dialect) -> dict[str, Listed]:
+        Raises:
+            SchemaError: SQLAlchemy would send the value of one for the other's, the source's or a child table's
+                (``refuse_shared_names``).
+        """
+        given = {'base_filter': self._base_filter, 'scope': scope}
+        own = own_tables(self._source)
+        limits = [_beside_others(limit, name, own, dialect) for name, limit in given.items() if limit is not None]
+        children = [exists(select(literal(1)).select_from(each).correlate(None)) for each in self._child_sources]
+        _ = refuse_shared_names(select(literal(1)).select_from(self._source).where(*limits, *children), dialect)
+        refuse_a_table_tied(
+            given, self._source, dialect
+        )  # for which SQLAlchemy writes the subqueries, so the names first
+        return limits
+
+    def _of_refused(self, columns: Sequence[Column], scope: Limit | None, dialect: Dialect) -> dict[str, Listed]:
+        """The lists that a refused request is answered with (``_plain``)."""
+        return self._plain(columns, self._limits(scope, dialect), dialect) if columns else {}
+
+    def _plain(self, columns: Sequence[Column], limits: list[Limit], dialect: Dialect) -> dict[str, Listed]:
         """The statements of each column's own list under the base filter and the scope, by the column's name."""
-        limits = self._limits(scope)
         return {column.name: (column, *self._list(column, limits, dialect)) for column in columns}
 
     def _list(
@@ -1192,7 +1234,7 @@ class SQLTable:
         value, one more group than ``max_options`` at most. Counting the empty rows by the same condition the
         selection uses keeps the two equal also where a PAD SPACE collation finds ``' '`` equal to ``''``."""
         expr = as_variant(self._sql(column), dialect)
-        empty = empty_condition(expr, self._type_of(column), dialect)
+        empty = named_apart(empty_condition(expr, self._type_of(column), dialect))
         value = as_stored(expr)
         counted = select(func.count()).select_from(self._source).where(*limits, empty)
         grouped = (
@@ -1221,7 +1263,7 @@ class SQLTable:
             counted, grouped = self._list(column, limits, dialect)
             return counted.add_columns(func.count()), grouped.add_columns(func.count())
         expr = as_variant(self._sql(column), dialect)
-        empty = empty_condition(expr, self._type_of(column), dialect)
+        empty = named_apart(empty_condition(expr, self._type_of(column), dialect))
         value = as_stored(expr)
         source = self._source
         totals = select(value.label('value'), func.count().label('row_count')).select_from(source)
@@ -1287,7 +1329,7 @@ class SQLTable:
         for node in request.filters:
             built = self._compile(node, dialect, mistakes)
             if built is not None:
-                conditions.append((node, built))
+                conditions.append((node, named_apart(built)))
         return conditions
 
     def _compile(self, node: Filter | Group, dialect: Dialect, mistakes: Mistakes) -> ColumnElement[bool] | None:
@@ -1406,8 +1448,12 @@ class SQLTable:
         if cache is None:
             return '', None
         column = listed[0]  # how the list's values are read shapes them (PRD-R8)
-        facts = repr((column.type, column.fold_case, column.many, self._max_options))
-        key = await statements_key(waits, self._source, listed[1], listed[2], facts=facts)
+        shown = self._sql(column)
+        facts = repr((column.type, column.fold_case, column.many, self._max_options, shown.type))
+        if not is_shown_alike(shown):
+            note_uncached(called(self._source), f'the type {type(shown.type).__name__} of the column {column.name}')
+            return '', None
+        key = await statements_key(waits, listed[1], listed[2], facts=facts)
         return ('', None) if key is None else (key, lists_of(cache).get(key))
 
     def _keep(self, key: str, kept: KeptList) -> KeptList:
@@ -1421,7 +1467,7 @@ class SQLTable:
         the store, else counted (and then stored); the filtered count is the total when nothing filters (PRD-C8), and
         with a query vector the number of rows the draw keeps (PRD-F49). All rows of an unfiltered request are counted
         afresh, as their count decides the answer."""
-        key = await statements_key(waits, self._source, statements.total) if self._total_cache is not None else None
+        key = await statements_key(waits, statements.total) if self._total_cache is not None else None
 
         async def count() -> int:
             return (await waits.execute(statements.total)).scalar_one()
@@ -1457,7 +1503,7 @@ async def _drawn_keys(waits: Waits, nearest: Nearest) -> Sequence[object]:
     drawn = () if exact is None or index is None else await _nearest_keys(waits, nearest, (exact, index))
     if nearest.text is None:
         return drawn
-    return fused(drawn, (await waits.execute(nearest.text)).scalars().all(), nearest.top_k)
+    return fused(drawn, (await waits.execute(nearest.text, {QUERY_TEXT: nearest.words})).scalars().all(), nearest.top_k)
 
 
 async def _nearest_keys(
@@ -1559,11 +1605,13 @@ async def _short(waits: Waits, nearest: Nearest, found: int, drawn: int | None) 
 # -- SQL helpers ---
 
 
-def _refuse(dialect: Dialect, vector: Query) -> None:
-    """``SchemaError`` where the database cannot answer ``vector`` (PRD-D25, ``unanswered``)."""
-    refusal = unanswered(dialect, vector[0], subject='query_vector')
-    if refusal is not None:
-        raise SchemaError(refusal)
+def _beside_others(limit: Limit, argument: str, own: frozenset[FromClause], dialect: Dialect) -> Limit:
+    """``limit`` in its parentheses (``grouped``), refused for an ``OR`` that ends a condition in it: what a
+    construct of the app's writes, and which operators are one, is known with the database (``refuse_open_text``)."""
+    element = plain_element(limit)
+    if isinstance(element, ClauseElement):  # not False
+        refuse_open_text(element, argument, own, dialect)
+    return grouped(limit)
 
 
 def _unflattened(dialect: Dialect) -> bool:

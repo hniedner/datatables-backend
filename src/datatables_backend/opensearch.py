@@ -24,6 +24,7 @@ from typing import SupportsFloat
 from typing import TypedDict
 from typing import cast
 
+from ._limits import copied
 from ._lists import MAX_OPTIONS
 from ._lists import Listing
 from ._lists import check_max_options
@@ -63,6 +64,9 @@ from ._opensearch.clients import is_elastic
 from ._opensearch.clients import is_partial
 from ._opensearch.clients import lower_bound
 from ._opensearch.clients import shard_counts
+from ._opensearch.clients import sorted_as_text
+from ._opensearch.clients import sorts_dates_as_text
+from ._opensearch.clients import too_many_clauses
 from ._opensearch.clients import unread_parts
 from ._opensearch.clients import whole
 from ._opensearch.columns import DOCUMENT_ID
@@ -127,6 +131,7 @@ from ._opensearch.vector_check import scripts_answered
 from ._opensearch.vector_check import scripts_answered_async
 from ._opensearch.vector_check import vector_fits
 from ._opensearch.vector_check import vector_not_checked
+from ._plan import TOO_LARGE_FOR_THE_CLUSTER
 from ._plan import Filter
 from ._plan import Group
 from ._plan import Mistakes
@@ -154,7 +159,9 @@ from .cache import check_total_cache
 from .cache import drive
 from .cache import exact_json
 from .cache import lists_of
+from .cache import note_uncached
 from .cache import require_sync_store
+from .cache import sends_as_written
 from .cache import stored_total
 from .protocol import ALL_ROWS
 from .protocol import DTParams
@@ -239,6 +246,10 @@ class AsyncVectorMappingClient(Protocol):
     def indices(self) -> AsyncPlainMappings | AsyncDefaultsMappings: ...
 
 
+#: The clients' own classes
+_PACKAGES = frozenset(('opensearchpy', 'elasticsearch', 'elastic_transport'))
+
+
 class _SyncOS(SyncWaits):
     """``fetch_sync``'s client in the one flow: each call answers at once."""
 
@@ -253,7 +264,12 @@ class _SyncOS(SyncWaits):
         return cache_identity(self.namespace, self.client)
 
     async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
-        answer = self.client.search(index=index, body=cast('dict[str, object]', body))
+        try:
+            answer = self.client.search(index=index, body=cast('dict[str, object]', body))
+        except Exception as error:
+            if not sorts_dates_as_text(error):
+                raise
+            answer = self.client.search(index=index, body=sorted_as_text(body))
         return cast('Mapping[str, object]', answer_body(answer))
 
     async def count(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
@@ -274,7 +290,12 @@ class _AsyncOS(AsyncWaits):
         return cache_identity(self.namespace, self.client)
 
     async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
-        answer = await self.client.search(index=index, body=cast('dict[str, object]', body))
+        try:
+            answer = await self.client.search(index=index, body=cast('dict[str, object]', body))
+        except Exception as error:
+            if not sorts_dates_as_text(error):
+                raise
+            answer = await self.client.search(index=index, body=sorted_as_text(body))
         return cast('Mapping[str, object]', answer_body(answer))
 
     async def count(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
@@ -512,7 +533,7 @@ class SearchTable:
         ``base_filter``, to ``recordsTotal``, ``recordsFiltered`` and the page alike (PRD-F31). It is written in the
         terms of the stored fields, as ``base_filter`` is, and built by the server from the authenticated user and
         never from the request: a scope taken from the request would let a client choose another user's documents.
-        Column hooks do not apply to it. ``None``, and an empty mapping, add nothing; anything else
+        Column hooks do not apply to it. ``None`` adds nothing; an empty mapping raises ``SchemaError``; anything else
         that is no mapping raises ``TypeError``. Requests with equal scopes may
         share a cached total; those with different ones never do (PRD-C15).
 
@@ -596,12 +617,34 @@ class SearchTable:
     ) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each call to the cluster goes through ``waits``. Beside the
         request come the app's ranked list and its query vector, either or neither."""
+        scope = query_limit(scope, 'scope')  # once, as the app may change its own while the request waits
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
         try:
             request = self._request(params, (scope, *beside), lists)
         except InvalidFilterError as found:
-            kept = await self._read(lists.columns(refused=True), self._limits_query(scope), waits)
-            return extension_lists(refused(params, found), lists, kept)
+            return await self._refused(params, found, (lists, scope), waits)
+        try:
+            return await self._answered(params, request, waits)
+        except Exception as error:
+            if not too_many_clauses(error):
+                raise
+            too_large = mistake('datatables_request_too_large', TOO_LARGE_FOR_THE_CLUSTER)
+            return await self._refused(params, too_large, (lists, scope), waits)
+
+    async def _refused(
+        self,
+        params: DTParams,
+        found: InvalidFilterError,
+        beside: tuple[Listing, Mapping[str, object] | None],
+        waits: _Waits,
+    ) -> DTResponse:
+        """The answer to the user's mistake, with ColumnControl's lists under the limits alone (PRD-R8)."""
+        lists, scope = beside
+        kept = await self._read(lists.columns(refused=True), self._limits_query(scope), waits)
+        return extension_lists(refused(params, found), lists, kept)
+
+    async def _answered(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
+        """The answer to a request without a mistake, by the way its page is found."""
         if request.nearest is not None:
             return await self._fetch_nearest(params, request, request.nearest, waits)
         if request.counted:
@@ -1018,7 +1061,7 @@ class SearchTable:
     def _limits(self, scope: Mapping[str, object] | None) -> list[Query]:
         """The base filter and the scope, which limit every count; an empty mapping is no clause, which OpenSearch would
         refuse."""
-        return [limit for limit in (self._base_filter, query_limit(scope, 'scope')) if limit]
+        return [limit for limit in (copied(self._base_filter), query_limit(scope, 'scope')) if limit]
 
     def _limits_query(self, scope: Mapping[str, object] | None) -> Query:
         """The query of the base filter and the scope, the one option lists are read under (PRD-R8)."""
@@ -1049,8 +1092,13 @@ class SearchTable:
     def _key(self, waits: _Waits, sent: str | None, facts: str = '') -> str | None:
         """The cache key of what is ``sent`` (its exact JSON), whose documents (``waits.identity``) and from which
         index, with ``facts`` that shape the answer; None where it has no exact text, which is then not cached."""
+        if sent is None:
+            return None
+        for sending in (waits.client, getattr(waits.client, 'transport', waits.client)):
+            if not sends_as_written(sending, _PACKAGES):
+                return note_uncached(self._index, f'the class {type(sending).__name__} of your own')
         identity = waits.identity
-        return None if sent is None or identity is None else cache_key('opensearch', identity, self._index, facts, sent)
+        return None if identity is None else cache_key('search', identity, self._index, facts, sent)
 
     def _count(self, answer: Mapping[str, object]) -> int:
         if partial_answer(answer, index=self._index):

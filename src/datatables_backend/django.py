@@ -32,12 +32,14 @@ from django.db.models import QuerySet
 
 from ._django.child_text import ChildTexts
 from ._django.child_text import child_texts
+from ._django.child_text import matched_rows
 from ._django.connection import django_engine
 from ._django.declaration import REFUSED_TEXT
 from ._django.declaration import annotated_fields
 from ._django.declaration import annotations_group
 from ._django.declaration import annotations_window
 from ._django.declaration import check_full_text
+from ._django.declaration import check_names
 from ._django.declaration import check_path
 from ._django.declaration import check_queryset
 from ._django.declaration import check_store
@@ -47,6 +49,7 @@ from ._django.declaration import queryset_rows
 from ._django.declaration import reads_across
 from ._django.declaration import selected_text
 from ._django.declaration import stored_under
+from ._django.declaration import under_other_names
 from ._django.declaration import vector_location
 from ._django.nearest import NearestChild
 from ._django.nearest import nearest_child
@@ -58,12 +61,16 @@ from ._django.source import DjangoQuery
 from ._django.source import StoredVector
 from ._django.source import selectable
 from ._django.source import selected
+from ._django.sql_text import expression_holds_text
+from ._django.sql_text import holds_sql_text
 from ._lists import MAX_OPTIONS
 from ._meaning import query_vector as checked_query_vector
 from ._meaning import read_query_text
 from ._meaning import refused_query_text
 from ._meaning import text_top_k
+from ._sqlalchemy.running import UNKEPT
 from .cache import check_cache_namespace
+from .cache import has_a_method_replaced
 from .columns import Column
 from .columns import FullTextSearch
 from .columns import VectorSearch
@@ -84,6 +91,15 @@ if TYPE_CHECKING:
     from .cache import TotalStore
 
 __all__ = ['DjangoTable']
+
+
+def _unkept(alias: str) -> dict[str, str]:
+    """The execution option that keeps this request out of the caches, where something of the app's may add the user's
+    tenant to each statement of Django's connection (PRD-C15)."""
+    connection = connections[alias]
+    if connection.execute_wrappers:
+        return {UNKEPT: 'an execute_wrapper of the connection, as a tracing tool may set too'}
+    return {UNKEPT: "a method replaced on Django's connection"} if has_a_method_replaced(connection) else {}
 
 
 class DjangoTable:
@@ -167,6 +183,8 @@ class DjangoTable:
         selected = annotated_fields(model, self._annotations)
         #: Whether an annotation aggregates, so that the table groups each row's related values
         self._grouped: bool = annotations_group(model, self._annotations)
+        #: Whether an annotation holds SQL text, which names the tables of the rows' own statement
+        self._written: bool = any(map(expression_holds_text, self._annotations.values()))
         self._windowed: bool = annotations_window(model, self._annotations)
         for column in self._columns:
             check_path(model, column, selected)
@@ -249,9 +267,14 @@ class DjangoTable:
             # (PRD-D25); a unique key of several columns is SQLTable's to refuse, after the database's refusal here
             _ = checked_query_vector(query_vector, self._vector_search, ranked=ranked is not None)
             _check_vector_database(queryset.db)
-        with django_engine(queryset.db).connect() as connection:
+        with django_engine(queryset.db).connect() as opened:
             return table.fetch_sync(
-                params, connection, cache_namespace=namespace, ranked=ranked, query_vector=query_vector, query_text=text
+                params,
+                opened.execution_options(**_unkept(queryset.db)),
+                cache_namespace=namespace and f'{namespace} of {queryset.db}',  # two aliases may be two databases
+                ranked=ranked,
+                query_vector=query_vector,
+                query_text=text,
             )
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
@@ -381,7 +404,7 @@ class DjangoTable:
         wrapped = ExpressionWrapper(cast('Expression', match), output_field=BooleanField())
         # the rows as `_values` reads them
         rows = queryset_rows(queryset, grouped=self._grouped, windowed=self._windowed).annotate(**self._annotations)
-        values = rows.values(**{KEY: F('pk'), TEXT_MATCH: wrapped, TEXT_SCORE: score})
+        values = matched_rows(rows, {KEY: F('pk'), TEXT_MATCH: wrapped, TEXT_SCORE: score})
         query = cast('DjangoQuery', cast('object', values.query))
         if any(reads_across(query, query.annotations[alias]) for alias in (TEXT_MATCH, TEXT_SCORE)):
             raise SchemaError(
@@ -389,7 +412,7 @@ class DjangoTable:
                 "own fields, or name the relation as child_text='chunks' and rank by the related model's own fields, "
                 'so that a row scores as its best related row.'
             )
-        return selectable(cast('QuerySet[Model]', values), name='dtb_text', binds='dtb_t')
+        return selectable(values, name='dtb_text', binds='dtb_t')
 
     def _values(self, queryset: QuerySet[Model], vector: str | None) -> QuerySet[Model]:
         """``queryset``'s rows as the declared columns' values and the key, and the ``vector`` path if any, under their
@@ -400,7 +423,16 @@ class DjangoTable:
             sources[VECTOR] = vector
         rows = queryset_rows(queryset, grouped=self._grouped, windowed=self._windowed)
         expressions = selected(cast('DjangoQuery', cast('object', rows.query)), sources)
-        return cast('QuerySet[Model]', rows.annotate(**self._annotations).values(**expressions))
+        values = cast('QuerySet[Model]', rows.annotate(**self._annotations).values(**expressions))
+        query = cast('DjangoQuery', cast('object', queryset.query))
+        return self._apart(queryset, values) if query.distinct_fields or holds_sql_text(query) else values
+
+    def _apart(self, queryset: QuerySet[Model], values: QuerySet[Model]) -> QuerySet[Model]:
+        """``values``, in which the SQL text of ``queryset`` reads no table of the rows'."""
+        if not self._written:
+            return under_other_names(values)
+        check_names(queryset)
+        return values
 
 
 def _check_vector_database(alias: str) -> None:

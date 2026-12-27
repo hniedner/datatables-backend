@@ -456,8 +456,12 @@ _PLACED: dict[tuple[bool, bool], Query] = {
 
 
 def _placed(column: Column, key: tuple[Column, ...], descending: bool, flip: bool) -> Query:
-    """One entry's sort: its direction and its missing values (``_PLACED``), and the type an unmapped field takes."""
+    """One entry's sort: its direction and its missing values (``_PLACED``), and the type an unmapped field takes. A
+    date is compared in milliseconds, as a ``date`` field is: in nanoseconds OpenSearch never answers a page sorted by
+    a ``date_nanos`` field that ends on a document without one."""
     placed = dict(_PLACED[descending, flip])
+    if type_of(column) == 'date':
+        placed['numeric_type'] = 'date'
     if (unmapped := _unmapped_type(column, key)) is not None:
         placed['unmapped_type'] = unmapped
     return placed

@@ -12,8 +12,14 @@ from sqlalchemy import Label
 from sqlalchemy import Select
 from sqlalchemy import Subquery
 from sqlalchemy import Table
+from sqlalchemy.sql.visitors import iterate
+
+from .limits import UNNAMED
+from .limits import name_of
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from sqlalchemy.sql import FromClause
 
     from .stored import Expr
@@ -34,6 +40,8 @@ class Origin:
     #: The name of the source's column that a probed row is found again by, and the stored table's columns of that
     #: value and of the vector; None where no table holds both
     stored: tuple[str, Expr, Expr] | None = None
+    #: The name of the table whose rows it reads
+    table: str = ''
 
 
 def seen_inside(
@@ -50,6 +58,18 @@ def seen_inside(
         return True, None
     stored = _probed(children, children.columns[parent_key], children.columns[field])
     return _filters(source), None if stored is None else (key, *stored[1:])
+
+
+def called(source: FromClause) -> str:
+    """The name an app knows ``source`` by, for its log: its own, or that of the first table inside one without."""
+    origin, name = _origin(source), name_of(source)
+    if origin is not None:
+        return origin.table or name
+    return next(_tables_inside(source), name) if name == UNNAMED else name
+
+
+def _tables_inside(source: FromClause) -> Iterator[str]:
+    return (f'a subquery of {name_of(each)}' for each in iterate(source) if isinstance(each, Table))
 
 
 def _filters(source: FromClause) -> bool:

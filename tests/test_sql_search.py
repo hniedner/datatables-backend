@@ -6,12 +6,33 @@ case that needs a row of its own inserts it into a table of one searchable colum
 limits to the rows the test inserted (ids from 11, named by their position in the list given).
 """
 
+from collections.abc import Callable
 from collections.abc import Sequence
+from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 import pytest
+from sqlalchemy import DateTime
+from sqlalchemy import Float
+from sqlalchemy import Integer
+from sqlalchemy import MetaData
+from sqlalchemy import Numeric
+from sqlalchemy import String
+from sqlalchemy import Table
+from sqlalchemy import TypeDecorator
+from sqlalchemy import Uuid
+from sqlalchemy import create_engine
 from sqlalchemy import event
+from sqlalchemy import literal_column
+from sqlalchemy import select
+from sqlalchemy.dialects import mssql
+from sqlalchemy.dialects import mysql
+from sqlalchemy.dialects import oracle
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import Session
+from sqlalchemy.schema import Column as SQLColumn
 
 from datatables_backend import Column
 from datatables_backend import DTParams
@@ -24,6 +45,8 @@ from .conftest import columncontrol_list
 from .conftest import criterion
 from .conftest import people
 from .conftest import request
+from .test_sql import Compiling
+from .test_sql import mariadb_dialect
 
 ALL = ('id', 'name', 'email', 'age', 'born', 'seen', 'team')
 table = SQLTable(
@@ -931,3 +954,226 @@ def test_columncontrol_date_control_value_that_is_no_day_is_invalid_date(session
     its own (the zone dropped, a parser that guesses) or raised as a malformed request."""
     flags = columncontrol('born', logic, value, type='date', mask='')
     assert _refusal(flags=flags, session=session) == 'invalid_date'
+
+
+def test_a_refusals_log_record_carries_its_code_and_its_column(session: Session, caplog: pytest.LogCaptureFixture):
+    """PRD-E13: the record's fields, as docs/usage.md's structlog example shows them. Catches a refusal told without
+    the column or the code, which an operator then cannot count or find."""
+    assert table.fetch_sync(request(*ALL, **criterion('age', '=', 'x')), session).errorCode == 'invalid_number'
+    told = [record.__dict__ for record in caplog.records if record.name == 'datatables_backend']
+    assert [(each['error_code'], each['column']) for each in told] == [('invalid_number', 'age')]
+
+
+def duckdb_dialect() -> Any:
+    return pytest.importorskip('duckdb_engine').Dialect()
+
+
+@pytest.mark.parametrize(
+    ('dialect', 'sql_type', 'written'),
+    [
+        (mssql.dialect, DateTime(), 'CONVERT(VARCHAR(10), dtb_test_tags.n, 23)'),
+        (oracle.dialect, DateTime(), "to_char(dtb_test_tags.n, 'YYYY-MM-DD')"),
+        (duckdb_dialect, DateTime(), 'CAST(CAST(dtb_test_tags.n AS DATE) AS VARCHAR)'),
+        (postgresql.dialect, DateTime(timezone=True), "(dtb_test_tags.n AT TIME ZONE 'UTC')"),
+        (duckdb_dialect, DateTime(timezone=True), "(dtb_test_tags.n AT TIME ZONE 'UTC')"),
+        (oracle.dialect, oracle.TIMESTAMP(timezone=True), 'SYS_EXTRACT_UTC(dtb_test_tags.n)'),
+        (mssql.dialect, Float(), "FORMAT(dtb_test_tags.n, 'R', 'en-US')"),
+        (oracle.dialect, Float(), "TO_CHAR(dtb_test_tags.n, 'TM9')"),
+        (oracle.dialect, Numeric(10, 2), "TO_CHAR(dtb_test_tags.n, 'TM9')"),
+        (oracle.dialect, oracle.BINARY_DOUBLE(), 'ROUND(CAST(dtb_test_tags.n AS NUMBER), 14 - FLOOR'),
+        (oracle.dialect, oracle.BINARY_FLOAT(), 'ROUND(CAST(dtb_test_tags.n AS NUMBER), 6 - FLOOR'),
+    ],
+    ids=[
+        'mssql-day',
+        'oracle-day',
+        'duckdb-day',
+        'postgresql-utc-day',
+        'duckdb-utc-day',
+        'oracle-utc-day',
+        'mssql-float',
+        'oracle-float',
+        'oracle-numeric',
+        'oracle-15-digits',
+        'oracle-7-digits',
+    ],
+)
+def test_a_search_reads_a_day_or_a_number_as_each_database_writes_it(dialect: Any, sql_type: Any, written: str):
+    """PRD-F23, PRD-F42, compiled: a day is `YYYY-MM-DD`, in UTC for a column with a zone, and a number is text as the
+    table shows it, a `BINARY_DOUBLE` to 15 significant digits and a `BINARY_FLOAT` to 7. Catches the generic cast, which
+    writes a day or a number otherwise there, and a row a search then misses."""
+    stamps = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', sql_type))
+    table = SQLTable(stamps, [Column('id'), Column('n')])
+    source: Any = Compiling(dialect())
+    assert table.fetch_sync(request('id', 'n', column_search={'n': {'value': '05'}}), source).error is None
+    assert [statement for statement in source.statements if written in statement]
+
+
+def _one_column(sql_type: Any) -> Table:
+    return Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', sql_type))
+
+
+@pytest.mark.parametrize(
+    ('dialect', 'sql_type', 'value', 'answered'),
+    [
+        (oracle.dialect(), Numeric(), '1.5', True),
+        (oracle.dialect(), Float(), '1.5', True),
+        (oracle.dialect(), Float(), '1e126', False),
+        (oracle.dialect(), Numeric(), '1' * 40, True),
+        (oracle.dialect(), Numeric(), '1' * 41, False),
+        (oracle.dialect(), oracle.BINARY_DOUBLE(), '1e200', True),
+        (mysql.dialect(), Float(), '1e200', True),
+        (postgresql.dialect(), Float(), '1e200', True),
+    ],
+    ids=['number', 'float', 'too-large', '40-digits', '41-digits', 'binary-double', 'mysql', 'postgresql'],
+)
+def test_only_oracle_refuses_a_number_that_its_number_type_cannot_hold(
+    dialect: Dialect, sql_type: Any, value: str, answered: bool
+):
+    """SPEC-F25.18, compiled: python-oracledb binds no size of 1e126 or more and no more than 40 significant digits, but
+    a `BINARY_DOUBLE` binds a float of its own, and another database takes the number. Catches the limit left out, set
+    on another database, or a number within it refused, which the Oracle leg alone shows."""
+    source: Any = Compiling(dialect)
+    table = SQLTable(_one_column(sql_type), [Column('id'), Column('n')])
+    response = table.fetch_sync(request('id', 'n', **criterion('n', '=', value)), source)
+    if answered:
+        assert response.error is None
+    else:
+        assert 'The filter on "n" needs' in refused(response, 'invalid_number')
+
+
+@pytest.mark.parametrize(
+    ('dialect', 'compared'),
+    [(mysql.dialect(), True), (mssql.dialect(), True), (postgresql.dialect(), True), (oracle.dialect(), False)],
+    ids=['mysql', 'mssql', 'postgresql', 'oracle'],
+)
+@pytest.mark.parametrize('condition', ['null', '!null'])
+def test_empty_compares_the_empty_string_on_every_database_but_oracle(condition: str, dialect: Dialect, compared: bool):
+    """PRD-F26, compiled: Oracle stores `''` as NULL and `= ''` is never true there, so its "empty" is NULL alone; its
+    "not empty" would otherwise find no row. Catches `''` compared there, or left out on another database."""
+    source: Any = Compiling(dialect)
+    table = SQLTable(_one_column(String(20)), [Column('id'), Column('n')])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', condition)), source).error is None
+    assert ('' in source.values) is compared
+
+
+@pytest.mark.parametrize('sql_type', [Float(), None], ids=['a-float', 'no-type'])
+def test_a_column_that_is_not_exact_is_sent_a_float_however_long_the_number(sql_type: Any):
+    """SPEC-F25.4, SPEC-F25.12, compiled for SQL Server: its limit of 38 digits is an exact column's. A float column, and
+    an expression without a type, take the nearest float. Catches the number bound as a decimal, and refused."""
+    numbers: Any = _one_column(sql_type or Integer)
+    if sql_type is None:
+        numbers = select(numbers.c.id, literal_column('n').label('n')).subquery()
+    source: Any = Compiling(mssql.dialect())
+    table = SQLTable(numbers, [Column('id'), Column('n', type='number')])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '=', '1e38')), source).error is None
+    assert {type(value) for value in source.values if value == 1e38} == {float}
+    assert source.decimals == []
+
+
+def test_the_lowest_whole_number_of_64_bits_is_sent_as_an_integer():
+    """PRD-F25, compiled: -2^63 is a signed 64-bit integer, and goes as one. As a float it is the numbers next to it too
+    where the database compares floats, which the PostgreSQL leg alone shows."""
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(_one_column(Float), [Column('id'), Column('n')])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '=', str(-(2**63)))), source).error is None
+    assert {type(value) for value in source.values if value == -(2**63)} == {int}
+
+
+@pytest.mark.parametrize(
+    'body',
+    [criterion('n', '=', '2024-03-05'), {'column_search': {'n': {'value': '03-05'}}}],
+    ids=['a-day', 'a-part-of-its-text'],
+)
+def test_a_reflected_datetimeoffset_is_compared_by_its_utc_day(body: dict[str, Any]):
+    """PRD-F21, compiled: SQL Server's own type, which a reflected table has, does not say `timezone=True`. Catches its
+    day read in the offset it was stored with, which the SQL Server leg alone shows."""
+    source: Any = Compiling(mssql.dialect())
+    table = SQLTable(_one_column(mssql.DATETIMEOFFSET()), [Column('id'), Column('n', type='date')])
+    assert table.fetch_sync(request('id', 'n', **body), source).error is None
+    if 'column_search' in body:
+        assert any('SWITCHOFFSET' in statement for statement in source.statements)
+    else:
+        bounds = [bound for bound in source.values if isinstance(bound, datetime)]
+        assert bounds
+        assert all(bound.tzinfo for bound in bounds)
+
+
+class Cents(TypeDecorator[Decimal]):
+    """An amount of the app's, stored as whole cents."""
+
+    impl = Numeric(10, 0)
+    cache_ok = True
+
+    def process_bind_param(self, value: Decimal | None, dialect: Dialect) -> Decimal | None:
+        return None if value is None else value * 100
+
+
+def test_a_type_of_the_apps_over_a_duckdb_decimal_is_given_the_number():
+    """PRD-D15, SPEC-F25.17 on DuckDB in memory: a `TypeDecorator` converts what it is given. Catches the number cast
+    past it, which finds no row."""
+    pytest.importorskip('duckdb_engine')
+    engine = create_engine('duckdb:///:memory:')
+    amounts = Table(
+        'dtb_test_numbers',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('n', Cents()),
+    )
+    with Session(engine) as database_session:
+        amounts.create(database_session.connection())
+        database_session.execute(amounts.insert().values(id=1, n=Decimal('1.5')))
+        table = SQLTable(amounts, [Column('id'), Column('n')])
+        response = table.fetch_sync(request('id', 'n', **criterion('n', '=', '1.5')), database_session)
+    engine.dispose()
+    assert ids(response) == [1]
+
+
+def test_a_number_past_mysqls_mediumint_is_the_users_mistake():
+    """SPEC-F25.20: MySQL's `MEDIUMINT` holds 24 bits. Catches it read as a wider integer, which sends the database a
+    number its column cannot hold."""
+    declared = Table(
+        'dtb_test_numbers',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        SQLColumn('n', mysql.MEDIUMINT()),
+    )
+    table = SQLTable(declared, [Column('id'), Column('n')])
+    source: Any = Compiling(mysql.dialect())
+    codes = [
+        table.fetch_sync(request('id', 'n', **criterion('n', '=', str(value))), source).errorCode
+        for value in (-(2**23) - 1, -(2**23), 2**23 - 1, 2**23)
+    ]
+    assert codes == ['invalid_number', None, None, 'invalid_number']
+
+
+@pytest.mark.parametrize(
+    ('dialect', 'taken'),
+    [
+        (mssql.dialect, 'substring(replace(CAST(dtb_test_tags.ref AS VARCHAR(max))'),
+        (oracle.dialect, 'substr(replace(CAST(dtb_test_tags.ref AS VARCHAR2(4000 CHAR))'),
+    ],
+    ids=['SQL Server', 'Oracle'],
+)
+def test_a_uuid_is_taken_apart_by_the_function_the_database_has(dialect: Callable[[], Dialect], taken: str):
+    """PRD-F23: SQL Server has no `SUBSTR` and Oracle no `SUBSTRING`, and Oracle's `CAST` needs a length. Catches a
+    search of a UUID column that the database refuses, or one that looks for the hyphens in the stored digits."""
+    refs = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        SQLColumn('ref', Uuid(native_uuid=False)),
+    )
+    table = SQLTable(refs, [Column('id'), Column('ref')])
+    source: Any = Compiling(dialect())
+    assert table.fetch_sync(request('id', 'ref', column_search={'ref': {'value': 'ab'}}), source).error is None
+    assert [statement for statement in source.statements if taken in statement]
+
+
+@pytest.mark.parametrize('dialect', [mysql.dialect, mariadb_dialect])
+def test_mysql_and_mariadb_are_sent_a_day_as_the_first_ten_characters_of_its_text(dialect: Callable[[], Dialect]):
+    """PRD-F23: under the dialect name `mysql` and `mariadb` alike. Catches a `mariadb+` URL sent the generic cast to
+    `VARCHAR(10)`, which is not MariaDB's own form."""
+    table = SQLTable(people, [Column('id'), Column('born')])
+    source: Any = Compiling(dialect())
+    assert table.fetch_sync(request('id', 'born', column_search={'born': {'value': '2024'}}), source).error is None
+    assert [statement for statement in source.statements if 'LEFT(CAST(dtb_test_people.born AS CHAR), 10)' in statement]

@@ -541,6 +541,22 @@ class SubFolder(Folder):
         db_table = 'dtb_test_dj_sub_folder'
 
 
+class Deed(models.Model):
+    """A document whose owner and creator are both authors, so that one relation can take the other's table. Its key is
+    not its first column."""
+
+    place = models.IntegerField(default=99)
+    id = models.BigAutoField(primary_key=True)
+    owner = models.ForeignKey(Author, models.CASCADE, related_name='+')
+    creator = models.ForeignKey(Author, models.CASCADE, related_name='+')
+    readers = models.ManyToManyField(Author)
+
+    objects: ClassVar[models.Manager['Deed']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_deed'
+
+
 class Member(models.Model):
     """The model of docs/django.md's view, which tests/test_recipes.py runs."""
 

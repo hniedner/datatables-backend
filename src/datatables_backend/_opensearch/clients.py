@@ -205,6 +205,30 @@ def bad_request(error: Exception) -> bool:
     return status == _BAD_REQUEST
 
 
+def too_many_clauses(error: Exception) -> bool:
+    """Whether the engine refused the search for the number of its clauses (``maxClauseCount``), of which it counts more
+    than the budget does (PRD-C17): two for a word on a ``text+keyword`` column, one for each word of a phrase.
+    OpenSearch 2 says so with a 500."""
+    told = repr(error)
+    return 'too many nested clauses' in told or (bad_request(error) and 'maxClauseCount' in told)
+
+
+def sorts_dates_as_text(error: Exception) -> bool:
+    """Whether the engine refused a search for the ``numeric_type`` a date column is sorted with: the index maps the
+    field as ``keyword``, whose ISO dates sort as text."""
+    return bad_request(error) and '[numeric_type] option cannot be set' in repr(error)
+
+
+def sorted_as_text(body: Mapping[str, object]) -> dict[str, object]:
+    """``body`` with no ``numeric_type`` in its sort."""
+    entries = cast('Sequence[Mapping[str, Mapping[str, object]]]', body['sort'])
+    return {**body, 'sort': [{field: _untyped(placed) for field, placed in each.items()} for each in entries]}
+
+
+def _untyped(placed: Mapping[str, object]) -> dict[str, object]:
+    return {name: value for name, value in placed.items() if name != 'numeric_type'}
+
+
 def whole_number(value: object, minimum: int) -> int | None:
     return value if type(value) is int and value >= minimum else None
 

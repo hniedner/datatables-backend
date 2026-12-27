@@ -46,7 +46,9 @@ from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import Uuid
 from sqlalchemy import create_engine
+from sqlalchemy import event
 from sqlalchemy import func
+from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -59,6 +61,7 @@ from datatables_backend import FullTextSearch
 from datatables_backend import RowHooks
 from datatables_backend import SchemaError
 from datatables_backend import VectorSearch
+from datatables_backend.sqlalchemy import ChildText
 from datatables_backend.sqlalchemy import ChildVectors
 from datatables_backend.sqlalchemy import SQLTable
 
@@ -331,6 +334,11 @@ async def test_max_exact_rows_changes_nothing_on_sqlite_and_no_count_runs_beside
         pytest.param({'extension_schema': 'extensions'}, ('extension_schema',), id='extension_schema'),
         pytest.param({'vector_type': 'halfvec'}, ('vector_type', 'halfvec'), id="vector_type='halfvec'"),
         pytest.param({'distance': 'inner_product'}, ('distance', 'inner_product'), id="distance='inner_product'"),
+        pytest.param(
+            {'extension_schema': 'extensions', 'vector_type': 'halfvec'},
+            ('extension_schema names', "there. vector_type='halfvec'"),
+            id='both, each named as it is declared',
+        ),
     ],
 )
 async def test_a_pgvector_option_or_inner_product_raises_on_sqlite_before_any_statement_naming_it(
@@ -1731,6 +1739,15 @@ def nearest_noted(children: Sequence[Noted], distance: Distance) -> dict[int, tu
     return best
 
 
+async def test_a_scope_that_is_false_shows_nothing_beside_a_distance_of_the_nearest_child(sqlite_vec: VecEngines):
+    """PRD-F31: `scope=False`, as `user.is_admin` gives it, beside child vectors and a distance. Catches an error."""
+    noted_family(sqlite_vec, OWN_KEY, NOTED_PARENTS, NOTED_CHILDREN, [0.0, 0.0, 0.0])
+    for response in await answered(
+        by_nearest_child(OWN_KEY), sqlite_vec, request(*NAMES), scope=False, **nearest(QUERY)
+    ):
+        assert (response.data, response.recordsTotal, response.recordsFiltered) == ([], 0, 0)
+
+
 def close_to(gap: float | None) -> object:
     """``gap`` as a distance sqlite-vec computes in float32 equals it, None as None."""
     return None if gap is None else pytest.approx(gap, rel=1e-6, abs=1e-6)
@@ -2047,3 +2064,96 @@ async def test_the_row_hooks_see_the_distance_and_the_nearest_childs_columns(sql
     expected = [{'id': key, 'fields': sorted([*NAMES, *NOTED_FIELDS]), 'text': best[key][1][2]} for key in drawn]
     for response in await answered(table, sqlite_vec, request(*NAMES), **nearest(QUERY)):
         assert response.data == expected
+
+
+async def test_a_page_of_more_rows_than_were_drawn_reports_no_row_lost(
+    sqlite_vec: VecEngines, caplog: pytest.LogCaptureFixture
+):
+    """PRD-F49: `datatables_nearest_rows_lost` tells of rows the page did not find again. Under a `unique_key` that
+    repeats, where one row of key 1 has no vector, the page finds more rows than were drawn and none is lost. Catches
+    the WARNING given then, with a number below zero."""
+    rows = [row(1, 'red', [1, 0, 0]), row(1, 'red', None), row(2, 'red', [0, 1, 0])]
+    stored(sqlite_vec, rows, create=CREATE.replace(' PRIMARY KEY', ''))
+    for response in await answered(searching(), sqlite_vec, request(*NAMES), **nearest(QUERY)):
+        assert sorted(ids(response)) == [1, 1, 2]
+    assert 'datatables_nearest_rows_lost' not in logged_by_library(caplog)
+
+
+def test_a_nearest_row_gone_before_the_page_reads_it_is_logged_with_the_number_lost(
+    sqlite_vec: VecEngines, caplog: pytest.LogCaptureFixture
+):
+    """PRD-F49: a row deleted between the draw and the page leaves the page one row short, which the WARNING
+    `datatables_nearest_rows_lost` counts, naming the key column. Catches another number told, or none."""
+    stored(sqlite_vec, [row(key, 'crimson', [key, 0, 0]) for key in (1, 2, 3)])
+
+    def delete_before_the_page(_conn: object, cursor: Any, statement: str, *_: object) -> None:
+        if 'dtb_test_vec_items.label' in statement:
+            cursor.connection.execute('DELETE FROM dtb_test_vec_items WHERE id = 1')
+
+    event.listen(sqlite_vec.engine, 'before_cursor_execute', delete_before_the_page)
+    with Session(sqlite_vec.engine) as session:
+        response = searching(distance='l2').fetch_sync(request(*NAMES, length=2), session, **nearest([0, 0, 0]))
+    assert ids(response) == [2]
+    told = [record for record in caplog.records if record.msg.startswith('datatables_nearest_rows_lost')]
+    assert [(vars(record)['lost'], vars(record)['key_column']) for record in told] == [(1, 'id')]
+
+
+async def test_a_scope_in_sql_text_stands_on_the_rows_beside_the_distance_of_the_nearest_child(
+    sqlite_vec: VecEngines,
+):
+    """PRD-F31, #602: a scope in SQL text names the table's own columns, also where the page's distances are read from
+    the rows joined to their child rows. Catches the scope put beside that join, where `id` is either table's."""
+    noted_family(sqlite_vec, OWN_KEY, NOTED_PARENTS, NOTED_CHILDREN, [0, 0, 0])
+    best = nearest_noted(NOTED_CHILDREN, 'cosine')
+    drawn = sorted((key for key in best if key > 1), key=lambda key: (best[key][0], key))
+    for response in await answered(
+        by_nearest_child(OWN_KEY), sqlite_vec, request(*NAMES), scope=text('id > 1'), **nearest(QUERY)
+    ):
+        assert [(row['id'], row[DISTANCE]) for row in response.data] == [(key, close_to(best[key][0])) for key in drawn]
+
+
+teams = Table('dtb_test_vec_teams', MetaData(), SQLColumn('name', String(10), primary_key=True))
+
+
+def test_a_query_text_is_answered_beside_a_base_filter_that_joins_a_table_and_a_scope_in_sql_text(
+    sqlite_vec: VecEngines,
+):
+    """PRD-F31, PRD-F50: a base filter may join a table to the source; where the full-text query reads the source
+    alone, a scope in SQL text stands beside that join. Catches the request refused as if the text joined a table."""
+    stored(sqlite_vec, [row(1, 'crimson', [1, 0, 0], label='kiwi'), row(2, 'blue', [1, 0, 0], label='kiwi')])
+    with sqlite_vec.engine.begin() as connection:
+        teams.create(connection)
+        connection.execute(teams.insert(), [{'name': 'crimson'}])
+    table = SQLTable(
+        vectors, COLUMNS, base_filter=vectors.c.team == teams.c.name, full_text_search=words_search(instr, 3)
+    )
+    with Session(sqlite_vec.engine) as session:
+        response = table.fetch_sync(request(*NAMES), session, scope=text('label IS NOT NULL'), query_text='kiwi')
+    assert ids(response) == [1]
+
+
+keyed_twice = Table(
+    'dtb_test_vec_items',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('label', String(20), primary_key=True),
+    SQLColumn('embedding', LargeBinary),
+)
+
+
+def test_a_table_over_child_texts_with_a_key_of_two_columns_refuses_the_query_text_for_its_key(
+    sqlite_vec: VecEngines,
+):
+    """PRD-F50: a table whose key has two columns is built over child texts, the first of the kind of the child's
+    `parent_key`, and a query text is refused for the key. Catches the table refused when it is built, by the kind of
+    the key's other column."""
+    table = SQLTable(
+        keyed_twice,
+        [Column('id'), Column('label')],
+        child_text=ChildText(texts, 'parent_id'),
+        full_text_search=FullTextSearch(partial(in_body, table=texts)),
+    )
+    with Session(sqlite_vec.engine) as session:
+        error = raised(lambda: table.fetch_sync(request('id', 'label'), session, query_text='kiwi'))
+    assert isinstance(error, ValueError), error
+    assert 'query_text needs a unique key of one column' in str(error)

@@ -56,6 +56,7 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Sequence
+from dataclasses import FrozenInstanceError
 from dataclasses import dataclass
 from dataclasses import field
 from decimal import Decimal
@@ -388,6 +389,18 @@ def test_a_query_vector_is_refused_where_another_request_connects_the_engine_mea
         engine.dispose()
 
 
+def test_a_mysql_url_is_not_refused_before_a_connection_tells_whether_its_server_is_mariadb():
+    """PRD-D25, #649: a `mysql+` URL may name a MariaDB server, whose search by meaning runs, so nothing is refused
+    before the first connection: a server that cannot be reached raises its own error. Catches a new engine's first
+    request refused as MySQL's."""
+    engine = stand_in('mysql', reached=False)
+    try:
+        with Session(engine) as session, pytest.raises(ConnectionError):
+            searching().check_vector_search_sync(session)
+    finally:
+        engine.dispose()
+
+
 async def refusals(
     table: SQLTable, memory: Sessions, error: type[Exception], keywords: Callable[[], dict[str, Any]]
 ) -> list[pytest.ExceptionInfo[Exception]]:
@@ -404,25 +417,31 @@ async def refusals(
 
 #: The declaration's rules (PRD-D25), each broken: the arguments, the exception and what its message names
 DECLARATION_MISTAKES = [
-    pytest.param((3, 3), {}, TypeError, 'field', id='a field that is no str'),
-    pytest.param(('v', '3'), {}, TypeError, 'dimensions', id='dimensions as text'),
+    pytest.param((3, 3), {}, TypeError, 'field must', id='a field that is no str'),
+    pytest.param(('v', '3'), {}, TypeError, 'dimensions must', id='dimensions as text'),
     pytest.param(('v', True), {}, TypeError, 'dimensions', id='dimensions as a bool'),
     pytest.param(('v', 0), {}, ValueError, 'dimensions', id='no dimension'),
     pytest.param(('v', 16_001), {}, ValueError, 'dimensions', id="more dimensions than pgvector's 16,000"),
     pytest.param(('', 3), {}, ValueError, 'field', id='an empty field'),
     pytest.param(('v', 3), {'distance': 'dot'}, ValueError, 'distance', id='a distance the library does not name'),
     pytest.param(('v', 3), {'distance': '<=>'}, ValueError, 'distance', id="pgvector's operator for cosine"),
-    pytest.param(('v', 3), {'top_k': 0}, ValueError, 'top_k', id='top_k 0'),
+    pytest.param(('v', 3), {'top_k': 0}, ValueError, 'top_k must', id='top_k 0'),
     pytest.param(('v', 3), {'top_k': 1001}, ValueError, 'top_k', id='top_k 1001'),
     pytest.param(('v', 3), {'top_k': 10.0}, TypeError, 'top_k', id='top_k as a float'),
     pytest.param(('v', 3), {'top_k': True}, TypeError, 'top_k', id='top_k as a bool'),
     pytest.param(('v', 3), {'top_k': 100, 'max_exact_rows': 99}, ValueError, 'top_k', id='max_exact_rows below top_k'),
     pytest.param(('v', 3), {'max_exact_rows': 50}, ValueError, 'top_k', id='max_exact_rows below the default top_k'),
-    pytest.param(('v', 3), {'max_exact_rows': '10000'}, TypeError, 'max_exact_rows', id='max_exact_rows as text'),
     pytest.param(
-        ('v', 3), {'top_k': 1, 'max_exact_rows': True}, TypeError, 'max_exact_rows', id='max_exact_rows as a bool'
+        ('v', 3), {'max_exact_rows': '10000'}, TypeError, 'max_exact_rows must be', id='max_exact_rows as text'
     ),
-    pytest.param(('v', 3), {'extension_schema': 5}, TypeError, 'extension_schema', id='a schema that is no str'),
+    pytest.param(
+        ('v', 3),
+        {'top_k': 1, 'max_exact_rows': True},
+        TypeError,
+        'max_exact_rows must be',
+        id='max_exact_rows as a bool',
+    ),
+    pytest.param(('v', 3), {'extension_schema': 5}, TypeError, 'extension_schema must', id='a schema that is no str'),
     pytest.param(('v', 3), {'extension_schema': ''}, ValueError, 'extension_schema', id='an empty schema'),
     pytest.param(
         ('v', 3), {'vector_type': 'sparsevec'}, ValueError, 'vector_type', id="a pgvector type the library doesn't take"
@@ -448,6 +467,19 @@ DECLARATION_MISTAKES = [
         ('v', 3), {'candidates': 10_001}, ValueError, ('candidates', '10001', '10000'), id='candidates above 10,000'
     ),
 ]
+
+
+@pytest.mark.parametrize(
+    'declaration',
+    [VectorSearch('v', 3), FullTextSearch(str)],
+    ids=['VectorSearch', 'FullTextSearch'],
+)
+def test_a_declaration_cannot_be_changed_once_it_is_built(declaration: object):
+    """PRD-D25, PRD-F50: a declaration is checked when it is built, so a later `top_k` would pass no check; it hashes,
+    as a value that does not change."""
+    with pytest.raises(FrozenInstanceError):
+        cast('Any', declaration).top_k = 5000
+    assert hash(declaration) == hash(declaration)
 
 
 @pytest.mark.parametrize(('args', 'options', 'error', 'named'), DECLARATION_MISTAKES)
@@ -636,7 +668,7 @@ keyless_chunks = Table(
         pytest.param(
             lambda: noted_by(Column('chunk_text', field='body', orderable=True)),
             REFUSED,
-            'chunk_text',
+            '"chunk_text" sets orderable=True:',
             id='a child column declared orderable',
         ),
         pytest.param(
@@ -762,6 +794,25 @@ def test_child_vectors_without_child_columns_take_a_child_keyed_by_two_columns()
     assert isinstance(table, SQLTable)
 
 
+def test_a_table_keyed_by_two_columns_takes_child_vectors_whose_parent_key_is_of_the_first_columns_kind():
+    """PRD-D26, PRD-F49: a key of several columns is refused where a query vector needs one, not when the table is
+    built, so it still answers without a vector. Catches the child's `parent_key` held against the kind of the key's
+    last column, which refuses the table."""
+    paired = Table(
+        'dtb_test_vec_items',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        SQLColumn('label', String(20), primary_key=True),
+    )
+    table = SQLTable(
+        paired,
+        [Column('id'), Column('label')],
+        vector_search=VectorSearch('embedding', 3),
+        child_vectors=child_vectors(chunks),
+    )
+    assert isinstance(table, SQLTable)
+
+
 class WithoutCase(TypeDecorator.Comparator[str]):
     """A comparator of texts whose `==` ignores case."""
 
@@ -877,6 +928,14 @@ def test_child_text_that_breaks_a_rule_raises_when_the_table_is_built(
     error_raised = raised(table)
     assert isinstance(error_raised, error), repr(error_raised)
     assert named in str(error_raised), error_raised
+
+
+def test_a_child_text_declaration_takes_no_attribute_once_it_is_built():
+    """#643: a `ChildText` is a frozen value, as `ChildVectors` is. Catches a misspelt `parent_key` set on a built
+    declaration and silently ignored."""
+    declared = ChildText(chunks, 'parent_id')
+    with pytest.raises(AttributeError):
+        cast('Any', declared).parentkey = 'id'
 
 
 @pytest.mark.parametrize(
@@ -1190,25 +1249,25 @@ CHILD_COLUMN_MISTAKES = [
     pytest.param(
         lambda: leaves_shown(path=None, nearest_child_columns=[LEAF_LABEL]),
         TypeError,
-        ('nearest_child_columns', 'vector_search'),
+        ('leave nearest_child_columns unset', 'vector_search'),
         id='columns without vector_search',
     ),
     pytest.param(
         lambda: leaves_shown(path='embedding', nearest_child_columns=[LEAF_LABEL]),
         TypeError,
-        ('nearest_child_columns', 'vector_search'),
+        ('leave nearest_child_columns unset', 'vector_search'),
         id="columns beside the model's own vector field",
     ),
     pytest.param(
         lambda: leaves_shown(path=None, nearest_child_filter=visible()),
         TypeError,
-        ('nearest_child_filter', 'vector_search'),
+        ('leave nearest_child_filter unset', 'vector_search'),
         id='a filter without vector_search',
     ),
     pytest.param(
         lambda: leaves_shown(path='embedding', nearest_child_filter=visible()),
         TypeError,
-        ('nearest_child_filter', 'vector_search'),
+        ('leave nearest_child_filter unset', 'vector_search'),
         id="a filter beside the model's own vector field",
     ),
     # a child column is shown, never searched or ordered by (PRD-D26)
@@ -1580,8 +1639,8 @@ TEXT_KEYS = {
 @pytest.mark.parametrize(
     ('keyed', 'error', 'named'),
     [
-        pytest.param('several columns', ValueError, ('query_text', 'unique_key'), id='a key of several columns'),
-        pytest.param('a date', TypeError, ('query_text', *KEY_KINDS), id='a key of no key kind'),
+        pytest.param('several columns', ValueError, ('query_text needs', 'unique_key'), id='a key of several columns'),
+        pytest.param('a date', TypeError, ('query_text needs', *KEY_KINDS), id='a key of no key kind'),
     ],
 )
 async def test_a_query_text_alone_on_a_key_it_cannot_read_back_raises_before_any_statement_and_a_users_mistake(
@@ -1641,6 +1700,16 @@ def halved() -> SQLTable:
     return searching(vector_type='halfvec')
 
 
+class Numbered:
+    """Three numbers read by their place, with a length and no `__iter__`: no iterable by `collections.abc`."""
+
+    def __len__(self) -> int:
+        return 3
+
+    def __getitem__(self, place: int) -> float:
+        return (1.0, 2.0, 3.0)[place]
+
+
 VECTOR_MISTAKES = [
     pytest.param(VectorMistake(lambda: 'abc', TypeError, ('str',)), id='text of 3 characters'),
     pytest.param(VectorMistake(lambda: b'abc', TypeError, ('bytes',)), id='bytes'),
@@ -1663,6 +1732,7 @@ VECTOR_MISTAKES = [
         VectorMistake(lambda: (each for each in (1.0, 2.0, 3.0)), TypeError, ('generator',)),
         id='an iterator, not sized',
     ),
+    pytest.param(VectorMistake(Numbered, TypeError, ('Numbered',)), id='sized and indexed, but no iterable'),
     pytest.param(VectorMistake(lambda: [1.0, True, 2.0], TypeError, ('bool',)), id='a bool element'),
     pytest.param(
         VectorMistake(lambda: [[1.0], [2.0], [3.0]], TypeError, ('list', '.tolist()')), id='a nested sequence'
@@ -1718,7 +1788,7 @@ VECTOR_MISTAKES = [
         VectorMistake(
             lambda: [1.0, 2.0, 3.0],
             ValueError,
-            ('unique_key',),
+            ('query_vector needs', 'unique_key'),
             on=lambda: SQLTable(pairs, [Column('a'), Column('b')], vector_search=VectorSearch('v', 3)),
         ),
         id='a unique key of two columns',
@@ -1799,7 +1869,9 @@ def checking(**options: Any) -> SQLTable:
         pytest.param(
             lambda: SQLTable(declared, ITEM_COLUMNS), False, (TypeError, ('vector_search',)), id='no vector_search'
         ),
-        pytest.param(checking, True, (SchemaError, WITH_VECTORS), id='a database without vectors'),
+        pytest.param(
+            checking, True, (SchemaError, (*WITH_VECTORS, 'vector_search needs')), id='a database without vectors'
+        ),
     ],
 )
 async def test_a_declaration_check_that_cannot_start_raises_before_any_statement(
@@ -1883,6 +1955,7 @@ def test_the_check_of_a_source_that_is_no_table_returns_false_with_one_warning_a
         outcome = checked_sync(table, session, caplog)
     assert (outcome.returned, outcome.error, len(outcome.warnings)) == (False, None, 1), outcome
     assert 'no Table' in outcome.warnings[0], outcome.warnings
+    assert [vars(record).get('vector_field') for record in caplog.records] == ['v']
 
 
 @pytest.mark.parametrize('name', ['mysql', 'oracle'])
@@ -3959,7 +4032,8 @@ REFUSALS = [
         id='under halfvec, a halfvec of other length',
     ),
     pytest.param(
-        Refusal(('sparsevec(3)',), vector_type='sparsevec(3)', options=HALVED), id='under halfvec, another type'
+        Refusal(('sparsevec(3)', 'takes halfvec(3) or vector(3):'), vector_type='sparsevec(3)', options=HALVED),
+        id='under halfvec, another type, naming those it takes',
     ),
     pytest.param(
         Refusal(('extension_schema', EXTENSION_SCHEMA, '{schema}'), options={'extension_schema': EXTENSION_SCHEMA}),
@@ -4442,6 +4516,39 @@ def test_a_key_not_held_unique_is_no_finding_where_a_unique_one_would_change_not
     )
     checked = checked_sync(table, session, caplog)
     assert (checked.returned, checked.error, checked.warnings) == (True, None, ()), checked
+
+
+@ON_PGVECTOR
+def test_an_index_on_a_composite_types_field_is_never_told_as_the_vector_columns(
+    session: Session, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25: an HNSW index over a vector field of a composite column, of a type made before the table or after it, is
+    none of the vector column's, though the catalogue ties it to a column of another relation that has the number
+    `embedding` has in its own: the one WARNING says the column has no index. Catches a catalogue condition that takes a
+    dependency on any relation's column of that number."""
+    pgvector_installed(session)
+    fields = '(a integer, b integer, c integer, part vector(3))'
+    for statement in (
+        f'CREATE TYPE dtb_test_vec_before AS {fields}',
+        'CREATE TABLE dtb_test_vec_items (id integer PRIMARY KEY, label varchar(20), team varchar(10), '
+        'embedding vector(3))',
+        f'CREATE TYPE dtb_test_vec_after AS {fields}',
+        'ALTER TABLE dtb_test_vec_items ADD earlier dtb_test_vec_before, ADD later dtb_test_vec_after',
+        'CREATE INDEX ON dtb_test_vec_items USING hnsw (((earlier).part) vector_cosine_ops)',
+        'CREATE INDEX ON dtb_test_vec_items USING hnsw (((later).part) vector_cosine_ops)',
+    ):
+        session.execute(text(statement))
+    tied = session.execute(
+        text(
+            'SELECT count(*) FROM pg_depend d JOIN pg_index i ON i.indexrelid = d.objid '
+            "WHERE i.indrelid = 'dtb_test_vec_items'::regclass AND d.refobjid <> i.indrelid AND d.refobjsubid = 4"
+        )
+    ).scalar_one()
+    precondition(tied == 2, "the catalogue ties each index to its composite type's fourth field")
+    set_locally(session, BOTH_ON)
+    checked = checked_sync(checking(), session, caplog)
+    assert (checked.returned, checked.error, len(checked.warnings)) == (False, None, 1), checked
+    assert 'has no index' in checked.warnings[0], checked.warnings
 
 
 @ON_PGVECTOR
@@ -5963,7 +6070,7 @@ def test_a_full_text_top_k_that_breaks_a_rule_raises_when_it_is_built(top_k: obj
     bound other than `VectorSearch`'s."""
     outcome = raised(lambda: words_search(at_position, top_k))
     assert type(outcome) is error, repr(outcome)
-    assert ['top_k' in str(outcome), '1,000' in str(outcome)] == [True, True], str(outcome)
+    assert ['top_k must be' in str(outcome), '1,000' in str(outcome)] == [True, True], str(outcome)
 
 
 @pytest.mark.parametrize('top_k', [1, 1000])
@@ -8104,8 +8211,17 @@ def grouped(every: Any) -> Any:
         pytest.param({}, lambda every: every, ['count 6', 'index'], id='no filter'),
         pytest.param({}, lambda every: every.filter(team='crimson'), PROBED, id="the QuerySet's filter"),
         pytest.param({}, lambda every: every.filter(team='crimson').distinct(), EXACT, id='a distinct QuerySet'),
-        pytest.param({}, grouped, EXACT, id='a grouped QuerySet'),
+        pytest.param({}, grouped, PROBED, id='a grouped QuerySet, read by its keys'),
+        pytest.param(
+            {},
+            lambda every: every.filter(mentions__id__gt=0).distinct(),
+            EXACT,
+            id='a distinct QuerySet over a many-valued join',
+        ),
         pytest.param({'field': 'twin'}, lambda every: every.filter(team='crimson'), EXACT, id='an annotation'),
+        pytest.param(
+            {'shown': 'counted'}, lambda every: every.filter(team='crimson'), EXACT, id='a table that aggregates'
+        ),
     ],
 )
 def test_djangotable_probes_the_table_of_the_models_own_vector_field(  # noqa: PLR0913, PLR0917  # fixtures and the cases of the table
@@ -8119,8 +8235,9 @@ def test_djangotable_probes_the_table_of_the_models_own_vector_field(  # noqa: P
     """PRD-C21, PRD-D25 (#704): DjangoTable's source is Django's SQL, whose filter SQLTable cannot read: a QuerySet
     without one draws from the index as today; under one, the model's table is probed past it, then the answer is
     exact, without a probe where no table holds the vector (an annotation) or the source is computed in full
-    (`distinct()`, an aggregate). Catches every QuerySet taken for a filtered one, or none, and a probe over the
-    filtered rows."""
+    (`distinct()`, an aggregate in `annotations`). Catches every QuerySet taken for a filtered one, or none, and a
+    probe over the filtered rows."""
+    from django.db.models import Count
     from django.db.models import F
 
     from datatables_backend.django import DjangoTable
@@ -8128,11 +8245,17 @@ def test_djangotable_probes_the_table_of_the_models_own_vector_field(  # noqa: P
 
     lowered(monkeypatch, bound=5, probe_rows=20)
     lined(session, on_a_line(200, lambda key: 101 <= key <= 130))
-    field = declared.get('field', 'v')
+    mentions = (
+        "CREATE TABLE dtb_test_vec_keys AS SELECT id, id AS doc_id FROM dtb_test_vec_items WHERE team = 'crimson'"
+    )
+    session.execute(text(mentions))
+    session.commit()
+    field, shown = declared.get('field', 'v'), {'twin': F('v'), 'counted': Count('id')}
+    named = declared.get('field') or declared.get('shown')
     table = DjangoTable(
         VecItem,
         ITEM_COLUMNS,
-        annotations={'twin': cast('Any', F('v'))} if declared else None,
+        annotations={named: cast('Any', shown[named])} if named else None,
         vector_search=VectorSearch(field, 3, distance='l2', top_k=3),
     )
     response, sent = django_sent(table, rows(VecItem.objects.all()), request(*ITEM_NAMES))

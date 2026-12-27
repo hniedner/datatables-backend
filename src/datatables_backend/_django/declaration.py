@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
 import inspect
@@ -10,6 +11,7 @@ from typing import cast
 
 from django.core.exceptions import FieldDoesNotExist
 from django.core.exceptions import FieldError
+from django.db import connections
 from django.db.models import Aggregate
 from django.db.models import CompositePrimaryKey
 from django.db.models import Expression
@@ -21,6 +23,8 @@ from django.db.models import Model
 from django.db.models import QuerySet
 from django.db.models import Subquery
 from django.db.models.expressions import Col
+from django.db.models.expressions import RawSQL
+from django.db.models.sql import Query
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import MetaData
 from sqlalchemy import Table
@@ -35,12 +39,14 @@ from ..columns import FullTextSearch
 from ..columns import VectorSearch
 from ..protocol import SchemaError
 from ..sqlalchemy import ChildVectors
+from .connection import is_mariadb
 from .source import KEY
 from .source import TEXT_MATCH
 from .source import TEXT_SCORE
 from .source import DjangoQuery
 from .source import Selected
 from .source import StoredVector
+from .sql_text import holds_sql_text
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -50,8 +56,15 @@ if TYPE_CHECKING:
     from sqlalchemy import FromClause
 
 _REPEATS = (
-    'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter with '
-    'Exists() instead of across the relation.'
+    'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter by '
+    "pk__in=Related.objects.filter(...).values('<its field that names this model>'), or by an Exists() that compares "
+    "with OuterRef('pk'). Without OuterRef, Exists() holds for every row or for none."
+)
+#: Of a database that gives rows the QuerySet hides
+_LOST = (
+    'The QuerySet filters on an aggregate and has a window function, for which MariaDB can leave out that filter (seen '
+    'on 12.3), so that rows it hides would be shown. Filter by the keys instead: '
+    'Model.objects.filter(pk__in=[row.pk for row in counted]), where counted has the aggregate alone.'
 )
 
 
@@ -144,6 +157,11 @@ def annotated_fields(model: type[Model], annotations: Mapping[str, Expression]) 
     return fields
 
 
+def _told(expression: object) -> object:
+    """``expression`` for a message; a QuerySet, of which Django makes a subquery, would run to be written."""
+    return 'a QuerySet' if isinstance(expression, QuerySet) else expression
+
+
 def _check_annotations_repeat(query: DjangoQuery, annotations: Mapping[str, Expression]) -> None:
     """Raise ``SchemaError`` when ``annotations``, selected in ``query``, read across a many-valued relation without
     aggregating it, which repeats the rows."""
@@ -152,7 +170,7 @@ def _check_annotations_repeat(query: DjangoQuery, annotations: Mapping[str, Expr
         if query.group_by is not None  # an aggregate among them groups by the others
         else repeats_rows(query)
     ):
-        named = ', '.join(f'{name}={expression}' for name, expression in annotations.items())
+        named = ', '.join(f'{name}={_told(expression)}' for name, expression in annotations.items())
         raise SchemaError(
             f'An annotation reads across a many-valued relation, so it repeats rows ({named}): aggregate the '
             'related values (Count, ArrayAgg, StringAgg), or select one of them with a Subquery.'
@@ -482,25 +500,125 @@ def check_queryset(model: type[Model], queryset: object) -> None:
     query = cast('DjangoQuery', cast('object', queryset.query))
     if queryset.model is not model:
         raise SchemaError(f'The QuerySet is of {queryset.model.__name__}; this table shows {model.__name__}.')
-    reshaped = _reshaped(queryset, query)
-    if reshaped is not None:
-        raise SchemaError(reshaped)
+    if refused := _reshaped(queryset, query) or _told_of_rows(query, queryset.db):
+        raise SchemaError(refused)
+
+
+def _told_of_rows(query: DjangoQuery, alias: str) -> str | None:
+    """Why ``query`` gives a row twice, or one it hides, if it does."""
     if repeats_rows(query):
-        raise SchemaError(_REPEATS)
+        return _REPEATS
+    lost = query.where.contains_aggregate and _shows_a_window(query) and is_mariadb(alias)
+    return _LOST if lost else None
+
+
+def _shows_a_window(query: DjangoQuery) -> bool:
+    shown = any(cast('Selected', each).contains_over_clause for each in query.annotation_select.values())
+    return shown or query.where.contains_over_clause
 
 
 def queryset_rows(queryset: QuerySet[Model], *, grouped: bool, windowed: bool) -> QuerySet[Model]:
     """The rows the table selects from: ``queryset`` without its order, or the model's rows whose keys it selects when
     its own SQL would change the table's answer: a join over a many-valued relation (or its own aggregate) would
     multiply or narrow what a ``grouped`` table's aggregates count (#523), ``DISTINCT ON`` keeps the row its
-    order picks, which the table's own order would replace (#524), and ``distinct()`` leaves a row that a join
-    repeats at each value of a window function, the filter's or the table's. No manager's filter is added to the
-    keys it selects, and neither path keeps the model's ``Meta.ordering``, a sort PostgreSQL would not flatten."""
+    order picks, that of a ``Meta.ordering`` too, which the table's own order would replace (#524), and ``distinct()``
+    leaves a row that a join repeats at each value of a window function, the filter's or the table's. A ``queryset``
+    that groups is read by its keys too (``_groups_rows``). SQL text of the app's names the joins of ``queryset`` as it
+    stands, those of ``select_related()`` and its order among them, which the table would leave
+    out: a join of a declared column's then takes the name, and a limit on the owner reads the creator. No manager's
+    filter is added to the keys it selects, and neither path keeps the model's ``Meta.ordering``, a sort PostgreSQL
+    would not flatten."""
     query = cast('DjangoQuery', cast('object', queryset.query))
-    if query.distinct_fields or (grouped and _joins(query)) or _repeats_distinct(query, windowed=windowed):
-        unfiltered: QuerySet[Model] = QuerySet(model=queryset.model, using=queryset.db)  # on the QuerySet's database
-        return unfiltered.filter(pk__in=queryset.values('pk')).order_by()
-    return queryset.order_by()
+    if query.is_empty():
+        return _of_keys(queryset, [])  # as Django, which runs no SQL for it, whatever its text names
+    chosen = _choosing(queryset, query, grouped=grouped, windowed=windowed)
+    return queryset.order_by() if chosen is None else _of_keys(queryset, _keys_of(chosen))
+
+
+def _choosing(
+    queryset: QuerySet[Model], query: DjangoQuery, *, grouped: bool, windowed: bool
+) -> QuerySet[Model] | None:
+    """What of ``queryset`` chooses the keys of the table's rows; None where the table selects from it as it is."""
+    if query.distinct_fields or holds_sql_text(query):
+        return queryset
+    rows = queryset.order_by()
+    if _groups_rows(query, windowed=windowed):
+        return rows
+    changes = _changes(query, grouped=grouped, windowed=windowed)
+    return cast('QuerySet[Model]', rows.values('pk')) if changes else None
+
+
+def _groups_rows(query: DjangoQuery, *, windowed: bool) -> bool:
+    """Whether ``query`` groups by an aggregate of its own, so that its whole SQL alone says which rows it has: an
+    annotation, or what its filter reads, makes its groups smaller, and MariaDB 12.3 loses a filter on an aggregate
+    beside a window function of the table's. Not where it filters on a window function alone, among whose rows the
+    table's (``windowed``) are counted."""
+    by_window_alone = windowed and query.where.contains_over_clause and not _counts_within(query)
+    return query.group_by is not None and not by_window_alone
+
+
+def _counts_within(query: DjangoQuery) -> bool:
+    """Whether ``query`` filters on an aggregate, or an annotation of its own makes its groups smaller."""
+    return query.where.contains_aggregate or any(reads_across(query, each) for each in query.annotations.values())
+
+
+def _changes(query: DjangoQuery, *, grouped: bool, windowed: bool) -> bool:
+    return (grouped and _joins(query)) or _repeats_distinct(query, windowed=windowed)
+
+
+def _of_keys(queryset: QuerySet[Model], keys: object) -> QuerySet[Model]:
+    """The rows of ``queryset``'s model, on its database, whose key is among ``keys``."""
+    unfiltered: QuerySet[Model] = QuerySet(model=queryset.model, using=queryset.db)
+    return unfiltered.filter(pk__in=keys).order_by()
+
+
+#: What a QuerySet read by its keys is refused with whose own name for a column is one of those Django makes
+_TWICE = (
+    'The QuerySet holds SQL text or an aggregate, so the table reads its rows by the names Django gives their columns '
+    '(col1, col2), and an annotate() or an extra(select=...) of it uses one of these. Give that column another name.'
+)
+
+
+def _keys_of(queryset: QuerySet[Model]) -> RawSQL:
+    """The keys of ``queryset``, out of the whole statement Django writes for it: in a subquery of Django's its tables
+    would be renamed, and those the app's SQL text names would not. MySQL 8.4 also loses the ``NOT EXISTS`` of an
+    ``exclude()`` in a subquery that groups, but not in one that stands in a ``FROM``."""
+    query = cast('DjangoQuery', cast('object', queryset.query.chain()))
+    compiler = query.get_compiler(using=queryset.db, elide_empty=False)
+    sql, params = compiler.as_sql(with_col_aliases=True)
+    names = [alias.casefold() for _, _, alias in compiler.select]  # as SQLite and MySQL compare them
+    if len(set(names)) != len(names):
+        raise SchemaError(_TWICE)
+    key = next(alias for column, _, alias in compiler.select if _is_the_key(column, query))
+    name = cast('str', connections[queryset.db].ops.quote_name(key))  # pyright: ignore[reportAny]  # untyped in the stubs
+    return RawSQL(f'SELECT dtb_rows.{name} FROM ({sql}) dtb_rows', params)  # noqa: S608, S611  # Django's own SQL
+
+
+def under_other_names(rows: QuerySet[Model]) -> QuerySet[Model]:
+    """``rows``, a QuerySet nobody else holds, whose tables have names of Django's making (``U0``). SQL text in the keys
+    they are chosen by that names a table its own QuerySet does not join is then an error of the database, as in Django
+    alone, and reads no table of the rows'."""
+    query = cast('DjangoQuery', cast('object', rows.query))
+    query.bump_prefix(query)
+    return rows
+
+
+def check_names(queryset: QuerySet[Model]) -> None:
+    """Let the database read ``queryset`` by itself, for no row: SQL text that names a table it does not join is its
+    error then. For a table whose annotations are SQL text too, which name the rows' tables as they are, so that these
+    cannot get other names (``under_other_names``)."""
+    query = cast('DjangoQuery', cast('object', queryset.query.chain()))
+    sql, params = query.get_compiler(using=queryset.db, elide_empty=False).as_sql(with_col_aliases=True)
+    given = cast('Sequence[str]', params)  # each as Django gives it to its own cursor
+    with connections[queryset.db].cursor() as cursor:
+        cursor.execute(f'SELECT 1 FROM ({sql}) dtb_rows WHERE 1 = 0', given)  # noqa: S608  # Django's own SQL
+
+
+def _is_the_key(column: object, query: DjangoQuery) -> bool:
+    if not isinstance(column, Col):
+        return False
+    field, table = (cast('object', getattr(column, name)) for name in ('target', 'alias'))
+    return field == query.model._meta.pk and table == query.base_table
 
 
 def _repeats_distinct(query: DjangoQuery, *, windowed: bool) -> bool:
@@ -557,14 +675,19 @@ def repeats_rows(query: DjangoQuery) -> bool:
 
 
 def reads_across(query: DjangoQuery, expression: object) -> bool:
-    """Whether ``expression`` reads, outside an aggregate or a subquery, a column of a table that ``query`` reaches
-    over a many-valued relation: the column's table, or one on the way to it, is joined over one."""
-    if isinstance(expression, Aggregate | Subquery):
+    """Whether ``expression`` reads, outside an aggregate, a column of a table that ``query`` reaches over a many-valued
+    relation: the column's table, or one on the way to it, is joined over one. A subquery reads one by ``OuterRef``."""
+    if isinstance(expression, Aggregate):
         return False
-    if _column_across(query, expression):
-        return True
-    sources = cast('Selected', expression).get_source_expressions()
-    return any(reads_across(query, source) for source in sources if source is not None)
+    return _column_across(query, expression) or any(reads_across(query, source) for source in _read_by(expression))
+
+
+def _read_by(expression: object) -> Iterable[object]:
+    """What ``expression`` is made of; of a subquery, the columns it reads of the query around it."""
+    read = cast('Selected', expression)
+    if isinstance(expression, Subquery | Query):  # Django 6.1 holds a Subquery() as its query
+        return read.get_external_cols()
+    return [source for source in read.get_source_expressions() if source is not None]
 
 
 def _column_across(query: DjangoQuery, expression: object) -> bool:

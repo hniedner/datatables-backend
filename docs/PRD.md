@@ -1345,8 +1345,9 @@ request, limit the rows the table shows at all, for `recordsTotal`, `recordsFilt
 together.
 
 A scope is written in the terms of the stored fields, as the base filter is, so column hooks do not apply to it. A scope
-of `None`, and on OpenSearch and MongoDB an empty mapping, adds nothing; there any other value that is no mapping, `''`
-and `False` too, raises `TypeError`. On SQL either may be SQL text in `text()`; a base filter
+of `None` adds nothing, and nothing else means so: on OpenSearch and MongoDB a mapping that asks for nothing (empty, a
+`bool` query without a clause, a `$comment` alone), and on SQL `True`, blank SQL text and an `and_()` of no conditions, raise
+`SchemaError`; a value that is no mapping, `''` and `False` too, raises `TypeError` there. On SQL either may be SQL text in `text()`; a base filter
 that is not a SQL expression, such as plain text, a table or a `select()`, raises `TypeError` when the table is built,
 since SQLAlchemy would refuse it only when a request runs it.
 
@@ -1362,11 +1363,30 @@ mistake an app makes by accident. It does not judge the join, which may still ho
 `exists()` tied to nothing of the source passes, and holds for every row or for none; the message of a refusal names the
 source's columns where the condition reads a table the source is made from.
 
-One of no conditions raises `SchemaError` too, wherever it stands in a scope or a base filter: on SQL an `or_()`, on
-OpenSearch a `bool` query that asks for one of an empty `should` and has no other clause. No row meets it, but the
-database reads it as no condition.
+On SQL each limit stands in parentheses of its own, as the app wrote it: the library changes nothing inside it and keeps
+no copy, so that it means beside another limit, the request's conditions and a joined child table what it means to
+SQLAlchemy alone. That is the promise: what the library puts together (two limits, the request's conditions, counts, lists,
+the values it sends, what it keeps in a cache) shows no row and no count that one of the limits hides. What the app
+joins itself, in its own `and_()`, `not_()` or `where()`, SQLAlchemy and the database decide: the library refuses there
+what it can see to go wrong and promises to find no more. What would mean something else raises `SchemaError` before the statement that holds it runs, of the
+limits before any: SQL text, an operator or a construct of the app's with an `OR` outside parentheses beside another
+condition of a limit or under a `not_()`, a `lambda`, SQL text that ends in a comment; a name that stands for two values in one statement, whatever place of a table
+the app wrote it in, for which SQLAlchemy sends one; a named value that is given none; a value of a type known to be no
+boolean in place of a condition; SQL text that closes a parenthesis it does not open; a subquery of one limit over a
+table that the other joins to the source, or any subquery in a construct of the app's beside such a join; beside a
+joined child table or a full-text pair that joins a table no limit joins, a table that a limit joins to the source
+where any limit holds a subquery, SQL text or a construct of the app's. A type or a construct of the app's is asked for
+its SQL for the request's own database alone, once it is connected. What the app's own SQL means besides, the library
+does not judge.
 
-- **Reason:** The database pairs every row with every row of a table that nothing joins, so where that table has one
+One of no conditions raises `SchemaError` too, wherever it stands in a scope or a base filter: on SQL an `or_()`, on
+OpenSearch a `bool` query that asks for one of an empty `should`. No row meets it, but the database reads it as no
+condition. On OpenSearch so do a `should` that only scores (beside a `must` or a `filter` without
+`minimum_should_match`) or one part of which asks for nothing, a `range` without a bound or with `None` for one, `None`
+in place of clauses, and a `wrapper` query, which cannot be read; on MongoDB an `$or` one part of which asks for nothing.
+
+- **Reason:** A rewritten limit was found to mean something else than what the app wrote, in six ways, one of which showed
+  a user another's rows. The database pairs every row with every row of a table that nothing joins, so where that table has one
   matching row, every user is shown every row, and SQLAlchemy only warns. Row-level scoping belongs to the server, not the client; a scope that differs per user is passed per
   request so the table can stay shared (PRD-A2). A scope is built by the server from the authenticated user, never from
   the request.
@@ -2082,11 +2102,21 @@ count's statement or query exactly, with its bound values, and whose data it is.
 
 Whose data it is: the `cache_namespace` that `fetch` or `fetch_sync` is given, else the engine's pool (SQL) or the
 client (OpenSearch, MongoDB) for as long as it lives, so without a namespace no two engines, clients or processes
-share a total. The key also holds, on SQL, the dialect and the `schema_translate_map` of the connection that runs the
+share a total. Beside a namespace the key holds, on SQL, the user, host, port and database of the engine's URL, and no
+password or token; where the URL names no database, or adds more than plain settings, the engine's pool stands for it,
+and processes share nothing. The key also holds, on SQL, the dialect and the `schema_translate_map` of the connection that runs the
 count, on OpenSearch the index, and on MongoDB the database and the collection. A bound value is written exactly (JSON
 with a `Decimal`, a date, a time, a `UUID`, bytes and an `Enum` member tagged with their type; on MongoDB the BSON); a
 request with a value that has no exact text reads and keeps nothing in a cache. A `cache_namespace` that is not a `str`
 raises `TypeError`, an empty or blank one `ValueError`.
+
+On SQL a statement may ask the database who the user is, and is then the same for two users. A request reads and keeps
+nothing in a cache where a limit holds SQL text, a construct of the app's, or a function or an operator not known to
+answer everybody alike; and where the SQL, as it is sent, calls a function or an operator not known to answer everybody
+alike, names a value of the session or a relation of the database's own, or cannot be read (a comment, a backslash). A
+`cache_namespace` changes nothing in that, as it names a data source and no user. The library logs the WARNING
+`datatables_cache_unused` once for each table and such part, and names both. A view, a temporary table and an Oracle function written
+without parentheses do not show in the SQL (`docs/usage.md`).
 
 Two requests with equal scopes may share a total within the TTL. That is a saving the cache happens to make, not a
 promise: nothing may rely on it.
@@ -2119,7 +2149,8 @@ the global, fixed and grouped searches over all their columns only until the bud
 column it covers, so alone it allows 16 words over 60 columns, 8 over 120, 4 over 240, 2 over 480 and 1 over 960;
 every column search word, fixed or grouped search word (PRD-F46), list value, range and criterion takes one from
 that, and so does each key of a ranked list (PRD-F48): a list of n keys leaves 960 - n for the request, and a request
-over the rest is refused with `request_too_large` as any other. A `base_filter`, a scope and an
+over the rest is refused with `request_too_large` as any other. A word that a request repeats over the same columns
+counts each time and is asked of the data source once. A `base_filter`, a scope and an
 expression column add conditions of their own, which the budget does not count.
 
 On SQL the library's statements run with a cache of compiled statements of its own, one for the process, which holds
@@ -2246,7 +2277,7 @@ Step 2 reads the stored table that holds both the key and the vector (the model'
 and is left out where a found row could not be told from another or no index bounds the reading: where the key and the
 vector are not columns of one table (a computed vector, SQL text of the app's, a forward path or an annotation), or the
 database does not hold the key unique there on its own (by a valid unique index of that column alone, without a WHERE
-clause and not deferrable, whatever the `Table` declares; the `parent_key` of child vectors needs none), for a distinct or grouped QuerySet, a child source
+clause and not deferrable, whatever the `Table` declares; the `parent_key` of child vectors needs none), for a distinct QuerySet, a table that aggregates, a child source
 that counts as filtered, and a table without a valid HNSW or IVFFlat index of the declared distance over `vector_type`
 without a WHERE clause, on the column itself or, under `'halfvec'`, on its cast to `halfvec(dimensions)`. Both indexes are looked up in the catalogue by one statement of each query that would run step 2, and
 never on a table that sets `max_exact_rows`; on a partitioned table they are the ones on the table itself, valid once every partition has its own, and a table that others inherit
@@ -2579,7 +2610,8 @@ number of rows that hold it, under the table's base filter and the request's sco
 A request asks for them when it holds `searchPanes_options`, which SearchPanes sends on every request. The lists are
 `searchPanes.options`, keyed by the `data` of each request column whose declared column (PRD-P15) has `options=True`,
 a `data` naming its column as PRD-F47 says: the first request column of that `data` decides, and a later one with
-`options=True` does not list it.
+`options=True` does not list it. A declared column has its list under at most four keys, the first ones of the request,
+in each of the three kinds of list below.
 An entry is `{label, value, total, count}`: `value` is the value's text (a number in plain notation without trailing
 zeros, a NaN or an infinity `NaN`, `Infinity` or `-Infinity`, a boolean `true` or `false`, an `Enum`'s stored text,
 not a member's name); `label` is that text HTML-escaped (`&`, `<`, `>`, `"`, `'`); `total` is the rows

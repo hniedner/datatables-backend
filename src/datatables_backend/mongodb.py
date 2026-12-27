@@ -34,7 +34,7 @@ from bson import Timestamp
 from bson import json_util
 from bson.datetime_ms import DatetimeMS
 
-from ._limits import document_limit
+from ._limits import copied
 from ._lists import MAX_OPTIONS
 from ._lists import Counted
 from ._lists import Listing
@@ -50,6 +50,7 @@ from ._lists import option_lists
 from ._meaning import ranked_key_column
 from ._meaning import ranked_keys
 from ._meaning import ranked_rows
+from ._mongodb.limits import filter_limit
 from ._mongodb.lists import group_limit
 from ._mongodb.lists import list_pipeline
 from ._mongodb.lists import list_value
@@ -63,6 +64,7 @@ from ._mongodb.ranked import key_forms
 from ._mongodb.ranked import ranked_filter
 from ._mongodb.ranked import ranked_key
 from ._mongodb.ranked import ranked_value
+from ._mongodb.ranked import read_as
 from ._plan import Capabilities
 from ._plan import Filter
 from ._plan import Group
@@ -90,7 +92,9 @@ from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import drive
 from .cache import lists_of
+from .cache import note_uncached
 from .cache import require_sync_store
+from .cache import sends_as_written
 from .cache import stored_total
 from .columns import Column
 from .protocol import ALL_ROWS
@@ -128,6 +132,10 @@ class _Waits(Protocol):
         """A cache key of ``document`` under this database (``_Mongo.key``)."""
         ...
 
+    def list_key(self, collection: str, pipeline: list[Query]) -> str | None:
+        """That of a column's list (``_Mongo.list_key``)."""
+        ...
+
     async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]: ...
 
     async def count(self, collection: str, flt: Query, limit: int | None = None) -> int:
@@ -151,6 +159,10 @@ class _Waits(Protocol):
 _NATURAL: Query = {'$natural': 1}
 
 
+#: PyMongo's classes
+_PACKAGES = frozenset(('pymongo',))
+
+
 class _Mongo[DB: Database[Any] | AsyncDatabase[Any]]:
     """What ``fetch``'s and ``fetch_sync``'s databases share: the database, and the cache key of a document under it."""
 
@@ -158,18 +170,39 @@ class _Mongo[DB: Database[Any] | AsyncDatabase[Any]]:
         self.database: DB = database
         self.namespace: str | None = namespace
 
-    def key(self, collection: str, document: Query) -> str | None:
+    def key(self, collection: str, document: Query, read: str = '') -> str | None:
         """A key of the total cache or the options cache (PRD-C15): whose documents (the app's ``cache_namespace``,
         else the database's client, or the database itself without one; no key when no weak reference can follow it,
         ``cache_identity``), the database's name, the collection and ``document`` (the limits, or a list's pipeline) as
         BSON, so that two values of different types (an ObjectId and its text) never
         share one. The document is encoded with the database's own codec options, as PyMongo sends it: a value only
-        they encode (a UUID under a ``uuidRepresentation``, a type of a ``TypeRegistry``) is keyed, never refused."""
-        identity = cache_identity(self.namespace, getattr(self.database, 'client', self.database))
+        they encode (a UUID under a ``uuidRepresentation``, a type of a ``TypeRegistry``) is keyed, never refused.
+        ``read`` says how a list's values are read, so that two ways share none."""
+        encoded = bson.encode(document, codec_options=self.database.codec_options)
+        if asked := self._changes(encoded):
+            return note_uncached(collection, asked)
+        identity = cache_identity(self.namespace, self._client)
         if identity is None:
             return None
-        encoded = bson.encode(document, codec_options=self.database.codec_options)
-        return cache_key('mongodb', identity, self.database.name, collection, encoded.hex())
+        return cache_key('mongodb', identity, self.database.name, collection, encoded.hex(), read)
+
+    def list_key(self, collection: str, pipeline: list[Query]) -> str | None:
+        """The key of a column's list by its ``pipeline`` (``key``); None where code of the app's reads the values."""
+        read = read_as(self.database.codec_options)
+        if read is None:
+            return note_uncached(collection, 'a TypeDecoder or a document_class of your own')
+        return self.key(collection, {'pipeline': pipeline}, read)
+
+    @property
+    def _client(self) -> object:
+        return getattr(self.database, 'client', self.database)
+
+    def _changes(self, encoded: bytes) -> str | None:
+        """What may answer two users of one key differently, in words for the log: a class of the app's around the
+        database, or the roles of the client's own user, where the ``cache_namespace`` stands for several clients."""
+        if not all(sends_as_written(each, _PACKAGES) for each in (self.database, self._client)):
+            return f'the class {type(self.database).__name__} of your own'
+        return '$$USER_ROLES' if self.namespace is not None and b'$$USER_ROLES' in encoded else None
 
 
 class _SyncMongo[D: Mapping[str, object]](_Mongo['Database[D]'], SyncWaits):
@@ -283,7 +316,7 @@ class MongoTable:
         self._bound: int | None = check_max_filtered_count(max_filtered_count)
         self._collection: str = collection
         self._columns: tuple[Column, ...] = tuple(columns)
-        self._base_filter: Query | None = document_limit(base_filter, 'base_filter')
+        self._base_filter: Query | None = filter_limit(base_filter, 'base_filter')
         self._row_hooks: RowHooks = check_row_hooks(row_hooks)
         self._total_cache: TotalStore | AsyncTotalStore | None = check_total_cache(total_cache)
         self._max_options: int = check_max_options(max_options)
@@ -312,7 +345,7 @@ class MongoTable:
         ``base_filter``, to ``recordsTotal``, ``recordsFiltered`` and the page alike (PRD-F31). It is written in the
         terms of the stored fields, as ``base_filter`` is, and built by the server from the authenticated user and
         never from the request: a scope taken from the request would let a client choose another user's documents.
-        Column hooks do not apply to it. ``None``, and an empty mapping, add nothing; anything else
+        Column hooks do not apply to it. ``None`` adds nothing; an empty mapping raises ``SchemaError``; anything else
         that is no mapping raises ``TypeError``. Requests with equal scopes may
         share a cached total; those with different ones never do (PRD-C15).
 
@@ -389,7 +422,7 @@ class MongoTable:
         """``fetch`` and ``fetch_sync``, written once: each call to the database goes through ``waits``. The lists come
         after the page and the counts, or after a refusal, which carries ColumnControl's only (PRD-R8)."""
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
-        limits = [limit for limit in (self._base_filter, document_limit(scope, 'scope')) if limit]
+        limits = [limit for limit in (copied(self._base_filter), filter_limit(scope, 'scope')) if limit]
         try:
             request = self._request(params, (limits, ranked), lists, waits)
         except InvalidFilterError as found:
@@ -570,7 +603,7 @@ class MongoTable:
         cache then keeps (PRD-C19)."""
         pipeline = list_pipeline(column, limits, self._max_options)
         cache = self._options_cache
-        key = None if cache is None else waits.key(self._collection, {'pipeline': pipeline})
+        key = None if cache is None else waits.list_key(self._collection, pipeline)
         if cache is None or key is None:
             return await self._aggregated(column, pipeline, waits, natural=not limits)
         found = lists_of(cache).get(key)

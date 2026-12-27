@@ -617,6 +617,16 @@ def test_a_node_is_made_with_keywords_and_never_changed(kind: type, fields: dict
         setattr(made, next(iter(fields)), None)
 
 
+def test_row_hooks_are_given_by_name_and_never_changed():
+    """A table keeps the hooks it is given, so they cannot be changed under it; and each is named, so that one is never
+    taken for another."""
+    hooks = RowHooks(shape=dict)
+    with pytest.raises(TypeError):
+        RowHooks(dict)  # pyright: ignore[reportCallIssue]  # what the test sends
+    with pytest.raises(FrozenInstanceError):
+        hooks.shape = None  # pyright: ignore[reportAttributeAccessIssue]  # what the test does
+
+
 #: Text that would be read as SQL, or as a pattern, where it is written into the statement
 HOSTILE = ["x' OR '1'='1", '%', '_', '"', '?', "'; DROP TABLE people; --"]
 

@@ -26,7 +26,6 @@ from sqlalchemy.sql.functions import Function
 from sqlalchemy.types import NullType
 
 from ..protocol import SchemaError
-from .running import dialect_of
 from .running import translated_schema
 from .vector import table_names
 
@@ -153,7 +152,7 @@ async def check_oracle(waits: Waits, declaration: VectorSearch, source: FromClau
     if table_names(declaration, source) is None:
         return False
     column = cast('Expr', source.columns[declaration.field])
-    dialect = dialect_of(waits.source, waits.table)
+    dialect = waits.dialect
     held = cast('Table', source)
     info = await in_catalogue(waits, held, column, ALL_TAB_COLUMNS.c.data_type, ALL_TAB_COLUMNS.c.vector_info)
     if not _check_type(declaration, source, cast('tuple[str, str | None] | None', info)):
@@ -179,7 +178,7 @@ async def in_catalogue(
     ``ALL_TAB_COLUMNS``: the table as a request reads it (its schema translated, else the session's current one, and
     through synonyms), each name as Oracle stores it (unquoted in capitals, quoted as written); None where there is no
     such column."""
-    dialect = dialect_of(waits.source, waits.table)
+    dialect = waits.dialect
     schema = translated_schema(held.schema, await waits.running(waits.table))
     owner: ColumnElement[str] = (
         _CURRENT_SCHEMA if schema is None else bindparam('owner', stored_name(schema, dialect), type_=String())

@@ -357,11 +357,9 @@ def test_a_scope_and_the_base_filter_apply_together_in_the_search_and_in_the_cou
     assert (found(response), (response.recordsTotal, response.recordsFiltered)) == (expected, counts)
 
 
-def test_an_empty_scope_is_no_scope_on_the_cluster_too(client: SearchClient):
-    """SPEC-F31.3 on the cluster: an empty mapping adds no clause, so it answers as no scope does; an empty clause
-    in `must` is refused by OpenSearch (INFERRED, not run)."""
+def test_a_scope_of_none_is_no_scope_on_the_cluster_too(client: SearchClient):
+    """SPEC-F31.3 on the cluster: None adds no clause, so it answers as no scope does."""
     params = request(*NAMES, search={'value': 'apple'}, order=[{'column': 0, 'dir': 'asc'}])
-    assert table.fetch_sync(params, client, scope={}) == table.fetch_sync(params, client)
     assert table.fetch_sync(params, client, scope=None) == table.fetch_sync(params, client)
 
 
@@ -388,6 +386,113 @@ def test_the_cluster_reads_a_bool_of_an_empty_should_as_every_document(client: S
         table.fetch_sync(request(*NAMES), client, scope=query)
     nobody = table.fetch_sync(request(*NAMES), client, scope={'terms': {'id': []}})
     assert (found(nobody), nobody.recordsTotal) == ([], 0)
+
+
+SHOULD = 'dtb-test-docs-should'
+#: `minimum_should_match` as nobody writes it, as a number, a share and a rule by the number of clauses
+LEAST = [
+    None, 0, '0', 1, 3, -1, -3, '50%', '-50%', '-100%', '34%', '0<0', '1<0', '2<75%', '1<-1 2<50%', '0<-1',
+    '3<1 1<0', '1<0 5<1 1<2', '-1<0', '-1<0 2<1', '+1<0', ' 3 <1 0< 0', '0<1 1<0',
+]  # fmt: skip
+
+
+@pytest.fixture
+def meeting(client: SearchClient) -> Iterator[SearchTable]:
+    """A table over documents that hold none to four of the numbers 0 to 3."""
+    if client.indices.exists(index=SHOULD):
+        client.indices.delete(index=SHOULD)
+    properties = {'id': {'type': 'keyword'}, 'holds': {'type': 'integer'}}
+    client.indices.create(index=SHOULD, body={'mappings': {'properties': properties}, 'settings': SETTINGS})
+    for met in range(5):
+        client.index(index=SHOULD, id=str(met), body={'id': str(met), 'holds': list(range(met))})
+    client.indices.refresh(index=SHOULD)
+    yield SearchTable(SHOULD, [IndexColumn('id', text='keyword')], unique_key='id')
+    client.indices.delete(index=SHOULD)
+
+
+def refuses(table: SearchTable, client: SearchClient, scope: dict[str, Any]) -> bool:
+    try:
+        _ = table.fetch_sync(request('id'), client, scope=scope)
+    except SchemaError:
+        return True
+    return False
+
+
+@pytest.mark.parametrize('beside', [{}, {'filter': [{'match_all': {}}]}], ids=['alone', 'beside-a-filter'])
+@pytest.mark.parametrize('clauses', range(1, 5))
+def test_a_should_is_refused_where_the_engine_reads_it_as_no_limit(
+    client: SearchClient, meeting: SearchTable, beside: dict[str, Any], clauses: int
+):
+    """PRD-F31: a `should` is refused where the engine shows every document for it, and nowhere else. Catches the check
+    reading the number, the share or the rule by the number of clauses otherwise than the engine does, either way."""
+    wrong = []
+    for least in LEAST:
+        asked = {} if least is None else {'minimum_should_match': least}
+        query = {'bool': {'should': [{'term': {'holds': each}} for each in range(clauses)], **beside, **asked}}
+        everything = client.count(index=SHOULD, body={'query': query})['count'] == 5
+        if refuses(meeting, client, query) != everything:
+            wrong.append((least, everything))
+    assert wrong == []
+
+
+def test_a_page_sorted_by_a_date_nanos_field_ends_on_a_document_without_one(client: SearchClient):
+    """PRD-O2: OpenSearch never answers such a page when it compares nanoseconds, so one click on a header would hold a
+    request until the client's timeout. Catches a date sorted without `numeric_type`."""
+    index = 'dtb-test-docs-nanos'
+    if client.indices.exists(index=index):
+        client.indices.delete(index=index)
+    properties = {'id': {'type': 'keyword'}, 'at': {'type': 'date_nanos'}}
+    client.indices.create(index=index, body={'mappings': {'properties': properties}, 'settings': SETTINGS})
+    for key, body in {'a': {'at': '2020-01-01'}, 'b': {}, 'c': {'at': '2021-05-05T10:00:00.123Z'}}.items():
+        client.index(index=index, id=key, body={'id': key, **body})
+    client.indices.refresh(index=index)
+    by_date = SearchTable(index, [IndexColumn('id', text='keyword'), Column('at', type='date')], unique_key='id')
+    pages = {
+        (direction, length): [
+            row['id']
+            for row in by_date.fetch_sync(
+                request('id', 'at', length=length, order=[{'column': 1, 'dir': direction}]), client
+            ).data
+        ]
+        for direction in ('asc', 'desc')
+        for length in (1, 2, 3)
+    }
+    client.indices.delete(index=index)
+    whole = {'asc': ['b', 'a', 'c'], 'desc': ['c', 'a', 'b']}
+    assert pages == {(direction, length): whole[direction][:length] for direction, length in pages}
+
+
+def test_dates_in_a_keyword_field_are_sorted_as_text(client: SearchClient):
+    """PRD-O2: a date column over a `keyword` field of ISO dates sorts by their text. Both engines refuse the
+    `numeric_type` that a `date_nanos` field needs there. Catches that 400 raised, for a table 2.8.1 answered."""
+    index = 'dtb-test-docs-nanos'
+    if client.indices.exists(index=index):
+        client.indices.delete(index=index)
+    properties = {'id': {'type': 'keyword'}, 'at': {'type': 'keyword'}}
+    client.indices.create(index=index, body={'mappings': {'properties': properties}, 'settings': SETTINGS})
+    for key, body in {'a': {'at': '2020-01-01'}, 'b': {}, 'c': {'at': '2021-05-05'}}.items():
+        client.index(index=index, id=key, body={'id': key, **body})
+    client.indices.refresh(index=index)
+    by_date = SearchTable(index, [IndexColumn('id', text='keyword'), Column('at', type='date')], unique_key='id')
+    rows = by_date.fetch_sync(request('id', 'at', order=[{'column': 1, 'dir': 'desc'}]), client).data
+    client.indices.delete(index=index)
+    assert [row['id'] for row in rows] == ['c', 'a', 'b']
+
+
+def test_a_term_on_analysed_text_is_no_scope_of_one_value(client: SearchClient):
+    """PRD-F31, as docs/usage.md warns: `term` compares one word of analysed text, so a tenant `apple` is shown the rows of
+    `Apple pie` too; on the text's `keyword` field it shows the whole value's alone, and None is refused by the
+    cluster. Catches the guide's advice going wrong on an engine."""
+
+    def shown(scope: dict[str, Any]) -> tuple[list[str], int]:
+        answer = table.fetch_sync(request(*NAMES), client, scope=scope)
+        return sorted(found(answer)), answer.recordsTotal
+
+    assert shown({'term': {'title': 'apple'}}) == (['a1', 'd4'], 2)
+    assert shown({'term': {'title.keyword': 'Apple pie'}}) == (['a1'], 1)
+    assert shown({'term': {'title.keyword': 'apple'}}) == ([], 0)
+    with pytest.raises(Exception, match='400'):
+        shown({'term': {'title.keyword': None}})
 
 
 async def test_the_async_client_answers_like_the_sync_one(client: SearchClient, async_client: AsyncSearchClient):
@@ -1569,6 +1674,16 @@ def test_a_request_of_the_budget_is_answered(client: SearchClient):
     names = [column.name for column in columns]
     response = SearchTable(INDEX, columns, unique_key='t0').fetch_sync(request(*names, search={'value': 'x'}), client)
     assert response.error is None
+
+
+def test_a_search_of_more_clauses_than_the_cluster_takes_is_refused_and_not_raised(client: SearchClient):
+    """PRD-C17: 960 different words on one text+keyword column, the budget, are 1,920 clauses. OpenSearch takes 1,024
+    by default, and Elasticsearch as many as its memory and processors allow. Catches OpenSearch's 400 raised, and the
+    500 of OpenSearch 2."""
+    terms = [' '.join(f'w{first + n}' for n in range(16)) for first in range(0, BUDGET, 16)]
+    params = request('title', search={'value': '', 'fixed': [{'term': term} for term in terms]})
+    response = SearchTable(INDEX, [IndexColumn('title')], unique_key='title').fetch_sync(params, client)
+    assert response.errorCode in ((None, 'request_too_large') if ELASTIC else ('request_too_large',))
 
 
 def test_a_column_declared_for_the_document_id_shows_the_real_id(client: SearchClient):

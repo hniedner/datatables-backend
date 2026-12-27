@@ -2,7 +2,8 @@
 
 datatables-backend has no Flask integration and needs none: a Flask view reads the request, hands it to
 `parse_request`, and answers with what `fetch_sync` returns. This page is the whole view, for a SQL table through
-SQLAlchemy. [A route without FastAPI](usage.md#a-route-without-fastapi) describes the same steps for any framework.
+SQLAlchemy. [A route without FastAPI](usage.md#a-route-without-fastapi) describes the same steps for any framework. The view answers anybody who can reach it: put your app's sign-in on it, and pass a `scope` where users see different rows
+([a filter per user](usage.md#a-filter-per-user-pass-it-to-fetch)).
 
 ```python
 from typing import Any
@@ -61,5 +62,9 @@ def request_data() -> Any:
   fields. Set `MAX_CONTENT_LENGTH` to bound the body: Flask answers a larger one with a 413.
 - **Other failures.** A failure that is not the user's (a lost connection, a missing table) raises out of `fetch_sync`;
   [A failure that is not the user's](usage.md#a-failure-that-is-not-the-users) says how to answer it to the page too.
+
+- **Flask-SQLAlchemy.** Pass `db.session`; a `total_cache` keeps working with it. With several binds build the table on
+  `select(Model).subquery()`: from `Model.__table__` SQLAlchemy cannot tell the model, and the session reads the default
+  bind. Two binds share nothing in a cache.
 
 `tests/test_recipes.py` runs this block with Flask's test client on SQLite.

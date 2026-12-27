@@ -33,6 +33,8 @@ import uuid
 
 from elastic_transport import ObjectApiResponse
 from opensearchpy.exceptions import ConnectionError as NoConnection
+from opensearchpy.exceptions import RequestError
+from opensearchpy.exceptions import TransportError
 import pytest
 
 from datatables_backend import Column
@@ -410,7 +412,7 @@ def test_a_page_beyond_the_result_window_asks_for_the_count_and_never_for_a_page
     query (the total is its reuse, PRD-C8) runs before it, and no page search."""
     client = Client(count=20000)
     response = table.fetch_sync(request(*NAMES, start=9995, length=10), client)
-    refused(response, 'page_out_of_range')
+    assert 'its first 10,000 rows only' in refused(response, 'page_out_of_range')
     assert (response.recordsTotal, response.recordsFiltered) == (20000, 20000)
     assert client.searches == []
     assert client.counts == [{'query': {'bool': {'must': [{'term': {'published': True}}]}}}]
@@ -1334,7 +1336,9 @@ def test_a_sort_names_the_type_an_index_without_the_field_assumes(column: Column
     client = Client()
     keyed = SearchTable('docs', [IndexColumn('id', text='keyword'), column], unique_key='id')
     keyed.fetch_sync(request('id', 'v', order=[{'column': 1, 'dir': 'asc'}]), client)
-    expected = {'order': 'asc', 'missing': '_first'} | ({'unmapped_type': unmapped} if unmapped else {})
+    # A date is compared in milliseconds: a `date_nanos` field hangs OpenSearch otherwise (tests/test_opensearch_live.py)
+    compared = {'numeric_type': 'date'} if unmapped == 'date' else {}
+    expected = {'order': 'asc', 'missing': '_first'} | ({'unmapped_type': unmapped} if unmapped else {}) | compared
     assert client.searches[0]['sort'] == [{'v': expected}, {'id': {'order': 'asc', 'missing': '_first'}}]
 
 
@@ -3082,7 +3086,7 @@ def test_row_hooks_that_are_no_row_hooks_fail_when_the_search_table_is_built():
 def test_a_max_result_window_that_is_no_whole_number_of_at_least_one_fails_when_built(window: Any, error: type):
     """SPEC-C10.7: `0` would refuse every page that is not empty, `True` reads as 1, and `'x'` fails only at the
     first comparison; each found at start-up, naming the argument."""
-    with pytest.raises(error, match='max_result_window'):
+    with pytest.raises(error, match=r'^max_result_window must'):
         SearchTable('docs', COLUMNS, unique_key='id', max_result_window=window)
 
 
@@ -3206,15 +3210,13 @@ def test_a_scope_is_anded_with_the_base_filter_in_the_search_and_in_the_total_co
     assert client.counts == []
 
 
-@pytest.mark.parametrize('scope', [None, {}], ids=['none', 'empty-mapping'])
 @pytest.mark.parametrize('search', ['', 'x'])
-def test_a_scope_of_none_or_an_empty_mapping_sends_what_no_scope_sends(scope: dict[str, Any] | None, search: str):
-    """SPEC-F31.3, recorded: the bodies equal those of a request with no scope. An empty mapping appended to `must`
-    would be an empty clause, which OpenSearch refuses (INFERRED, not run)."""
+def test_a_scope_of_none_sends_what_no_scope_sends(search: str):
+    """SPEC-F31.3, recorded: the bodies equal those of a request with no scope."""
     plain, scoped = Client(total=3, count=40), Client(total=3, count=40)
     params = request(*NAMES, search={'value': search})
     expected = table.fetch_sync(params, plain)
-    assert table.fetch_sync(params, scoped, scope=scope) == expected  # type: ignore[arg-type]
+    assert table.fetch_sync(params, scoped, scope=None) == expected
     assert (scoped.searches, scoped.counts) == (plain.searches, plain.counts)
 
 
@@ -3489,6 +3491,92 @@ def test_a_user_error_never_sends_a_page_search_and_only_a_refused_page_sends_co
     assert bool(client.counts) == (code == 'page_out_of_range')
 
 
+class DatesAsText(Client):
+    """A cluster whose date field is mapped as `keyword`, which refuses a sort with a `numeric_type`."""
+
+    def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        answer = super().search(index=index, body=body)
+        if any('numeric_type' in placed for entry in body['sort'] for placed in entry.values()):
+            told = '[numeric_type] option cannot be set on a non-numeric field, got keyword'
+            raise RequestError(400, 'search_phase_execution_exception', {'error': {'root_cause': [{'reason': told}]}})
+        return answer
+
+
+class AsyncDatesAsText(DatesAsText):
+    async def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return DatesAsText.search(self, index=index, body=body)
+
+    async def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return DatesAsText.count(self, index=index, body=body)
+
+
+@pytest.mark.parametrize('through', ['sync', 'async'])
+async def test_dates_held_as_text_are_sorted_without_a_numeric_type(through: str):
+    """PRD-O2: the same search is sent again without the `numeric_type` alone. Catches the refusal raised, and a part of
+    the search lost on the way."""
+    client: Any = AsyncDatesAsText(total=3) if through == 'async' else DatesAsText(total=3)
+    params = request('id', 'created', order=[{'column': 1, 'dir': 'desc'}])
+    answer = await table.fetch(params, client) if through == 'async' else table.fetch_sync(params, client)
+    assert answer.recordsFiltered == 3
+    first, second = client.searches[:2]
+    assert first['sort'][0]['created'].pop('numeric_type') == 'date'
+    assert second == first
+
+
+@pytest.mark.parametrize(
+    ('status', 'reason'), [(400, 'failed to parse'), (500, '[numeric_type] option cannot be set on this shard')]
+)
+def test_another_failure_of_a_search_sorted_by_a_date_is_raised_at_once(status: int, reason: str):
+    """PRD-O2: catches each failure of the cluster answered with a second search."""
+    asked: list[Any] = []
+
+    def fails(**given: Any) -> Any:
+        asked.append(given)
+        raise TransportError(status, 'search_phase_execution_exception', {'error': {'reason': reason}})
+
+    client: Any = Client(total=3)
+    client.search = fails
+    with pytest.raises(TransportError):
+        table.fetch_sync(request('id', 'created', order=[{'column': 1, 'dir': 'desc'}]), client)
+    assert len(asked) == 1
+
+
+@pytest.mark.parametrize('through', ['sync', 'async'])
+async def test_a_search_the_cluster_finds_too_large_is_the_users_mistake(through: str):
+    """PRD-C17, PRD-E2: OpenSearch counts more clauses than the budget does (two for a word on a text+keyword column)
+    and answers a request within it with a 400, by the reason it was MEASURED to give. Catches it raised, which the
+    user sees as a failure of the server. Any other 400 raises."""
+
+    def fails(reason: str, status: int = 400) -> Any:
+        error = TransportError(
+            status, 'search_phase_execution_exception', {'error': {'root_cause': [{'reason': reason}]}}
+        )
+
+        async def later(**_kw: Any) -> Any:
+            raise error
+
+        def now(**_kw: Any) -> Any:
+            raise error
+
+        client: Any = AsyncClient() if through == 'async' else Client()
+        client.search = later if through == 'async' else now
+        return client
+
+    async def fetched(client: Any) -> DTResponse:
+        params = request('title', search={'value': 'ann'})
+        return await table.fetch(params, client) if through == 'async' else table.fetch_sync(params, client)
+
+    reason = 'Query contains too many nested clauses; maxClauseCount is set to 1024'
+    told = refused(await fetched(fails(reason)), 'request_too_large')
+    assert refused(await fetched(fails(reason, status=500)), 'request_too_large') == told  # OpenSearch 2.19
+    assert refused(await fetched(fails('maxClauseCount is set to 1024')), 'request_too_large') == told  # Lucene's own
+    assert 'more conditions than the search cluster takes' in told  # not the library's own number, which it is within
+    with pytest.raises(TransportError):
+        await fetched(fails('failed to parse'))
+    with pytest.raises(TransportError):
+        await fetched(fails('the query cache holds a maxClauseCount that it cannot read', status=500))
+
+
 class Unreachable(Client):
     """A cluster the transport cannot reach, for the one call it is asked to fail."""
 
@@ -3597,8 +3685,12 @@ def test_a_total_taken_from_a_partial_search_is_never_kept():
 
 @pytest.mark.parametrize(
     ('answer', 'timed_out', 'shards'),
-    [({'_shards': PARTIAL}, False, (2, 1, 1)), ({'timed_out': True}, True, (2, 2, 0))],
-    ids=['a-shard-failed', 'timed-out'],
+    [
+        ({'_shards': PARTIAL}, False, (2, 1, 1)),
+        ({'timed_out': True}, True, (2, 2, 0)),
+        ({'_shards': PARTIAL, 'timed_out': 1}, False, (2, 1, 1)),
+    ],
+    ids=['a-shard-failed', 'timed-out', 'a-shard-failed-timed-out-no-boolean'],
 )
 @pytest.mark.parametrize('through', ['search', 'count', 'async-search'])
 async def test_a_partial_answer_is_logged_once_at_error_naming_the_index_and_the_shard_counts(
@@ -3649,8 +3741,9 @@ def broken(**answer: Any) -> Client:
         (lambda: broken(_shards={'total': 'MARKER_TOTAL', 'successful': 2, 'failed': 0}), ['_shards.total']),
         (lambda: broken(_shards={'total': -1, 'successful': 0, 'failed': 0}), ['_shards.total']),
         (lambda: broken(timed_out='MARKER_TIMED'), ['timed_out']),
+        (lambda: broken(timed_out=1), ['timed_out']),
     ],
-    ids=['no-shards', 'total-not-an-integer', 'total-below-0', 'timed-out-not-a-boolean'],
+    ids=['no-shards', 'total-not-an-integer', 'total-below-0', 'timed-out-not-a-boolean', 'timed-out-1'],
 )
 def test_an_unreadable_answer_raises_and_is_logged_once_naming_the_fields_never_their_values(
     caplog: pytest.LogCaptureFixture, client: Callable[[], Client], unreadable: list[str]
@@ -4343,11 +4436,13 @@ def test_a_kind_on_a_column_that_is_no_number_column_is_a_schema_error_that_name
     [
         pytest.param(
             lambda: IndexColumn('n', type='number', number=cast('Any', 'decimal')),
-            "'decimal'",
+            "number='decimal'",
             'scaled_float',
             id='number',
         ),
-        pytest.param(lambda: IndexColumn('n', text=cast('Any', 'Keyword')), "'Keyword'", 'text+keyword', id='text'),
+        pytest.param(
+            lambda: IndexColumn('n', text=cast('Any', 'Keyword')), "text='Keyword'", 'text+keyword', id='text'
+        ),
         pytest.param(
             lambda: IndexColumn('n', type=cast('Any', ['number']), number='long'),
             "['number']",
@@ -6433,10 +6528,12 @@ async def test_with_no_applied_order_a_row_ranks_at_the_lowest_place_the_cluster
     each row ranks at the lowest place among the list's terms the cluster reports it matched, wherever that place is
     in `matched_queries`: under a normalizer that folds case, `MiXeD` and `mixed` match `MIXED` (place 0) and `mixed`
     (place 4) and rank at 0, in the server's order; `b`, listed twice, ranks at its first place; a key matching
-    nothing is ignored; the names of the app's own queries (`published`, `0`) rank nothing. Catches the first name the
+    nothing is ignored; the names of the app's own queries (`published`, `0`, and two that begin as the list's own do
+    and end in no number) rank nothing. Catches the first name the
     cluster lists taken for the place, a row ranked by its key's own value (SQL's rule: `MiXeD` last), an app's name
     read as a place, and the list's order applied to an order that was skipped (or not to one)."""
-    client = ranked_client(through, SPELLED, fold=str.lower, named=('published', '0'))
+    named = ('published', '0', 'datatables_backend.ranked.x', 'datatables_backend.ranked.²')
+    client = ranked_client(through, SPELLED, fold=str.lower, named=named)
     keys = ['MIXED', 'b', 'nothing', 'b', 'mixed', 'a']
     params = request(*RANKED_NAMES, '', flags={'': {'data': None}}, **spelling)
     response = await fetch_ranked(ranked_table(base_filter=NAMED_PUBLISHED), params, client, keys, scope=NAMED_SCOPE)
@@ -6917,3 +7014,60 @@ def test_two_ranked_lists_share_the_cached_option_lists():
     assert (read, len(list_searches(client))) == (1, 1)
     assert other.searchPanes == first.searchPanes
     assert pane_lists(first)
+
+
+@pytest.mark.parametrize('package', ['opensearchpy', 'elasticsearch', 'elastic_transport'])
+def test_the_clients_of_each_package_keep_their_cache(package: str):
+    """PRD-C15: catches the cache of a table unused for one of the two clients, as if its class were the app's."""
+    store = Store()
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
+    client: Any = type('Of', (Client,), {'__module__': f'{package}.stand_in'})(total=3)
+    for _ in range(2):
+        cached.fetch_sync(request('title', search={'value': 'ann'}), client)
+    assert store.puts == 1
+
+
+# The stand-ins count as the clients' own classes, since a cache serves no other (`sends_as_written`)
+for stands_in in [each for each in globals().values() if isinstance(each, type) and each.__module__ == __name__]:
+    stands_in.__module__ = 'opensearchpy.stand_in'
+
+
+class OfOneTenant:
+    """A client of the app's that adds the user's documents to each query, by who asks."""
+
+    def __init__(self, client: Client) -> None:
+        self._client = client
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+
+@pytest.mark.parametrize('namespace', [None, 'docs'])
+def test_a_client_inside_a_class_of_the_apps_shares_no_cache_entry(
+    namespace: str | None, caplog: pytest.LogCaptureFixture
+):
+    """PRD-C15: catches one user's total shown to the next where a class of the app's stands before the client, and the
+    cache unused in silence."""
+    client = Client(count=1)
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(60))
+    around: Any = OfOneTenant(client)
+    totals = []
+    for rows in (1, 3):
+        client.count_answer = {'count': rows, '_shards': SHARDS}
+        searched = request(*NAMES, search={'value': 'ann'})
+        totals.append(cached.fetch_sync(searched, around, cache_namespace=namespace).recordsTotal)
+    assert totals == [1, 3]
+    assert namespace is not None or 'the class OfOneTenant of your own' in caplog.text
+
+
+def test_a_transport_of_the_apps_shares_no_cache_entry():
+    """PRD-C15: `OpenSearch(transport_class=...)`, whose transport adds the user's tenant to each query. Catches one user's
+    total shown to the next."""
+    client: Any = Client()
+    client.transport = OfOneTenant(client)
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(60))
+    totals = []
+    for rows in (1, 3):
+        client.count_answer = {'count': rows, '_shards': SHARDS}
+        totals.append(cached.fetch_sync(request(*NAMES, search={'value': 'ann'}), client).recordsTotal)
+    assert totals == [1, 3]

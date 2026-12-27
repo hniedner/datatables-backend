@@ -97,10 +97,13 @@ SEARCH_TOO_LONG = (
 SEARCH_TOO_MANY_WORDS = (
     f'The search text holds more than {MAX_SEARCH_WORDS} words. Search for at most {MAX_SEARCH_WORDS} words.'
 )
+_FEWER = 'Search for fewer words, search fewer columns, or select fewer values.'
 REQUEST_TOO_LARGE = (
     f'The request is too large: it holds more than {MAX_CONDITIONS} conditions (each search word counts once per '
-    'column searched, each selected value and each range once). Search for fewer words, search fewer columns, or '
-    'select fewer values.'
+    f'column searched, each selected value and each range once). {_FEWER}'
+)
+TOO_LARGE_FOR_THE_CLUSTER = (
+    f'The request is too large: it holds more conditions than the search cluster takes. {_FEWER}'
 )
 SORT_NOT_OFFERED = 'The table was asked to sort by a column the server does not offer. Sort by another column.'
 FILTER_NOT_OFFERED = 'A filter is on a column the server does not offer. Remove that filter.'
@@ -795,7 +798,34 @@ def plan(
     # Of step 1, before any mistake a build finds: build none (PRD-C17)
     if _too_many_conditions(filters, mistakes, keys=len(ranked or ())):
         return Plan(filters=(), order=tuple(order), last_pane=None, ranked=ranked)
-    return Plan(filters=filters, order=tuple(order), last_pane=last_pane, ranked=ranked)
+    return Plan(filters=_each_once(filters), order=tuple(order), last_pane=last_pane, ranked=ranked)
+
+
+def _each_once(nodes: Iterable[Filter | Group]) -> tuple[Filter | Group, ...]:
+    """``nodes``, which one AND or one OR joins, each once: a word that a request repeats narrows nothing more, and
+    costs the database as much again (PRD-C17)."""
+    return tuple({_asked(node): node for node in map(_without_repeats, nodes)}.values())
+
+
+def _without_repeats(node: Filter | Group) -> Filter | Group:
+    """``node``, a group without what it repeats; the very same node where nothing is, as ``Plan.last_pane`` is one."""
+    if not isinstance(node, Group) or len(items := _each_once(node.items)) == len(node.items):
+        return node
+    return items[0] if len(items) == 1 else Group(node.logic, items)
+
+
+def _asked(node: Filter | Group) -> object:
+    """What tells a search for words from another; any other filter is told from every other, its values being the
+    app's own objects where a hook gave them."""
+    match node:
+        case Group():
+            return node.logic, tuple(map(_asked, node.items))
+        case Not():
+            return Not, _asked(node.node)
+        case Contains():
+            return id(node.column), node.value
+        case _:
+            return id(node)
 
 
 def resolved_name(requested: DTColumn, declared: Mapping[str, Column]) -> str:

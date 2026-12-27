@@ -10,11 +10,13 @@ from datetime import datetime
 from datetime import time
 from datetime import timedelta
 import hashlib
+import re
 import threading
 from typing import TYPE_CHECKING
 from typing import Protocol
 from typing import cast
 from typing import override
+import uuid
 
 from django.db import connections
 from sqlalchemy import Engine
@@ -42,6 +44,14 @@ _LOCK = threading.Lock()
 
 #: The settings of a Django database that decide which rows its connections see; never its password
 _IDENTITY = ('ENGINE', 'HOST', 'PORT', 'NAME', 'USER', 'OPTIONS')
+#: The ``OPTIONS`` that hold no secret. With any other, ``_PROCESS`` is in the digest too: a shared store then gives
+#: nobody a digest by which to try a guess at the secret, and processes share nothing. So it is of a database in memory
+_PLAIN = frozenset({
+    'timeout', 'transaction_mode', 'isolation_level', 'charset', 'collation', 'sql_mode', 'use_unicode', 'sslmode',
+    'ssl_mode', 'connect_timeout', 'client_encoding', 'application_name', 'server_side_binding', 'pool', 'service',
+    'passfile', 'assume_role',
+})  # fmt: skip
+_PROCESS = uuid.uuid4().hex
 
 
 def django_engine(alias: str) -> Engine:
@@ -74,7 +84,7 @@ def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[URL, dict[str, object]]:
     """
     settings_dict = cast('Mapping[str, object]', wrapper.settings_dict)
     # The alias too: two aliases of equal settings can be two databases (SQLite's `:memory:`, one per connection)
-    identity = repr([wrapper.alias, *(settings_dict.get(name) for name in _IDENTITY)])
+    identity = repr([wrapper.alias, _of_process(settings_dict), *(settings_dict.get(name) for name in _IDENTITY)])
     database = hashlib.sha256(identity.encode()).hexdigest()
     vendor = _VENDORS.get(wrapper.vendor)
     if vendor is None:
@@ -84,6 +94,11 @@ def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[URL, dict[str, object]]:
         )
     driver, options = vendor(wrapper)
     return URL.create(driver, database=database), options
+
+
+def _of_process(settings: Mapping[str, object]) -> str:
+    plain = _PLAIN.issuperset(cast('Mapping[str, object]', settings.get('OPTIONS') or {}))
+    return '' if plain and not re.search(':memory:|mode=memory', str(settings.get('NAME'))) else _PROCESS
 
 
 def _sqlite(_: BaseDatabaseWrapper) -> tuple[str, dict[str, object]]:
@@ -102,9 +117,15 @@ def _postgresql(wrapper: BaseDatabaseWrapper) -> tuple[str, dict[str, object]]:
 def _mysql(wrapper: BaseDatabaseWrapper) -> tuple[str, dict[str, object]]:
     """MySQL and MariaDB, which Django's MySQL backend serves through mysqlclient alone, use ``_DjangoMySQLdb`` under
     the dialect of the server Django connected to."""
+    return f'{"mariadb" if is_mariadb(wrapper.alias) else "mysql"}+{_MYSQLDB}', {}
+
+
+def is_mariadb(alias: str) -> bool:
+    wrapper = connections[alias]
+    if wrapper.vendor != 'mysql':
+        return False
     wrapper.ensure_connection()  # `mysql_is_mariadb` reads the open connection, else opens one of its own
-    name = 'mariadb' if cast('_MySQLBackend', cast('object', wrapper)).mysql_is_mariadb else 'mysql'
-    return f'{name}+{_MYSQLDB}', {}
+    return cast('_MySQLBackend', cast('object', wrapper)).mysql_is_mariadb
 
 
 #: Each Django database vendor the table answers from, and how it names the SQLAlchemy driver and its engine options

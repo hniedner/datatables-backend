@@ -6,6 +6,7 @@ from collections.abc import Callable
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+from typing import cast
 
 #: `Any`, not `object`: a hook reads a row's values as the source's own types (`Model(**row)`) without a cast
 type Row = dict[str, Any]  # pyright: ignore[reportExplicitAny]  # the reason is above
@@ -27,10 +28,21 @@ class RowHooks:
     row_data: Callable[[Row], Mapping[str, object] | None] | None = None
 
     def apply(self, row: Row) -> Row:
-        shaped = self.shape(row) if self.shape else row
+        shaped = _checked(self.shape(row)) if self.shape else row
         _add(shaped, 'DT_RowId', self.row_id, _is_row_id)
         _add(shaped, 'DT_RowData', self.row_data, bool)
         return shaped
+
+
+def _checked(shaped: object) -> Row:
+    """What ``shape`` returned, a row; else a ``TypeError`` that shows no value, as Pydantic's own error would."""
+    if not isinstance(shaped, dict):
+        raise TypeError(
+            f'RowHooks(shape=...) returned a {type(shaped).__name__}: return a dict, of a model its model_dump().'
+        )
+    if not all(isinstance(key, str) for key in cast('dict[object, object]', shaped)):
+        raise TypeError('RowHooks(shape=...) returned a row with a key that is no text: name each key with a str.')
+    return cast('Row', shaped)
 
 
 def _add(row: Row, key: str, hook: Callable[[Row], object] | None, adds: Callable[[object], bool]) -> None:

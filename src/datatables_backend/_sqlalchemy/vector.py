@@ -22,6 +22,7 @@ from sqlalchemy import true
 from sqlalchemy.sql.elements import ColumnElement
 
 from ..columns import VectorSearch
+from .shared_names import NEAREST_KEYS
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
@@ -41,11 +42,6 @@ log = logging.getLogger('datatables_backend')
 
 #: A query vector as floats, with the table's declaration of its vector column (PRD-F49)
 type Query = tuple[VectorSearch, tuple[float, ...]]
-#: The bound parameter of the keys of a query vector's draw that the page reads (PRD-F49); the vector's own is
-#: ``pgvector.QUERY_VECTOR``
-NEAREST_KEYS = 'dtb_nearest_keys'
-#: The bind parameter the full-text query is built over, in place of the text (PRD-F50)
-QUERY_TEXT = 'dtb_query_text'
 #: A full-text query as SQL: its match condition and its score, a higher score ranking better (PRD-F50)
 type TextQuery = tuple[ColumnElement[bool], ColumnElement[object]]
 #: The most rows with a vector a filtered draw above the bound is answered exactly for (PRD-C21); child rows under child
@@ -120,6 +116,8 @@ class Nearest:
     #: With a query text, the keys of the rows its full-text query matches, best first, which are fused with the
     #: draw's (PRD-F50); None without one
     text: Select[object] | None = None
+    #: The query text, which ``text`` binds as ``QUERY_TEXT`` when it runs
+    words: str | None = None
     #: Under child vectors (PRD-D26), the child rows the ``index`` draw takes, ``exact_up_to``, whose keys come each
     #: with the number of child rows drawn; None for the table's own column
     capped_at: int | None = None

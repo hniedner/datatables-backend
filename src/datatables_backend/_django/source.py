@@ -15,6 +15,8 @@ from typing import final
 from typing import override
 
 from django.conf import settings
+from django.core.exceptions import FieldError
+from django.core.exceptions import ValidationError
 from django.db.models import F
 from django.db.models import Func
 from django.db.models.expressions import Col
@@ -70,9 +72,10 @@ type StoredVector = tuple[str, KeyedColumnElement[object], KeyedColumnElement[ob
 
 
 class _Where(Sized, Protocol):
-    """A query's conditions, and whether one reads a window function."""
+    """A query's conditions, and whether one reads a window function or an aggregate."""
 
     contains_over_clause: bool
+    contains_aggregate: bool
 
 
 class DjangoQuery(Protocol):
@@ -89,13 +92,24 @@ class DjangoQuery(Protocol):
     alias_map: Mapping[str, object]
     alias_refcount: Mapping[str, int]
     annotations: Mapping[str, object]
+    annotation_select: Mapping[str, object]
     group_by: Sequence[object] | bool | None
 
+    def chain(self) -> DjangoQuery: ...
+    def is_empty(self) -> bool: ...
+    def bump_prefix(self, _other: DjangoQuery, /) -> None: ...
     def get_compiler(self, using: str, *, elide_empty: bool = ...) -> _Compiler: ...
 
 
+#: What Django raises for an expression of an unknown field, or with a value its field or lookup refuses
+REFUSED = (FieldError, ValidationError, TypeError, ValueError, AttributeError, OverflowError)
+
+
 class _Compiler(Protocol):
-    def as_sql(self) -> tuple[str, Sequence[object]]: ...
+    #: What it selects, once it wrote its SQL: each expression, its SQL and its alias
+    select: Sequence[tuple[object, object, str]]
+
+    def as_sql(self, **_how: bool) -> tuple[str, Sequence[object]]: ...
 
 
 class _Apart(Func):
@@ -141,7 +155,8 @@ def selectable(
     sql, params = query.get_compiler(using=values.db, elide_empty=False).as_sql()
     bound = [bindparam(f'{binds}{index}', value, type_=NullType()) for index, value in enumerate(params)]
     typed = [_typed(alias, query.annotations[alias], vector) for alias in query.annotations if alias.startswith('dtb_')]
-    return _DjangoSQL(sql, bound, Origin(_leaves_out(query), stored)).columns(*typed).subquery(name)
+    origin = Origin(_leaves_out(query), stored, query.model._meta.db_table)
+    return _DjangoSQL(sql, bound, origin).columns(*typed).subquery(name)
 
 
 def _leaves_out(query: DjangoQuery) -> bool:
@@ -215,6 +230,7 @@ class Selected(Protocol):
     contains_over_clause: bool
 
     def get_source_expressions(self) -> Sequence[object | None]: ...
+    def get_external_cols(self) -> Sequence[object]: ...  # of a subquery alone
     def flatten(self) -> Iterator[object]: ...
 
 

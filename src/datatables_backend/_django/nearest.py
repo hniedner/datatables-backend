@@ -10,8 +10,6 @@ from dataclasses import replace
 from typing import cast
 
 from django.core.exceptions import FieldDoesNotExist
-from django.core.exceptions import FieldError
-from django.core.exceptions import ValidationError
 from django.db.models import CompositePrimaryKey
 from django.db.models import Field
 from django.db.models import ManyToOneRel
@@ -24,6 +22,7 @@ from ..columns import VectorSearch
 from ..protocol import SchemaError
 from ..sqlalchemy import ChildVectors
 from .declaration import repeats_rows
+from .source import REFUSED
 from .source import VECTOR
 from .source import DjangoQuery
 from .source import StoredVector
@@ -34,9 +33,6 @@ from .source import unread_kind
 #: The aliases of the child rows' select: the column that holds the row's key, and the child's primary key, the tie
 _PARENT = 'dtb_parent'
 _TIE = 'dtb_tie'
-
-#: What Django raises for a filter of an unknown field, or with a value its field or lookup refuses
-_REFUSED = (FieldError, ValidationError, TypeError, ValueError, AttributeError, OverflowError)
 
 
 @dataclass(frozen=True)
@@ -89,12 +85,13 @@ class NearestChild:
             kept = rows.filter(self.only)
             query = cast('DjangoQuery', cast('object', kept.query))
             _ = query.get_compiler(using=kept.db, elide_empty=False).as_sql()  # some fields read a value only here
-        except _REFUSED as found:
+        except REFUSED as found:
             raise SchemaError(f'nearest_child_filter is no filter of {self.related.__name__}: {found}') from None
         if repeats_rows(query):
             raise SchemaError(
                 f'nearest_child_filter crosses a many-valued relation of {self.related.__name__}, so it repeats '
-                "child rows: filter by the related model's own fields or single-valued paths, or with Exists()."
+                "child rows: filter by the related model's own fields or single-valued paths, or with an Exists() that "
+                "compares with OuterRef('pk'). Without OuterRef, Exists() holds for every row or none."
             )
         return kept
 

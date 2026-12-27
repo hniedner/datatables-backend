@@ -145,6 +145,11 @@ path = "src/datatables_backend/__init__.py"
 [tool.hatch.build.targets.sdist]
 include = ["/src", "/tests", "/README.md", "/LICENSE", "/pyproject.toml"]
 
+# The adapters for a database of one's own (#762 to #770) are unfinished: neither the sdist nor the wheel holds them or
+# their tests until they are. scripts/check_dist.py refuses a build that does.
+[tool.hatch.build]
+exclude = ["/src/datatables_backend/_adapters", "/tests/*adapter*.py"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/datatables_backend"]
 

@@ -4,15 +4,18 @@ from __future__ import annotations
 
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Collection
 from collections.abc import Coroutine
 from collections.abc import Iterable
 from dataclasses import dataclass
 import datetime
 from decimal import Decimal
 import enum
+from functools import partial
 import hashlib
 import inspect
 import json
+import logging
 import threading
 import time
 from typing import Protocol
@@ -350,6 +353,56 @@ def cache_identity(namespace: str | None, owner: object) -> str | None:
     return f'process {entry[1]}'
 
 
+log = logging.getLogger('datatables_backend')
+
+#: What was told of which table, and how much at most: an app that writes a new text each time is told no more
+_uncached_logged: set[tuple[str, str]] = set()
+_MOST_TOLD = 100
+
+
+def note_uncached(table: str, asked: str) -> None:
+    """Log ``datatables_cache_unused`` the first time this process keeps nothing of ``table`` in a cache for what its
+    SQL may ask (PRD-C15), and which word of it ``asked``: the answers stay right, and only their number of statements
+    shows it. The SQL is not told, as a text of the app's may hold a value."""
+    if (key := (table, asked)) in _uncached_logged or len(_uncached_logged) >= _MOST_TOLD:
+        return
+    _uncached_logged.add(key)
+    log.warning(
+        'datatables_cache_unused: a total or an option list of %s is read on every request and kept in no cache, since '
+        'it may answer two users differently, by %s',
+        table,
+        asked,
+        extra={'table': table, 'asked': asked},
+    )
+
+
+#: Of which a class of a driver's may be made besides
+_PLAIN = frozenset(('builtins', 'typing', 'abc', 'collections'))
+
+
+def sends_as_written(handle: object, packages: frozenset[str]) -> bool:
+    """Whether ``handle``, through which a table sends its statements, is known to hand them on as they are: each class
+    it is made of is of ``packages`` (``'sqlalchemy'``), and none of its methods is replaced on the object itself. A
+    class of the app's may add each user's tenant to a statement after the key of a cache was made of it (PRD-C15). What
+    it does is not asked: whatever is not known is answered without a cache, which is slower and never wrong."""
+    made_of = {each.__module__.partition('.')[0] for each in type(handle).__mro__}
+    known = made_of <= packages | _PLAIN and not made_of.isdisjoint(packages)
+    return known and not has_a_method_replaced(handle)
+
+
+def has_a_method_replaced(handle: object) -> bool:
+    """Whether a method of ``handle``'s class was set on the object itself, as a patch does."""
+    return any(map(partial(_is_a_method, type(handle)), _own_names(handle)))
+
+
+def _own_names(handle: object) -> Iterable[str]:
+    return cast('Iterable[str]', getattr(handle, '__dict__', ()))
+
+
+def _is_a_method(kind: type, name: str) -> bool:
+    return callable(cast('object', getattr(kind, name, None)))
+
+
 def _forget(owner: int) -> None:
     """Drops the token of an owner that has ended, unless a new owner at its ``id`` holds the entry already."""
     with _TOKENS_LOCK:
@@ -385,18 +438,21 @@ def exact_json(value: object) -> str | None:
 def _check_keys(value: object) -> None:
     """Raises ``_InexactError`` for a mapping key JSON would write as another's text (``1`` and ``'1'``, ``True`` and
     ``'true'``) or as a tagged value (``_TAG``), at any depth."""
-    match value:
-        case dict():
-            mapping = cast('dict[object, object]', value)
-            if _inexact_keys(mapping):
-                raise _InexactError
-            items: Iterable[object] = mapping.values()
-        case list() | tuple():
-            items = cast('Iterable[object]', value)
-        case _:
-            return
-    for item in items:
-        _check_keys(item)
+    if isinstance(value, dict):
+        mapping = cast('dict[object, object]', value)
+        if _inexact_keys(mapping):
+            raise _InexactError
+        _check_each(mapping.values())
+    elif isinstance(value, list | tuple):
+        _check_each(cast('Collection[object]', value))
+
+
+def _check_each(items: Collection[object]) -> None:
+    """``_check_keys`` of each of ``items``, where one of them holds others: a list of values may be long, and its few
+    types are told faster than its items."""
+    if any(issubclass(kind, dict | list | tuple) for kind in set(map(type, items))):
+        for item in items:
+            _check_keys(item)
 
 
 def _inexact_keys(mapping: dict[object, object]) -> bool:
@@ -477,6 +533,13 @@ class TotalWaits(Protocol):
     async def write_total(self, store: TotalStore | AsyncTotalStore, key: str, total: int) -> None: ...
 
 
+def _as_total(stored: object) -> int | None:
+    """``stored``, which a store of the app's gave, where it is a total: a whole number that is not negative, also as
+    the float a store of JSON or of scores gives."""
+    whole = int(stored) if isinstance(stored, float) and stored.is_integer() else stored
+    return whole if type(whole) is int and whole >= 0 else None
+
+
 async def stored_total(
     waits: TotalWaits,
     store: TotalStore | AsyncTotalStore | None,
@@ -490,7 +553,7 @@ async def stored_total(
     client no weak reference follows) it counts and keeps nothing."""
     if store is None or key is None:
         return await count()
-    cached = None if fresh else await waits.read_total(store, key)
+    cached = None if fresh else _as_total(await waits.read_total(store, key))
     if cached is not None:
         return cached
     total = await count()

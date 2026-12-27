@@ -45,6 +45,54 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `tests/test_sql.py` (`test_a_condition_that_reaches_the_last_day_has_no_upper_bound`) pins; not run with such a row.
 - **Requirement:** PRD-F24.
 
+### asyncpg sends the day 9999-12-31 as `infinity`
+
+- **What you see:** a wrong answer without an error. asyncpg writes Python's `date.max`, 9999-12-31, as PostgreSQL's
+  `infinity`, and `date.min`, 0001-01-01, as `-infinity`, whoever calls it. `infinity` is after every day, so a `Date`
+  column that holds the plain day never equals it. In a filter of a user's, `=`, `>=` and a list entry of 9999-12-31,
+  and `>` 9999-12-30, leave its rows out, and `!=` and `<` it take them in. In a `base_filter` or a `scope` of yours,
+  `until < date(9999, 12, 31)` shows rows it is to hide.
+- **Who is hit:** an app on `postgresql+asyncpg` with a `Date` column whose rows were stored with the plain day by
+  something else: SQL, a migration, psycopg, another program. Rows that asyncpg stored hold `infinity`, and every
+  comparison through asyncpg is right; psycopg cannot read those rows (`DataError`).
+  On a `DateTime` column asyncpg sends `datetime.max`, 9999-12-31 23:59:59.999999, and `datetime.min` in the same way
+  (with a time zone, those of UTC), so a limit that compares with either is hit where the rows hold the plain value. The
+  users' filters on such a column answer right.
+  Count both kinds, with your table and column:
+
+  ```sql
+  SELECT count(*) FILTER (WHERE until = '9999-12-31') AS plain_day,
+         count(*) FILTER (WHERE until = 'infinity') AS infinity
+  FROM docs;
+  ```
+
+  For a `DateTime` column write `'9999-12-31 23:59:59.999999'` for the plain day, and `+00` after it where the column
+  has a time zone. With 0 under `plain_day` you are not hit at this end. With both above 0, neither `=` nor `<` that day is
+  right through asyncpg. For the other end count `'0001-01-01'`, or `'0001-01-01 00:00:00'`, and `'-infinity'`.
+- **What to do:** in a limit compare with 9999-01-01, and with 0002-01-01 at the other end
+  ([the guide](usage.md#a-filter-per-user-pass-it-to-fetch)), which is right for both kinds. For the users'
+  filters, read the table through psycopg where every row holds the plain day; through asyncpg a user finds the open
+  rows by `>=` 9999-12-30.
+- **Example:** 13 rows, 4 of which hold the day: the scope `until < date(9999, 12, 31)` shows 13 rows through asyncpg
+  and 9 through psycopg; `until < date(9999, 1, 1)` shows 9 through both.
+- **How it is known:** RUN 2026-12-26 (asyncpg 0.32.0, SQLAlchemy 2.1.10, PostgreSQL 18), the query above too, for
+  rows stored both ways. `tests/test_limits_sql.py` pins the way around
+  (`test_a_limit_by_the_first_day_of_the_last_year_tells_open_rows_from_ended_ones`) and the driver's own result
+  (`test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity`), both for the last day on a `Date` column; the
+  other end and the `DateTime` columns were run by hand on the same day, as limits and as users' filters.
+- **Requirement:** PRD-F24, PRD-F31.
+
+### `DjangoTable` with psycopg 3 fails for the smallest number of a column's type
+
+- **What you see:** a filter, a list entry or a pane selection of -32768 on a `smallint`, -2147483648 on an `integer` or
+  -9223372036854775808 on a `bigint` raises Django's `DataError` ("integer out of range"). Django writes the value into
+  the SQL, and PostgreSQL reads `-2147483648::integer` as the negative of a number that does not fit. `SQLTable` is not
+  hit.
+- **What to do:** let the server bind the values: `'OPTIONS': {'server_side_binding': True}` in `DATABASES`.
+- **How it is known:** RUN 2026-12-26 on PostgreSQL 18 with Django 6.1.4 and psycopg 3.3.9, with and without the option,
+  on an `integer` column; the other two without it.
+- **Requirement:** PRD-F25, PRD-R8.
+
 ### A `real` of a million or more is searched by its binary value
 
 - **What you see:** PostgreSQL writes a `real` of a million or more with an exponent (`1.234567e+06`), so the library
@@ -466,6 +514,16 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 ## MariaDB
 
+### Two lists of keys over a source that groups can lose rows
+
+- **What you see:** a `SQLTable` whose source is a subquery with a `GROUP BY`, under two conditions
+  `rows.c.id.in_(select(...))`, showed 1 row while both counts said 7, and option lists lacked values. No other row is
+  shown. SQLAlchemy alone gives the same 1 row for the ordered statement. `SET optimizer_switch='split_materialized=off'`
+  on the connection gave all 7.
+- **How it is known:** MEASURED 2026-12-25 on MariaDB 12.3.3, in 2 of 6,864 random requests; MySQL 8.4 and Oracle 23
+  gave none.
+- **Requirement:** PRD-F31.
+
 ### The default collation ignores trailing spaces and accents
 
 - **What you see:** MariaDB 12.3's default collation, `utf8mb4_uca1400_ai_ci`, is PAD SPACE and accent-insensitive,
@@ -590,6 +648,16 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 - **Requirement:** PRD-D25.
 
 ## SQL Server
+
+### SQL text typed as a Boolean is an error
+
+- **What you see:** `literal_column('tenant = 1 OR public = 1', Boolean)`, or a construct of your own of that type, as a limit
+  raises "Incorrect syntax near '='". SQL Server has no boolean, so SQLAlchemy writes ` = 1` behind it, with this library or without.
+  SQLAlchemy 2.0 does the same on Oracle (ORA-03048); SQLAlchemy 2.1 does not.
+- **What to do:** use `text('tenant = 1 OR public = 1')`, which has no type.
+- **How it is known:** MEASURED 2026-12-25 on SQL Server 2022 and 2025 with SQLAlchemy 2.1.10, and on Oracle 23.26 with 2.0.31; `tests/test_limits_ledger.py` holds it in
+  CI's `sqlserver` job.
+- **Requirement:** PRD-F31.
 
 ### An exact match ignores trailing spaces
 
@@ -904,6 +972,24 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   error text (`docs/decisions/005-the-largest-request-the-bounds-allow.md`).
 - **Requirement:** PRD-C17.
 
+### An order by a column of the rows around a subquery fails on SQLite 3.46.1
+
+- **What you see:** `no such column: ...` where a subquery's own `ORDER BY` names a column of the statement around it.
+  In a `DjangoTable` that is a `Subquery()` over a QuerySet ordered by what it holds of an `OuterRef()`, as
+  `tags.alias(owner=OuterRef('owner__name')).order_by(Case(When(name=F('owner'), then=1), default=2), 'id')`, or by SQL text
+  that names a table of the QuerySet around it. No row is shown. Django alone, and the statement below alone, fail in the same way. SQLite 3.46.1 is what Python has on Debian 13, on Ubuntu 26.04 and in the
+  image `python:3.14`; 3.53.1 answers. The versions between them were not tried.
+- **Example:** `SELECT (SELECT t.name FROM tags AS t ORDER BY t.name = docs.title LIMIT 1) FROM docs`.
+- **What to do:** compare with the outer column in a `filter()` instead of the order. For the first name of the example,
+  the tag named like the owner, else the first tag:
+  `Coalesce(Subquery(tags.filter(name=OuterRef('owner__name')).values('name')[:1]),
+  Subquery(tags.order_by('id').values('name')[:1]))`. Or use a Python with a newer SQLite, such as uv's own.
+  `sqlite3.sqlite_version` tells the version.
+- **How it is known:** RUN 2026-12-27 (UTC) on SQLite 3.46.1 and 3.53.1, with this library, 2.8.1 and Django alone, the
+  way round on 3.46.1; pinned by
+  `test_sql_text_of_a_subquery_reads_the_joins_of_the_queryset_around_it` on both.
+- **Requirement:** PRD-J1.
+
 ### A stored value that is no vector fails a search by meaning with sqlite-vec's own error
 
 - **What you see:** a search by meaning on SQLite fails as an `OperationalError` (which SQLAlchemy wraps) whenever the
@@ -968,6 +1054,16 @@ time and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the ru
   requires `dialect.is_async`; MEASURED in the run on #440 (every async test errored). The `duckdb` job leaves
   `DTB_SQL_ASYNC_URL` unset, and the async tests skip there with the reason.
 - **Requirement:** PRD-A12.
+
+### A text search fails with SQLAlchemy 2.0
+
+- **What you see:** a word in the search box, or a "contains" filter, raises DuckDB's "Invalid escape string". Use
+  SQLAlchemy 2.1.
+- **Example:** `select(docs).where(docs.c.title.like('a%', escape='\\'))` fails too, without this library: SQLAlchemy 2.0
+  writes the escape as two backslashes, and DuckDB takes one character.
+- **How it is known:** MEASURED 2026-12-25 with SQLAlchemy 2.0.45, DuckDB 2.0.1 and duckdb-engine 0.17.0; 2.1.10 answers it.
+  CI's `duckdb` job runs 2.1.
+- **Requirement:** PRD-F23.
 
 ### A number wider than DuckDB compares with the column is refused
 
@@ -1111,6 +1207,24 @@ unless an entry says otherwise.
 - **How it is known:** MEASURED 2026-12-22 on Oracle Database Free 23.26.4 with SQLAlchemy 2.0.31 and 2.1.10; pinned by
   `test_a_reflected_boolean_column_is_typed_by_what_the_database_reports` on both legs of the `oracle` job.
 - **Requirement:** PRD-D8.
+
+### `(a OR b) IS NULL` leaves out rows on Oracle
+
+- **What you see:** where `a` is unknown and `b` false, the whole is unknown, but Oracle does not say so: of the row
+  with `t` NULL and `o` 5, `WHERE (t = 2 OR o = 1) IS NULL` shows nothing. The library writes no such condition. In a
+  limit or a condition of your own write `CASE WHEN (t = 2 OR o = 1) THEN 1 ELSE 0 END = 0`, which holds for false too.
+- **How it is known:** MEASURED 2026-12-24 on Oracle AI Database 26ai Free 23.26.4, in plain SQL without the library.
+
+### `a = NOT b AND c` is `a = NOT (b AND c)` on Oracle
+
+- **What you see:** Oracle 23 takes all that an `AND` joins into a `NOT` that stands behind a comparison, so
+  `visible = NOT hidden AND tenant = 1` shows rows of other tenants. SQLAlchemy 2.1 writes that for
+  `and_(docs.c.visible == not_(docs.c.hidden), docs.c.tenant == 1)`; an `OR` behind it is taken in too. The library refuses
+  it in a limit where it can see it.
+- **What to do:** compare with `!=`, `docs.c.visible != docs.c.hidden`, or put the `NOT` in parentheses.
+- **How it is known:** MEASURED 2026-12-25 on Oracle AI Database 26ai Free 23.26.4, with SQLAlchemy 2.1.10 alone too; `tests/test_limits_sql.py`
+  holds it in CI's `oracle` job.
+- **Requirement:** PRD-F31.
 
 ### A number an Oracle `NUMBER` cannot hold is refused
 
@@ -1365,6 +1479,15 @@ documents = SQLTable(documents_table, [Column('id'), Column('title')], full_text
 
 ## Every SQL database
 
+### A list of pairs as a limit fails beside pane counts on an old SQLAlchemy 2.0
+
+- **What you see:** with `base_filter` or `scope` a `tuple_(a, b).in_([(1, 1), (2, 0)])`, a request with SearchPanes'
+  `cascade` or `viewTotal` raises SQLAlchemy's `StatementError`: a statement that holds such a list twice fails there,
+  also without this library. No row is shown. Update SQLAlchemy, or write
+  `or_(and_(a == 1, b == 1), and_(a == 2, b == 0))`.
+- **How it is known:** MEASURED 2026-12-25 on SQLite: 2.0.45 fails, 2.0.59 and 2.1.10 answer.
+- **Requirement:** PRD-F31.
+
 ### What a database folds beyond ASCII letters and accents
 
 - **What you see:** the library asks the database to ignore case and adds no folding or collation of its own, so what
@@ -1458,15 +1581,18 @@ This is a limit of the databases, not of the library: the library sends the numb
 - **What you see:** an interval column (SQLAlchemy's `Interval`, PostgreSQL's `INTERVAL`) is a string (PRD-D8), and a
   search matches the text the database casts it to. PostgreSQL stores an interval and writes it as `1 day 02:00:00`;
   the other databases have no interval type, so SQLAlchemy stores the date-time that far after 1970-01-01, and its
-  text is matched: `1970` finds every row there. On PostgreSQL, an exact match (`=`) with a text that is not an
-  interval is sent to the database, which may refuse it. Declare the column `searchable=False` if a
+  text is matched: `1970` finds every row there. On PostgreSQL an exact match (`=`, `!=`, a list entry, a pane
+  selection) on a column of SQLAlchemy's `Interval` raises the database's error, also for `1 day`: declare the column
+  with `INTERVAL` of `sqlalchemy.dialects.postgresql`, where it works, and a text that is no interval finds nothing.
+  Declare the column `searchable=False` if a
   search on it would mislead, or declare an expression that yields a number from it, such as its seconds, as `number`.
 - **Example:** an `Interval` column holding 1 day 2 hours is matched as `1970-01-02 02:00:00.000000` on SQLite, so
   the global search `1970` finds it, and as `1 day 02:00:00` on PostgreSQL, where it does not.
 - **How it is known:** RUN 2026-11-30 on SQLite 3.53.1 (`1970` finds every row); that every database answers a global
   search and `contains` without failing is pinned by `tests/test_sql.py`
   (`test_an_interval_column_declared_a_string_or_a_boolean_or_undeclared_answers_as_a_string`), which every SQL job of
-  CI runs. The texts on PostgreSQL, MySQL and SQL Server, and the refusal of `=`, are INFERRED.
+  CI runs. The exact matches on PostgreSQL are RUN 2026-12-26, through psycopg and asyncpg. The texts on MySQL and SQL
+  Server are INFERRED.
 - **Requirement:** PRD-D8, PRD-D22.
 
 ### A fraction on a `TypeDecorator` over an integer is compared as a float
@@ -1514,7 +1640,7 @@ values, and it sees nothing else.
   `recordsTotal`, so one scope can be shown the total of another. That state is row-level security or `SET ROLE`
   on PostgreSQL, a tenant per schema through `search_path`, and `USE` of
   another database on MySQL or SQL Server. A scope written into the source, the base filter or the `scope` of `fetch`
-  is told apart. Give each such scope a `TotalCache` of its own. An `OptionsCache` keeps its lists the same way
+  is told apart, and one that asks the session in the SQL itself is not cached (`current_setting('app.tenant')`, `current_user`, a function of yours). Give each such scope a `TotalCache` of its own. An `OptionsCache` keeps its lists the same way
   (PRD-C19), so it shares them across such scopes too, which shows one scope the values of another: give each such
   scope an `OptionsCache` of its own as well.
 - **Example:** one engine, one `SQLTable` with a cache, and `SET ROLE` per request with a row-level security
@@ -1611,13 +1737,33 @@ values, and it sees nothing else.
 
 ### A `bool` query of an empty `should` matches every document
 
-- **What you see:** `SchemaError` for a `scope` or `base_filter` that is such a query, or holds one anywhere. The engine reads "one of no clauses" as no clause, inside a `filter` and with `minimum_should_match: 1` too.
-  Beside another clause, `minimum_should_match: 1` makes it match nothing.
+- **What you see:** `SchemaError` for a `scope` or `base_filter` that is such a query, or holds one anywhere. The engine reads "one of no clauses" as no clause, inside a `filter`, with
+  `minimum_should_match: 1` and beside a `must_not` too. An empty `should` beside a `must` or a `filter`, without `minimum_should_match`, asks for nothing and is sent.
+  The same error meets what else reads as a limit and is none: a `should` beside a `must` or a `filter` without `minimum_should_match`, which only scores; `None` for a bound of a
+  `range` or for a list of clauses; and a `wrapper` query, which the check cannot read.
 - **Example:** `{'bool': {'should': [{'term': {'team': team}} for team in teams]}}` for a user of no team. Write
   `{'terms': {'team': teams}}`, whose empty list matches no document.
 - **How it is known:** MEASURED 2026-12-23 on OpenSearch 3.10.0 and 2.19.7 and Elasticsearch 9.5.7 and 8.19.26, and run
   by `test_the_cluster_reads_a_bool_of_an_empty_should_as_every_document` (`tests/test_opensearch_live.py`).
 - **Requirement:** PRD-F31.
+
+### A page sorted by a `date_nanos` field is ordered to the millisecond
+
+- **What you see:** two documents within one millisecond come in the order of the `unique_key`. The library asks for every date column in milliseconds, since OpenSearch never answers a page sorted by a `date_nanos` field
+  that ends on a document without a value: the client's timeout ends it.
+- A filter on a day before 1970 or after 2262, which a `date_nanos` field cannot hold, raises the engine's 400.
+- **Example:** six documents, one with a date, `length` 3, sorted by the date.
+- **How it is known:** MEASURED 2026-12-24 on OpenSearch 3.10.0; Elasticsearch 9.5.7 answers either way. Run by
+  `test_a_page_sorted_by_a_date_nanos_field_ends_on_a_document_without_one` (`tests/test_opensearch_live.py`).
+- **Requirement:** PRD-O2.
+
+### A query text ranks by how rare its words are in the whole index
+
+- **What you see:** a user's rows can change places when other users' documents hold the same words, as the engines score a word by the documents of the whole index (shard), inside a `scope` too. No row and no count of
+  another user is shown, but a user who can store two documents can learn from their order **whether a word is in anybody's document**. SQLite's FTS5 (`bm25()`) does the same; PostgreSQL's `ts_rank` does not.
+- **What to do** where that must not be learnt: an index, or an FTS5 table, for each tenant; or a score that counts no other documents, such as one `constant_score` query for each word.
+- **How it is known:** MEASURED 2026-12-24 on OpenSearch 3.10.0, Elasticsearch 9.5.7 and SQLite.
+- **Requirement:** PRD-F50.
 
 ### A search by meaning counts its hits, and its filters go inside the `knn` clause
 
@@ -2116,12 +2262,12 @@ the ASCII or the other character there. The set is computed from Unicode, not li
 
 - **What you see:** an index takes 1,000 fields by default (`index.mapping.total_fields.limit`), and a text+keyword
   field is two of them (the field and its multi-field). A table of searchable columns on distinct fields therefore
-  reaches that limit, about 500 text+keyword columns, before the budget of 960 conditions. The budget itself keeps the
-  widest `bool` the library builds at 960 clauses, within the default `indices.query.bool.max_clause_count` of 1,024,
-  which a server counts per `bool`.
+  reaches that limit, about 500 text+keyword columns, before the budget of 960 conditions. OpenSearch also takes at most
+  1,024 clauses in one search (`indices.query.bool.max_clause_count`) and counts a word on a text+keyword column as two and a phrase as one for each of its words, so more than 512 words on such columns are over it, within the budget.
+  The library answers what the cluster refuses for it with `request_too_large`, as a request over the budget. Elasticsearch 9 sets its limit by its memory (3,449 on a small server).
 - **Example:** the live test of the budget reads 960 columns that name one field, so it does not try the field limit.
 - **How it is known:** the clause limit MEASURED 2026-11-22 on OpenSearch 3.10.0 and 2.19.7
-  (`docs/decisions/005-the-largest-request-the-bounds-allow.md`); the field limit: documented, not run.
+  (`docs/decisions/005-the-largest-request-the-bounds-allow.md`), and that it counts through every `bool` MEASURED 2026-12-24 on 3.10.0: 512 words passed, 520 did not; the field limit: documented, not run.
 - **Requirement:** PRD-C17.
 
 ### OpenSearch 3.0 and 2.19 fold ASCII letters only, and 2.19 is slow on long exact matches
@@ -2528,6 +2674,15 @@ declared. CI's `mongodb` job runs `tests/test_mongodb_live.py` and `tests/test_r
 and 8.0.40; the measurements below are of those releases, MEASURED 2026-12-17 (on dtb-vm with PyMongo 4.20.3, then
 in CI) unless an entry says otherwise.
 
+### An order by 32 columns or more fails
+
+- **What you see:** MongoDB sorts by at most 32 fields, and the unique key is one of them. A request that orders by 32
+  columns or more of a table raises PyMongo's `OperationFailure` ("too many compound keys"), which your app answers as
+  a server error. DataTables sends so many only where a user adds each column to the order; set `orderable=False` on
+  columns nobody sorts by.
+- **How it is known:** MEASURED 2026-12-25 on 8.0.40: 31 columns are answered, 32 are not.
+- **Requirement:** PRD-C17.
+
 ### A search folds letters by simple case folding
 
 - **What you see:** a substring search and an exact match ignore case through the regular expression's `i` option,
@@ -2588,7 +2743,8 @@ in CI) unless an entry says otherwise.
   array matches its elements one by one,
   so a document can match `=` `x` and `=` `y` at once; a list leaves such a document out, also one reached through an
   array of sub-documents (`a.b` where `a` is an array); and an order puts an empty array before a missing value and a
-  non-empty one by its least element ascending.
+  non-empty one by its least element ascending. An order by two such fields that both hold an array in one document fails with
+  `cannot sort with keys that are parallel arrays`, which any client can ask for: declare all but one of them `orderable=False`.
 - **What to do:** declare a field of several values `Column(..., many=True)` (PRD-D24): any element then matches, a
   range holds on one element (through `$elemMatch`, beside the same bounds on a scalar, which `$elemMatch` does not
   match), "empty" is no element that is not empty, and the row value is a list. Such a column is not sorted by; its
@@ -2803,7 +2959,8 @@ in CI) unless an entry says otherwise.
 
 - **What you see:** the library's own limit: a slow query runs until the engine answers, unless the engine or the
   driver is set to stop it. When it is stopped, `fetch` raises (it is not a user error). How a page answers that is in
-  [usage.md](usage.md#slow-queries-and-timeouts).
+  [usage.md](usage.md#slow-queries-and-timeouts). A setting of the server's does not end the wait on a network that is
+  dead: [what to add for each driver](usage.md#a-route-that-strangers-can-reach).
 
   | Engine | Setting | Unit | When it fires |
   |---|---|---|---|
@@ -2840,6 +2997,27 @@ in CI) unless an entry says otherwise.
   OpenSearch answers when `cancel_after_time_interval` cancels a request, and whether `search.default_search_timeout`
   applies to the count API, are unknown.
 - **Requirement:** PRD-E9, PRD-E14.
+
+### The largest request takes seconds to minutes on a large table
+
+- **What you see:** the budget of 960 conditions (PRD-C17) bounds a request's size and not its time. One small request, under 60 KB, can keep a database busy for as long as this:
+
+  | Request | SQLite, 100,000 rows | PostgreSQL, 200,000 | MongoDB, 100,000 | OpenSearch, 100,000 | Elasticsearch, 100,000 |
+  |---|---|---|---|---|---|
+  | 320 words of a letter or two over 3 columns | 11 s | 38 s | 53 s | 0.3 s | 0.6 s |
+  | the same, each negated | 31 s | over 50 s | 71 s | refused | over 50 s |
+  | 192 values of 255 characters | 0.3 s | 1.4 s | 0.8 s | 36 s | 49 s |
+
+  With option lists it needs far fewer rows, as each list is counted by a query of its own: 16 words over 59 columns with `cascade` and 50 lists, a request of 7 KB, took MongoDB 48 s on 20,000 documents and SQLite 7 s on 2,000 rows.
+
+- **What to do:** where people you do not trust reach the table, set the engine's time limit (the table above) and limit the requests of one user in your proxy or app. A time limit for a statement stops each of a request's statements, of which
+  an answer with option lists has a few for each listed column.
+- **PostgreSQL with a nondeterministic ICU collation** refuses `ILIKE` (seen on 18.7), so every "contains" search on such a column raises `NotSupportedError`. Give the table a source that reads the column under another collation,
+  `select(people.c.id, people.c.name.collate('und-x-icu').label('name')).subquery()`, or declare the column `searchable=False`.
+- **Unicode normalisation** of a stored text of tens of thousands of accent marks grows with the square of its length: `normalize()` in a PostgreSQL column expression took 12 s for one value of 50,000 marks and did not stop at
+  `statement_timeout`, and a MongoDB collation with `normalization: true` 9 s for a pane selection of 256 values. Limit the length of the text people store.
+- **How it is known:** MEASURED 2026-12-24 on shared small servers (PostgreSQL 18, MongoDB 8.0.40, OpenSearch 3.10.0, Elasticsearch 9.5.7), so roughly.
+- **Requirement:** PRD-C17.
 
 ### A global search costs one condition per word and column, and the budget does not count what the adopter adds
 

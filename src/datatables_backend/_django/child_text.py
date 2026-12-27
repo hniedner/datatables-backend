@@ -29,6 +29,7 @@ from .declaration import check_child_key
 from .declaration import other_key
 from .declaration import shares_key
 from .source import KEY
+from .source import REFUSED
 from .source import TEXT_MATCH
 from .source import TEXT_SCORE
 from .source import DjangoQuery
@@ -44,6 +45,27 @@ _SHAPE = (
     'name one reverse foreign key or many-to-many of the model, as a QuerySet filter names it, such as '
     "child_text='chunks', and rank by the related model's own fields"
 )
+
+
+def matched_rows(rows: QuerySet[Model], selected: Mapping[str, object]) -> QuerySet[Model]:
+    """``rows`` with the app's match and score among what is ``selected``.
+
+    Raises:
+        FieldError: they name an unknown field.
+        TypeError: Django refuses a value in them, which is the user's text: no message shows it.
+    """
+    try:
+        return cast('QuerySet[Model]', cast('object', rows.values(**selected)))
+    except FieldError:  # Django's message would show the name, which may be the text, and every field of the model
+        raise FieldError(
+            f"full_text_search's query names a field that {rows.model.__name__} does not have: check each F() and Q() "
+            'of it, and give the text as a value, never as a name.'
+        ) from None
+    except REFUSED as error:
+        raise TypeError(
+            f"full_text_search's query gave a condition that Django refuses with {type(error).__name__} for this text: "
+            'build it so that it takes every text a user can type.'
+        ) from None
 
 
 @dataclass(frozen=True)
@@ -66,7 +88,7 @@ class ChildTexts:
         wrapped = ExpressionWrapper(cast('Expression', match), output_field=BooleanField())
         rows = self.related._default_manager.db_manager(alias).all().order_by()
         try:
-            values = rows.values(**{KEY: F(f'{self.back}__pk'), TEXT_MATCH: wrapped, TEXT_SCORE: score})
+            values = matched_rows(rows, {KEY: F(f'{self.back}__pk'), TEXT_MATCH: wrapped, TEXT_SCORE: score})
         except FieldError:  # Django's message would show the pair's expressions, whose values hold the text
             raise SchemaError(
                 f"full_text_search's query reads no field of {self.related.__name__} beside "
@@ -79,7 +101,7 @@ class ChildTexts:
                 "best related row itself: return the related row's own match and score, such as "
                 "(Q(search_vector=query), SearchRank(F('search_vector'), query))."
             )
-        return selectable(cast('QuerySet[Model]', values), name='dtb_text', binds='dtb_t')
+        return selectable(values, name='dtb_text', binds='dtb_t')
 
 
 def child_texts(

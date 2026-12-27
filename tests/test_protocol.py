@@ -1948,6 +1948,18 @@ def test_a_value_left_to_count_when_the_count_is_at_the_bound_is_counted(values:
         parse_request(body)
 
 
+@pytest.mark.parametrize(('values', 'read'), [(32_764, True), (32_765, False)], ids=['32768', '32769'])
+def test_what_a_list_that_brings_the_count_to_the_bound_holds_is_counted(values: int, read: bool):
+    """SPEC-P22.2: `columns`, its column, that column's list and its values, the first of them a list of one value. The
+    outer list brings the count to 32,767 or 32,768, with the inner value still to count."""
+    body: dict[str, Any] = {'columns': [{'app': [['x'], *['x'] * (values - 1)]}]}
+    if read:
+        assert len(parse_request(body).columns) == 1
+        return
+    with pytest.raises(MalformedRequestError, match='too large'):
+        parse_request(body)
+
+
 def test_an_order_list_over_the_values_is_refused_before_its_entries_are_read():
     """SPEC-P22.2: 12,000 order entries name a column the request does not hold; each refused entry kept an exception,
     and the request was refused only after all were read. Now the count refuses it first, as too large."""
@@ -2351,3 +2363,38 @@ def test_a_failure_inside_a_serializer_of_the_apps_own_is_pydantics_unchanged():
     with pytest.raises(PydanticSerializationError, match='the reading cannot be written') as raised:
         DTResponse(draw=1, data=[{'reading': Reading()}]).model_dump_json()
     assert 'which no JSON can hold' not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        pytest.param(lambda bad: {'searchBuilder': deep_tree(60, bad)}, id='a deep tree'),
+        pytest.param(lambda bad: {'columns': bad}, id='columns'),
+        pytest.param(lambda bad: {'columns': [{'data': 'a'}], 'order': bad}, id='order'),
+        pytest.param(lambda bad: {'search': {'multi_values': bad}}, id='a list of values'),
+    ],
+)
+def test_a_request_of_many_mistakes_is_read_up_to_the_first(body: Callable[[list[Any]], dict[str, Any]]):
+    """PRD-P22: Pydantic kept every mistake with its whole path, 3.7 GB for a tree of 68 KB, outside Python's memory,
+    which `tracemalloc` does not see. So the mistakes are counted. Catches a list of the protocol read to its end."""
+    with pytest.raises(MalformedRequestError):
+        parse_request(body([1] * 1000))
+    with pytest.raises(ValidationError) as refused:
+        DTParams.model_validate(body([1] * 1000))
+    assert refused.value.error_count() == 1
+
+
+def deep_tree(levels: int, criteria: list[Any]) -> dict[str, Any]:
+    """A SearchBuilder tree of ``levels`` groups, one in the other, the last holding ``criteria``."""
+    tree: dict[str, Any] = {'criteria': criteria}
+    for _ in range(levels):
+        tree = {'criteria': [tree]}
+    return tree
+
+
+def test_an_error_of_an_answer_the_app_builds_holds_no_value_of_it():
+    """PRD-E8: an app that builds a `DTResponse` itself and errs in it. Catches a row's value in the error, which its
+    log keeps."""
+    with pytest.raises(ValidationError) as refused:
+        DTResponse.model_validate({'draw': 1, 'recordsTotal': 1, 'recordsFiltered': 1, 'data': ['kiwi']})
+    assert 'kiwi' not in str(refused.value)

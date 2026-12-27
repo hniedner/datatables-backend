@@ -16,6 +16,7 @@ from bson import Code
 from bson import Decimal128
 from bson import ObjectId
 from bson.codec_options import CodecOptions
+from bson.codec_options import TypeRegistry
 from bson.errors import InvalidDocument
 from bson.raw_bson import RawBSONDocument
 from bson.son import SON
@@ -59,6 +60,20 @@ def _exact(value: _Key) -> _Key:
 _PLAIN_DOCUMENTS = (dict, SON, OrderedDict, RawBSONDocument)
 
 
+def read_as(options: CodecOptions[Mapping[str, object]]) -> str | None:
+    """How ``options`` read a document's values, as the cache key of a list holds it: PyMongo's own settings. None where
+    code of the app's reads them, a decoder or a ``document_class``, which may hide a value from some users."""
+    registry = options.type_registry
+    if _decoders(registry) or options.document_class not in _PLAIN_DOCUMENTS:
+        return None
+    return repr([each for each in cast('tuple[object, ...]', options) if each is not registry])
+
+
+def _decoders(registry: TypeRegistry) -> object:
+    """bson's own map of the decoders it applies, on every supported PyMongo: the public `codecs` came after 4.13."""
+    return cast('object', vars(registry)['_decoder_map'])
+
+
 def decoding_codec(database: object) -> CodecOptions[Mapping[str, object]]:
     """The database's codec options, which decode BSON into PyMongo's own types, as the ranking reads a document's
     key (``ranked_value``, PRD-F48).
@@ -75,8 +90,7 @@ def decoding_codec(database: object) -> CodecOptions[Mapping[str, object]]:
             'and this database has none: pass the database of a MongoClient or an AsyncMongoClient.'
         )
     options = cast('CodecOptions[Mapping[str, object]]', codec_options)
-    # bson's own map of the decoders it applies, on every supported PyMongo: the public `codecs` came after 4.13
-    if vars(options.type_registry)['_decoder_map']:
+    if _decoders(options.type_registry):
         raise ValueError(
             "ranked needs a database whose codec options decode BSON into PyMongo's own types, and this one's "
             'type_registry holds a TypeDecoder, which changes the type of the key a document holds: pass '

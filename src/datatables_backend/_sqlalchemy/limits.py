@@ -13,7 +13,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
+from collections.abc import Mapping
 from itertools import chain
+from itertools import filterfalse
+from itertools import permutations
+from typing import TYPE_CHECKING
 from typing import cast
 
 from sqlalchemy import BinaryExpression
@@ -24,10 +28,12 @@ from sqlalchemy import Join
 from sqlalchemy import Label
 from sqlalchemy import Lateral
 from sqlalchemy import ScalarSelect
+from sqlalchemy import Select
 from sqlalchemy import SelectBase
 from sqlalchemy import SQLColumnExpression
 from sqlalchemy import TableValuedAlias
 from sqlalchemy import TextClause
+from sqlalchemy import UnaryExpression
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import BooleanClauseList
 from sqlalchemy.sql.elements import ClauseElement
@@ -35,8 +41,21 @@ from sqlalchemy.sql.elements import Grouping
 from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.sql.selectable import FromGrouping
 from sqlalchemy.sql.visitors import iterate
+from sqlalchemy.types import NullType
+from sqlalchemy.types import TypeEngine
 
 from ..protocol import SchemaError
+from .open_text import conditions_read
+from .open_text import is_of_the_app
+from .open_text import is_text
+from .open_text import parts_of
+from .open_text import refuse_open_text
+from .open_text import text_of
+from .open_text import written_alone
+from .stored import impl_of
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Dialect
 
 #: A table, after those that join it once they are joined themselves: the other side of a comparison, or the tables a
 #: function's arguments read, for each of whose rows it is called
@@ -70,9 +89,12 @@ _JOINING = frozenset(
 
 
 #: What a message calls a table SQLAlchemy names only in the statement
-_UNNAMED = 'an unnamed subquery or alias'
+UNNAMED = 'an unnamed subquery or alias'
 #: What a message adds to a table named as the source is, as one made from another ``MetaData``
-_ANOTHER = ' (another table object of that name than the source)'
+_ANOTHER = (
+    ' (another table object of that name than the source; .params() copies a subquery, so give a value of a limit by '
+    'bindparam(name, value) or write the value itself)'
+)
 #: What it adds to a ``lateral()``. In an ``exists()`` SQLAlchemy writes one without its tie to the source, so it
 #: holds for every row or for none, and nothing refuses that
 _LATERAL = (
@@ -97,22 +119,74 @@ def check_limit(own: frozenset[FromClause], limit: object, argument: str, *besid
     Raises:
         TypeError: ``limit`` is no SQL expression, None or bool.
         SchemaError: ``limit`` or one ``beside`` it reads a table that nothing joins, or ``limit`` holds an ``or_()`` of
-            no conditions.
+            no conditions, or is a value and no condition, True or an ``and_()`` of no conditions.
     """
-    if limit is None or isinstance(limit, bool):
+    if _is_a_bool_or_none(limit, argument):
         return own
-    condition = _condition(limit, argument)
+    condition = _condition(limit, argument, own)
     read = frozenset(chain(_tables(condition), *(_tables(_element(each, argument)) for each in beside)))
     _refuse_one_of_none((condition, *(read - own)), argument)
+    _refuse_not_of_nothing(condition, argument)
+    refuse_open_text(condition, argument, own)
     apart = _apart(read - own, [*_links(condition), *map(_called, read)])
     if apart:
         raise SchemaError(_told(apart, own, argument))
     return own | read
 
 
+def joined_by(limits: Iterable[ClauseElement], source: FromClause) -> frozenset[FromClause]:
+    """The tables that ``limits`` join to ``source``."""
+    return frozenset(chain.from_iterable(map(_tables, limits))) - own_tables(source)
+
+
+def refuse_a_table_tied(given: Mapping[str, object], source: FromClause, dialect: Dialect) -> None:
+    """Raise ``SchemaError`` where one of the limits ``given`` joins a table to ``source`` and a subquery of another
+    reads that table: SQLAlchemy ties the subquery to the joined row, so a ``not_in()`` or a ``~exists()`` there looks
+    at that row alone and hides less than it does without the first. What a construct of the app's reads is not seen, so
+    any subquery in one is taken for one of that table."""
+    for (joins, one), (reads, other) in permutations(given.items(), 2):
+        if tied := _tied(plain_element(one), plain_element(other), source, dialect):
+            raise SchemaError(_told_tied(joins, reads, ', '.join(sorted(map(name_of, tied)))))
+
+
+def _tied(joins: object, reads: object, source: FromClause, dialect: Dialect) -> frozenset[FromClause]:
+    if not isinstance(joins, ClauseElement) or not isinstance(reads, ClauseElement):  # None or a bool
+        return frozenset()
+    joined = joined_by((joins,), source) - joined_by((reads,), source)
+    return joined if joined and _hides_a_subquery(reads, dialect) else joined.intersection(_read_inside(reads))
+
+
+def _hides_a_subquery(limit: ClauseElement, dialect: Dialect) -> bool:
+    """Whether a construct of the app's in ``limit`` writes one, or may: some are written only inside a statement."""
+    own = filter(is_of_the_app, cast('Iterable[ClauseElement]', iterate(limit)))
+    written = (written_alone(each, dialect).lower() for each in own)
+    return any(not said or 'select' in said for said in written)
+
+
+def _read_inside(limit: ClauseElement) -> Iterator[FromClause]:
+    """The tables that the subqueries of ``limit`` select from."""
+    selects = (cast('Select[tuple[object]]', each) for each in iterate(limit) if isinstance(each, Select))
+    return chain.from_iterable(map(own_tables, chain.from_iterable(each.get_final_froms() for each in selects)))
+
+
+def _told_tied(joins: str, reads: str, named: str) -> str:
+    return (
+        f'{joins} joins {named} to the source, and a subquery of {reads} reads the same table, which SQLAlchemy then '
+        f'ties to the one joined row: rows that {reads} is to leave out would be shown. Read an alias of the table in '
+        'the subquery, as in other = shares.alias(), or join none: key.in_(select(...)). The '
+        'library cannot see what a subquery in a construct of your own reads, so join none beside one.'
+    )
+
+
+def _is_a_bool_or_none(limit: object, argument: str) -> bool:
+    if limit is True:
+        raise _shows_all(argument, 'is True')
+    return limit is None or limit is False
+
+
 def _told(apart: frozenset[FromClause], own: frozenset[FromClause], argument: str) -> str:
     """The message of a limit that reads tables ``apart``."""
-    names = ', '.join(sorted(_name(table) + _hint(table, own) for table in apart))
+    names = ', '.join(sorted(name_of(table) + _hint(table, own) for table in apart))
     return (
         f'{argument} reads {names}, which is not the source of this table and which no comparison that this check can '
         'read joins to it. A table that nothing joins is paired with every row of the source, so rows the condition is '
@@ -125,12 +199,12 @@ def _told(apart: frozenset[FromClause], own: frozenset[FromClause], argument: st
 
 def _hint(table: FromClause, own: frozenset[FromClause]) -> str:
     """What to do about ``table``, where its name alone would mislead."""
-    made = sorted(_name(each) for each in own if _shows(each, table))
+    made = sorted(name_of(each) for each in own if _shows(each, table))
     if made:
         return f" (which the source is made from: for the source's own rows use the columns of {' or '.join(made)})"
     if isinstance(table, Lateral):
         return _LATERAL
-    return _ANOTHER * (_name(table) in set(map(_name, own)) - {_UNNAMED})
+    return _ANOTHER * (name_of(table) in set(map(name_of, own)) - {UNNAMED})
 
 
 def _shows(source: FromClause, table: FromClause) -> bool:
@@ -142,20 +216,101 @@ def _shows(source: FromClause, table: FromClause) -> bool:
 
 def _element(expression: object, argument: str) -> ClauseElement:
     """``expression`` as SQLAlchemy's own element: a mapped attribute stands for its column."""
-    element = expression
-    while not isinstance(element, ClauseElement) and hasattr(element, '__clause_element__'):
-        element = cast('Callable[[], object]', getattr(element, '__clause_element__', None))()
+    element = plain_element(expression)
     if isinstance(element, SQLColumnExpression | TextClause):
         return cast('ClauseElement', element)
     raise _no_condition(expression, argument)
 
 
-def _condition(limit: object, argument: str) -> ClauseElement:
+def plain_element(expression: object) -> object:
+    """``expression``, a mapped attribute as its column."""
+    while not isinstance(expression, ClauseElement) and hasattr(expression, '__clause_element__'):
+        expression = cast('Callable[[], object]', getattr(expression, '__clause_element__', None))()
+    return expression
+
+
+def _condition(limit: object, argument: str, own: frozenset[FromClause]) -> ClauseElement:
     """``limit`` as an element, and no subquery's value: a ``select()`` of keys that no ``in_()`` holds."""
     element = _element(limit, argument)
     if isinstance(element, ScalarSelect) and not isinstance(cast('ScalarSelect[object]', element).type, Boolean):
         raise _no_condition(limit, argument)
-    return cast('ClauseElement', element)
+    condition = cast('ClauseElement', cast('object', element))
+    _refuse_a_bare_value(condition, argument, own)
+    return condition
+
+
+#: The operators of a number that may stand for a condition, a flag among its bits
+_BITS = frozenset((operators.bitwise_and_op, operators.bitwise_or_op, operators.bitwise_xor_op))
+_NEGATIONS = frozenset((operators.inv, operators.is_false))
+#: What takes a condition and gives another: ``not_()``, and SQLAlchemy's reading of a value as one
+_OF_A_CONDITION = _NEGATIONS | {operators.is_true}
+
+
+def _refuse_a_bare_value(limit: ClauseElement, argument: str, own: frozenset[FromClause]) -> None:
+    """Raise ``SchemaError`` for a value where a condition stands, in the limit or in a subquery of it: one of a type
+    known to be no boolean, a comparison somebody left out, for which SQLite, DuckDB and MySQL show every row whose
+    value is not 0; or a limit that a bound ``True`` makes hold for every row."""
+    _refuse_every_row(limit, argument)
+    for part in filterfalse(_may_be_a_flag, _all_conditions(limit, own)):
+        kind = impl_of(cast('TypeEngine[object]', getattr(part, 'type', _UNKNOWN)))
+        if not isinstance(kind, Boolean | NullType):
+            raise SchemaError(
+                f'{argument} is or holds a value of type {type(kind).__name__} in place of a condition: a database may '
+                'show every row whose value is not 0. Compare it with what it must be, as in people.c.tenant == 7, '
+                'and a number that stands for true or false with 1, or with 0 in place of a not_().'
+            )
+
+
+def _refuse_every_row(limit: ClauseElement, argument: str) -> None:
+    if is_text(limit) and not text_of(limit).strip():
+        raise _shows_all(argument, 'is SQL text without a condition')
+    if _always_holds(limit):
+        raise _shows_all(argument, 'is or holds a bound True')
+
+
+def _always_holds(limit: ClauseElement) -> bool:
+    """Whether a bound ``True`` alone decides ``limit``: itself, one part of an ``or_()`` or all of an ``and_()``."""
+    held = tuple(_joined_in(limit) or ())
+    if not held:
+        return getattr(limit, 'value', None) is True
+    operator = getattr(limit, 'operator', None)
+    decides = any if operator is operators.or_ else all
+    return operator not in _NEGATIONS and decides(map(_always_holds, held))
+
+
+#: The type of what SQLAlchemy knows none of, such as SQL text
+_UNKNOWN = NullType()
+
+
+def _may_be_a_flag(part: ClauseElement) -> bool:
+    """Whether ``part`` is one of bits, or an operator of the app's, which has the type of its left side."""
+    operator = cast('object', getattr(part, 'operator', None))
+    return isinstance(operator, operators.custom_op) or operator in _BITS
+
+
+def _all_conditions(limit: ClauseElement, own: frozenset[FromClause]) -> Iterator[ClauseElement]:
+    selects = (cast('Select[tuple[object]]', each) for each in parts_of(limit, own) if isinstance(each, Select))
+    read = chain.from_iterable(chain.from_iterable(map(conditions_read, selects)))
+    return chain.from_iterable(map(_conditions, chain((limit,), read)))
+
+
+def _conditions(limit: ClauseElement) -> Iterator[ClauseElement]:
+    """The conditions that ``limit`` is made of by any ``and_()``, ``or_()`` and ``not_()``, or ``limit`` itself."""
+    held = _joined_in(limit)
+    if held is None:
+        yield limit
+    else:
+        yield from chain.from_iterable(map(_conditions, held))
+
+
+def _joined_in(limit: ClauseElement) -> Iterable[ClauseElement] | None:
+    if isinstance(limit, BooleanClauseList):
+        return cast('Iterable[ClauseElement]', limit.clauses)
+    if isinstance(limit, Grouping | Label) or (
+        isinstance(limit, UnaryExpression) and limit.operator in _OF_A_CONDITION
+    ):
+        return (cast('ClauseElement', limit.element),)
+    return None
 
 
 def _no_condition(given: object, argument: str) -> TypeError:
@@ -179,6 +334,28 @@ def _refuse_one_of_none(parts: Iterable[ClauseElement], argument: str) -> None:
 
 def _is_empty_or(conditions: BooleanClauseList) -> bool:
     return conditions.operator is operators.or_ and not conditions.clauses
+
+
+def _shows_all(argument: str, what: str) -> SchemaError:
+    return SchemaError(
+        f'{argument} {what}, so every row would be shown. Pass None for a user who may see every row, as in '
+        'None if user.is_admin else people.c.tenant == user.tenant, and false() for one who may see none.'
+    )
+
+
+def _refuse_not_of_nothing(limit: ClauseElement, argument: str) -> None:
+    """Raise ``SchemaError`` for an ``and_()`` of no conditions, which SQLAlchemy leaves out, and for a ``not_()``
+    around one, which it writes as a syntax error."""
+    if _is_nothing(limit):
+        raise _shows_all(argument, 'is an and_() of no conditions')
+    if any(isinstance(each, UnaryExpression) and _is_nothing(each.element) for each in iterate(limit)):
+        raise SchemaError(
+            f'{argument} holds a not_() around an and_() of no conditions. None is the way to pass no limit.'
+        )
+
+
+def _is_nothing(element: object) -> bool:
+    return isinstance(element, BooleanClauseList) and not element.clauses
 
 
 # -- the tables, and what joins them ---
@@ -247,7 +424,7 @@ def _unwrapped(condition: ClauseElement) -> ClauseElement:
     return condition
 
 
-def _name(table: FromClause) -> str:
+def name_of(table: FromClause) -> str:
     """The table's name, with its schema; one SQLAlchemy names only in the statement has none yet."""
     name = str(getattr(table, 'fullname', None) or getattr(table, 'name', '%('))
-    return _UNNAMED if name.startswith('%(') else name
+    return UNNAMED if name.startswith('%(') else name

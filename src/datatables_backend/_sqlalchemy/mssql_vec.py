@@ -35,9 +35,8 @@ from sqlalchemy.types import UserDefinedType
 
 from ..protocol import SchemaError
 from .ranked import key_kind
-from .running import dialect_of
 from .running import translated_schema
-from .vector import NEAREST_KEYS
+from .shared_names import NEAREST_KEYS
 from .vector import table_names
 
 if TYPE_CHECKING:
@@ -231,7 +230,7 @@ async def has_vectors(waits: Waits) -> str | None:
     the dialect reads when it connects, so an engine that has not is connected first, needs no statement; any other
     server is asked its edition once, and the answer kept for the dialect, so once for each engine
     (``_HAS_VECTORS``): only a SQL Server below that release has none, as Azure SQL reports release 12 and has them."""
-    dialect = dialect_of(waits.source, waits.table)
+    dialect = waits.dialect
     if await _release(waits, dialect) >= _FIRST_RELEASE:
         return None
     known = _HAS_VECTORS.get(dialect)
@@ -279,7 +278,7 @@ async def _located(waits: Waits, declaration: VectorSearch, source: FromClause) 
     names = table_names(declaration, source)
     if names is None:
         return None
-    dialect = dialect_of(waits.source, waits.table)
+    dialect = waits.dialect
     named = _qualified(dialect, translated_schema(names[0], await waits.running(source)), names[1])
     relation, database, server = (await waits.execute(_resolved(named), beside=True)).one()
     if server is None:
