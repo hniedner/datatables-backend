@@ -59,6 +59,10 @@ def request_data(request: HttpRequest) -> dict[str, Any] | QueryDict:
     return data if isinstance(data, dict) else request.POST
 ```
 
+A form that is posted as `multipart/form-data` fails in this view with Django's `RawPostDataException` where the CSRF
+middleware has read it before. DataTables posts `application/x-www-form-urlencoded`, which works; keep that for a request
+of your own.
+
 Install the extra (`pip install 'datatables-backend[django]'`, Django 5.2 or later), route the view in `urls.py` as any other, for
 example `path('users/table', users_table_view)`, and point a DataTable at it as the
 [README's quickstart](../README.md#quickstart) does.

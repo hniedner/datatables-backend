@@ -106,6 +106,7 @@ from ._sqlalchemy.inside import seen_inside
 from ._sqlalchemy.joined_limits import grouped
 from ._sqlalchemy.joined_limits import set_apart
 from ._sqlalchemy.known import unknown_part
+from ._sqlalchemy.last_day import Missed
 from ._sqlalchemy.last_day import refuse_the_last_day
 from ._sqlalchemy.limits import check_limit
 from ._sqlalchemy.limits import joined_by
@@ -493,8 +494,7 @@ class SQLTable:
         self._child_text: ChildText | None = _check_child_text(child_text, full_text_search, self._tie_breakers[0])
         _check_text_limits(self._joined, self._child_text, self._full_text)
         #: The row fields of a search by meaning, the distance and the nearest child's columns (#602), None for none
-        #: The limits that a WARNING has named already (``refuse_the_last_day``)
-        self._warned: set[str] = set()
+        self._missed: Missed = Missed(called(source))
         self._shown: Shown | None = _shown_of(self._columns, self._vector_search, self._child)
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
@@ -1221,7 +1221,7 @@ class SQLTable:
         refuse_a_table_tied(
             given, self._source, dialect
         )  # for which SQLAlchemy writes the subqueries, so the names first
-        refuse_the_last_day(self._app_conditions(given), dialect, self._warned)
+        refuse_the_last_day(self._app_conditions(given), dialect, self._missed)
         return limits
 
     def _app_conditions(self, limits: Mapping[str, Limit | None]) -> Iterator[tuple[str, Select[int], Limit | None]]:

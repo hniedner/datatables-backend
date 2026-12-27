@@ -28,12 +28,12 @@ from typing import TypeGuard
 from typing import cast
 from typing import runtime_checkable
 
-from sqlalchemy import Alias
 from sqlalchemy import BinaryExpression
 from sqlalchemy import BindParameter
 from sqlalchemy import Column
 from sqlalchemy import Date
 from sqlalchemy import DateTime
+from sqlalchemy import Select
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy.sql import functions
@@ -43,6 +43,7 @@ from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import ExpressionClauseList
 from sqlalchemy.sql.elements import Grouping
 from sqlalchemy.sql.elements import Label
+from sqlalchemy.sql.selectable import AliasedReturnsRows
 from sqlalchemy.sql.visitors import cloned_traverse
 
 from ..protocol import SchemaError
@@ -60,10 +61,10 @@ from .stored import stored_on
 
 if TYPE_CHECKING:
     from sqlalchemy import ColumnElement
-    from sqlalchemy import Select
     from sqlalchemy.engine import Dialect
     from sqlalchemy.sql.cache_key import CacheKey
     from sqlalchemy.sql.compiler import SQLCompiler
+    from sqlalchemy.types import TypeEngine
 
     from .declaration import Limit
     from .last_day_text import End
@@ -94,19 +95,39 @@ _MISSED = (
 )
 
 
+class Missed:
+    """The WARNING of one table for its limits that can only miss rows, once for each argument."""
+
+    def __init__(self, table: str) -> None:
+        self._table: str = table
+        self._told: set[str] = set()
+
+    def tell(self, argument: str) -> None:
+        if argument in self._told:
+            return
+        self._told.add(argument)
+        log.warning(
+            'datatables_limit_misses_the_last_day: the %s of the table over %s compares with 9999-12-31 or 0001-01-01, '
+            'which asyncpg sends as infinity, and leaves out the rows that hold the day itself',
+            argument,
+            self._table,
+            extra={'table': self._table, 'argument': argument, 'fix': _MISSED},
+        )
+
+
 def refuse_the_last_day(
     statements: Iterable[tuple[str, Select[int], Limit | None]],
     dialect: Dialect,
-    warned: set[str],
+    missed: Missed,
 ) -> None:
     """Raise ``SchemaError`` where one of ``statements``, each with the name of the app's argument it holds, holds the
     last or the first day through asyncpg outside the shapes that are safe. The limit beside a statement is the
-    ``base_filter`` or the ``scope`` that it is to be put under: what can only miss rows there passes, with one WARNING
-    for each name that ``warned`` does not hold yet."""
+    ``base_filter`` or the ``scope`` that it is to be put under: what can only miss rows there passes, and ``missed``
+    tells of it."""
     if dialect.driver != 'asyncpg':
         return
     for argument, statement, limit in statements:
-        found = _unsure(statement, dialect) if limit is None else _shown_by(argument, statement, limit, dialect, warned)
+        found = _unsure(statement, dialect) if limit is None else _shown_by(argument, statement, limit, dialect, missed)
         if found is not None:
             raise SchemaError(
                 f'{argument} compares with the {found} day there is, which asyncpg sends as infinity and reads back '
@@ -119,18 +140,17 @@ def _under(statement: Select[int], conditions: Iterable[Limit | ClauseElement]) 
     return statement.where(*cast('Iterable[ColumnElement[bool]]', conditions))
 
 
-def _shown_by(argument: str, statement: Select[int], limit: Limit, dialect: Dialect, warned: set[str]) -> End | None:
+def _shown_by(argument: str, statement: Select[int], limit: Limit, dialect: Dialect, missed: Missed) -> End | None:
     """The end of time that ``limit``, put under ``statement``, may show too many rows by. What can only miss rows is
-    left out, with one WARNING."""
+    left out, and told of by ``missed``."""
     limited = _under(statement, [limit])
     found = _unsure(limited, dialect)
     if found is None:
         return None
     held = cast('ClauseElement', limited.whereclause)  # a hybrid property's comparison, where the limit is the property
     found = _unsure(_under(statement, _parts_that_show(held, dialect)), dialect)
-    if found is None and argument not in warned:
-        warned.add(argument)
-        log.warning('datatables_limit_misses_the_last_day', extra={'argument': argument, 'fix': _MISSED})
+    if found is None:
+        missed.tell(argument)
     return found
 
 
@@ -520,14 +540,27 @@ def _is_made_as_sent(bind: _Bind) -> bool:
 
 
 def _is_a_column(element: object) -> TypeGuard[Column[object]]:
-    """Whether ``element`` is a column of a table, or of an alias of one, whose type is what the database holds: not one
-    of a subquery, a union or SQL text, which may be made of another."""
+    """Whether ``element`` is a column whose type is what the database holds: one of a table, or one that each select
+    between hands on as it is. Not one that a select makes of another, nor of a union or SQL text."""
     if not isinstance(element, Column):
         return False
-    table: object = element.table
-    while isinstance(table, Alias):
-        table = cast('object', table.element)
-    return isinstance(table, Table)
+    kind = cast('Column[object]', element).type
+    return all(_hands_on(each, kind) for each in cast('Iterable[ColumnElement[object]]', element.proxy_set))
+
+
+def _hands_on(step: ColumnElement[object], kind: TypeEngine[object]) -> bool:
+    """Whether ``step``, one of those from a table's column to that of a subquery, leaves the value and its type."""
+    if step.type is not kind or _is_written_by_the_app(step):
+        return False
+    return isinstance(step, Label) or (isinstance(step, Column) and _is_of_a_table_or_a_select(step.table))
+
+
+def _is_of_a_table_or_a_select(source: object) -> bool:
+    while isinstance(source, AliasedReturnsRows):
+        source = cast('object', source.element)
+    return isinstance(source, Table) or (
+        isinstance(source, Select) and not _is_written_by_the_app(cast('ClauseElement', source))
+    )
 
 
 def _bare(element: object) -> object:

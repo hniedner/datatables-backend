@@ -30,6 +30,7 @@ from sqlalchemy import Date
 from sqlalchemy import DateTime
 from sqlalchemy import ForeignKey
 from sqlalchemy import Integer
+from sqlalchemy import Label
 from sqlalchemy import MetaData
 from sqlalchemy import Select
 from sqlalchemy import String
@@ -364,7 +365,7 @@ _marked, NO_END = type_coerce(_until, EndMark), date(2000, 1, 1)
 _open_end, _open_start = func.coalesce(_until, END), func.coalesce(_since, BEGIN)
 _last_held = select(func.max(kids.c.until)).scalar_subquery()
 _kid_ended = select(kids.c.doc_id).where(kids.c.until < END)
-_rows = select(_D.id, _D.note).subquery()
+_rows = select(_D.id, _until, _D.note).subquery()
 _made = select(_D.id, cast(_until, String).label('u'), cast(_until, DateTime).label('m')).subquery()
 _either = union_all(
     select(_D.id, _D.note).where(_D.id < 0), select(_D.id, cast(_until, String)).where(_until.is_not(None))
@@ -457,10 +458,6 @@ REFUSED_LAST: Forms = {
     ),
     '== in a list built by hand': (
         _by_hand(operators.ne, [(_until == END).self_group(), (_D.id > 0).self_group()]),
-        [1, 2],
-    ),
-    'a coalesce beside a moment of the last day but one with a zone': (
-        func.coalesce(_until, LAST_MOMENT) <= datetime(9999, 12, 30, 12, tzinfo=UTC),
         [1, 2],
     ),
     'a coalesce beside a moment that a zone moves past the end': (
@@ -674,6 +671,10 @@ BY_DRIVER: Forms = {
     ),
     'an array as deep as they go': (
         _until != func.all(literal([[[[[[END]]]]]], ARRAY(Date, dimensions=6))),
+        [],
+    ),
+    'a coalesce beside a moment of the last day but one with a zone': (
+        func.coalesce(_until, LAST_MOMENT) <= datetime(9999, 12, 30, 12, tzinfo=UTC),
         [],
     ),
     'at most the last moment without a zone': (_at_tz <= LAST_MOMENT, []),
@@ -938,53 +939,142 @@ async def test_a_limit_that_can_only_miss_rows_is_answered_with_one_warning(
     assert set(missing) < set(kept)
     (warning,) = caplog.records
     told: Any = warning
-    assert (warning.name, warning.getMessage()) == ('datatables_backend', 'datatables_limit_misses_the_last_day')
-    assert told.argument == argument
+    assert warning.name == 'datatables_backend'
+    assert warning.getMessage().startswith(
+        f'datatables_limit_misses_the_last_day: the {argument} of the table over dtb_test_last_docs '
+    )
+    assert (told.table, told.argument) == ('dtb_test_last_docs', argument)
     assert 'date(9999, 1, 1)' in told.fix
 
 
-#: Conditions to be joined, those that can only miss rows and those that may show one too many among them
-JOINED: tuple[Any, ...] = (
-    _until == END, _until.in_([END, SIXTH]), _until >= END, _since == BEGIN, _since <= BEGIN, _at == LAST_MOMENT,
-    _until != END, _until < END, _until.not_in([END]), _since > BEGIN, _until <= END, _until > END,
-    _open_end >= SIXTH, _until.is_(None), _D.id > 2, _D.id < 4,
-)  # fmt: skip
+def _conditions(of: Any) -> list[Any]:
+    """Conditions to be joined, those that can only miss rows and those that may show one too many among them."""
+    until, since = of.until, of.since
+    return [
+        until == END, until.in_([END, SIXTH]), until >= END, since == BEGIN, since <= BEGIN, of.at == LAST_MOMENT,
+        until != END, until < END, until.not_in([END]), since > BEGIN, until <= END, until > END,
+        func.coalesce(until, END) >= SIXTH, until.is_(None), of.id > 2, of.id < 4,
+    ]  # fmt: skip
 
 
-def _joined(choose: Random, depth: int) -> Any:
+def _joined(choose: Random, conditions: list[Any], depth: int) -> Any:
     if not depth or choose.random() < 0.25:
-        return choose.choice(JOINED)
+        return choose.choice(conditions)
     how = choose.choice([and_, or_, not_])
-    parts = [_joined(choose, depth - 1) for _ in range(1 if how is not_ else choose.choice([2, 3]))]
+    parts = [_joined(choose, conditions, depth - 1) for _ in range(1 if how is not_ else choose.choice([2, 3]))]
     return how(*parts)
 
 
 @ON_ASYNCPG
-async def test_no_joined_limit_that_passes_shows_a_row_too_many(session: Session, async_session: AsyncSession):
+@pytest.mark.parametrize('source', [docs, select(docs).subquery()], ids=['table', 'subquery'])
+async def test_no_joined_limit_that_passes_shows_a_row_too_many(
+    session: Session, async_session: AsyncSession, source: Any
+):
     """PRD-F31, the invariant of what may only miss rows: under any NOT, AND and OR, whatever is let through is right
     for rows that asyncpg stored and shows, of rows that hold the day itself, none that psycopg hides. Catches a part
     let through where something negates it."""
-    choose = Random(20261227)  # noqa: S311  # the same limits in each run
-    limits = [_joined(choose, 3) for _ in range(250)]
+    choose, table = Random(20261227), _table(source)  # noqa: S311  # the same limits in each run
+    limits = [_joined(choose, _conditions(source.c), 3) for _ in range(250)]
     kept: dict[str, list[Any]] = {}
     for stored in ('plain', 'infinity'):
         async with async_session.begin_nested() as rows:
             await async_session.run_sync(_store, stored)
-            kept[stored] = [await _kept_as_scope(async_session, limit) for limit in limits]
+            kept[stored] = [await _kept_as_scope(async_session, table, limit) for limit in limits]
             await rows.rollback()
     _store(session)
-    right = [set(_ids(_table().fetch_sync(request('id'), session, scope=limit))) for limit in limits]
+    right = [set(_ids(table.fetch_sync(request('id'), session, scope=limit))) for limit in limits]
     passed = [each for each in zip(right, kept['plain'], kept['infinity'], limits, strict=True) if each[1] is not None]
     assert [str(limit) for hidden, plain, stored, limit in passed if not plain <= hidden or stored != hidden] == []
     missed = [limit for hidden, plain, _, limit in passed if plain != hidden]
     assert (len(missed) > 20, len(limits) - len(passed) > 50) == (True, True)  # both kinds are among them
 
 
-async def _kept_as_scope(session: AsyncSession, limit: Any) -> set[int] | None:
+async def _kept_as_scope(session: AsyncSession, table: SQLTable, limit: Any) -> set[int] | None:
     try:
-        return set(_ids(await _table().fetch(request('id'), session, scope=limit)))
+        return set(_ids(await table.fetch(request('id'), session, scope=limit)))
     except SchemaError:
         return None
+
+
+_Doc: Any = Doc
+_mapped_rows = select(_Doc.id, _Doc.since, _Doc.until, _Doc.at)
+_whole = _mapped_rows.subquery()
+#: Sources that hand the day on as the table holds it: the source, and what the day is called there
+HANDED_ON: dict[str, tuple[Any, str]] = {
+    'a select of a mapped class': (_whole, 'until'),
+    'a select of a select': (select(select(_whole).subquery()).subquery(), 'until'),
+    'a CTE': (_mapped_rows.cte('whole'), 'until'),
+    'a select of a CTE, by another name': (select(_D.id, _until.label('ends')).cte('few').select().subquery(), 'ends'),
+    'an alias of a select': (_whole.alias('named'), 'until'),
+    'one day of two in a join': (
+        select(_D.id, _until, _other.c.until).outerjoin(_other, _other.c.id == _D.id).subquery(),
+        'until_1',
+    ),
+    'distinct rows, in an order': (
+        select(_D.id, _until).distinct().order_by(_D.id).limit(9).subquery(),
+        'until',
+    ),
+}
+#: What the changelog promises to go on: right for both kinds, or with fewer rows where they hold the day itself
+GOES_ON: dict[str, tuple[Callable[[Any], Any], list[int], bool]] = {
+    '==': (lambda day: day == END, [3, 4], True),
+    'in_': (lambda day: day.in_([END]), [3, 4], True),
+    '>=': (lambda day: day >= END, [3, 4], True),
+    'still open': (lambda day: or_(day.is_(None), day == END), [3, 4, 5], True),
+    '<=': (lambda day: day <= END, [1, 2, 3, 4], False),
+    'between': (lambda day: day.between(SIXTH, END), [2, 3, 4], False),
+    'coalesce': (lambda day: func.coalesce(day, END) >= SIXTH, [2, 3, 4, 5], False),
+}
+
+
+@ON_ASYNCPG
+@pytest.mark.parametrize('source', HANDED_ON)
+async def test_a_limit_goes_on_over_a_subquery_that_hands_the_day_on(async_session: AsyncSession, source: str):
+    """PRD-F31: the guide gives an ORM app `select(Doc).subquery()` for its source. Catches the limits that work over
+    the table refused over it, and a row too many. `!=` stays refused there."""
+    (rows, name), found = HANDED_ON[source], dict[str, list[list[int]]]()
+    for stored in ('infinity', 'plain'):
+        async with async_session.begin_nested() as begun:
+            await async_session.run_sync(_store, stored)
+            for form, (limit, _, _) in GOES_ON.items():
+                response = await _table(rows).fetch(request('id'), async_session, scope=limit(rows.c[name]))
+                found.setdefault(form, []).append(_ids(response))
+            await begun.rollback()
+    expected = {
+        form: [kept, [row for row in kept if row not in (3, 4)] if misses else kept]
+        for form, (_, kept, misses) in GOES_ON.items()
+    }
+    assert found == expected
+    await async_session.run_sync(_store)
+    await _refusal(async_session, _table(rows), scope=rows.c[name] != END)
+
+
+_as_a_day: Any = type_coerce(_D.note, Date).label('until')
+_two = union_all(select(_D.id, _until), select(_D.id, cast(_D.note, Date).label('until')).where(_D.id < 0)).subquery()
+_written = text('SELECT id, until FROM dtb_test_last_docs').columns(_D.id, _until).subquery()
+#: Sources whose day the library cannot tell to be one of a table's
+MADE: dict[str, Any] = {
+    'another type': select(_D.id, _as_a_day).subquery(),
+    'another type by a label': select(_D.id, Label('until', _D.note, Date())).subquery(),
+    'a CASE': select(_D.id, case((_D.id < 9, _until)).label('until')).subquery(),
+    'a union': _two,
+    'a select of a union': select(_two).subquery(),
+    'SQL text': _written,
+    'a select of SQL text': select(_written).subquery(),
+    'a select that the app writes': TurnedSelect(_D.id, _until).subquery(),
+}
+
+
+@ON_ASYNCPG
+@pytest.mark.parametrize('source', MADE)
+@pytest.mark.parametrize('form', GOES_ON)
+async def test_a_limit_by_a_day_that_a_subquery_makes_is_refused(async_session: AsyncSession, source: str, form: str):
+    """PRD-F31: catches such a column trusted by the type it says, which a union, SQL text or a cast may give to what
+    is no day of the table."""
+    await async_session.run_sync(_store)
+    rows = MADE[source]
+    message = await _refusal(async_session, _table(rows), scope=GOES_ON[form][0](rows.c.until))
+    assert 'date(9999, 1, 1)' in message
 
 
 #: What a comparison may have on either side: the columns, what may be made of them, and values near both ends
@@ -1003,6 +1093,7 @@ SIDES: dict[str, Any] = {
     'until less a day': _until - 1,
     'greatest': func.greatest(_until, _since),
     'subquery column': _made.c.m,
+    'handed on by a subquery': _rows.c.until,
     'alias': docs.alias('again').c.until,
 }
 VALUES: dict[str, Any] = {

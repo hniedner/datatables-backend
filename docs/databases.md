@@ -54,10 +54,12 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   rows hold, as asyncpg reads both as the same day. So in a `base_filter`, a `scope`, the source, a child table or the
   condition of a `full_text_search` it refuses every limit that holds the day, wherever it stands and also in SQL text
   or a comment there. One kind passes with a WARNING, as it can only miss rows: `until == date.max`, `until.in_([date.max])` and
-  `until >= date.max` of a table's own column (`since == date.min`, `since <= date.min` at the other end), alone as the
+  `until >= date.max` of a table's column (`since == date.min`, `since <= date.min` at the other end), alone as the
   `base_filter` or the `scope` or joined there by `and_()` and `or_()`, with no SQL text beside it, as in `or_(until.is_(None), until == date.max)`. They find
   the rows that asyncpg stored and leave out those that hold the plain day; the log says so once for each table and
-  argument (`datatables_limit_misses_the_last_day`). Apart from these, only these comparisons of a table's own `Date` column pass, each right for both kinds, and the
+  argument (`datatables_limit_misses_the_last_day`). A table's column is also one that a subquery or a CTE hands on as it is, as
+  `rows.c.until` of `rows = select(Doc).subquery()`; one that a select makes (a `cast()`, a `case()`, a function), one of a union
+  and one of SQL text are not, and a limit that compares such a one with the day is refused. Apart from these, only these comparisons of a table's `Date` column pass, each right for both kinds, and the
   same with `datetime.max` and `datetime.min` for a `DateTime` column, with `tzinfo=UTC` where it has a time zone
   (`date.max` beside such a column is refused, as asyncpg makes infinity of it and any other driver midnight):
   `until <= date.max`, `until > date.max`, `until.between(day, date.max)` and `coalesce(until, date.max) >= day` (or with `datetime.max`), also by
