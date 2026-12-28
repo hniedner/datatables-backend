@@ -1202,6 +1202,23 @@ async def test_a_value_by_params_beside_an_orm_option_is_answered(async_session:
 
 
 @ON_ASYNCPG
+@pytest.mark.parametrize(
+    ('one', 'other'),
+    [(docs.c.until, docs.c.at), (docs.c.at, docs.c.at_tz)],
+    ids=['a-day-and-a-moment', 'without-and-with-a-zone'],
+)
+async def test_one_moment_beside_two_kinds_of_a_day_is_refused(async_session: AsyncSession, one: Any, other: Any):
+    """PRD-F31: PostgreSQL gives a `$1` that stands twice the type of its first place. Catches a moment beside a `Date`
+    and a `DateTime` under one name, which loses its time for both and shows what ended earlier that day."""
+    await async_session.run_sync(_store, 'infinity')
+    now = datetime(2024, 3, 5, 12)
+    base, scope = (column >= bindparam('now', now, type_=column.type) for column in (one, other))
+    for first, second in ((base, scope), (scope, base)):
+        with pytest.raises(SchemaError, match='compared with columns of two types'):
+            await _table(base_filter=first).fetch(request('id'), async_session, scope=second)
+
+
+@ON_ASYNCPG
 async def test_a_day_by_params_is_seen_as_the_guide_says(async_session: AsyncSession, caplog: pytest.LogCaptureFixture):
     """PRD-F31: the gap of today, named in the guide. SQLAlchemy 2.1 keeps the value of `.params()` beside the statement,
     where the check does not read it. Catches the way out that the guide gives, `.bindparams()`, let through."""

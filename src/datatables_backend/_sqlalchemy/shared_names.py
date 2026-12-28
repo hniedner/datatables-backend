@@ -7,6 +7,9 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
+from datetime import date
+from datetime import datetime
+from datetime import time
 from decimal import Decimal
 from itertools import chain
 import re
@@ -17,6 +20,7 @@ from sqlalchemy import BindParameter
 from sqlalchemy import bindparam
 from sqlalchemy.exc import CompileError
 from sqlalchemy.exc import UnsupportedCompilationError
+from sqlalchemy.sql.cache_key import NO_CACHE
 from sqlalchemy.sql.visitors import replacement_traverse
 
 from ..protocol import SchemaError
@@ -27,6 +31,7 @@ from .places import with_places
 from .sent import is_of_the_app
 from .sent import sent_as
 from .stored import python_type_of
+from .stored import stored_on
 from .stored import types_within
 
 if TYPE_CHECKING:
@@ -55,6 +60,8 @@ type _Meant = tuple[_Named, object]
 _NOBODY: frozenset[str] = frozenset()
 _NOTHING: Given = {}
 
+_NUMBERS = frozenset((int, float, bool, Decimal))
+_MOMENTS = frozenset((date, datetime, time))
 _NUMBERED = re.compile(r'(.+)_\d+', re.DOTALL)
 
 
@@ -201,37 +208,63 @@ def _refuse(one: _Meant, other: _Meant, dialect: Dialect) -> None:
 def _is_one_value(one: object, other: object) -> bool:
     """Whether two values are surely one to the database. Python calls more equal than it does: ``1`` and ``True``, also
     within a JSON, or one moment in two time zones, which a column without a zone gets as two times."""
-    return one is other or (type(one) is type(other) and one == other and repr(one) == repr(other))
+    return one is other or (type(one) is type(other) and one == other and _as_written(one) == _as_written(other))
+
+
+def _as_written(value: object) -> object:
+    if isinstance(value, (set, frozenset)):  # in no order
+        return sorted(map(repr, cast('Iterable[object]', value)))
+    return repr(value)
 
 
 def _is_sent_alike(one: _Meant, other: _Meant, dialect: Dialect) -> bool:
     (bind, value), (again, _) = one, other
     if bind.type is again.type:
         return True
+    if _moment_of(bind.type, dialect) != _moment_of(again.type, dialect):
+        return False
     if callable(value):  # asked when it is sent, and not before
         return _are_of_a_kind(bind.type, again.type)
+    return _is_one_sent(bind, again, value, dialect)
+
+
+def _is_one_sent(bind: _Named, again: _Named, value: object, dialect: Dialect) -> bool:
     try:
-        return _is_one_sent(value, sent_as(bind, value, dialect), sent_as(again, value, dialect))
+        sent, sent_again = sent_as(bind, value, dialect), sent_as(again, value, dialect)
+        return _is_one_value(sent, sent_again) or (_are_of_numbers(bind.type, again.type) and bool(sent == sent_again))
     except Exception:  # what one of the types does not take, or no bool, as of two arrays
         return False
 
 
-def _is_one_sent(value: object, one: object, other: object) -> bool:
-    """Whether what two types make of ``value`` is one to the database."""
-    return _is_one_value(one, other) or (_are_numbers(value) and bool(one == other))
+def _moment_of(kind: TypeEngine[object], dialect: Dialect) -> object:
+    """The kind of day or time through asyncpg, None for any other type: PostgreSQL gives one ``$1`` the type of its
+    first place, so a moment that is a ``DATE`` there loses its time at a ``TIMESTAMP`` too."""
+    if dialect.driver != 'asyncpg':
+        return None
+    stored = stored_on(kind, dialect)
+    python = python_type_of(stored)
+    return (python, getattr(stored, 'timezone', False)) if python in _MOMENTS else None
 
 
-def _are_numbers(value: object) -> bool:
-    """Whether ``value`` is a number or a list of them: a whole one and a decimal one are one number in SQL."""
-    listed = cast('Iterable[object]', value if isinstance(value, (list, tuple, set, frozenset)) else (value,))
-    return all(isinstance(each, (int, float, Decimal)) for each in listed)
+def _are_of_numbers(one: TypeEngine[object], other: TypeEngine[object]) -> bool:
+    """Whether both types are SQLAlchemy's own for numbers: a whole one and a decimal one are one number in SQL."""
+    return all(
+        python_type_of(kind) in _NUMBERS and not any(map(is_of_the_app, types_within(kind))) for kind in (one, other)
+    )
 
 
 def _are_of_a_kind(one: TypeEngine[object], other: TypeEngine[object]) -> bool:
     """Whether two types send any value alike, by what they are: a ``String`` and a ``Text``, no ``Date`` and
-    ``DateTime``; of the app's own only two of one class."""
-    own = any(map(is_of_the_app, chain(types_within(one), types_within(other))))
-    return type(one) is type(other) or (not own and python_type_of(one) is python_type_of(other))
+    ``DateTime``; of the app's own only two of one class that are made alike, as SQLAlchemy's cache tells them."""
+    if any(map(is_of_the_app, chain(types_within(one), types_within(other)))):
+        made, made_again = _made_as(one), _made_as(other)
+        return made is not NO_CACHE and made == made_again
+    listed, listed_again = getattr(one, 'enums', None), getattr(other, 'enums', None)  # by an Enum's values_callable
+    return python_type_of(one) is python_type_of(other) and listed == listed_again
+
+
+def _made_as(kind: TypeEngine[object]) -> object:
+    return getattr(kind, '_static_cache_key', NO_CACHE)
 
 
 def _refuse_names_sent_alike(compiled: Compiled) -> None:

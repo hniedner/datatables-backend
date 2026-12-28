@@ -18,6 +18,7 @@ from datetime import timezone
 from decimal import Decimal
 import enum
 from functools import reduce
+from itertools import cycle
 from itertools import product
 import json
 import operator
@@ -2093,6 +2094,16 @@ class Spelled(TypeDecorator[Any]):
         return str(value)
 
 
+class Told(str):
+    """A text of the app's that looks like a plain one, is equal to it and is written as another."""
+
+    __slots__ = ()
+
+    @override
+    def __str__(self) -> str:
+        return 'told'
+
+
 class Badge(enum.Enum):
     RED = 'red'
     BLUE = 'blue'
@@ -2116,7 +2127,10 @@ UNLIKE: dict[str, tuple[Any, Any, Any]] = {
     'the-order-of-a-dict': (JSON(), {'a': 1, 'b': 2}, {'b': 2, 'a': 1}),
     'moments-for-in': (DateTime(), [_TEN, datetime(2026, 1, 2)], [_TEN.astimezone(_EAST), datetime(2026, 1, 2)]),
     'numbers-for-in': (Spelled(), [7, 1], [7, True]),
+    'one-spelling-of-two-types': (Spelled(), Told('1'), '1'),
 }
+#: One set, whose members Python gives in two orders in turn
+_SETS = cycle(({0, 8}, {8, 0}))
 #: A type, a function that builds one value anew at each call, and another value
 ALIKE: dict[str, tuple[Any, Callable[[], Any], Any]] = {
     'str': (String(), lambda: ''.join(['An', 'n']), 'Bob'),
@@ -2133,8 +2147,9 @@ ALIKE: dict[str, tuple[Any, Callable[[], Any], Any]] = {
     'enum': (SQLEnum(Badge), lambda: Badge('red'), Badge.BLUE),
     'dict': (JSON(), lambda: {'a': [1, {'b': None}], 'c': 0.5}, {'a': []}),
     'numbers-for-in': (Integer(), lambda: [int('81230'), int('81231')], [ANOTHER]),
+    'a-set-for-in': (Integer(), lambda: next(_SETS), [ANOTHER]),
 }
-LISTS = {'moments-for-in', 'numbers-for-in'}
+LISTS = {'moments-for-in', 'numbers-for-in', 'a-set-for-in'}
 
 
 def _by_bindparam(form: Any, value: Any, **how: Any) -> Any:
@@ -2189,9 +2204,66 @@ def test_one_value_that_is_built_twice_is_one_under_its_name(db: Databases, case
     the same object."""
     kind, build, other = ALIKE[case]
     how = {'expanding': True} if case in LISTS else {}
-    forms = _forms(db, kind, [build()[0], other[0]] if how else [build(), other])
+    forms = _forms(db, kind, [min(build()), other[0]] if how else [build(), other])
     base, scope = _by_bindparam(forms.c.form, build(), **how), GIVEN[given](forms.c.form, build(), **how)
     assert _shown_or_refused(db, (forms, {'base_filter': base}, scope)) == [1]
+
+
+class Marked(TypeDecorator[str]):
+    """A type of the app's that keeps a text behind a mark of its own."""
+
+    impl = String
+    cache_ok = True
+
+    def __init__(self, mark: str) -> None:
+        super().__init__()
+        self.mark = mark
+
+    @override
+    def process_bind_param(self, value: Any, dialect: Any) -> str:
+        return f'{self.mark}{value}'
+
+
+_BY_VALUE = SQLEnum(Badge, values_callable=lambda kind: [each.value for each in kind])
+
+
+@pytest.mark.parametrize(
+    ('one', 'other', 'value', 'alike'),
+    [
+        (Marked('a'), Marked('b'), 'x', False),
+        (Marked('a'), Marked('a'), 'x', True),
+        (SQLEnum(Badge), _BY_VALUE, Badge.RED, False),
+        (SQLEnum(Badge), SQLEnum(Badge), Badge.RED, True),
+    ],
+    ids=['two-marks', 'one-mark-twice', 'an-enum-by-name-and-by-value', 'one-enum-twice'],
+)
+def test_the_value_of_a_function_beside_two_types_of_one_class(
+    db: Databases, one: Any, other: Any, value: Any, alike: bool
+):
+    """PRD-F31: a function's value is not known before it is sent. Catches two types taken for one by their class, which
+    send the value in two ways, and two that are made alike refused."""
+    pairs = Table('pairs', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('a', one))
+    pairs.append_column(SQLColumn('b', other))
+    pairs.create(db.session.connection())
+    db.session.execute(pairs.insert(), [{'id': 1, 'a': value, 'b': value}])
+
+    def ask() -> Any:
+        return value
+
+    base, scope = (column == bindparam('it', callable_=ask, type_=column.type) for column in pairs.c[1:])
+    outcome = _shown_or_refused(db, (pairs, {'base_filter': base}, scope))
+    assert (outcome == [1]) is alike, outcome
+    assert alike or 'compared with columns of two types' in str(outcome)
+
+
+def test_a_number_beside_a_text_and_a_decimal_column_is_two_values(db: Databases):
+    """PRD-F31: catches 2 and 2.0 taken for one where a column of texts gets the number: '2' is not '2.0'."""
+    sums = Table('sums', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('code', String))
+    sums.append_column(SQLColumn('paid', Numeric(8, 2)))
+    sums.create(db.session.connection())
+    db.session.execute(sums.insert(), [{'id': 1, 'code': '2', 'paid': 2}])
+    base, scope = (column == bindparam('it', 2, type_=column.type) for column in (sums.c.code, sums.c.paid))
+    assert 'compared with columns of two types' in str(_shown_or_refused(db, (sums, {'base_filter': base}, scope)))
 
 
 class AsNumber(TypeDecorator[str]):
