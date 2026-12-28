@@ -853,7 +853,9 @@ def _every_form(dialect: str) -> list[tuple[str, Any, Any, list[int]]]:
         plain |= POSTGRESQL_NESTED
     forms = [(name, docs, limit, kept) for name, (limit, kept) in plain.items()]
     forms += [(name, SOURCE_OF.get(name, docs), limit, kept) for name, (limit, kept) in MISSES.items()]
-    return forms + [(name, docs, limit(_D), kept) for name, (limit, kept) in ANSWERED.items()]
+    forms += [(name, docs, limit(_D), kept) for name, (limit, kept) in ANSWERED.items()]
+    zoned = 'in a zone'  # which SQLite does not keep
+    return [form for form in forms if dialect == 'postgresql' or zoned not in form[0]]
 
 
 async def _fetched(mode: str, session: Session, other: AsyncSession, table: SQLTable, limit: Any) -> DTResponse:
