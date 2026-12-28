@@ -5,7 +5,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
-## [2.8.3] - 2026-12-31
+## [2.8.3] - 2026-12-30
 
 **A security release, of fixes alone.** It closes ways in which a limit of yours (`base_filter`, `scope`) could show rows that it is to hide: with the last day there is, 9999-12-31, through asyncpg, and limits that are always true. Some limits that ran with 2.8.2 are refused therefore. The list of them comes first, as an app pinned to 2.8 gets this release without asking for it.
 
