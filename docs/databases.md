@@ -85,7 +85,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 - **What the library does:** it changes and refuses no limit by such a day, as what your own expression means under its
   driver is yours to say. Where the values of a `base_filter` or a `scope` hold one, the log says so once for each table
   and argument, by the WARNING `datatables_limit_by_the_last_day`, also where the limit is right. **No WARNING proves
-  nothing:** the day in SQL text, in your source, in the condition of a `full_text_search`, in a `tuple_()`, given by `.params()` or a function (`callable_`), or made by a type of
+  nothing:** the day in SQL text, in your source, in the condition of a `full_text_search`, in a `tuple_()` or a range, given by `.params()` or a function (`callable_`), or made by a type of
   yours or the database is not looked for.
 - **A user's filter** for 9999-12-31 finds the rows of both kinds. An order by the column puts the rows of `infinity`
   after those of the plain day, though their cells look the same.
