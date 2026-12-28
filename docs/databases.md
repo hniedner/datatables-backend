@@ -105,13 +105,17 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   | `until <= date.max` | `or_(until < date(9999, 1, 1), until >= date(9999, 1, 1))` |
   | `func.coalesce(until, date.max) >= day` | `or_(until.is_(None), until >= day)` |
   | `func.coalesce(until, date.max) == date.max` | `or_(until.is_(None), until >= date(9999, 1, 1))` |
-  | `func.coalesce(until, date.max) >= func.coalesce(other, date.max)`, with `other` a column of another table or row | `or_(until.is_(None), until >= date(9999, 1, 1), and_(other.is_not(None), until >= other))`; for `<` the same in a `not_()` |
+  | `func.coalesce(until, date.max) >= func.coalesce(other, date.max)` | `or_(until.is_(None), until >= date(9999, 1, 1), and_(other.is_not(None), until >= other))` |
   | `since > date.min`, `since != date.min` | `since >= date(2, 1, 1)` |
   | `since == date.min`, `since <= date.min` | `since < date(2, 1, 1)` |
+  | `since >= date.min` | `or_(since < date(2, 1, 1), since >= date(2, 1, 1))` |
   | `since.is_distinct_from(date.min)` | `or_(since.is_(None), since >= date(2, 1, 1))` |
   | `since.between(date.min, day)` | `since <= day` |
   | `func.coalesce(since, date.min) <= day` | `or_(since.is_(None), since <= day)` |
   | `func.coalesce(since, date.min) == date.min` | `or_(since.is_(None), since < date(2, 1, 1))` |
+
+  `other` is a column of another table or row; neither it nor `until` may hold the first day there is. For "ends before
+  the other" put that line in a `not_()`.
 
   Never write 9999-01-01 in a `coalesce()`, nor after `==`, `!=`, `<=` or `in_()`: a row without an end holds a later
   day, so such a limit can show rows that it is to hide.
@@ -119,7 +123,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   **Not detected,** so that silence proves nothing there: the day in a range or another container than a list, a tuple or
   a set; in a text that the database casts (`cast(literal('9999-12-31'), Date)`) or beside a day cast to a text; in a value declared with another
   type than its own (`literal(datetime(...), Date)`); in a `values()`; in a
-  construct of your own that does not show SQLAlchemy its parts; in a `bindparam(callable_=...)`; one that the
+  construct of your own that does not show SQLAlchemy its parts; in a `bindparam(callable_=...)`; one given by `.params()` to a `text()` or a `select()`
+  with SQLAlchemy 2.1 (2.0 refuses it; write it in the condition, or for SQL text in `.bindparams()`); one that the
   database makes (`make_date(9999, 12, 31)`, a view, a policy) or a listener of your session adds; `infinity` written
   by you; two columns that hold different kinds of rows (`until != other.until`); a source that gives moments the type
   `Date`; in the select of a derived table or a CTE that only a subquery in your source's `where()` reads; a moment of the last

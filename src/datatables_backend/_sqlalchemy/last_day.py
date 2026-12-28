@@ -49,7 +49,6 @@ from sqlalchemy.sql.elements import Label
 from sqlalchemy.sql.selectable import AliasedReturnsRows
 from sqlalchemy.sql.selectable import FromGrouping
 from sqlalchemy.sql.selectable import SelectStatementGrouping
-from sqlalchemy.sql.visitors import cloned_traverse
 
 from ..protocol import SchemaError
 from .open_text import class_of
@@ -57,7 +56,6 @@ from .open_text import is_text
 from .open_text import text_of
 from .sent import is_of_the_app
 from .sent import sent_as
-from .shared_names import params_of
 from .stored import defines
 from .stored import stored_on
 from .stored import types_within
@@ -166,7 +164,7 @@ def refuse_the_last_day(
 def _look_at_a_limit(
     argument: str, limit: Limit, own: frozenset[FromClause], dialect: Dialect, told: ToldOfTheLastDay
 ) -> None:
-    condition = _with_its_params(cast('ClauseElement', select(literal(1)).where(limit).whereclause), own)
+    condition = cast('ClauseElement', select(literal(1)).where(limit).whereclause)
     verdicts = dict(_judged(part, dialect) for part in _parts(condition) if _holds_a_day(part, own, dialect))
     _refuse(argument, verdicts.get('shows', verdicts.get('unsure')))
     if 'misses' in verdicts or _is_written(_elements(condition, own)):
@@ -175,7 +173,6 @@ def _look_at_a_limit(
 
 def _look_at_a_source(argument: str, source: FromClause, dialect: Dialect, told: ToldOfTheLastDay) -> None:
     """What the app's own select shows is its own, so only what surely shows rows too many is refused in it."""
-    source = _with_its_params(source, frozenset())
     own = frozenset(filter(_is_a_table, _elements(source, frozenset())))
     settled = frozenset(part for part in _conditions_of(source) if _is_settled(argument, part, own, dialect))
     if _days_in(_elements(source, settled), dialect) or _is_written(_elements(source, frozenset())):
@@ -211,19 +208,6 @@ def _elements(condition: ClauseElement, own: frozenset[ClauseElement]) -> Iterat
             seen.add(element)
             yield element
             waiting.extend(chain(element.get_children(), filter(_is_a_table, (getattr(element, 'table', None),))))
-
-
-def _with_its_params[Condition: ClauseElement](condition: Condition, own: frozenset[FromClause]) -> Condition:
-    """``condition`` with what ``.params()`` gave a statement in it in the place of each name, where SQLAlchemy 2.0 puts
-    it and 2.1 does not. The outermost one's counts, and one name has one value (``shared_names``)."""
-    given = dict(chain.from_iterable(params_of(each).items() for each in reversed([*_elements(condition, own)])))
-
-    def fill(bind: BindParameter[object]) -> None:
-        if bind.key in given:
-            bind.value = given[bind.key]
-
-    options = {'maintain_key': True, 'detect_subquery_cols': True, 'stop_on': own}
-    return cloned_traverse(condition, options, {'bindparam': fill}) if given else condition
 
 
 def _is_a_table(element: object) -> TypeGuard[FromClause]:
