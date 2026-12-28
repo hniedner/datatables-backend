@@ -1221,7 +1221,8 @@ class SQLTable:
         refuse_a_table_tied(
             given, self._source, dialect
         )  # for which SQLAlchemy writes the subqueries, so the names first
-        refuse_the_last_day(self._app_conditions(given), own, dialect, self._told)
+        tables = own.union(*(own_tables(source) for _, source in self._sources()))
+        refuse_the_last_day(self._app_conditions(given), tables, dialect, self._told)
         return limits
 
     def _app_conditions(self, limits: Mapping[str, Limit | None]) -> Iterator[tuple[str, Limit | FromClause]]:

@@ -271,10 +271,6 @@ ANSWERED: dict[str, tuple[Callable[[Any], Any], list[int]]] = {
         [3, 4, 5],
     ),
     'at coalesce of midnight of the day > now': (lambda c: func.coalesce(c.at, MIDNIGHT) > func.now(), [3, 4, 5]),
-    'at in the last second of a kid': (
-        lambda c: exists().where(kids.c.doc_id == c.id, literal(datetime(9999, 12, 31, 23, 59, 59)) > c.at),
-        [1, 2, 4],
-    ),
     'at coalesce of the first': (lambda c: func.coalesce(c.at, FIRST_MOMENT) < APRIL, [1, 2, 5]),
     'at_tz <= last': (lambda c: c.at_tz <= LAST_UTC, [1, 2, 3, 4]),
     'at_tz >= first': (lambda c: c.at_tz >= FIRST_UTC, [1, 2, 3, 4]),
@@ -345,6 +341,7 @@ DIRECT: dict[str, tuple[Any, list[int], Any, str]] = {
     )
     for name, (limit, kept) in forms.items()
 }  # fmt: skip
+_ended_docs = select(_D.id).where(_until != END).subquery()
 #: Refused because the day stands where the library does not judge it
 NESTED: Forms = {
     'not_ around or_': (not_(or_(_until == END, _D.id == 1)), [2]),
@@ -355,6 +352,8 @@ NESTED: Forms = {
     'exists, right in itself': (exists().where(kids.c.doc_id == _D.id, kids.c.until <= END), [1, 2, 3, 4]),
     'in_(select)': (_D.id.in_(select(_D.id).where(_until == END)), [3, 4]),
     'any()': (_Doc.kids.any(Kid.until == END), [3, 4]),
+    'a joined subquery': (_D.id == _ended_docs.c.id, [1, 2]),
+    'a joined CTE': (_D.id == select(_D.id).where(_until == END).cte('open_docs').c.id, [3, 4]),
     'nullif': (func.nullif(_until, END).is_not(None), [1, 2]),
     'tuple_': (tuple_(_D.id, _until).in_([(3, END), (2, END)]), [3]),
     'op': (_until.op('<', is_comparison=True)(END), [1, 2]),
@@ -370,6 +369,10 @@ POSTGRESQL_NESTED: Forms = {
     'midnight of the day beside a Date': (_until != MIDNIGHT, [1, 2]),
     'midnight of the day beside a Date, under a not_': (not_(and_(_until == MIDNIGHT, _D.id > 0)), [1, 2]),
     'midnight of the day beside a coalesce of a Date': (func.coalesce(_until, SIXTH) != MIDNIGHT, [1, 2, 5]),
+    'the last second beside a Date, under a not_': (
+        not_(and_(_until < datetime(9999, 12, 31, 23, 59, 59), _D.id > 1)),
+        [1],
+    ),
     'midnight of the day in a subquery': (~exists().where(kids.c.doc_id == _D.id, kids.c.until == MIDNIGHT), [1, 2, 5]),
 }
 #: Refused before anything is sent: no other driver's reading of them is stated here
@@ -550,13 +553,23 @@ REWRITTEN: dict[str, tuple[Any, Any, list[int]]] = {
     ),
     'at most the last day in a case': (
         case((_until <= END, 1), else_=0) == 0,
-        case((_until.is_not(None), 1), else_=0) == 0,
+        case((or_(_until < _NEW_END, _until >= _NEW_END), 1), else_=0) == 0,
         [5],
+    ),
+    'at most the last day under a not_': (
+        not_(and_(_until <= END, _D.id > 1)),
+        not_(and_(or_(_until < _NEW_END, _until >= _NEW_END), _D.id > 1)),
+        [1],
+    ),
+    'a missing first day': (
+        case((_open_start(_D) <= JAN, 1), else_=0) == 1,
+        case((func.coalesce(_since, date(1, 1, 2)) <= JAN, 1), else_=0) == 1,
+        [1, 2, 3, 5],
     ),
     'no beginning in a case': (case((_since == BEGIN, 1), else_=0) == 1, _since < _NEW_START, [1, 3]),
     'at least the first day in a case': (
         case((_since >= BEGIN, 1), else_=0) == 0,
-        case((_since.is_not(None), 1), else_=0) == 0,
+        case((or_(_since < _NEW_START, _since >= _NEW_START), 1), else_=0) == 0,
         [5],
     ),
 }
@@ -571,7 +584,7 @@ async def test_the_advice_for_a_day_deeper_in_a_limit_is_right(async_session: As
         async with async_session.begin_nested() as begun:
             await async_session.run_sync(_store, stored)
             message = await _refusal(async_session, _table(), scope=limit)
-            assert 'An upper bound by the last day is left out' in message
+            assert 'until >= day for between(day, last)' in message
             assert _ids(await _table().fetch(request('id'), async_session, scope=advised)) == kept
             await begun.rollback()
 

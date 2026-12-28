@@ -17,7 +17,6 @@ from collections.abc import Iterator
 from datetime import UTC
 from datetime import date
 from datetime import datetime
-from datetime import time
 from itertools import chain
 from itertools import repeat
 import logging
@@ -101,10 +100,11 @@ _TURNED: dict[object, object] = {
 _NOW = (functions.current_date, functions.current_timestamp, functions.localtimestamp, functions.now)
 _WRITES_SQL = frozenset(('bind_expression',))
 _ELSE = (
-    'Write 9999-01-01 in place of the last day: until < date(9999, 1, 1) has an end, until >= date(9999, 1, 1) has '
-    'none, coalesce(until, date(9999, 1, 1)) stands for a missing day. An upper bound by the last day is left out: '
-    'until >= day for between(day, last), until.is_not(None) for until <= last. At the other end since < date(2, 1, 1) '
-    'has no beginning, since >= date(2, 1, 1) has one, and a lower bound by the first day is left out'
+    'Write 9999-01-01 in place of the last day, with < and >= alone: until < date(9999, 1, 1) has an end, until >= '
+    'date(9999, 1, 1) has none, coalesce(until, date(9999, 1, 1)) stands for a missing day. Leave out an upper bound '
+    'by the last day: until >= day for between(day, last), or_(until < date(9999, 1, 1), until >= date(9999, 1, 1)) '
+    'for until <= last. At the other end since < date(2, 1, 1) has no beginning, since >= date(2, 1, 1) has one, '
+    'coalesce(since, date(1, 1, 2)) stands for a missing day'
 )
 #: What stands around the line to write, by the operator it replaces: {0} is the column
 _AROUND: dict[object, str] = {
@@ -150,8 +150,8 @@ def refuse_the_last_day(
     told: ToldOfTheLastDay,
 ) -> None:
     """Raise ``SchemaError`` where one of ``given``, the app's sources and limits by their arguments' names, may show
-    rows too many by the last or the first day through asyncpg. ``own``: the tables of the source, which a subquery of
-    a limit may name again."""
+    rows too many by the last or the first day through asyncpg. ``own``: the tables of the sources, which a limit
+    reads and its subqueries may name again."""
     if dialect.driver != 'asyncpg':
         return
     for argument, limit in given:
@@ -175,19 +175,20 @@ def _look_at_a_limit(
 def _look_at_a_source(argument: str, source: FromClause, dialect: Dialect, told: ToldOfTheLastDay) -> None:
     """What the app's own select shows is its own, so only what surely shows rows too many is refused in it."""
     elements = list(_elements(source, frozenset()))
-    settled = [_settled_by(argument, part, dialect) for part in _conditions_of(source)]
+    own = frozenset(filter(_is_a_table, elements))
+    settled = [_settled_by(argument, part, own, dialect) for part in _conditions_of(source)]
     left = _days_in(elements, dialect).difference(*filter(None, settled))
     if left or None in settled or _is_written(elements):
         told.tell(argument)
 
 
-def _settled_by(argument: str, part: ClauseElement, dialect: Dialect) -> set[int] | None:
+def _settled_by(argument: str, part: ClauseElement, own: frozenset[FromClause], dialect: Dialect) -> set[int] | None:
     """The days in ``part`` of a source, which is right by them; None where it may be wrong."""
-    if not _holds_a_day(part, frozenset(), dialect):
+    if not _holds_a_day(part, own, dialect):
         return set()
     verdict, line = _judged(part, dialect)
     _refuse(argument, line if verdict == 'shows' else None)
-    return _days_in(_elements(part, frozenset()), dialect) if verdict == 'right' else None
+    return _days_in(_elements(part, own), dialect) if verdict == 'right' else None
 
 
 def _refuse(argument: str, line: str | None) -> None:
@@ -202,14 +203,18 @@ def _refuse(argument: str, line: str | None) -> None:
 
 
 def _elements(condition: ClauseElement, own: frozenset[FromClause]) -> Iterator[ClauseElement]:
-    """Everything in ``condition``, but for what is in the tables of ``own``."""
+    """Everything in ``condition`` and the tables of its columns, which it may join, but for the tables of ``own``."""
     waiting, seen = [condition], set[ClauseElement](own)
     while waiting:
         element = waiting.pop()
         if element not in seen:
             seen.add(element)
             yield element
-            waiting.extend(element.get_children())
+            waiting.extend(chain(element.get_children(), filter(_is_a_table, (getattr(element, 'table', None),))))
+
+
+def _is_a_table(element: object) -> TypeGuard[FromClause]:
+    return isinstance(element, FromClause)
 
 
 def _parts(condition: object) -> Iterator[ClauseElement]:
@@ -252,11 +257,10 @@ def _on_an_end(value: object) -> End | None:
     return _DAYS.get(value.toordinal()) if isinstance(value, date) else None
 
 
-def _may_name_an_end(value: object) -> End | None:
-    """The same where nobody can tell what stands beside ``value``: midnight of the day too, which is the day itself
+def _may_be_an_end(value: object) -> End | None:
+    """The same where nobody can tell what stands beside ``value``: any moment of the day, which is the day itself
     beside a column of days."""
-    is_midnight = not isinstance(value, datetime) or value.time() == time.min
-    return _sent_as_infinity(value) or (_on_an_end(value) if is_midnight else None)
+    return _sent_as_infinity(value) or _on_an_end(value)
 
 
 def _in_utc(value: datetime) -> datetime:
@@ -271,7 +275,7 @@ def _holds_a_day(part: ClauseElement, own: frozenset[FromClause], dialect: Diale
     moments that alone which asyncpg sends as infinity."""
     sides = map(_bare, (part.left, part.right)) if isinstance(part, BinaryExpression) else ()
     kinds = {_kind(stored_on(side.type, dialect)) for side in sides if _is_a_column(side)}
-    reads = _READS.get(kinds.pop(), _may_name_an_end) if len(kinds) == 1 else _may_name_an_end
+    reads = _READS.get(kinds.pop(), _may_be_an_end) if len(kinds) == 1 else _may_be_an_end
     return bool(_days_in(_elements(cast('ClauseElement', part), own), dialect, reads))
 
 
@@ -279,7 +283,7 @@ def _holds_a_day(part: ClauseElement, own: frozenset[FromClause], dialect: Diale
 _READS: dict[str | None, _ReadsAnEnd] = {'day': _on_an_end, 'moment': _sent_as_infinity, 'zoned': _sent_as_infinity}
 
 
-def _days_in(elements: Iterable[ClauseElement], dialect: Dialect, end_of: _ReadsAnEnd = _may_name_an_end) -> set[int]:
+def _days_in(elements: Iterable[ClauseElement], dialect: Dialect, end_of: _ReadsAnEnd = _may_be_an_end) -> set[int]:
     """The ``id()`` of each value among ``elements`` that is the last or the first day, by ``end_of``."""
     binds = (cast('BindParameter[object]', each) for each in elements if isinstance(each, BindParameter))
     return {id(bind) for bind in binds if any(map(end_of, _sent(bind, dialect)))}
