@@ -2237,6 +2237,125 @@ def test_one_expression_given_two_values_shows_what_each_keeps_or_is_refused(db:
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=same)) == [1]
 
 
+#: SQLAlchemy 2.0, whose `.params()` gives a value to what it is written on alone
+OLD = sqlalchemy.__version__.startswith('2.0.')
+#: A limit to the people of one tenant, and the name by which the statement sends the tenant: the app's own name, the one
+#: that SQLAlchemy gives a plain value, and the one it gives the second value of a column
+NAMED: dict[str, tuple[Callable[[int], Callable[[Any], Any]], str]] = {
+    'the-apps-name': (lambda tenant: lambda source: source.c.tenant == bindparam('who', tenant), 'who'),
+    'sqlalchemys-name': (lambda tenant: lambda source: source.c.tenant == tenant, 'tenant_1'),
+    'sqlalchemys-second': (
+        lambda tenant: lambda source: and_(source.c.tenant != 0, source.c.tenant == tenant),
+        'tenant_2',
+    ),
+}
+
+
+def _gives(given: dict[str, int]) -> Any:
+    """A condition that every person meets, by a `select()` that reads none of the names it gives a value."""
+    return exists(select(profiles.c.word).where(profiles.c.person_id == people.c.id).params(**given))
+
+
+def _gives_in_text(given: dict[str, int]) -> Any:
+    return text('people.id > :least').bindparams(least=0).params(**given)
+
+
+def _gives_in_a_joined_class(given: dict[str, int]) -> Any:
+    """The same where the elements of the limit do not show the `select()`."""
+    every = aliased(Profile, select(Profile).params(**given).subquery())
+    return people.c.id.in_(select(Person.id).join(every, every.person_id == Person.id))
+
+
+def _by_match(condition: Any) -> dict[str, Any]:
+    return {'full_text_search': words_search(lambda words: (condition, func.length(words)))}
+
+
+#: Where a `.params()` stands and where the value of its name: the source, the table's options and the scope
+type _Crossed = Callable[[Callable[[Any], Any], dict[str, int]], tuple[Any, dict[str, Any], Any]]
+CROSSED: dict[str, _Crossed] = {
+    'the-source-gives': lambda reads, given: (
+        source := select(people).params(**given).subquery('mine'),
+        {},
+        reads(source),
+    ),
+    'the-base-filter-gives': lambda reads, given: (people, {'base_filter': _gives(given)}, reads(people)),
+    'the-scope-gives': lambda reads, given: (people, {'base_filter': reads(people)}, _gives(given)),
+    'sql-text-gives': lambda reads, given: (people, {'base_filter': reads(people)}, _gives_in_text(given)),
+    'a-joined-class-gives': lambda reads, given: (
+        people,
+        {'base_filter': reads(people)},
+        _gives_in_a_joined_class(given),
+    ),
+    'the-first-half-of-one-limit-gives': lambda reads, given: (people, {}, and_(_gives(given), reads(people))),
+    'the-second-half-of-one-limit-gives': lambda reads, given: (people, {}, and_(reads(people), _gives(given))),
+    'the-scope-gives-to-a-relationships-join': lambda reads, given: (
+        people,
+        {'base_filter': people.c.id.in_(select(Person.id).join(Person.profile.and_(reads(people))))},
+        _gives(given),
+    ),
+    'the-scope-gives-to-the-source': lambda reads, given: (
+        source := select(people).where(reads(people)).subquery('mine'),
+        {},
+        source.c.id.in_(select(profiles.c.person_id).params(**given)),
+    ),
+    'the-match-gives': lambda reads, given: (people, _by_match(_gives(given)), reads(people)),
+    'the-scope-gives-to-the-match': lambda reads, given: (people, _by_match(reads(people)), _gives(given)),
+}
+
+
+def _shown_or_refused(db: Databases, crossed: tuple[Any, dict[str, Any], Any], asked: Any = None) -> list[int] | str:
+    """The ids shown, or the refusal's message, before which the page is not read: at most the rows were counted."""
+    source, options, scope = crossed
+    query: dict[str, Any] = {'query_text': 'kiwi'} if options.keys() & {'full_text_search'} else {}
+    db.sent.clear()
+    try:
+        answer = table_of(source, **options).fetch_sync(asked or request('id'), db.session, scope=scope, **query)
+    except SchemaError as refused:
+        assert all(sent.startswith('SELECT count(') for sent in db.sent), db.sent
+        return str(refused)
+    return sorted(ids(answer))
+
+
+@pytest.mark.parametrize('named', NAMED)
+@pytest.mark.parametrize('place', CROSSED)
+def test_a_value_by_params_takes_no_place_of_another_elements(db: Databases, place: str, named: str):
+    """PRD-F31: SQLAlchemy 2.1 gives the value of `.params()` to the whole statement. Catches the rows of the other
+    tenant shown where a `select()` or a `text()` gives a value to a name that it does not read and another element
+    does, also one SQLAlchemy made; the same with the statement kept from an earlier request; and a refusal of the same
+    value for the app's own name, or of a name that nothing reads."""
+    limit, name = NAMED[named]
+    for tenant, other, kept in ((MINE, THEIRS, OWN), (THEIRS, MINE, [2, 4]), (MINE, THEIRS, OWN)):
+        reads = limit(tenant)
+        same = _shown_or_refused(db, CROSSED[place](reads, {name: tenant}))
+        assert same == kept or (named != 'the-apps-name' and f'"{name}"' in str(same))
+        assert _shown_or_refused(db, CROSSED[place](reads, {'nobodys_1': other})) == kept
+        outcome = _shown_or_refused(db, CROSSED[place](reads, {name: other}))
+        if OLD:  # which gives the value to the element alone
+            assert outcome == kept
+            continue
+        assert isinstance(outcome, str), f'the limit keeps {kept}, and {outcome} are shown'
+        assert f'"{name}"' in outcome
+        assert not re.search(f'{MINE}|{THEIRS}', outcome)
+
+
+def test_a_value_by_params_for_a_name_sqlalchemy_made_is_refused_at_its_own_place(db: Databases):
+    """PRD-F31: `tenant_1` is the first value of the statement, `tenant_2` the next. Catches a limit that means `THEIRS`
+    alone, by its own `.params()`, and beside another limit the value written in it."""
+    own = people.c.id.in_(select(Person.id).where(Person.tenant == MINE).params(tenant_1=THEIRS))
+    for base in (None, people.c.tenant == THEIRS):
+        outcome = _shown_or_refused(db, (people, {'base_filter': base}, own))
+        assert outcome == (OWN if base is None else []) if OLD else '"tenant_1"' in outcome
+
+
+@pytest.mark.parametrize(('name', 'other'), [('param_1', 1), ('param_2', 1), ('dtb_value_1', 1)])
+def test_a_value_by_params_takes_no_place_of_the_librarys_own(db: Databases, name: str, other: int):
+    """PRD-F31: SQLAlchemy names the size and the start of a page `param_1` and `param_2`, and the library a searched
+    value `dtb_value`. Catches a page cut short or moved, and the rows of another search."""
+    asked = request('id', length=3, column_search={'id': {'value': '2'}})
+    given = _shown_or_refused(db, (people, {}, _gives({name: other})), asked)
+    assert given == [2] if OLD else f'"{name}"' in given
+
+
 def _by_join(name: str, user: int) -> Any:
     """The people of ``user``, by the condition of a relationship's join, which SQLAlchemy keeps as the app wrote it."""
     return people.c.id.in_(select(Person.id).join(Person.profile.and_(Profile.user == bindparam(name, user))))
@@ -2366,6 +2485,23 @@ def test_an_orm_option_in_a_limits_subquery_is_ignored_as_sqlalchemy_does(db: Da
     read = select(Person.id).where(Person.id < 3).options(with_loader_criteria(Person, Person.id == 1))
     limit = people.c.id.in_(read)
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == db.paired(people, limit)
+
+
+@pytest.mark.parametrize('place', ['source', 'scope', 'base_filter'])
+def test_an_orm_option_beside_a_value_by_params_is_answered(db: Databases, place: str):
+    """PRD-F31: a `select()` with `with_loader_criteria()` and a `.params()`, which works with SQLAlchemy alone. Catches
+    a reading of the values that fails on the option, and the first user's value sent for the second."""
+    for key in (1, 2, 1):
+        # the option last: SQLAlchemy 2.0 itself fails on a `.params()` behind it
+        given = select(Person).where(Person.id == bindparam('who')).params(who=key)
+        given = given.options(with_loader_criteria(Profile, Profile.user > 0))
+        if place == 'source':
+            table, scope = table_of(given.subquery('mine')), None
+        else:
+            limit = people.c.id.in_(given.with_only_columns(Person.id))
+            table = table_of(people, base_filter=limit if place == 'base_filter' else None)
+            scope = limit if place == 'scope' else None
+        assert ids(table.fetch_sync(request('id'), db.session, scope=scope)) == [key]
 
 
 class Folded(String):

@@ -66,6 +66,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm import column_property
 from sqlalchemy.orm import registry
 from sqlalchemy.orm import relationship
+from sqlalchemy.orm import with_loader_criteria
 from sqlalchemy.sql.visitors import InternalTraversal
 
 from datatables_backend import Column
@@ -1185,6 +1186,19 @@ async def test_a_function_that_gives_a_value_is_not_asked_by_the_check(
     by_function: Any = bindparam('day', callable_=lambda: END, type_=Date())
     assert _ids(await _table().fetch(request('id'), async_session, scope=_until != by_function)) == [1, 2]
     assert caplog.records == []
+
+
+@ON_ASYNCPG
+async def test_a_value_by_params_beside_an_orm_option_is_answered(async_session: AsyncSession):
+    """PRD-F31: a mapped class's `select()` with a `.params()` and `with_loader_criteria()`, as SQLAlchemy answers it.
+    Catches a look for the last day that copies the statement, which fails on the option."""
+    await async_session.run_sync(_store, 'infinity')
+    for key in (1, 2, 1):
+        mine = select(Doc).where(_D.id == bindparam('mine')).params(mine=key)
+        mine = mine.options(with_loader_criteria(Kid, kids.c.id > 0))
+        assert _ids(await _table(mine.subquery()).fetch(request('id'), async_session)) == [key]
+        scope = docs.c.id.in_(mine.with_only_columns(_D.id))
+        assert _ids(await _table().fetch(request('id'), async_session, scope=scope)) == [key]
 
 
 @ON_ASYNCPG

@@ -1375,7 +1375,8 @@ joins itself, in its own `and_()`, `not_()` or `where()`, SQLAlchemy and the dat
 what it can see to go wrong and promises to find no more. What would mean something else raises `SchemaError` before the statement that holds it runs, of the
 limits before any: SQL text, an operator or a construct of the app's with an `OR` outside parentheses beside another
 condition of a limit or under a `not_()`, a `lambda`, SQL text that ends in a comment; a name that stands for two values in one statement, whatever place of a table
-the app wrote it in, for which SQLAlchemy sends one; a named value that is given none; a value of a type known to be no
+the app wrote it in, for which SQLAlchemy sends one, also where a `.params()` gives one of them, and where the name is
+one that SQLAlchemy made for a plain value, as `id_1`; a named value that is given none; a value of a type known to be no
 boolean in place of a condition; SQL text that closes a parenthesis it does not open; a subquery of one limit over a
 table that the other joins to the source, or any subquery in a construct of the app's beside such a join; beside a
 joined child table or a full-text pair that joins a table no limit joins, a table that a limit joins to the source

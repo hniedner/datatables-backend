@@ -7,7 +7,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [2.8.3] - 2026-12-30
 
-**A security release, of fixes alone.** It closes ways in which a limit of yours (`base_filter`, `scope`) could show rows that it is to hide: with the last day there is, 9999-12-31, through asyncpg, and limits that are always true. Some limits that ran with 2.8.2 are refused therefore. The list of them comes first, as an app pinned to 2.8 gets this release without asking for it.
+**A security release, of fixes alone.** It closes ways in which a limit of yours (`base_filter`, `scope`) could show rows that it is to hide: a value that `.params()` gives in one limit and SQLAlchemy 2.1 sends for another's, the last day there is, 9999-12-31, through asyncpg, and limits that are always true. Some limits that ran with 2.8.2 are refused therefore. The list of them comes first, as an app pinned to 2.8 gets this release without asking for it.
 
 **Upgrade impact:** some limits raise `SchemaError` now, and some answers differ: the table that follows lists each, with what to do. Every other driver than asyncpg answers a limit with the last day as before.
 
@@ -17,6 +17,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 | With 2.8.2 | Now | What to do | Why in a patch |
 | --- | --- | --- | --- |
+| **SQLAlchemy 2.1**, every database: a `.params()` on a `select()` or a `text()` in one place (a limit, the source, a `full_text_search`) gives a value to a name that another place uses with another value: `select(...).params(o=2)` in the `base_filter` replaced the 1 of `docs.c.owner == bindparam('o', 1)` in the `scope`. Or it gives one to a name that SQLAlchemy made, as `owner_1` for `docs.c.owner == 1` | `SchemaError` at a request | a name of its own for each value, and none that ends in an underscore and a number | closes a security hole: the rows of the other value were shown |
 | PostgreSQL through **asyncpg**: `until < date.max`, `!=`, `not_in()` and `is_distinct_from()`; at the other end `since > date.min`, `!=` and their like; the same with `datetime.max` and `datetime.min`; also in the select that is your source | `SchemaError` at a request | the line that the error gives: `until < date(9999, 1, 1)` for what has ended, `since >= date(2, 1, 1)` for what has a beginning | closes a security hole: rows to be hidden were shown |
 | PostgreSQL through **asyncpg**: one of these days in a limit's `not_()` around an `and_()` or an `or_()`, a `case()`, a subquery or a CTE (`exists()`, `.any()`, `in_(select(...))`, one that the limit joins), a `cast()`, a `tuple_()` or a function other than `coalesce()`; by `is_not_distinct_from()` or `.op()`; as `func.coalesce(until, date.max) == date.max`; or beside a column of another kind, as `date.max` beside a `DateTime`. Also where the limit was right | `SchemaError` at a request | [the line that the guide gives for your form](docs/databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity) | the same: the library cannot tell the right ones |
 | PostgreSQL through **asyncpg**: a user's filter, list or search for 9999-12-31 or 0001-01-01 found the rows of one kind alone | it finds the rows that hold the day and those that hold `infinity` or `-infinity` | nothing | corrects a wrong answer |
