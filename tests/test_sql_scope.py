@@ -2096,6 +2096,26 @@ class Spelled(TypeDecorator[Any]):
         return str(value)
 
 
+class Told(str):
+    """A text of the app's that looks like a plain one, is equal to it and is written as another."""
+
+    __slots__ = ()
+
+    @override
+    def __str__(self) -> str:
+        return 'told'
+
+
+class Short(str):
+    """A text of the app's that Python shows without what it holds."""
+
+    __slots__ = ()
+
+    @override
+    def __repr__(self) -> str:
+        return 'Short(...)'
+
+
 class Badge(enum.Enum):
     RED = 'red'
     BLUE = 'blue'
@@ -2104,7 +2124,7 @@ class Badge(enum.Enum):
 _EAST = timezone(timedelta(hours=2))
 _TEN = datetime(2026, 1, 1, 10, tzinfo=UTC)
 _TURNED_BACK = datetime(2026, 11, 1, 1, 30, tzinfo=ZoneInfo('America/New_York'))
-#: Two values that Python calls equal and the type sends in two forms; those of `LISTS` are lists for an `in_()`
+#: Two values that Python calls equal, or shows alike, and the type sends in two forms; those of `LISTS` are lists for an `in_()`
 UNLIKE: dict[str, tuple[Any, Any, Any]] = {
     'one-moment-in-two-zones': (DateTime(), _TEN, _TEN.astimezone(_EAST)),
     'the-two-times-of-an-hour-that-is-repeated': (Spelled(), _TURNED_BACK, _TURNED_BACK.replace(fold=1)),
@@ -2119,6 +2139,8 @@ UNLIKE: dict[str, tuple[Any, Any, Any]] = {
     'the-order-of-a-dict': (JSON(), {'a': 1, 'b': 2}, {'b': 2, 'a': 1}),
     'moments-for-in': (DateTime(), [_TEN, datetime(2026, 1, 2)], [_TEN.astimezone(_EAST), datetime(2026, 1, 2)]),
     'numbers-for-in': (Spelled(), [7, 1], [7, True]),
+    'one-spelling-of-two-types': (Spelled(), Told('1'), '1'),
+    'two-that-look-alike': (Spelled(), Short('a'), Short('b')),
 }
 #: One set, whose members Python gives in two orders in turn
 _SETS = cycle(({0, 8}, {8, 0}))
