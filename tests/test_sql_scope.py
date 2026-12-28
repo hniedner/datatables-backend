@@ -56,6 +56,7 @@ from sqlalchemy import Numeric
 from sqlalchemy import Select
 from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy import Text
 from sqlalchemy import Uuid
 from sqlalchemy import and_
 from sqlalchemy import any_
@@ -2213,18 +2214,19 @@ class Marked(TypeDecorator[str]):
     """A type of the app's that keeps a text behind a mark of its own."""
 
     impl = String
-    cache_ok = True
+    cache_ok = False
 
     def __init__(self, mark: str) -> None:
         super().__init__()
-        self.mark = mark
+        self._mark = mark  # by a name that SQLAlchemy leaves out of its cache keys
 
     @override
     def process_bind_param(self, value: Any, dialect: Any) -> str:
-        return f'{self.mark}{value}'
+        return f'{self._mark}{value}'
 
 
-_BY_VALUE = SQLEnum(Badge, values_callable=lambda kind: [each.value for each in kind])
+def _by_value() -> SQLEnum:
+    return SQLEnum(Badge, values_callable=lambda kind: [each.value for each in kind])
 
 
 @pytest.mark.parametrize(
@@ -2232,10 +2234,25 @@ _BY_VALUE = SQLEnum(Badge, values_callable=lambda kind: [each.value for each in 
     [
         (Marked('a'), Marked('b'), 'x', False),
         (Marked('a'), Marked('a'), 'x', True),
-        (SQLEnum(Badge), _BY_VALUE, Badge.RED, False),
-        (SQLEnum(Badge), SQLEnum(Badge), Badge.RED, True),
+        (SQLEnum(Badge), _by_value(), Badge.RED, False),
+        (_by_value(), _by_value(), Badge.RED, True),
+        (String(9), Text(), 'x', True),
+        (String().with_variant(Text(), 'mysql'), String().with_variant(Text(), 'mysql'), 'x', True),
+        (Integer(), Numeric(8, 2, asdecimal=False), 1, False),
+        (Numeric(8, 2, asdecimal=False), Float(), 1, False),
+        (Marked('a'), String(), 'x', False),
     ],
-    ids=['two-marks', 'one-mark-twice', 'an-enum-by-name-and-by-value', 'one-enum-twice'],
+    ids=[
+        'two-marks',
+        'one-mark-twice',
+        'an-enum-by-name-and-by-value',
+        'one-enum-twice',
+        'two-types-of-texts',
+        'one-variant-twice',
+        'a-whole-and-a-decimal-number',
+        'two-kinds-of-fractions',
+        'an-own-type-and-a-text',
+    ],
 )
 def test_the_value_of_a_function_beside_two_types_of_one_class(
     db: Databases, one: Any, other: Any, value: Any, alike: bool
@@ -2254,6 +2271,39 @@ def test_the_value_of_a_function_beside_two_types_of_one_class(
     outcome = _shown_or_refused(db, (pairs, {'base_filter': base}, scope))
     assert (outcome == [1]) is alike, outcome
     assert alike or 'compared with columns of two types' in str(outcome)
+
+
+@pytest.mark.parametrize(
+    ('types', 'value', 'alike'),
+    [
+        ((Integer(), Numeric(8, 2)), 1.5, False),
+        ((Numeric(8, 0), Numeric(8, 2)), Decimal('1.5'), False),
+        ((Numeric(8, 0), Numeric(8, 2)), None, True),
+        ((DateTime(), DateTime(timezone=True)), datetime(2026, 1, 1, 10), False),
+        ((DateTime(), DateTime()), datetime(2026, 1, 1, 10), True),
+        ((String(1), SQLEnum('An', 'Bo')), 'An', False),
+    ],
+    ids=['whole-and-decimal', 'two-scales', 'none', 'without-and-with-a-zone', 'one-type-twice', 'text-and-enum'],
+)
+@pytest.mark.parametrize('listed', [False, True], ids=['value', 'list'])
+def test_a_value_beside_two_types_that_a_server_takes_for_one(
+    db: Databases, types: tuple[Any, Any], value: Any, alike: bool, listed: bool
+):
+    """PRD-F31: PostgreSQL gives a value that stands twice one type, and SQLAlchemy a list the last one's, by which 1.5
+    is 2 at both or a moment loses its time. Catches such a pair answered, and a pair that changes nothing refused."""
+    pairs = Table('pairs', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('a', types[0]))
+    pairs.append_column(SQLColumn('b', types[1]))
+    pairs.create(db.session.connection())
+
+    def beside(column: Any) -> Any:
+        bind = bindparam('it', [value] if listed else value, type_=column.type, expanding=listed)
+        return column.in_(bind) if listed else column == bind
+
+    outcome = _shown_or_refused(db, (pairs, {'base_filter': beside(pairs.c.a)}, beside(pairs.c.b)))
+    if alike:
+        assert outcome == []
+    else:
+        assert 'compared with columns of two types' in str(outcome)
 
 
 def test_a_number_beside_a_text_and_a_decimal_column_is_two_values(db: Databases):

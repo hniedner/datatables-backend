@@ -7,10 +7,6 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
-from datetime import date
-from datetime import datetime
-from datetime import time
-from decimal import Decimal
 from itertools import chain
 import re
 from typing import TYPE_CHECKING
@@ -20,19 +16,15 @@ from sqlalchemy import BindParameter
 from sqlalchemy import bindparam
 from sqlalchemy.exc import CompileError
 from sqlalchemy.exc import UnsupportedCompilationError
-from sqlalchemy.sql.cache_key import NO_CACHE
 from sqlalchemy.sql.visitors import replacement_traverse
 
 from ..protocol import SchemaError
+from .alike import is_one_value
+from .alike import is_sent_alike
 from .compiled import asks_a_function
 from .compiled import compiled_once
 from .places import params_of
 from .places import with_places
-from .sent import is_of_the_app
-from .sent import sent_as
-from .stored import python_type_of
-from .stored import stored_on
-from .stored import types_within
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Compiled
@@ -40,7 +32,6 @@ if TYPE_CHECKING:
     from sqlalchemy.sql.cache_key import CacheKey
     from sqlalchemy.sql.compiler import SQLCompiler
     from sqlalchemy.sql.elements import ClauseElement
-    from sqlalchemy.types import TypeEngine
 
     from .places import Given
     from .places import Place
@@ -60,8 +51,6 @@ type _Meant = tuple[_Named, object]
 _NOBODY: frozenset[str] = frozenset()
 _NOTHING: Given = {}
 
-_NUMBERS = frozenset((int, float, bool, Decimal))
-_MOMENTS = frozenset((date, datetime, time))
 _NUMBERED = re.compile(r'(.+)_\d+', re.DOTALL)
 
 
@@ -191,80 +180,18 @@ def _refuse(one: _Meant, other: _Meant, dialect: Dialect) -> None:
     name = other[0].key
     if name in LIBRARY_NAMES:
         raise SchemaError(f'A limit or the source names a value "{name}", a name of the library. Give it another name.')
-    if not _is_one_value(one[1], other[1]):
+    if not is_one_value(one[1], other[1]):
         raise SchemaError(
             f'Two values of the limits and the source are named "{name}", and SQLAlchemy sends one value for a name. '
             'Give each a name of its own, or write the value itself: owner == user.id. In a construct of your own use '
             'bindparam(..., unique=True).'
         )
-    if not _is_sent_alike(one, other, dialect):
+    if not is_sent_alike(one[0], other[0], one[1], dialect):
         raise SchemaError(
             f'The value "{name}" of the limits and the source is compared with columns of two types, which send it to '
             'the database in two ways, and SQLAlchemy sends one value for a name. Give each a name of its own, or '
             'write the value itself: expires > now.'
         )
-
-
-def _is_one_value(one: object, other: object) -> bool:
-    """Whether two values are surely one to the database. Python calls more equal than it does: ``1`` and ``True``, also
-    within a JSON, or one moment in two time zones, which a column without a zone gets as two times."""
-    return one is other or (type(one) is type(other) and one == other and _as_written(one) == _as_written(other))
-
-
-def _as_written(value: object) -> object:
-    if isinstance(value, (set, frozenset)):  # in no order
-        return sorted(map(repr, cast('Iterable[object]', value)))
-    return repr(value)
-
-
-def _is_sent_alike(one: _Meant, other: _Meant, dialect: Dialect) -> bool:
-    (bind, value), (again, _) = one, other
-    if bind.type is again.type:
-        return True
-    if _moment_of(bind.type, dialect) != _moment_of(again.type, dialect):
-        return False
-    if callable(value):  # asked when it is sent, and not before
-        return _are_of_a_kind(bind.type, again.type)
-    return _is_one_sent(bind, again, value, dialect)
-
-
-def _is_one_sent(bind: _Named, again: _Named, value: object, dialect: Dialect) -> bool:
-    try:
-        sent, sent_again = sent_as(bind, value, dialect), sent_as(again, value, dialect)
-        return _is_one_value(sent, sent_again) or (_are_of_numbers(bind.type, again.type) and bool(sent == sent_again))
-    except Exception:  # what one of the types does not take, or no bool, as of two arrays
-        return False
-
-
-def _moment_of(kind: TypeEngine[object], dialect: Dialect) -> object:
-    """The kind of day or time through asyncpg, None for any other type: PostgreSQL gives one ``$1`` the type of its
-    first place, so a moment that is a ``DATE`` there loses its time at a ``TIMESTAMP`` too."""
-    if dialect.driver != 'asyncpg':
-        return None
-    stored = stored_on(kind, dialect)
-    python = python_type_of(stored)
-    return (python, getattr(stored, 'timezone', False)) if python in _MOMENTS else None
-
-
-def _are_of_numbers(one: TypeEngine[object], other: TypeEngine[object]) -> bool:
-    """Whether both types are SQLAlchemy's own for numbers: a whole one and a decimal one are one number in SQL."""
-    return all(
-        python_type_of(kind) in _NUMBERS and not any(map(is_of_the_app, types_within(kind))) for kind in (one, other)
-    )
-
-
-def _are_of_a_kind(one: TypeEngine[object], other: TypeEngine[object]) -> bool:
-    """Whether two types send any value alike, by what they are: a ``String`` and a ``Text``, no ``Date`` and
-    ``DateTime``; of the app's own only two of one class that are made alike, as SQLAlchemy's cache tells them."""
-    if any(map(is_of_the_app, chain(types_within(one), types_within(other)))):
-        made, made_again = _made_as(one), _made_as(other)
-        return made is not NO_CACHE and made == made_again
-    listed, listed_again = getattr(one, 'enums', None), getattr(other, 'enums', None)  # by an Enum's values_callable
-    return python_type_of(one) is python_type_of(other) and listed == listed_again
-
-
-def _made_as(kind: TypeEngine[object]) -> object:
-    return getattr(kind, '_static_cache_key', NO_CACHE)
 
 
 def _refuse_names_sent_alike(compiled: Compiled) -> None:
