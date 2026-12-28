@@ -68,7 +68,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   | `until < date(9999, 1, 1)`, `until >= date(9999, 1, 1)` | what to write for "has ended" and "is open" |
   | `until.is_(None)` | for a table that keeps no day for "no end" |
   | `until <= date.max`, `until > date.max` | |
-  | `until.between(day, date.max)` | |
+  | `until.between(day, date.max)`, also under a `not_()` | |
   | `func.coalesce(until, date.max) >= day` | also with `<`, `<=`, `>`, `==` and `!=` |
   | `func.current_date().between(since, func.coalesce(until, date.max))` | "valid today"; each bound a column, a `coalesce()` or a `day` |
 
@@ -77,8 +77,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
   | Limit | What to know |
   | --- | --- |
-  | `until == date.max`, `until >= date.max`, `until.in_([date.max])` | finds the rows that asyncpg stored and misses those of the plain day; never a row too many. `until >= date(9999, 1, 1)` finds both |
-  | the day in the select that is your source, a `ChildText` or a `ChildVectors`, where it is only shown, or in a `case()`, a `not_()` or a subquery | the library does not judge it there: a condition may show a row too many. Write 9999-01-01 |
+  | `until == date.max`, `until >= date.max`, `until.in_([date.max])` | finds the rows that asyncpg stored and misses those of the plain day; in a limit never a row too many. `until >= date(9999, 1, 1)` finds both |
+  | the day in the select that is your source, a `ChildText` or a `ChildVectors`, in any other way than a plain comparison of a column with a day of its own kind: only shown, in a `coalesce()`, a `case()`, a `not_()`, a `cast()`, a function, a subquery or a `having()`, below an `EXCEPT`, in the `ON` of an outer join, beside a column of another kind | the library does not judge it there: the condition may show a row too many. Write 9999-01-01, `<` for what has ended and `>=` for what has no end |
   | the day in SQL text, as `text("until <> '9999-12-31'")` | the library reads no SQL text and only finds the day written so. It misses the rows of `infinity`, and `<>` and `>` show them. Write `until < '9999-01-01'` |
   | a limit by 9999-01-01 in a view, a function or a type of your own | expected right; not every combination is tested |
 
@@ -89,12 +89,13 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   | `until < date.max`, `until != date.max`, `until.not_in([date.max])` | `until < date(9999, 1, 1)` |
   | `until.is_distinct_from(date.max)` | `or_(until.is_(None), until < date(9999, 1, 1))` |
   | `since > date.min`, `since != date.min` | `since >= date(2, 1, 1)` |
-  | these conditions in your source, a `ChildText` or a `ChildVectors`, or in the `ON` of a join there | the same |
-  | the day in a limit's `not_()` around an `and_()` or an `or_()`, a `case()`, a subquery (`exists()`, `.any()`, `in_(select(...))`), a `cast()` or a function other than the `coalesce()` above, also where it is right | the same limit with `date(9999, 1, 1)`: `<` for what has an end, `>=` for what has none |
-  | a day beside a `DateTime` column, or a moment without a time zone beside one with | a moment of the column's own kind |
+  | these conditions in the `where()` of your source, a `ChildText` or a `ChildVectors`, or in the `ON` of a join there | the same |
+  | the day, or a `datetime` of it beside a `Date` column, in a limit's `not_()` around an `and_()` or an `or_()`, a `case()`, a subquery (`exists()`, `.any()`, `in_(select(...))`), a `cast()` or a function other than the `coalesce()` above, by `is_not_distinct_from()`, `.op()` or `tuple_()`, or beside a `coalesce()` with the day itself, also where it is right | `until < date(9999, 1, 1)` for what has an end, `until >= date(9999, 1, 1)` for what has none. An upper bound by the last day is left out: `until >= day` for `until.between(day, date.max)`, `until.is_not(None)` for `until <= date.max` |
+  | in a limit: a day beside a `DateTime` column, or a moment without a time zone beside one with | `until_at < datetime(9999, 1, 1)`, with `tzinfo=UTC` where the column has a time zone |
 
   **Not detected,** so that silence proves nothing there: the day in a range or another container than a list, a tuple or
-  a set; in a text that the database casts (`cast('9999-12-31', Date)`); in a `bindparam(callable_=...)`; one that the
+  a set; in a text that the database casts (`cast(literal('9999-12-31'), Date)`); in a `values()`; in a
+  construct of your own that does not show SQLAlchemy its parts; in a `bindparam(callable_=...)`; one that the
   database makes (`make_date(9999, 12, 31)`, a view, a policy) or a listener of your session adds; `infinity` written
   by you; two columns that hold different kinds of rows (`until != other.until`); a source that gives moments the type
   `Date`; and a source with a `limit()` over a condition that misses rows, where others move up.

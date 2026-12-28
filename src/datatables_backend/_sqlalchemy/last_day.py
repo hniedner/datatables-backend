@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from datetime import UTC
 from datetime import date
 from datetime import datetime
+from datetime import time
 from itertools import chain
 from itertools import repeat
 import logging
@@ -86,6 +87,8 @@ _VERDICTS: dict[tuple[End | None, object], Verdict] = {
     **dict.fromkeys((('first', each) for each in (operators.le, *_LIKE)), 'misses'),
     **dict.fromkeys((('first', each) for each in (operators.gt, *_UNLIKE)), 'shows'),
 }
+#: Of a comparison that is right the opposite is right too
+_BETWEEN = (operators.between_op, operators.not_between_op)
 _ORDERS = (operators.lt, operators.le, operators.gt, operators.ge, operators.eq, operators.ne)
 #: Each order from its other side; the other operators read alike from both
 _TURNED: dict[object, object] = {
@@ -98,9 +101,10 @@ _TURNED: dict[object, object] = {
 _NOW = (functions.current_date, functions.current_timestamp, functions.localtimestamp, functions.now)
 _WRITES_SQL = frozenset(('bind_expression',))
 _ELSE = (
-    'Write 9999-01-01 for the last day, also in a not_(), a case(), a function or a subquery: < date(9999, 1, 1) for '
-    'what has an end, >= for what has none, coalesce(until, date(9999, 1, 1)) for a missing one; at the other end < '
-    'date(2, 1, 1) for what has no beginning, >= for the rest'
+    'Write 9999-01-01 in place of the last day: until < date(9999, 1, 1) has an end, until >= date(9999, 1, 1) has '
+    'none, coalesce(until, date(9999, 1, 1)) stands for a missing day. An upper bound by the last day is left out: '
+    'until >= day for between(day, last), until.is_not(None) for until <= last. At the other end since < date(2, 1, 1) '
+    'has no beginning, since >= date(2, 1, 1) has one, and a lower bound by the first day is left out'
 )
 #: What stands around the line to write, by the operator it replaces: {0} is the column
 _AROUND: dict[object, str] = {
@@ -131,8 +135,8 @@ class ToldOfTheLastDay:
         log.warning(
             'datatables_limit_by_the_last_day: the %s of the table over %s holds 9999-12-31 or 0001-01-01, which '
             'asyncpg sends as infinity or -infinity: rows that hold the other of the two are missed, or shown where '
-            'SQL text or a source excludes the day. Write >= date(9999, 1, 1) for no end, < date(2, 1, 1) for no '
-            'beginning, and in SQL text 9999-01-01 and 0002-01-01',
+            'SQL text or a source excludes the day. Write < date(9999, 1, 1) for what has ended and >= for what '
+            'has no end, >= date(2, 1, 1) and < at the other end, and in SQL text 9999-01-01 and 0002-01-01',
             argument,
             self._table,
             extra={'table': self._table, 'argument': argument},
@@ -171,15 +175,19 @@ def _look_at_a_limit(
 def _look_at_a_source(argument: str, source: FromClause, dialect: Dialect, told: ToldOfTheLastDay) -> None:
     """What the app's own select shows is its own, so only what surely shows rows too many is refused in it."""
     elements = list(_elements(source, frozenset()))
-    held = _days_in(elements, dialect)
-    judged = [(*_judged(part, dialect), part) for part in _conditions_of(source)]
-    _refuse(argument, {verdict: line for verdict, line, _ in judged}.get('shows'))
-    if held.difference(*_right_days(judged, dialect)) or _is_written(elements):
+    settled = [_settled_by(argument, part, dialect) for part in _conditions_of(source)]
+    left = _days_in(elements, dialect).difference(*filter(None, settled))
+    if left or None in settled or _is_written(elements):
         told.tell(argument)
 
 
-def _right_days(judged: Iterable[tuple[Verdict, str, ClauseElement]], dialect: Dialect) -> Iterator[set[int]]:
-    return (_days_in(_elements(part, frozenset()), dialect) for verdict, _, part in judged if verdict == 'right')
+def _settled_by(argument: str, part: ClauseElement, dialect: Dialect) -> set[int] | None:
+    """The days in ``part`` of a source, which is right by them; None where it may be wrong."""
+    if not _holds_a_day(part, frozenset(), dialect):
+        return set()
+    verdict, line = _judged(part, dialect)
+    _refuse(argument, line if verdict == 'shows' else None)
+    return _days_in(_elements(part, frozenset()), dialect) if verdict == 'right' else None
 
 
 def _refuse(argument: str, line: str | None) -> None:
@@ -244,23 +252,34 @@ def _on_an_end(value: object) -> End | None:
     return _DAYS.get(value.toordinal()) if isinstance(value, date) else None
 
 
+def _may_name_an_end(value: object) -> End | None:
+    """The same where nobody can tell what stands beside ``value``: midnight of the day too, which is the day itself
+    beside a column of days."""
+    is_midnight = not isinstance(value, datetime) or value.time() == time.min
+    return _sent_as_infinity(value) or (_on_an_end(value) if is_midnight else None)
+
+
 def _in_utc(value: datetime) -> datetime:
     try:
         return (value if value.tzinfo is None else value.astimezone(UTC)).replace(tzinfo=None)
-    except OverflowError:  # past the end in UTC, which asyncpg cannot send
+    except (OverflowError, ValueError):  # past the end in UTC, or of a zone that has no offset
         return value.replace(tzinfo=None)
 
 
 def _holds_a_day(part: ClauseElement, own: frozenset[FromClause], dialect: Dialect) -> bool:
-    """Whether ``part`` holds the last or the first day: beside a column of days, any moment of it."""
+    """Whether ``part`` holds the last or the first day: beside a column of days any moment of it, and beside one of
+    moments that alone which asyncpg sends as infinity."""
     sides = map(_bare, (part.left, part.right)) if isinstance(part, BinaryExpression) else ()
-    of_days = any(_is_a_column(side) and isinstance(stored_on(side.type, dialect), Date) for side in sides)
-    return bool(
-        _days_in(_elements(cast('ClauseElement', part), own), dialect, _on_an_end if of_days else _sent_as_infinity)
-    )
+    kinds = {_kind(stored_on(side.type, dialect)) for side in sides if _is_a_column(side)}
+    reads = _READS.get(kinds.pop(), _may_name_an_end) if len(kinds) == 1 else _may_name_an_end
+    return bool(_days_in(_elements(cast('ClauseElement', part), own), dialect, reads))
 
 
-def _days_in(elements: Iterable[ClauseElement], dialect: Dialect, end_of: _ReadsAnEnd = _sent_as_infinity) -> set[int]:
+#: What reads an end beside a column, by its kind
+_READS: dict[str | None, _ReadsAnEnd] = {'day': _on_an_end, 'moment': _sent_as_infinity, 'zoned': _sent_as_infinity}
+
+
+def _days_in(elements: Iterable[ClauseElement], dialect: Dialect, end_of: _ReadsAnEnd = _may_name_an_end) -> set[int]:
     """The ``id()`` of each value among ``elements`` that is the last or the first day, by ``end_of``."""
     binds = (cast('BindParameter[object]', each) for each in elements if isinstance(each, BindParameter))
     return {id(bind) for bind in binds if any(map(end_of, _sent(bind, dialect)))}
@@ -297,7 +316,7 @@ def _judged(part: ClauseElement, dialect: Dialect) -> tuple[Verdict, str]:
     comparison = cast('BinaryExpression[object]', part)
     left, right, operator = _bare(comparison.left), _bare(comparison.right), cast('object', comparison.operator)
     turned = _TURNED.get(operator, operator)
-    found = _between if operator is operators.between_op else _compared
+    found = _between if operator in _BETWEEN else _compared
     return found(left, operator, right, dialect) or _compared(right, turned, left, dialect) or ('unsure', _ELSE)
 
 
@@ -337,7 +356,7 @@ def _is_open_ended(element: object, dialect: Dialect) -> bool:
         return False
     column, *others = map(_bare, cast('Iterable[object]', cast('functions.coalesce[object]', element).clauses))
     values = _values(others[0], dialect) if len(others) == 1 else []
-    return _is_a_column(column) and _one_end(values) is not None
+    return _is_a_column(column) and len(values) == 1 and _on_an_end(values[0]) is not None
 
 
 def _is_usual(element: object, dialect: Dialect) -> bool:

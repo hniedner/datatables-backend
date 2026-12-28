@@ -12,6 +12,7 @@ from collections.abc import Callable
 from datetime import UTC
 from datetime import date
 from datetime import datetime
+from datetime import tzinfo
 import logging
 import operator
 from pathlib import Path
@@ -84,6 +85,7 @@ ON_ASYNCPG = pytest.mark.skipif(not ASYNCPG, reason='only asyncpg sends the last
 
 END, BEGIN = date.max, date.min
 LAST_MOMENT, FIRST_MOMENT = datetime.max, datetime.min
+MIDNIGHT = datetime(9999, 12, 31)
 LAST_UTC, FIRST_UTC = LAST_MOMENT.replace(tzinfo=UTC), FIRST_MOMENT.replace(tzinfo=UTC)
 JAN, FIFTH, SIXTH = date(2024, 1, 1), date(2024, 3, 5), date(2024, 3, 6)
 APRIL = datetime(2024, 4, 1)
@@ -212,8 +214,8 @@ _counted = select(
 ).subquery()
 
 
-def _open_end(c: Any) -> Any:
-    return func.coalesce(c.until, END)
+def _open_end(c: Any, last: date = END) -> Any:
+    return func.coalesce(c.until, last)
 
 
 def _open_start(c: Any) -> Any:
@@ -233,6 +235,8 @@ ANSWERED: dict[str, tuple[Callable[[Any], Any], list[int]]] = {
     'since < first': (lambda c: c.since < BEGIN, []),
     'first <= since': (lambda c: literal(BEGIN) <= c.since, [1, 2, 3, 4]),
     'between(day, last)': (lambda c: c.until.between(SIXTH, END), [2, 3, 4]),
+    'not_(between(day, last))': (lambda c: not_(c.until.between(SIXTH, END)), [1]),
+    'not_(between(first, day))': (lambda c: ~c.since.between(BEGIN, JAN), [4]),
     'between(today, last)': (lambda c: c.until.between(func.current_date(), END), [3, 4]),
     'between(first, last)': (lambda c: c.until.between(BEGIN, END), [1, 2, 3, 4]),
     'between(first, day)': (lambda c: c.since.between(BEGIN, JAN), [1, 2, 3]),
@@ -262,6 +266,15 @@ ANSWERED: dict[str, tuple[Callable[[Any], Any], list[int]]] = {
     'at between(first, moment)': (lambda c: c.at.between(FIRST_MOMENT, APRIL), [1, 2]),
     'at between(first, last)': (lambda c: c.at.between(FIRST_MOMENT, LAST_MOMENT), [1, 2, 3, 4]),
     'at coalesce > now': (lambda c: func.coalesce(c.at, LAST_MOMENT) > func.now(), [3, 4, 5]),
+    'at coalesce of the last second > now': (
+        lambda c: func.coalesce(c.at, datetime(9999, 12, 31, 23, 59, 59)) > func.now(),
+        [3, 4, 5],
+    ),
+    'at coalesce of midnight of the day > now': (lambda c: func.coalesce(c.at, MIDNIGHT) > func.now(), [3, 4, 5]),
+    'at in the last second of a kid': (
+        lambda c: exists().where(kids.c.doc_id == c.id, literal(datetime(9999, 12, 31, 23, 59, 59)) > c.at),
+        [1, 2, 4],
+    ),
     'at coalesce of the first': (lambda c: func.coalesce(c.at, FIRST_MOMENT) < APRIL, [1, 2, 5]),
     'at_tz <= last': (lambda c: c.at_tz <= LAST_UTC, [1, 2, 3, 4]),
     'at_tz >= first': (lambda c: c.at_tz >= FIRST_UTC, [1, 2, 3, 4]),
@@ -354,6 +367,10 @@ POSTGRESQL_NESTED: Forms = {
     'cast of the value': (_until < cast(END, Date), [1, 2]),
     'cast of the column': (cast(_until, DateTime) < LAST_MOMENT, [1, 2, 3, 4]),
     'date.max beside a DateTime': (_at != END, [1, 2, 3]),
+    'midnight of the day beside a Date': (_until != MIDNIGHT, [1, 2]),
+    'midnight of the day beside a Date, under a not_': (not_(and_(_until == MIDNIGHT, _D.id > 0)), [1, 2]),
+    'midnight of the day beside a coalesce of a Date': (func.coalesce(_until, SIXTH) != MIDNIGHT, [1, 2, 5]),
+    'midnight of the day in a subquery': (~exists().where(kids.c.doc_id == _D.id, kids.c.until == MIDNIGHT), [1, 2, 5]),
 }
 #: Refused before anything is sent: no other driver's reading of them is stated here
 NEVER_SENT: dict[str, Any] = {
@@ -513,6 +530,52 @@ async def test_the_day_where_it_is_not_judged_is_refused(async_session: AsyncSes
     assert [part for part in ('scope', 'date(9999, 1, 1)', '<') if part not in message] == [], message
 
 
+#: What the message says to write where the day stands deeper in a limit: the limit, that, and the plain reading
+REWRITTEN: dict[str, tuple[Any, Any, list[int]]] = {
+    'no end under a not_': (
+        not_(or_(_until == END, _D.id == 1)),
+        not_(or_(_until >= _NEW_END, _D.id == 1)),
+        [2],
+    ),
+    'an end in a subquery': (
+        _D.id.not_in(select(kids.c.doc_id).where(kids.c.until < END)),
+        _D.id.not_in(select(kids.c.doc_id).where(kids.c.until < _NEW_END)),
+        [3, 5],
+    ),
+    'a missing day': (_open_end(_D) == END, _open_end(_D, _NEW_END) >= _NEW_END, [3, 4, 5]),
+    'between under a not_': (
+        not_(and_(_D.id > 0, _until.between(SIXTH, END))),
+        not_(and_(_D.id > 0, _until >= SIXTH)),
+        [1],
+    ),
+    'at most the last day in a case': (
+        case((_until <= END, 1), else_=0) == 0,
+        case((_until.is_not(None), 1), else_=0) == 0,
+        [5],
+    ),
+    'no beginning in a case': (case((_since == BEGIN, 1), else_=0) == 1, _since < _NEW_START, [1, 3]),
+    'at least the first day in a case': (
+        case((_since >= BEGIN, 1), else_=0) == 0,
+        case((_since.is_not(None), 1), else_=0) == 0,
+        [5],
+    ),
+}
+
+
+@ON_ASYNCPG
+@pytest.mark.parametrize('form', REWRITTEN)
+async def test_the_advice_for_a_day_deeper_in_a_limit_is_right(async_session: AsyncSession, form: str):
+    """PRD-F31: catches advice that shows a row too many where it is followed: 9999-01-01 as an upper bound did."""
+    limit, advised, kept = REWRITTEN[form]
+    for stored in STORED:
+        async with async_session.begin_nested() as begun:
+            await async_session.run_sync(_store, stored)
+            message = await _refusal(async_session, _table(), scope=limit)
+            assert 'An upper bound by the last day is left out' in message
+            assert _ids(await _table().fetch(request('id'), async_session, scope=advised)) == kept
+            await begun.rollback()
+
+
 def _searched(condition: Any) -> SQLTable:
     return _table(full_text_search=FullTextSearch(lambda words: (and_(_D.note.contains(words), condition), _D.id)))
 
@@ -611,12 +674,19 @@ async def test_a_source_that_could_show_more_is_refused(async_session: AsyncSess
     assert 'date(9999, 1, 1)' in message or 'date(2, 1, 1)' in message
 
 
-_right = _where(_until <= END)
+_right, _same = _where(_until <= END), literal(END)
 #: Answered: the table, what `fetch` is given, the argument warned about or None, the rows stored, the ids
 ANSWERED_PLACES: dict[str, tuple[Callable[[], SQLTable], dict[str, Any], str | None, str, list[int]]] = {
     '==': (lambda: _table(_where(_until == END)), {}, 'source', 'infinity', [3, 4]),
     'a CASE': (lambda: _table(_where(case((_until == END, 1), else_=0) == 0)), {}, 'source', 'infinity', [1, 2, 5]),
     'a NOT': (lambda: _table(_where(not_(or_(_until == END, _D.id == 1)))), {}, 'source', 'infinity', [2]),
+    'one value, right and in a NOT': (
+        lambda: _table(_where(and_(_since <= _same, not_(and_(_until == _same, _D.id > 0))))),
+        {}, 'source', 'infinity', [1, 2],
+    ),
+    'midnight of the day beside a Date': (
+        lambda: _table(_where(_until != MIDNIGHT)), {}, 'source', 'plain', [1, 2],
+    ),
     'a coalesce only shown': (
         lambda: _table(select(_D.id, func.coalesce(_until, END).label('ends')).subquery()),
         {}, 'source', 'infinity', [1, 2, 3, 4, 5],
@@ -920,3 +990,24 @@ async def test_the_guides_way_to_one_kind_of_rows_works_as_printed(async_session
             assert (await connection.execute(ended)).all() == [(1, FIFTH)]
     finally:
         await engine.dispose()
+
+
+class NoOffset(tzinfo):
+    """A zone of the app's that names no offset, which Python allows."""
+
+    def utcoffset(self, _: datetime | None) -> None:
+        return None
+
+    def tzname(self, _: datetime | None) -> None:
+        return None
+
+    def dst(self, _: datetime | None) -> None:
+        return None
+
+
+@ON_ASYNCPG
+async def test_a_moment_of_a_zone_without_an_offset_is_answered(async_session: AsyncSession):
+    """PRD-F31: catches the check failing on a moment of the first year that Python cannot bring to UTC."""
+    await async_session.run_sync(_store)
+    limit = _at > datetime(1, 1, 1, 12, tzinfo=NoOffset())
+    assert _ids(await _table().fetch(request('id'), async_session, scope=limit)) == [2, 3, 4]
