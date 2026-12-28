@@ -10,7 +10,12 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from dataclasses import field
+from datetime import UTC
+from datetime import date
 from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
+from decimal import Decimal
 import enum
 from functools import reduce
 from itertools import product
@@ -25,7 +30,9 @@ from typing import Any
 from typing import ClassVar
 from typing import cast as typing_cast
 from typing import override
+from uuid import UUID
 import warnings
+from zoneinfo import ZoneInfo
 
 import pytest
 import sqlalchemy
@@ -48,6 +55,7 @@ from sqlalchemy import Numeric
 from sqlalchemy import Select
 from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy import Uuid
 from sqlalchemy import and_
 from sqlalchemy import any_
 from sqlalchemy import bindparam
@@ -2074,6 +2082,197 @@ def test_a_value_that_is_not_equal_to_itself_is_one_value_under_its_name(db: Dat
     assert ids(table.fetch_sync(request('id'), db.session, scope=limit)) == [2]
 
 
+class Spelled(TypeDecorator[Any]):
+    """A type of the app's that keeps a value as it is written, as an exact number or a time with its zone."""
+
+    impl = String
+    cache_ok = True
+
+    @override
+    def process_bind_param(self, value: Any, dialect: Any) -> str:
+        return str(value)
+
+
+class Badge(enum.Enum):
+    RED = 'red'
+    BLUE = 'blue'
+
+
+_EAST = timezone(timedelta(hours=2))
+_TEN = datetime(2026, 1, 1, 10, tzinfo=UTC)
+_TURNED_BACK = datetime(2026, 11, 1, 1, 30, tzinfo=ZoneInfo('America/New_York'))
+#: Two values that Python calls equal and the type sends in two forms; those of `LISTS` are lists for an `in_()`
+UNLIKE: dict[str, tuple[Any, Any, Any]] = {
+    'one-moment-in-two-zones': (DateTime(), _TEN, _TEN.astimezone(_EAST)),
+    'the-two-times-of-an-hour-that-is-repeated': (Spelled(), _TURNED_BACK, _TURNED_BACK.replace(fold=1)),
+    'one-and-true': (Spelled(), 1, True),
+    'an-int-and-a-float': (Spelled(), 1, 1.0),
+    'two-exponents-of-a-decimal': (Spelled(), Decimal('1.0'), Decimal('1.00')),
+    'two-zeros': (Spelled(), 0.0, -0.0),
+    'in-a-dict': (JSON(), {'a': 1}, {'a': True}),
+    'in-a-list-in-a-dict': (JSON(), {'a': [0.0]}, {'a': [-0.0]}),
+    'in-a-dict-in-a-list': (JSON(), [{'a': 1}], [{'a': 1.0}]),
+    'the-keys-of-a-dict': (JSON(), {1: 'a'}, {True: 'a'}),
+    'the-order-of-a-dict': (JSON(), {'a': 1, 'b': 2}, {'b': 2, 'a': 1}),
+    'moments-for-in': (DateTime(), [_TEN, datetime(2026, 1, 2)], [_TEN.astimezone(_EAST), datetime(2026, 1, 2)]),
+    'numbers-for-in': (Spelled(), [7, 1], [7, True]),
+}
+#: A type, a function that builds one value anew at each call, and another value
+ALIKE: dict[str, tuple[Any, Callable[[], Any], Any]] = {
+    'str': (String(), lambda: ''.join(['An', 'n']), 'Bob'),
+    'int': (Integer(), lambda: int('81230'), ANOTHER),
+    'date': (Date(), lambda: date(2026, 1, 1), date(2026, 1, 2)),
+    'datetime': (DateTime(), lambda: datetime(2026, 1, 1, 10), datetime(2026, 1, 2)),
+    'datetime-in-a-zone': (
+        DateTime(),
+        lambda: datetime(2026, 1, 1, 10, tzinfo=timezone(timedelta(hours=2))),
+        datetime(2026, 1, 2),
+    ),
+    'uuid': (Uuid(), lambda: UUID(int=81230), UUID(int=81340)),
+    'decimal': (Spelled(), lambda: Decimal('1.50'), Decimal('2.50')),
+    'enum': (SQLEnum(Badge), lambda: Badge('red'), Badge.BLUE),
+    'dict': (JSON(), lambda: {'a': [1, {'b': None}], 'c': 0.5}, {'a': []}),
+    'numbers-for-in': (Integer(), lambda: [int('81230'), int('81231')], [ANOTHER]),
+}
+LISTS = {'moments-for-in', 'numbers-for-in'}
+
+
+def _by_bindparam(form: Any, value: Any, **how: Any) -> Any:
+    bind = bindparam('it', value, type_=form.type, **how)
+    return form.in_(bind) if how else form == bind
+
+
+def _by_text(form: Any, value: Any, **how: Any) -> Any:
+    return text('form IN :it' if how else 'form = :it').bindparams(bindparam('it', value, type_=form.type, **how))
+
+
+def _by_params(form: Any, value: Any, **how: Any) -> Any:
+    twin = form.table.alias()
+    bind = bindparam('it', type_=form.type, **how)
+    kept = select(twin.c.id).where(twin.c.form.in_(bind) if how else twin.c.form == bind)
+    return form.table.c.id.in_(kept.params(it=value))
+
+
+#: How an app gives a limit the value of the name `it`
+GIVEN = {'bindparam': _by_bindparam, 'text': _by_text, 'params': _by_params}
+
+
+def _forms(db: Databases, kind: Any, stored: list[Any]) -> Table:
+    """A table of the column `form` of the type ``kind``, with a row for each of ``stored``."""
+    forms = Table('forms', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('form', kind))
+    forms.create(db.session.connection())
+    db.session.execute(forms.insert(), [{'id': key, 'form': each} for key, each in enumerate(stored, start=1)])
+    return forms
+
+
+@pytest.mark.parametrize('given', GIVEN)
+@pytest.mark.parametrize('case', UNLIKE)
+def test_two_values_that_python_calls_equal_are_two_under_one_name(db: Databases, case: str, given: str):
+    """PRD-F31: a name stands for one value only where the database is surely sent one form of it. Catches two values
+    compared by Python's `==` alone: one is sent for both, and rows that a limit hides are shown."""
+    kind, one, other = UNLIKE[case]
+    how = {'expanding': True} if case in LISTS else {}
+    forms = _forms(db, kind, [*one, *other] if how else [one, other])
+    first, second = _by_bindparam(forms.c.form, one, **how), GIVEN[given](forms.c.form, other, **how)
+    both = sorted(set(db.paired(forms, first)) & set(db.paired(forms, second)))
+    assert db.paired(forms, first) != both != db.paired(forms, second)
+    for base, scope in ((first, second), (second, first)):
+        outcome = _shown_or_refused(db, (forms, {'base_filter': base}, scope))
+        told = isinstance(outcome, str) and 'Two values of the limits and the source are named "it"' in outcome
+        assert told, f'both limits keep {both}, and the answer is {outcome}'
+
+
+@pytest.mark.parametrize('given', GIVEN)
+@pytest.mark.parametrize('case', ALIKE)
+def test_one_value_that_is_built_twice_is_one_under_its_name(db: Databases, case: str, given: str):
+    """PRD-F31: a request builds the user's value for each limit. Catches a right limit refused because its value is not
+    the same object."""
+    kind, build, other = ALIKE[case]
+    how = {'expanding': True} if case in LISTS else {}
+    forms = _forms(db, kind, [build()[0], other[0]] if how else [build(), other])
+    base, scope = _by_bindparam(forms.c.form, build(), **how), GIVEN[given](forms.c.form, build(), **how)
+    assert _shown_or_refused(db, (forms, {'base_filter': base}, scope)) == [1]
+
+
+class AsNumber(TypeDecorator[str]):
+    """A type of the app's that keeps `yes` as the number 1."""
+
+    impl = Integer
+    cache_ok = True
+
+    @override
+    def process_bind_param(self, value: Any, dialect: Any) -> Any:
+        return int(value == 'yes')
+
+
+class AsTruth(AsNumber):
+    """The same as true."""
+
+    cache_ok = True
+
+    @override
+    def process_bind_param(self, value: Any, dialect: Any) -> Any:
+        return value == 'yes'
+
+
+def test_a_value_that_two_types_send_as_equals_of_two_kinds_is_two_values(db: Databases):
+    """PRD-F31: one value of one name beside two columns. Catches what two types send compared by Python's `==`, which
+    calls 1 and true equal, as it does one moment in two time zones."""
+    forms = _forms(db, AsNumber(), ['yes', 'no'])
+    base = forms.c.form == bindparam('it', 'yes', type_=AsNumber())
+    scope = forms.c.form == bindparam('it', 'yes', type_=AsTruth())
+    for first, second in ((base, scope), (scope, base)):
+        outcome = _shown_or_refused(db, (forms, {'base_filter': first}, second))
+        assert isinstance(outcome, str), outcome
+        assert 'compared with columns of two types' in outcome
+
+
+@pytest.mark.parametrize('value', [2, [1, 2]], ids=['number', 'numbers'])
+def test_one_number_beside_a_whole_and_a_decimal_column_is_one_value(db: Databases, value: Any):
+    """PRD-F31: catches a right limit refused because one type sends the number as 2 and the other as 2.0."""
+    sums = Table('sums', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('paid', Numeric(8, 2)))
+    sums.create(db.session.connection())
+    db.session.execute(sums.insert(), [{'id': key, 'paid': key} for key in (1, 2, 3)])
+
+    def beside(column: Any) -> Any:
+        listed = isinstance(value, list)
+        bind = bindparam('it', value, type_=column.type, expanding=listed)
+        return column.in_(bind) if listed else column == bind
+
+    outcome = _shown_or_refused(db, (sums, {'base_filter': beside(sums.c.id)}, beside(sums.c.paid)))
+    assert outcome == (value if isinstance(value, list) else [value])
+
+
+def _ask_the_tenant() -> int:
+    return MINE
+
+
+class Asker:
+    """What an app keeps of a request, whose method SQLAlchemy asks for the tenant."""
+
+    def tenant(self) -> int:
+        return MINE
+
+
+_SHARED, _ASKER = bindparam('who', MINE), Asker()
+
+
+@pytest.mark.parametrize(
+    'bind',
+    [
+        lambda: _SHARED,
+        lambda: bindparam('who', callable_=_ask_the_tenant, type_=Integer),
+        lambda: bindparam('who', callable_=_ASKER.tenant, type_=Integer),
+    ],
+    ids=['one-bindparam', 'one-function', 'one-method-taken-twice'],
+)
+def test_one_bindparam_or_function_in_two_limits_is_one_value(db: Databases, bind: Callable[[], Any]):
+    """PRD-F31: catches a right limit refused where the two share a `bindparam()`, a function or an object's method,
+    which Python makes anew each time it is read."""
+    base, scope = people.c.tenant == bind(), people.c.tenant <= bind()
+    assert _shown_or_refused(db, (people, {'base_filter': base}, scope)) == OWN
+
+
 class Nowhere(ColumnElement[bool]):
     """A condition of the app's that only its own database writes, and no row meets."""
 
@@ -2883,10 +3082,11 @@ def test_a_name_in_any_two_places_of_a_table_stands_for_one_value(paged: VecEngi
         table, given = _written({place: _named(0) < 1 for place in (one, other)})
         assert ids(table.fetch_sync(_BY_MAIL, session, **given)) == [1, 2]
         assert any(0 in values for _, values, _ in paged.sent)
-        table, given = _written({one: _named(0) < 1, other: _named(-1) < 1})
-        if _meet(one, other):
-            with pytest.raises(SchemaError, match='are named "lvl"'):
-                table.fetch_sync(_BY_MAIL, session, **given)
+        for unlike in (-1, False):  # False is equal to 0, and another value
+            table, given = _written({one: _named(0) < 1, other: _named(unlike) < 1})
+            if _meet(one, other):
+                with pytest.raises(SchemaError, match='are named "lvl"'):
+                    table.fetch_sync(_BY_MAIL, session, **given)
 
 
 def test_a_value_of_a_callable_in_a_joined_subquery_is_asked_for(paged: VecEngines):

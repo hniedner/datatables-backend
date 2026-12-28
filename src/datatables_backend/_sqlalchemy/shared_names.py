@@ -7,6 +7,7 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
+from decimal import Decimal
 from itertools import chain
 import re
 from typing import TYPE_CHECKING
@@ -183,7 +184,7 @@ def _refuse(one: _Meant, other: _Meant, dialect: Dialect) -> None:
     name = other[0].key
     if name in LIBRARY_NAMES:
         raise SchemaError(f'A limit or the source names a value "{name}", a name of the library. Give it another name.')
-    if one[1] is not other[1] and one[1] != other[1]:
+    if not _is_one_value(one[1], other[1]):
         raise SchemaError(
             f'Two values of the limits and the source are named "{name}", and SQLAlchemy sends one value for a name. '
             'Give each a name of its own, or write the value itself: owner == user.id. In a construct of your own use '
@@ -197,6 +198,12 @@ def _refuse(one: _Meant, other: _Meant, dialect: Dialect) -> None:
         )
 
 
+def _is_one_value(one: object, other: object) -> bool:
+    """Whether two values are surely one to the database. Python calls more equal than it does: ``1`` and ``True``, also
+    within a JSON, or one moment in two time zones, which a column without a zone gets as two times."""
+    return one is other or (type(one) is type(other) and one == other and repr(one) == repr(other))
+
+
 def _is_sent_alike(one: _Meant, other: _Meant, dialect: Dialect) -> bool:
     (bind, value), (again, _) = one, other
     if bind.type is again.type:
@@ -204,9 +211,20 @@ def _is_sent_alike(one: _Meant, other: _Meant, dialect: Dialect) -> bool:
     if callable(value):  # asked when it is sent, and not before
         return _are_of_a_kind(bind.type, again.type)
     try:
-        return bool(sent_as(bind, value, dialect) == sent_as(again, value, dialect))
+        return _is_one_sent(value, sent_as(bind, value, dialect), sent_as(again, value, dialect))
     except Exception:  # what one of the types does not take, or no bool, as of two arrays
         return False
+
+
+def _is_one_sent(value: object, one: object, other: object) -> bool:
+    """Whether what two types make of ``value`` is one to the database."""
+    return _is_one_value(one, other) or (_are_numbers(value) and bool(one == other))
+
+
+def _are_numbers(value: object) -> bool:
+    """Whether ``value`` is a number or a list of them: a whole one and a decimal one are one number in SQL."""
+    listed = cast('Iterable[object]', value if isinstance(value, (list, tuple, set, frozenset)) else (value,))
+    return all(isinstance(each, (int, float, Decimal)) for each in listed)
 
 
 def _are_of_a_kind(one: TypeEngine[object], other: TypeEngine[object]) -> bool:
