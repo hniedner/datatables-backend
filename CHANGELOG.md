@@ -11,6 +11,8 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 **Upgrade impact:** some limits raise `SchemaError` now, and some answers differ: the table that follows lists each, with what to do.
 
+**Security:** with 2.8.2 and earlier a limit could show rows that it is to hide, or two users share a total, in the cases that the table below marks "closes a security hole". An advisory for the shared names comes with this release. Until you upgrade, give each named value of your limits and your source a name of its own.
+
 **The last day there is, 9999-12-31, through asyncpg:** a limit of yours by `date.max`, as `until < date.max`, is answered as before, and can show rows that it is to hide, as with SQLAlchemy alone ([GHSA-5gm9-f46w-397w](https://github.com/hniedner/datatables-backend/security/advisories/GHSA-5gm9-f46w-397w)). New is a WARNING in the log that says what to write, `until < date(9999, 1, 1)`. [The guide](docs/databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity) tells which rows are hit, and where no WARNING comes, as for the day in SQL text.
 
 ### What worked with 2.8.2 and is refused or answered differently now
