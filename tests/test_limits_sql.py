@@ -1455,7 +1455,7 @@ async def test_a_limit_that_holds_the_last_day_is_answered_with_one_warning_thro
     limit = (WARNED | SILENT)[form](stamps.c)
     table = SQLTable(stamps, [Column('id')], base_filter=limit if argument == 'base_filter' else None)
     given = limit if argument == 'scope' else None
-    alone = (await async_session.scalars(select(stamps.c.id).where(limit))).all()
+    alone = await async_session.run_sync(lambda session: session.scalars(select(stamps.c.id).where(limit)).all())
     for _ in range(2):
         assert _ids(await table.fetch(request('id'), async_session, scope=given)) == sorted(alone)
     told: list[Any] = [each for each in caplog.records if 'limit_by_the_last_day' in each.getMessage()]
