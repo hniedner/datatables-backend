@@ -2441,7 +2441,7 @@ def test_a_value_by_params_of_a_mapped_column_takes_no_place_in_a_statement_writ
     mapped = registry()
     mapped.map_imperatively(Counted, people, properties={'words': column_property(given.scalar_subquery())})
     source = select(Counted).subquery('mine')
-    for base in (None, source.c.id > bindparam(None, callable_=lambda: 0)):
+    for base in (None, source.c.id > bindparam('least', callable_=lambda: 0, unique=True)):
         outcome = _shown_or_refused(db, (source, {'base_filter': base}, source.c.tenant == MINE))
         assert outcome == OWN or (not OLD and '"tenant_1"' in str(outcome))
     mapped.dispose()
