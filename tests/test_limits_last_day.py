@@ -272,6 +272,10 @@ ANSWERED: dict[str, tuple[Callable[[Any], Any], list[int]]] = {
     ),
     'at coalesce of midnight of the day > now': (lambda c: func.coalesce(c.at, MIDNIGHT) > func.now(), [3, 4, 5]),
     'at coalesce of the first': (lambda c: func.coalesce(c.at, FIRST_MOMENT) < APRIL, [1, 2, 5]),
+    'at between(now, the last second)': (
+        lambda c: c.at.between(func.now(), datetime(9999, 12, 31, 23, 59, 59)),
+        [4],
+    ),
     'at_tz <= last': (lambda c: c.at_tz <= LAST_UTC, [1, 2, 3, 4]),
     'at_tz >= first': (lambda c: c.at_tz >= FIRST_UTC, [1, 2, 3, 4]),
     'at_tz between(moment, last)': (lambda c: c.at_tz.between(datetime(2024, 3, 6, tzinfo=UTC), LAST_UTC), [2, 3, 4]),
@@ -372,6 +376,11 @@ POSTGRESQL_NESTED: Forms = {
     'the last second beside a Date, under a not_': (
         not_(and_(_until < datetime(9999, 12, 31, 23, 59, 59), _D.id > 1)),
         [1],
+    ),
+    'the last second in a subquery beside a moment': (
+        _at
+        >= select(func.min(kids.c.until)).where(kids.c.until > datetime(9999, 12, 31, 23, 59, 59)).scalar_subquery(),
+        [],
     ),
     'midnight of the day in a subquery': (~exists().where(kids.c.doc_id == _D.id, kids.c.until == MIDNIGHT), [1, 2, 5]),
 }
@@ -697,6 +706,12 @@ ANSWERED_PLACES: dict[str, tuple[Callable[[], SQLTable], dict[str, Any], str | N
         lambda: _table(_where(and_(_since <= _same, not_(and_(_until == _same, _D.id > 0))))),
         {}, 'source', 'infinity', [1, 2],
     ),
+    'one value, right and in a HAVING': (
+        lambda: _table(
+            select(_D.id).where(_until <= _same).group_by(_D.id).having(func.max(_until) < _same).subquery()
+        ),
+        {}, 'source', 'infinity', [1, 2],
+    ),
     'midnight of the day beside a Date': (
         lambda: _table(_where(_until != MIDNIGHT)), {}, 'source', 'plain', [1, 2],
     ),
@@ -710,6 +725,12 @@ ANSWERED_PLACES: dict[str, tuple[Callable[[], SQLTable], dict[str, Any], str | N
         lambda: _searched(_until == END), {'query_text': 'kiwi'}, 'full_text_search', 'infinity', [3],
     ),
     'right for both': (lambda: _table(_right), {}, None, 'infinity', [1, 2, 3, 4]),
+    'a coalesce right for both': (
+        lambda: _table(_where(_open_end(_D) >= SIXTH)), {}, None, 'infinity', [2, 3, 4, 5],
+    ),
+    'the last second beside a moment': (
+        lambda: _table(_where(_at <= datetime(9999, 12, 31, 23, 59, 59))), {}, None, 'plain', [1, 2, 4],
+    ),
     'right for both, under a correlated exists()': (
         lambda: _table(_right), {'scope': exists().where(kids.c.doc_id == _right.c.id)},
         None, 'infinity', [1, 2, 3, 4],

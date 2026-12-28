@@ -174,21 +174,19 @@ def _look_at_a_limit(
 
 def _look_at_a_source(argument: str, source: FromClause, dialect: Dialect, told: ToldOfTheLastDay) -> None:
     """What the app's own select shows is its own, so only what surely shows rows too many is refused in it."""
-    elements = list(_elements(source, frozenset()))
-    own = frozenset(filter(_is_a_table, elements))
-    settled = [_settled_by(argument, part, own, dialect) for part in _conditions_of(source)]
-    left = _days_in(elements, dialect).difference(*filter(None, settled))
-    if left or None in settled or _is_written(elements):
+    own = frozenset(filter(_is_a_table, _elements(source, frozenset())))
+    settled = frozenset(part for part in _conditions_of(source) if _is_settled(argument, part, own, dialect))
+    if _days_in(_elements(source, settled), dialect) or _is_written(_elements(source, frozenset())):
         told.tell(argument)
 
 
-def _settled_by(argument: str, part: ClauseElement, own: frozenset[FromClause], dialect: Dialect) -> set[int] | None:
-    """The days in ``part`` of a source, which is right by them; None where it may be wrong."""
+def _is_settled(argument: str, part: ClauseElement, own: frozenset[FromClause], dialect: Dialect) -> bool:
+    """Whether ``part`` of a source holds no day, or is right by it."""
     if not _holds_a_day(part, own, dialect):
-        return set()
+        return True
     verdict, line = _judged(part, dialect)
     _refuse(argument, line if verdict == 'shows' else None)
-    return _days_in(_elements(part, own), dialect) if verdict == 'right' else None
+    return verdict == 'right'
 
 
 def _refuse(argument: str, line: str | None) -> None:
@@ -202,8 +200,8 @@ def _refuse(argument: str, line: str | None) -> None:
 # -- the parts of a limit and of a source ---
 
 
-def _elements(condition: ClauseElement, own: frozenset[FromClause]) -> Iterator[ClauseElement]:
-    """Everything in ``condition`` and the tables of its columns, which it may join, but for the tables of ``own``."""
+def _elements(condition: ClauseElement, own: frozenset[ClauseElement]) -> Iterator[ClauseElement]:
+    """Everything in ``condition`` and the tables of its columns, which it may join, but for ``own``."""
     waiting, seen = [condition], set[ClauseElement](own)
     while waiting:
         element = waiting.pop()
@@ -214,7 +212,7 @@ def _elements(condition: ClauseElement, own: frozenset[FromClause]) -> Iterator[
 
 
 def _is_a_table(element: object) -> TypeGuard[FromClause]:
-    return isinstance(element, FromClause)
+    return isinstance(element, FromClause) and not isinstance(element, functions.FunctionElement)
 
 
 def _parts(condition: object) -> Iterator[ClauseElement]:
@@ -273,10 +271,22 @@ def _in_utc(value: datetime) -> datetime:
 def _holds_a_day(part: ClauseElement, own: frozenset[FromClause], dialect: Dialect) -> bool:
     """Whether ``part`` holds the last or the first day: beside a column of days any moment of it, and beside one of
     moments that alone which asyncpg sends as infinity."""
-    sides = map(_bare, (part.left, part.right)) if isinstance(part, BinaryExpression) else ()
-    kinds = {_kind(stored_on(side.type, dialect)) for side in sides if _is_a_column(side)}
-    reads = _READS.get(kinds.pop(), _may_be_an_end) if len(kinds) == 1 else _may_be_an_end
-    return bool(_days_in(_elements(cast('ClauseElement', part), own), dialect, reads))
+    compared = _compared_in(part)
+    alone = all(isinstance(each, ColumnClause | BindParameter) or class_of(each) in _NOW for each in compared)
+    reads = _READS.get(_kind_of_columns(compared, dialect), _may_be_an_end) if alone else _may_be_an_end
+    return bool(_days_in(_elements(part, own), dialect, reads))
+
+
+def _kind_of_columns(compared: Iterable[object], dialect: Dialect) -> str | None:
+    kinds = {_kind(stored_on(each.type, dialect)) for each in compared if _is_a_column(each)}
+    return kinds.pop() if len(kinds) == 1 else None
+
+
+def _compared_in(part: object) -> list[object]:
+    if not isinstance(part, BinaryExpression):
+        return []
+    left, right = _bare(part.left), _bare(part.right)
+    return [left, *map(_bare, cast('Iterable[object]', getattr(right, 'clauses', (right,))))]
 
 
 #: What reads an end beside a column, by its kind
