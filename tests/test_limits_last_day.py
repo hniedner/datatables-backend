@@ -113,6 +113,17 @@ kids = Table(
     SQLColumn('until', Date),
     SQLColumn('note', String(40)),
 )
+#: A row for each two ends beside each other, of both kinds in one table
+pairs = Table(
+    'dtb_test_last_pairs',
+    metadata,
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('since', Date),
+    SQLColumn('until', Date),
+    SQLColumn('other_until', Date),
+    SQLColumn('at', DateTime),
+    SQLColumn('at_tz', DateTime(timezone=True)),
+)
 
 
 class Doc:
@@ -411,6 +422,22 @@ POSTGRESQL_NESTED: Forms = {
     ),
     'midnight of the day in a subquery': (~exists().where(kids.c.doc_id == _D.id, kids.c.until == MIDNIGHT), [1, 2, 5]),
 }
+_by_name = _until < bindparam('end', type_=Date)
+#: Refused where the day comes by `.params()`, which SQLAlchemy 2.1 keeps beside the statement and 2.0 puts in its place
+BY_PARAMS: Forms = {
+    'text': (text('until < :end').params(end=END), [1, 2]),
+    'text under and_': (and_(_D.id > 1, text('until < :end').params(end=END)), [2]),
+    'text of the last moment': (text('at < :end').params(end=LAST_MOMENT), [1, 2, 4]),
+    'text of the first day': (text('since > :first').params(first=BEGIN), [2, 4]),
+    'a subquery': (_D.id.not_in(select(docs.alias('named').c.id).where(text('named.until >= :end')).params(end=END)), [1, 2, 5]),
+    'a joined subquery': (_D.id == select(_D.id).where(_by_name).params(end=END).subquery().c.id, [1, 2]),
+    'a value in place of a default': (
+        _D.id.in_(select(_D.id).where(_until < bindparam('end', SIXTH, Date)).params(end=END)), [1, 2],
+    ),
+    'the outer of two': (
+        _D.id.in_(select(select(_D.id).where(_by_name).params(end=SIXTH).subquery().c.id).params(end=END)), [1, 2],
+    ),
+}  # fmt: skip
 #: Refused before anything is sent: no other driver's reading of them is stated here
 NEVER_SENT: dict[str, Any] = {
     'a naive last moment beside a zoned column': _at_tz != LAST_MOMENT,
@@ -559,70 +586,142 @@ async def test_a_comparison_that_could_show_more_is_refused_with_the_line_to_wri
 
 
 @ON_ASYNCPG
-@pytest.mark.parametrize('form', NESTED | POSTGRESQL_NESTED | NEVER_SENT)
+@pytest.mark.parametrize('form', NESTED | POSTGRESQL_NESTED | NEVER_SENT | {f'params, {key}': key for key in BY_PARAMS})
 async def test_the_day_where_it_is_not_judged_is_refused(async_session: AsyncSession, form: str):
     """PRD-F31: catches the day let through under a NOT, in a CASE, a subquery, a function, a cast or a construct, where
     "can only miss rows" no longer holds."""
     await async_session.run_sync(_store)
-    limit = NEVER_SENT[form] if form in NEVER_SENT else (NESTED | POSTGRESQL_NESTED)[form][0]
+    limit = NEVER_SENT[form] if form in NEVER_SENT else (NESTED | POSTGRESQL_NESTED | _named_by_params())[form][0]
     message = await _refusal(async_session, _table(), scope=limit)
     assert [part for part in ('scope', 'date(9999, 1, 1)', '<') if part not in message] == [], message
 
 
-#: What the message says to write where the day stands deeper in a limit: the limit, that, and the plain reading
-REWRITTEN: dict[str, tuple[Any, Any, list[int]]] = {
-    'no end under a not_': (
-        not_(or_(_until == END, _D.id == 1)),
-        not_(or_(_until >= _NEW_END, _D.id == 1)),
-        [2],
+#: Each line of advice there is, in the guide, the notes and the messages, beside the limit it takes the place of. A
+#: line is run as it is printed: `day` is a usual day, `other` what is compared with a missing day of its own
+ADVICE: dict[str, Callable[[Any], Any]] = {
+    'until < date(9999, 1, 1)': lambda c: c.until < END,
+    'until >= date(9999, 1, 1)': lambda c: c.until >= END,
+    'since >= date(2, 1, 1)': lambda c: c.since > BEGIN,
+    'since < date(2, 1, 1)': lambda c: c.since <= BEGIN,
+    'or_(until.is_(None), until < date(9999, 1, 1))': lambda c: c.until.is_distinct_from(END),
+    'or_(since.is_(None), since >= date(2, 1, 1))': lambda c: c.since.is_distinct_from(BEGIN),
+    'or_(until.is_(None), until >= date(9999, 1, 1))': lambda c: _open_end(c) == END,
+    'or_(since.is_(None), since < date(2, 1, 1))': lambda c: _open_start(c) == BEGIN,
+    'or_(until.is_(None), until >= day)': lambda c: _open_end(c) >= SIXTH,
+    'or_(since.is_(None), since <= day)': lambda c: _open_start(c) <= SIXTH,
+    'until >= day': lambda c: c.until.between(SIXTH, END),
+    'since <= day': lambda c: c.since.between(BEGIN, SIXTH),
+    'or_(until < date(9999, 1, 1), until >= date(9999, 1, 1))': lambda c: c.until <= END,
+    'at < datetime(9999, 1, 1)': lambda c: c.at < LAST_MOMENT,
+    'at >= datetime(2, 1, 1)': lambda c: c.at > FIRST_MOMENT,
+    'at_tz < datetime(9999, 1, 1, tzinfo=UTC)': lambda c: c.at_tz < LAST_UTC,
+    'at_tz >= datetime(2, 1, 1, tzinfo=UTC)': lambda c: c.at_tz > FIRST_UTC,
+    'or_(until.is_(None), until >= date(9999, 1, 1), and_(other.is_not(None), until >= other))': (
+        lambda c: _open_end(c) >= func.coalesce(c.other_until, END)
     ),
-    'an end in a subquery': (
-        _D.id.not_in(select(kids.c.doc_id).where(kids.c.until < END)),
-        _D.id.not_in(select(kids.c.doc_id).where(kids.c.until < _NEW_END)),
-        [3, 5],
-    ),
-    'a missing day': (_open_end(_D) == END, _open_end(_D, _NEW_END) >= _NEW_END, [3, 4, 5]),
-    'between under a not_': (
-        not_(and_(_D.id > 0, _until.between(SIXTH, END))),
-        not_(and_(_D.id > 0, _until >= SIXTH)),
-        [1],
-    ),
-    'at most the last day in a case': (
-        case((_until <= END, 1), else_=0) == 0,
-        case((or_(_until < _NEW_END, _until >= _NEW_END), 1), else_=0) == 0,
-        [5],
-    ),
-    'at most the last day under a not_': (
-        not_(and_(_until <= END, _D.id > 1)),
-        not_(and_(or_(_until < _NEW_END, _until >= _NEW_END), _D.id > 1)),
-        [1],
-    ),
-    'a missing first day': (
-        case((_open_start(_D) <= JAN, 1), else_=0) == 1,
-        case((func.coalesce(_since, date(1, 1, 2)) <= JAN, 1), else_=0) == 1,
-        [1, 2, 3, 5],
-    ),
-    'no beginning in a case': (case((_since == BEGIN, 1), else_=0) == 1, _since < _NEW_START, [1, 3]),
-    'at least the first day in a case': (
-        case((_since >= BEGIN, 1), else_=0) == 0,
-        case((or_(_since < _NEW_START, _since >= _NEW_START), 1), else_=0) == 0,
-        [5],
-    ),
+}
+_inner = pairs.alias('inner_pairs')
+_same_row = _inner.c.id == pairs.c.id
+#: Where an app may write a line: in each, a row that the line drops for a missing day counts another way
+PLACES: dict[str, Callable[[Callable[[Any], Any]], Any]] = {
+    'alone': lambda line: line(pairs.c),
+    'not_': lambda line: not_(and_(line(pairs.c), pairs.c.id > 0)),
+    'case': lambda line: case((line(pairs.c), 1), else_=0) == 0,
+    'exists': lambda line: exists().where(_same_row, line(_inner.c)),
+    'not exists': lambda line: ~exists().where(_same_row, line(_inner.c)),
+    'exists of not_': lambda line: exists().where(_same_row, not_(and_(line(_inner.c), _inner.c.id > 0))),
+    'not_in': lambda line: pairs.c.id.not_in(select(_inner.c.id).where(line(_inner.c))),
 }
 
 
+def _store_pairs(session: Session, both_kinds: bool) -> None:
+    metadata.create_all(session.connection())
+    ends = [None, '2024-03-05', '2024-03-07', LAST, 'infinity']
+    starts = [None, '2024-03-05', '2024-03-07', FIRST, '-infinity']
+    moments = [None, '2024-03-06 12:00', LATEST, 'infinity', EARLIEST, '-infinity']
+    plain = {'infinity': LAST, '-infinity': FIRST}
+    plain_moment = {'infinity': LATEST, '-infinity': EARLIEST}
+
+    def written(value: str | None, plainly: dict[str, str], zone: str = '') -> Any:
+        kept = value if both_kinds or value is None else plainly.get(value, value)
+        return None if kept is None else literal_column(f"'{kept}{'' if 'inf' in kept else zone}'")
+
+    for key in range(25):
+        first, second, moment = key // 5, key % 5, moments[key % 6]
+        session.execute(
+            pairs.insert().values(
+                id=key + 1,
+                since=written(starts[first], plain),
+                until=written(ends[first], plain),
+                other_until=written(ends[second], plain),
+                at=written(moment, plain_moment),
+                at_tz=written(moment, plain_moment, '+00'),
+            )
+        )
+
+
+def _as_printed(line: str) -> Callable[[Any], Any]:
+    names = {'and_': and_, 'or_': or_, 'date': date, 'datetime': datetime, 'UTC': UTC, 'day': SIXTH}
+    return lambda c: eval(line, names | dict(c.items()) | {'other': c.other_until})  # noqa: S307  # the guide's line
+
+
 @ON_ASYNCPG
-@pytest.mark.parametrize('form', REWRITTEN)
-async def test_the_advice_for_a_day_deeper_in_a_limit_is_right(async_session: AsyncSession, form: str):
-    """PRD-F31: catches advice that shows a row too many where it is followed: 9999-01-01 as an upper bound did."""
-    limit, advised, kept = REWRITTEN[form]
-    for stored in STORED:
-        async with async_session.begin_nested() as begun:
-            await async_session.run_sync(_store, stored)
-            message = await _refusal(async_session, _table(), scope=limit)
-            assert 'until >= day for between(day, last)' in message
-            assert _ids(await _table().fetch(request('id'), async_session, scope=advised)) == kept
-            await begun.rollback()
+@pytest.mark.parametrize('place', PLACES)
+async def test_each_line_of_advice_is_right_wherever_it_is_written(
+    session: Session, async_session: AsyncSession, caplog: pytest.LogCaptureFixture, place: str
+):
+    """PRD-F31: rows of both kinds in one table, against what psycopg answers to the limit itself over the day alone.
+    Catches advice that shows a row too many, loses one, or is refused or warned about where an app follows it."""
+    source, put = pairs, PLACES[place]
+    with session.begin_nested() as begun:
+        _store_pairs(session, both_kinds=False)
+        right = {line: _by_psycopg(session, source, put(limit)) for line, limit in ADVICE.items()}
+        begun.rollback()
+    await async_session.run_sync(_store_pairs, True)
+    found = {
+        line: set(_ids(await _table(source).fetch(request('id'), async_session, scope=put(_as_printed(line)))))
+        for line in ADVICE
+    }
+    assert found == right
+    assert caplog.records == []
+    assert sum(0 < len(kept) < 25 for kept in right.values()) >= len(ADVICE) - 1  # each line tells rows apart
+
+
+_ROOT = Path(__file__).parent.parent
+
+
+def _guide() -> str:
+    guide = (_ROOT / 'docs' / 'databases.md').read_text()
+    return guide.split('### asyncpg sends the day 9999-12-31 as `infinity`')[1].split('\n### ')[0]
+
+
+def test_no_advice_is_printed_that_is_not_run():
+    """PRD-F31: catches a line in the guide, the notes or the message that the test above does not hold, and a line held
+    there that the guide does not give."""
+    notes = (_ROOT / 'CHANGELOG.md').read_text().split('\n## [2.8.3]')[1].split('\n## [')[0]
+    usage = (_ROOT / 'docs' / 'usage.md').read_text().split('compare with 9999-01-01, not with 9999-12-31')[1]
+    texts = ' '.join((_guide(), notes, usage.split('\n- ')[0]))
+    told = {code.replace('docs.c.', '').replace('until_at', 'at') for code in re.findall(r'`([^`\n]+)`', texts)}
+    dated = {code for code in told if re.search(r'(<|>=|>|==|coalesce).*\((9999|2), 1, 1', code)}
+    assert dated
+    assert dated - set(ADVICE) == set()
+    assert {line for line in ADVICE if not line.startswith('at')} - told == set()
+    assert {line for _, _, _, line in DIRECT.values()} - set(ADVICE) == set()
+
+
+@ON_ASYNCPG
+async def test_the_message_for_a_day_deeper_in_a_limit_gives_lines_that_hold(async_session: AsyncSession):
+    """PRD-F31: catches a message that says more than the four lines that hold in every place, and one without the way
+    to the guide."""
+    await async_session.run_sync(_store)
+    message = await _refusal(async_session, _table(), scope=not_(or_(_until == END, _D.id == 1)))
+    assert re.findall(r'\w+ \S+ date\([^)]*\)', message) == list(ADVICE)[:4]
+    assert 'coalesce' not in message
+    assert message.endswith('/databases/#asyncpg-sends-the-day-9999-12-31-as-infinity')
+
+
+def _named_by_params() -> Forms:
+    return {f'params, {form}': given for form, given in BY_PARAMS.items()}
 
 
 def _searched(condition: Any) -> SQLTable:
@@ -697,6 +796,13 @@ REFUSED_SOURCES: dict[str, tuple[Callable[[], SQLTable], dict[str, Any], str]] =
         )
     },
     'a nested select': (lambda: _table(select(_where(_until != END)).subquery()), {}, 'source'),
+    '.params()': (lambda: _table(select(_D.id).where(_by_name).params(end=END).subquery()), {}, 'source'),
+    '.params() of a CTE': (lambda: _table(select(_D.id).where(_by_name).params(end=END).cte('ended')), {}, 'source'),
+    '.params() of an ORM select': (
+        lambda: _table(select(_Doc.id).where(_Doc.until < bindparam('end', type_=Date)).params(end=END).subquery()),
+        {},
+        'source',
+    ),
     'one half of a union': (
         lambda: _table(union_all(select(_D.id).where(_D.id < 0), select(_D.id).where(_until < END)).subquery()),
         {},
@@ -724,9 +830,26 @@ async def test_a_source_that_could_show_more_is_refused(async_session: AsyncSess
 
 
 _right, _same = _where(_until <= END), literal(END)
+_named = select(_D.id).where(_until <= bindparam('end', type_=Date)).params(end=END).subquery()
 #: Answered: the table, what `fetch` is given, the argument warned about or None, the rows stored, the ids
 ANSWERED_PLACES: dict[str, tuple[Callable[[], SQLTable], dict[str, Any], str | None, str, list[int]]] = {
     '==': (lambda: _table(_where(_until == END)), {}, 'source', 'infinity', [3, 4]),
+    '== by .params()': (
+        lambda: _table(select(_D.id).where(_until == bindparam('end', type_=Date)).params(end=END).subquery()),
+        {}, 'source', 'infinity', [3, 4],
+    ),
+    'SQL text by .params()': (
+        lambda: _table(select(_D.id).where(text('until = :end')).params(end=END).subquery()),
+        {}, 'source', 'infinity', [3, 4],
+    ),
+    'right for both by .params(), under a limit by .params()': (
+        lambda: _table(_named), {'scope': _named.c.id.in_(select(_D.id).where(_D.id < bindparam('most')).params(most=4))},
+        None, 'infinity', [1, 2, 3],
+    ),
+    'a usual day by .params()': (
+        lambda: _table(docs), {'scope': _D.id.in_(select(_D.id).where(_by_name).params(end=SIXTH))},
+        None, 'infinity', [1],
+    ),
     'a CASE': (lambda: _table(_where(case((_until == END, 1), else_=0) == 0)), {}, 'source', 'infinity', [1, 2, 5]),
     'a NOT': (lambda: _table(_where(not_(or_(_until == END, _D.id == 1)))), {}, 'source', 'infinity', [2]),
     'one value, right and in a NOT': (
@@ -849,6 +972,7 @@ def _every_form(dialect: str) -> list[tuple[str, Any, Any, list[int]]]:
     """Each form above with its name, source, limit and plain reading."""
     plain = {name: (limit, kept) for name, (limit, kept, _, _) in DIRECT.items()}
     plain |= NESTED | TEXT_OF_THE_DAY | TEXT_OF_NO_SUCH_DAY
+    plain |= _named_by_params() if dialect == 'postgresql' else {}  # text of a day has no type for SQLite
     if dialect == 'postgresql':
         plain |= POSTGRESQL_NESTED
     forms = [(name, docs, limit, kept) for name, (limit, kept) in plain.items()]
@@ -1041,8 +1165,7 @@ async def test_every_comparison_that_passes_is_right_or_warns_and_misses(
 async def test_the_guides_way_to_one_kind_of_rows_works_as_printed(async_session: AsyncSession):
     """PRD-F31, `docs/databases.md`: the statements and the listener for an app that keeps the plain day alone. Catches a
     step that fails as printed, and a day that is still sent as infinity after them."""
-    guide = (Path(__file__).parent.parent / 'docs' / 'databases.md').read_text()
-    section = guide.split('### asyncpg sends the day 9999-12-31 as `infinity`')[1].split('\n### ')[0]
+    section = _guide()
     count, change = (textwrap.dedent(block) for block in re.findall(r'```sql\n(.*?)```', section, re.DOTALL))
     (listener,) = re.findall(r'```python\n(.*?)```', section, re.DOTALL)
     engine = create_async_engine(SQL_URLS[1])

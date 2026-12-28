@@ -49,6 +49,7 @@ from sqlalchemy.sql.elements import Label
 from sqlalchemy.sql.selectable import AliasedReturnsRows
 from sqlalchemy.sql.selectable import FromGrouping
 from sqlalchemy.sql.selectable import SelectStatementGrouping
+from sqlalchemy.sql.visitors import cloned_traverse
 
 from ..protocol import SchemaError
 from .open_text import class_of
@@ -56,6 +57,7 @@ from .open_text import is_text
 from .open_text import text_of
 from .sent import is_of_the_app
 from .sent import sent_as
+from .shared_names import params_of
 from .stored import defines
 from .stored import stored_on
 from .stored import types_within
@@ -100,11 +102,10 @@ _TURNED: dict[object, object] = {
 _NOW = (functions.current_date, functions.current_timestamp, functions.localtimestamp, functions.now)
 _WRITES_SQL = frozenset(('bind_expression',))
 _ELSE = (
-    'Write 9999-01-01 in place of the last day, with < and >= alone: until < date(9999, 1, 1) has an end, until >= '
-    'date(9999, 1, 1) has none, coalesce(until, date(9999, 1, 1)) stands for a missing day. Leave out an upper bound '
-    'by the last day: until >= day for between(day, last), or_(until < date(9999, 1, 1), until >= date(9999, 1, 1)) '
-    'for until <= last. At the other end since < date(2, 1, 1) has no beginning, since >= date(2, 1, 1) has one, '
-    'coalesce(since, date(1, 1, 2)) stands for a missing day'
+    'Compare the column alone with a day: until < date(9999, 1, 1) has an end, until >= date(9999, 1, 1) has none; at '
+    'the other end since >= date(2, 1, 1) has a beginning, since < date(2, 1, 1) has none; a missing day is in '
+    'neither. For a missing day, two columns and other forms see '
+    'https://hniedner.github.io/datatables-backend/databases/#asyncpg-sends-the-day-9999-12-31-as-infinity'
 )
 #: What stands around the line to write, by the operator it replaces: {0} is the column
 _AROUND: dict[object, str] = {
@@ -135,8 +136,8 @@ class ToldOfTheLastDay:
         log.warning(
             'datatables_limit_by_the_last_day: the %s of the table over %s holds 9999-12-31 or 0001-01-01, which '
             'asyncpg sends as infinity or -infinity: rows that hold the other of the two are missed, or shown where '
-            'SQL text or a source excludes the day. Write < date(9999, 1, 1) for what has ended and >= for what '
-            'has no end, >= date(2, 1, 1) and < at the other end, and in SQL text 9999-01-01 and 0002-01-01',
+            'SQL text or a source excludes the day. Compare the column alone: < date(9999, 1, 1) for what has ended, '
+            '>= for what has no end; >= date(2, 1, 1) and < at the other end; in SQL text 9999-01-01 and 0002-01-01',
             argument,
             self._table,
             extra={'table': self._table, 'argument': argument},
@@ -165,7 +166,7 @@ def refuse_the_last_day(
 def _look_at_a_limit(
     argument: str, limit: Limit, own: frozenset[FromClause], dialect: Dialect, told: ToldOfTheLastDay
 ) -> None:
-    condition = cast('ClauseElement', select(literal(1)).where(limit).whereclause)
+    condition = _with_its_params(cast('ClauseElement', select(literal(1)).where(limit).whereclause), own)
     verdicts = dict(_judged(part, dialect) for part in _parts(condition) if _holds_a_day(part, own, dialect))
     _refuse(argument, verdicts.get('shows', verdicts.get('unsure')))
     if 'misses' in verdicts or _is_written(_elements(condition, own)):
@@ -174,6 +175,7 @@ def _look_at_a_limit(
 
 def _look_at_a_source(argument: str, source: FromClause, dialect: Dialect, told: ToldOfTheLastDay) -> None:
     """What the app's own select shows is its own, so only what surely shows rows too many is refused in it."""
+    source = _with_its_params(source, frozenset())
     own = frozenset(filter(_is_a_table, _elements(source, frozenset())))
     settled = frozenset(part for part in _conditions_of(source) if _is_settled(argument, part, own, dialect))
     if _days_in(_elements(source, settled), dialect) or _is_written(_elements(source, frozenset())):
@@ -209,6 +211,19 @@ def _elements(condition: ClauseElement, own: frozenset[ClauseElement]) -> Iterat
             seen.add(element)
             yield element
             waiting.extend(chain(element.get_children(), filter(_is_a_table, (getattr(element, 'table', None),))))
+
+
+def _with_its_params[Condition: ClauseElement](condition: Condition, own: frozenset[FromClause]) -> Condition:
+    """``condition`` with what ``.params()`` gave a statement in it in the place of each name, where SQLAlchemy 2.0 puts
+    it and 2.1 does not. The outermost one's counts, and one name has one value (``shared_names``)."""
+    given = dict(chain.from_iterable(params_of(each).items() for each in reversed([*_elements(condition, own)])))
+
+    def fill(bind: BindParameter[object]) -> None:
+        if bind.key in given:
+            bind.value = given[bind.key]
+
+    options = {'maintain_key': True, 'detect_subquery_cols': True, 'stop_on': own}
+    return cloned_traverse(condition, options, {'bindparam': fill}) if given else condition
 
 
 def _is_a_table(element: object) -> TypeGuard[FromClause]:

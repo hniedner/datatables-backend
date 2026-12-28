@@ -140,7 +140,7 @@ def _all_meant(statement: ClauseElement, written: Iterable[_Named], own: frozens
     """What each name but the library's ``own`` means at each place of ``statement``, and in the binds ``written`` that
     it does not show. A ``.params()`` gives a value to these too, wherever they stand."""
     shown = list(_shown(statement, {}))
-    given = own.union(chain.from_iterable(map(_params_of, iterate(statement))))
+    given = own.union(chain.from_iterable(map(params_of, iterate(statement))))
     found = [*shown, *((bind, _NOTHING) for bind in _hidden(written, shown) if bind.key not in given)]
     return (_meant(bind, params) for bind, params in found if bind.key not in own)
 
@@ -264,7 +264,7 @@ def _written_twice(compiled: Compiled) -> Iterator[str]:
 def _shown(element: ClauseElement, given: _Given) -> Iterator[tuple[_Named, _Given]]:
     """Each named value in ``element``, with the values that ``.params()`` gave around it: the outermost one's counts,
     as in SQLAlchemy, so that a request's value takes the place of a default."""
-    own = _params_of(element)
+    own = params_of(element)
     given = {**own, **given} if own else given
     if isinstance(element, BindParameter) and not element.unique:
         yield cast('_Named', element), given
@@ -289,7 +289,7 @@ def _meant(bind: _Named, given: _Given) -> _Meant:
     return bind, bind.callable or bind.value
 
 
-def _params_of(element: object) -> _Given:
+def params_of(element: object) -> _Given:
     return cast('_Given', getattr(element, _PARAMS, None) or {})
 
 

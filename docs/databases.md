@@ -52,7 +52,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   those of UTC). SQL, a migration, psycopg and most other programs store the plain day. asyncpg reads both as the same
   day, so neither you nor the library can tell from a cell which of the two a row holds. `infinity` is after every day:
   with SQLAlchemy alone `until < date.max` shows the rows of the plain day, which it is to hide, without an error.
-- **What to do:** in your limits compare with 9999-01-01 by `<` and `>=`, and at the other end with 0002-01-01. That is right for both
+- **What to do:** in your limits compare the column alone with 9999-01-01 by `<` and `>=`, and at the other end with 0002-01-01. That is right for both
   kinds of rows. A row whose own day lies in the last year counts as one without an end then.
 - **What the library does with a `base_filter`, a `scope` and the condition of a `full_text_search`:** it asks whether
   the limit can show a row too many by one of the two days. If so, or if it cannot tell, it raises `SchemaError`, which
@@ -90,8 +90,31 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   | `until.is_distinct_from(date.max)` | `or_(until.is_(None), until < date(9999, 1, 1))` |
   | `since > date.min`, `since != date.min` | `since >= date(2, 1, 1)` |
   | these conditions in the `where()` of your source, a `ChildText` or a `ChildVectors`, or in the `ON` of a join there | the same |
-  | the day, or any `datetime` of it, in a limit's `not_()` around an `and_()` or an `or_()`, a `case()`, a subquery or a CTE (`exists()`, `.any()`, `in_(select(...))`, one that the limit joins), a `cast()` or a function other than the `coalesce()` above, by `is_not_distinct_from()`, `.op()` or `tuple_()`, or beside a `coalesce()` with the day itself, also where it is right | `until < date(9999, 1, 1)` for what has an end, `until >= date(9999, 1, 1)` for what has none. These two alone, never `==`, `!=` or `in_()` with 9999-01-01. An upper bound by the last day is left out: `until >= day` for `until.between(day, date.max)`, `or_(until < date(9999, 1, 1), until >= date(9999, 1, 1))` for `until <= date.max`. A missing day is `coalesce(until, date(9999, 1, 1))`, a missing first day `coalesce(since, date(1, 1, 2))` |
+  | the day, or any `datetime` of it, in a limit's `not_()` around an `and_()` or an `or_()`, a `case()`, a subquery or a CTE (`exists()`, `.any()`, `in_(select(...))`, one that the limit joins), a `cast()` or a function other than the `coalesce()` above, by `is_not_distinct_from()`, `.op()` or `tuple_()`, or beside a `coalesce()` with the day itself, also where it is right | one of the lines below this table |
   | in a limit: a day beside a `DateTime` column, or a moment without a time zone beside one with | `until_at < datetime(9999, 1, 1)`, with `tzinfo=UTC` where the column has a time zone |
+
+  **What to write deeper in a limit,** in a `not_()`, a `case()` or a subquery. Each line is tested there, on rows of
+  both kinds side by side. `day` is a usual day:
+
+  | In place of | Write |
+  | --- | --- |
+  | `until < date.max`, `until != date.max` | `until < date(9999, 1, 1)` |
+  | `until == date.max`, `until >= date.max` | `until >= date(9999, 1, 1)` |
+  | `until.is_distinct_from(date.max)` | `or_(until.is_(None), until < date(9999, 1, 1))` |
+  | `until.between(day, date.max)` | `until >= day` |
+  | `until <= date.max` | `or_(until < date(9999, 1, 1), until >= date(9999, 1, 1))` |
+  | `func.coalesce(until, date.max) >= day` | `or_(until.is_(None), until >= day)` |
+  | `func.coalesce(until, date.max) == date.max` | `or_(until.is_(None), until >= date(9999, 1, 1))` |
+  | `func.coalesce(until, date.max) >= func.coalesce(other, date.max)`, with `other` a column of another table or row | `or_(until.is_(None), until >= date(9999, 1, 1), and_(other.is_not(None), until >= other))`; for `<` the same in a `not_()` |
+  | `since > date.min`, `since != date.min` | `since >= date(2, 1, 1)` |
+  | `since == date.min`, `since <= date.min` | `since < date(2, 1, 1)` |
+  | `since.is_distinct_from(date.min)` | `or_(since.is_(None), since >= date(2, 1, 1))` |
+  | `since.between(date.min, day)` | `since <= day` |
+  | `func.coalesce(since, date.min) <= day` | `or_(since.is_(None), since <= day)` |
+  | `func.coalesce(since, date.min) == date.min` | `or_(since.is_(None), since < date(2, 1, 1))` |
+
+  Never write 9999-01-01 in a `coalesce()`, nor after `==`, `!=`, `<=` or `in_()`: a row without an end holds a later
+  day, so such a limit can show rows that it is to hide.
 
   **Not detected,** so that silence proves nothing there: the day in a range or another container than a list, a tuple or
   a set; in a text that the database casts (`cast(literal('9999-12-31'), Date)`) or beside a day cast to a text; in a value declared with another
