@@ -99,7 +99,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   construct of your own that does not show SQLAlchemy its parts; in a `bindparam(callable_=...)`; one that the
   database makes (`make_date(9999, 12, 31)`, a view, a policy) or a listener of your session adds; `infinity` written
   by you; two columns that hold different kinds of rows (`until != other.until`); a source that gives moments the type
-  `Date`; and a source with a `limit()` over a condition that misses rows, where others move up.
+  `Date`; in the select of a derived table or a CTE that only a subquery in your source's `where()` reads; a moment of the last
+  day other than `datetime.max` in a subquery that a limit joins by a `DateTime` column; and a source with a `limit()` over a condition that misses rows, where others move up.
 - **To be sure, keep one kind of row.** Count both, with your table and column:
 
   ```sql
