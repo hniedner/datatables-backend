@@ -53,8 +53,10 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   yours, or in the select that is your source, `until < date.max` shows rows of the plain day that it is to hide, and
   `until == date.max` misses them.
 - **Who is hit:** an app on `postgresql+asyncpg` with rows that something else stored with the plain day: SQL, a
-  migration, psycopg, another program. Rows that asyncpg stored hold `infinity`, and every comparison through asyncpg is
-  right; psycopg cannot read those rows (`DataError`). asyncpg reads both as the same day, so a cell does not tell them
+  migration, psycopg, another program. Rows that asyncpg stored hold `infinity`, and a comparison
+  with `date.max` itself is right for them, or `datetime.max` in a `DateTime` column; the day in SQL text
+  (`text("until <> '9999-12-31'")`) or another moment of it is not, and shows them. psycopg cannot read those rows
+  (`DataError`). asyncpg reads both as the same day, so a cell does not tell them
   apart. Count both, with your table and column:
 
   ```sql
@@ -65,9 +67,10 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
   For a `DateTime` column write `'9999-12-31 23:59:59.999999'` for the plain day, and `+00` after it where the column
   has a time zone. For the other end count `'0001-01-01'`, or `'0001-01-01 00:00:00'`, and `'-infinity'`. With 0 under
-  `plain_day` you are not hit at this end.
+  `plain_day` a comparison with `date.max` as a value is right at this end.
 - **What to do:** compare the column alone with 9999-01-01 by `<` and `>=`, which is right for both kinds of rows. A row
-  whose own day lies in the last year counts as one without an end then.
+  whose own day lies in the last year counts as one without an end then, and one in the first year as one without a
+  beginning.
 
   | In place of | Write |
   | --- | --- |
@@ -82,7 +85,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 - **What the library does:** it changes and refuses no limit by such a day, as what your own expression means under its
   driver is yours to say. Where the values of a `base_filter` or a `scope` hold one, the log says so once for each table
   and argument, by the WARNING `datatables_limit_by_the_last_day`, also where the limit is right. **No WARNING proves
-  nothing:** the day in SQL text, in your source, given by `.params()` or a function (`callable_`), or made by a type of
+  nothing:** the day in SQL text, in your source, in the condition of a `full_text_search`, in a `tuple_()`, given by `.params()` or a function (`callable_`), or made by a type of
   yours or the database is not looked for.
 - **A user's filter** for 9999-12-31 finds the rows of both kinds. An order by the column puts the rows of `infinity`
   after those of the plain day, though their cells look the same.
@@ -90,7 +93,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   and 9 through psycopg; `until < date(9999, 1, 1)` shows 9 through both.
 - **How it is known:** RUN 2026-12-27 (asyncpg 0.32.0, SQLAlchemy 2.1.10, PostgreSQL 18), the query above too.
   `tests/test_limits_sql.py` runs the lines to write on rows stored both ways
-  (`test_a_limit_by_the_first_day_of_the_last_year_tells_open_rows_from_ended_ones`), the driver's own result
+  (`test_what_the_guide_says_to_write_is_right_for_every_stored_form`), the driver's own result
   (`test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity`) and the WARNING.
 - **Requirement:** PRD-F24, PRD-F31.
 

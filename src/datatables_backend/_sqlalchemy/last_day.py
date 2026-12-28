@@ -8,7 +8,6 @@ from __future__ import annotations
 from collections.abc import Iterable
 from collections.abc import Mapping
 from datetime import date
-from datetime import datetime
 import logging
 from typing import TYPE_CHECKING
 from typing import cast
@@ -24,7 +23,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger('datatables_backend')
 
-_ENDS = frozenset((date.max, date.min, datetime.max, datetime.min))
+#: The last and the first day, of which a moment is told too: beside a ``Date`` column it is the day itself
+_ENDS = frozenset(((date.max.year, 12, 31), (date.min.year, 1, 1)))
 
 
 def warn_of_the_last_day(limits: Mapping[str, object], table: str, dialect: Dialect, told: set[str]) -> None:
@@ -36,11 +36,11 @@ def warn_of_the_last_day(limits: Mapping[str, object], table: str, dialect: Dial
         if _holds_an_end(plain_element(limits[argument])):
             told.add(argument)
             log.warning(
-                'datatables_limit_by_the_last_day: the %s of the table over %s holds 9999-12-31 or 0001-01-01, which '
-                'asyncpg sends as infinity or -infinity: where rows hold the plain day, < and != show rows that the '
-                'limit is to hide, and == misses them. Write until < date(9999, 1, 1) for what has ended and '
-                'until >= date(9999, 1, 1) for what has no end; at the other end since >= date(2, 1, 1) and '
-                'since < date(2, 1, 1)',
+                'datatables_limit_by_the_last_day: the %s of the table over %s holds 9999-12-31 or 0001-01-01. asyncpg '
+                'sends the last and the first day of Python as infinity and -infinity, and a row may hold that or the '
+                'plain day, so the limit may show rows that it is to hide, or miss some. Write until < '
+                'date(9999, 1, 1) for what has ended and until >= date(9999, 1, 1) for what has no end; at the other '
+                'end since >= date(2, 1, 1) for what has a beginning and since < date(2, 1, 1) for what has none',
                 argument,
                 table,
                 extra={'table': table, 'argument': argument},
@@ -60,8 +60,4 @@ def _values(bind: BindParameter[object]) -> Iterable[object]:
 
 
 def _is_an_end(value: object) -> bool:
-    return isinstance(value, date) and _without_zone(value) in _ENDS
-
-
-def _without_zone(value: date) -> date:
-    return value.replace(tzinfo=None) if isinstance(value, datetime) else value
+    return isinstance(value, date) and (value.year, value.month, value.day) in _ENDS

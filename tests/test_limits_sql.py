@@ -32,6 +32,7 @@ import sqlite3
 from typing import Any
 from typing import Literal
 from typing import NamedTuple
+from typing import override
 
 from hypothesis import assume
 from hypothesis import example
@@ -1393,17 +1394,12 @@ async def test_a_limit_by_the_first_day_of_the_last_year_tells_open_rows_from_en
     else:
         stamps = await async_session.run_sync(partial(_open_ended, last=last))
     shown, year = SQLTable(stamps, [Column('id')], unique_key='id'), date(9999, 1, 1)
-    limits = {
-        stamps.c.until < year: PAST,
-        stamps.c.until >= year: LASTING,
-        or_(stamps.c.until.is_(None), stamps.c.until >= date(2024, 3, 2)): [2, *LASTING],
-    }
-    for scope, expected in limits.items():
+    for scope, expected in ((stamps.c.until < year, PAST), (stamps.c.until >= year, LASTING)):
         if mode == 'sync':
             response = shown.fetch_sync(request('id'), session, scope=scope)
         else:
             response = await shown.fetch(request('id'), async_session, scope=scope)
-        assert (_ids(response), response.recordsTotal) == (expected, len(expected))
+        assert (_ids(response), response.recordsTotal) == (expected, 2)
 
 
 async def test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity(async_session: AsyncSession):
@@ -1419,18 +1415,31 @@ async def test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity(async_se
     assert _ids(response) == list(alone) == [*PAST, *LASTING]
 
 
+class OwnDay(date):
+    """A day of the app's, which Python cannot hash."""
+
+    @override
+    def __eq__(self, other: object) -> bool:
+        return super().__eq__(other)
+
+    __hash__ = None  # pyright: ignore[reportAssignmentType]
+
+
 #: Limits that hold the last or the first day, of any type and at any place, by the table that they limit
 WARNED: dict[str, Callable[[Any], Any]] = {
     'the last day': lambda c: c.until < date.max,
     'the first day': lambda c: c.until > date.min,
     'the last moment': lambda c: c.until < datetime.max,
     'the last moment of UTC': lambda c: cast(c.until, DateTime(timezone=True)) < datetime.max.replace(tzinfo=UTC),
+    'midnight of the last day': lambda c: c.until != datetime(9999, 12, 31),
+    'a day of the apps own class': lambda c: c.until < OwnDay(9999, 12, 31),
     'in a list': lambda c: c.until.not_in([date(2024, 3, 1), date.max]),
     'in a subquery': lambda c: c.id.in_(select(c.id).where(func.coalesce(c.until, date.max) >= date(2024, 3, 2))),
 }
 SILENT: dict[str, Callable[[Any], Any]] = {
     'the first day of the last year': lambda c: c.until < date(9999, 1, 1),
     'a day before the last': lambda c: c.until < date(9999, 12, 30),
+    'a usual day of the apps own class': lambda c: c.until < OwnDay(2024, 3, 3),
     'a list of numbers': lambda c: c.id.in_([1, 2]),
 }
 
@@ -1455,6 +1464,50 @@ async def test_a_limit_that_holds_the_last_day_is_answered_with_one_warning_thro
         ('WARNING', stamps.name, argument)
     ] * warned
     assert all('Write until < date(9999, 1, 1)' in each.getMessage() for each in told)
+
+
+#: A row for each way to store a day: missing, the first and the last one, plain and as asyncpg sends them, and two usual
+STORED = [
+    None,
+    '0001-01-01 00:00',
+    '-infinity',
+    '2024-03-01',
+    '2024-03-05',
+    '9999-12-31 00:00',
+    '9999-12-31 23:59:59.999999',
+    'infinity',
+]
+#: What the guide says to write, with `on` for a day of the column's type, and the rows of `STORED` that it means
+ADVISED: dict[str, tuple[Callable[[Any, Any], Any], list[int]]] = {
+    'what has ended': (lambda c, on: c < on(9999, 1, 1), [2, 3, 4, 5]),
+    'what has no end': (lambda c, on: c >= on(9999, 1, 1), [6, 7, 8]),
+    'what has not ended by a day': (lambda c, on: or_(c.is_(None), c >= on(2024, 3, 2)), [1, 5, 6, 7, 8]),
+    'what has a beginning': (lambda c, on: c >= on(2, 1, 1), [4, 5, 6, 7, 8]),
+    'what has no beginning': (lambda c, on: c < on(2, 1, 1), [2, 3]),
+}
+
+
+@pytest.mark.parametrize(
+    ('kind', 'on'),
+    [(Date(), date), (DateTime(), datetime), (DateTime(timezone=True), partial(datetime, tzinfo=UTC))],
+    ids=['days', 'moments', 'moments-with-a-zone'],
+)
+async def test_what_the_guide_says_to_write_is_right_for_every_stored_form(
+    async_session: AsyncSession, kind: Any, on: Any
+):
+    """PRD-F31: rows of both forms side by side. Catches a line of the guide or the advisory that shows a row that the
+    limit is to hide, or loses one."""
+    if async_session.get_bind().dialect.name != 'postgresql':
+        pytest.skip('only PostgreSQL has the date infinity')
+    ends = Table('dtb_test_stamps', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('day', kind))
+    await async_session.run_sync(lambda session: ends.create(session.connection()))
+    zone = '+00' if kind.python_type is datetime and kind.timezone else ''
+    for key, each in enumerate(STORED, start=1):
+        written = None if each is None else literal_column(f"'{each}{'' if 'infinity' in each else zone}'")
+        await async_session.execute(ends.insert().values(id=key, day=written))
+    table = SQLTable(ends, [Column('id')])
+    for line, kept in ADVISED.values():
+        assert _ids(await table.fetch(request('id'), async_session, scope=line(ends.c.day, on))) == kept
 
 
 @pytest.mark.parametrize('listed', [False, True], ids=['a-value', 'a-list'])

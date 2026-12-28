@@ -32,7 +32,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Changed
 
-- PostgreSQL through asyncpg: one WARNING for each table and argument, `datatables_limit_by_the_last_day`, where a `base_filter` or a `scope` holds `date.max`, `date.min`, `datetime.max` or `datetime.min` as a value. No limit is changed or refused for it.
+- PostgreSQL through asyncpg: one WARNING for each table and argument, `datatables_limit_by_the_last_day`, where a `base_filter` or a `scope` holds 9999-12-31 or 0001-01-01 as a value; [where none comes](docs/databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity). No limit is changed or refused for it.
 
 ### Fixed
 

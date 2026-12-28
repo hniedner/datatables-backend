@@ -93,8 +93,8 @@ def refuse_shared_names(statement: ClauseElement, dialect: Dialect, own: frozens
 
     Raises:
         SchemaError: a name stands for two values, as ``:id`` in two limits, and SQLAlchemy sends one value for a name;
-            or for one value that two types send in two ways, as a day and a time; or two names are written alike for
-            the driver; or a ``.params()`` stands where this SQLAlchemy does not tell of it.
+            or for one value that two types send in two ways, as far as Python shows it; or two names are written
+            alike for the driver; or a ``.params()`` stands where this SQLAlchemy does not tell of it.
     """
     compiled, key = _compiled(statement, dialect, own, compiled_once)
     _refuse_names_sent_alike(compiled)
