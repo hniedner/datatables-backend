@@ -46,7 +46,7 @@ class Places(_Compiler):
         self._found: list[_Found] = []
         self._params: list[tuple[Given, _Around]] = []
         self._calls: list[FrameType] = []
-        self._in_ctes: dict[object, tuple[int, list[_Found]]] = {}
+        self._in_ctes: dict[str, list[_Found]] = {}
         super().__init__(dialect, statement)
         self._calls.clear()  # which refer to this object
 
@@ -87,16 +87,24 @@ class Places(_Compiler):
 
     @override
     def visit_cte(self, cte: CTE, *given: object, **options: object) -> str | None:
-        """SQLAlchemy writes a CTE once, and it stands wherever it is named."""
-        first, found = self._in_ctes.get(cte, (len(self._params), None))
-        before = len(self._found)
+        """SQLAlchemy writes a CTE once, and it stands wherever it is named, also by an alias or a copy."""
+        name, around, before = _name_of(cte), set(self._around()), len(self._found)
         written = super().visit_cte(cte, *given, **options)  # pyright: ignore[reportArgumentType]
-        if found is None:
-            self._in_ctes[cte] = first, self._found[before:]
-        else:
-            around = self._around()
-            self._found += [(bind, around + tuple(n for n in inside if n >= first)) for bind, inside in found]
+        self._note_a_cte(name, around, self._found[before:])
         return written
+
+    def _note_a_cte(self, name: str, around: set[int], found: list[_Found]) -> None:
+        """``found``: the values written just now for the CTE; none where it was written before."""
+        known = self._in_ctes.setdefault(name, [])
+        known += [(bind, tuple(sorted({*within} - around))) for bind, within in found]
+        if not found:
+            self._found += [(bind, (*sorted(around), *within)) for bind, within in known]
+
+
+def _name_of(cte: CTE) -> str:
+    """The name SQLAlchemy writes the CTE under, which its aliases and copies share."""
+    aliased = cast('CTE | None', getattr(cte, '_cte_alias', None))
+    return cte.name if aliased is None else _name_of(aliased)
 
 
 def _only(names: Given, given: Given) -> Given:

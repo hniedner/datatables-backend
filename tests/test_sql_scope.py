@@ -2286,6 +2286,7 @@ def _write_the_unshown(element: Unshown, compiler: Any, **how: Any) -> str:
 
 _who = bindparam('who', type_=Integer)
 _mine, _with_mine = Profile.user == bindparam('who', USER), select(Profile.person_id)
+_whose_profiles = select(Profile).where(_mine).cte()
 #: Two limits that each read one name by a `.params()` of their own, or one of them its default, where no element shows it
 UNSHOWN: dict[str, tuple[Any, Any]] = {
     'two-joined-classes': (
@@ -2299,6 +2300,10 @@ UNSHOWN: dict[str, tuple[Any, Any]] = {
     'one-condition-in-two-places': (
         _by_a_joined_class(select(Profile).where(_mine)),
         people.c.id.in_(_with_mine.where(_mine).params(who=ANOTHER)),
+    ),
+    'a-cte-named-again-by-an-alias': (
+        people.c.id.in_(select(_whose_profiles.c.person_id).params(who=ANOTHER)),
+        people.c.id.in_(select(Person.id).join(Person.profile.of_type(aliased(Profile, _whose_profiles.alias())))),
     ),
     'a-value-that-a-function-gives-beside-them': (
         and_(Person.profile.has(_mine), people.c.id > bindparam(None, callable_=lambda: 0)),
@@ -2366,7 +2371,22 @@ def test_a_value_by_params_that_no_element_shows_is_read_where_it_is_written(db:
     both = set(db.paired(people, one)) & set(db.paired(people, other))
     assert _shown_or_refused(db, (people, {}, one)) == sorted(db.paired(people, one))
     outcome = _shown_or_refused(db, (people, {'base_filter': one}, other))
-    assert '"who"' in outcome if isinstance(outcome, str) else (OLD and outcome == sorted(both)), outcome
+    if OLD:  # which gives each its own value, or cannot write the two CTEs
+        assert isinstance(outcome, str) or outcome == sorted(both)
+    else:
+        assert '"who"' in str(outcome)
+
+
+def test_a_cte_that_names_another_may_be_named_twice(db: Databases):
+    """PRD-F31: SQLAlchemy writes each once. Catches the `.params()` inside the first forgotten at the second place of the
+    other, by which a right limit is refused."""
+    for user, kept in ((USER, [1]), (ANOTHER, [2, 3, 4]), (USER, [1])):
+        one = select(Profile.person_id).where(Profile.user == _who).params(who=user).cte()
+        other = select(one.c.person_id).cte()
+        named = people.c.id.in_(select(other.c.person_id))
+        limit = and_(named, or_(named, people.c.id == 0))
+        base = people.c.id.in_(select(one.c.person_id))
+        assert _shown_or_refused(db, (people, {'base_filter': base}, limit)) == kept
 
 
 def test_a_value_by_params_takes_the_place_of_its_own_default_where_no_element_shows_it(db: Databases):
