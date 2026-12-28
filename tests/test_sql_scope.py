@@ -87,7 +87,9 @@ from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.orm import Mapped
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import aliased
+from sqlalchemy.orm import column_property
 from sqlalchemy.orm import mapped_column
+from sqlalchemy.orm import registry
 from sqlalchemy.orm import relationship
 from sqlalchemy.orm import scoped_session
 from sqlalchemy.orm import sessionmaker
@@ -2426,6 +2428,23 @@ def test_a_value_by_params_for_a_name_sqlalchemy_made_is_refused_at_its_own_plac
     for base in (None, people.c.tenant == THEIRS):
         outcome = _shown_or_refused(db, (people, {'base_filter': base}, own))
         assert outcome == (OWN if base is None else []) if OLD else '"tenant_1"' in outcome
+
+
+def test_a_value_by_params_of_a_mapped_column_takes_no_place_in_a_statement_written_anew(db: Databases):
+    """PRD-F31: SQLAlchemy keeps no value of a mapped class's own `select()` with a statement, and sends it where the
+    statement is written anew, as for a value that a function gives. Catches `THEIRS` shown for `MINE`."""
+
+    class Counted:
+        tenant: Any = None
+
+    given = select(func.count(profiles.c.word)).where(profiles.c.person_id == people.c.id).params(tenant_1=THEIRS)
+    mapped = registry()
+    mapped.map_imperatively(Counted, people, properties={'words': column_property(given.scalar_subquery())})
+    source = select(Counted).subquery('mine')
+    for base in (None, source.c.id > bindparam(None, callable_=lambda: 0)):
+        outcome = _shown_or_refused(db, (source, {'base_filter': base}, source.c.tenant == MINE))
+        assert outcome == OWN or (not OLD and '"tenant_1"' in str(outcome))
+    mapped.dispose()
 
 
 def test_a_name_sqlalchemy_made_is_refused_beside_a_construct_it_keeps_no_statement_of(db: Databases):

@@ -19,6 +19,7 @@ from sqlalchemy.exc import UnsupportedCompilationError
 from sqlalchemy.sql.visitors import replacement_traverse
 
 from ..protocol import SchemaError
+from .compiled import asks_a_function
 from .compiled import compiled_once
 from .places import params_of
 from .places import with_places
@@ -98,10 +99,10 @@ def refuse_shared_names(statement: ClauseElement, dialect: Dialect, own: frozens
     _refuse_names_sent_alike(compiled)
     _refuse_a_list_over_a_value(statement, compiled)
     given = _given_by_params(compiled, key)
-    if not given and all(bind.unique for bind in _written(compiled)):
-        return compiled, key  # no name but SQLAlchemy's own
+    if not (given or asks_a_function(compiled, key)) and all(bind.unique for bind in _written(compiled)):
+        return compiled, key  # no name but SQLAlchemy's own; for a function's value it writes the statement anew
     places = _compiled(statement, dialect, own, with_places)
-    _refuse_a_name_sqlalchemy_made(_written(places), given)
+    _refuse_a_name_sqlalchemy_made(places, given)
     meant = _all_meant(chain(_shown(statement, {}), _listed(key, given), places.places()), own)
     _refuse_two_meanings(chain(meant, _given_to_all(places, given)), dialect)
     return compiled, key
@@ -151,10 +152,11 @@ def _given_by_params(compiled: Compiled, key: CacheKey | None) -> Given:
     return cast('Given', getattr(key, 'params', None) or getattr(compiled, '_collected_params', None) or _NOTHING)
 
 
-def _refuse_a_name_sqlalchemy_made(written: Mapping[_Named, str], given: Given) -> None:
+def _refuse_a_name_sqlalchemy_made(places: Places, given: Given) -> None:
     """Raise ``SchemaError`` where a ``.params()`` gives a value to a name that SQLAlchemy made, as ``id_1`` for
     ``id == 1``: it takes the value, and which value has the name depends on what stands before it in the statement."""
-    name = next((name for bind, name in written.items() if bind.unique and name in given), None)
+    names = set(chain(given, *places.given()))
+    name = next((name for bind, name in _written(places).items() if bind.unique and name in names), None)
     if name is not None:
         raise SchemaError(
             f'A .params() in the limits or the source gives a value for "{name}", a name that SQLAlchemy made for a '
