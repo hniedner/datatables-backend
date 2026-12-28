@@ -352,6 +352,7 @@ DIRECT: dict[str, tuple[Any, list[int], Any, str]] = {
         (_at >= datetime(2, 1, 1), 'at >= datetime(2, 1, 1)', {'first moment >': (_at > FIRST_MOMENT, [2, 3, 4])}),
         (_at_tz < datetime(9999, 1, 1, tzinfo=UTC), 'at_tz < datetime(9999, 1, 1, tzinfo=UTC)', {
             'zoned !=': (_at_tz != LAST_UTC, [1, 2, 4]),
+            'zoned <, in another zone': (_at_tz < LAST_UTC.replace(hour=18, tzinfo=timezone(timedelta(hours=-5))), [1, 2, 4]),
         }),
         (_at_tz >= datetime(2, 1, 1, tzinfo=UTC), 'at_tz >= datetime(2, 1, 1, tzinfo=UTC)', {
             'zoned first !=': (_at_tz != FIRST_UTC, [2, 3, 4]),
@@ -381,7 +382,7 @@ NESTED: Forms = {
     'the last day between two columns': (literal(END).between(_since, _until), [3, 4]),
     'a day between a CASE and a coalesce': (literal(SIXTH).between(case((_D.id > 1, _since)), _open_end(_D)), [2, 3]),
     'both ends in a list': (_until.in_([END, BEGIN]), [3, 4]),
-    'SQL text for the column': (literal_column('until') <= END, [1, 2, 3, 4]),
+    'SQL text for the column': (literal_column('until', Date) <= END, [1, 2, 3, 4]),
     'at most, by a type that writes SQL around its value': (_until <= literal(END, Wrapped), [1, 2, 3, 4]),
     'at most, written into the SQL': (_until <= bindparam('written', END, Date, literal_execute=True), [1, 2, 3, 4]),
     'tuple_': (tuple_(_D.id, _until).in_([(3, END), (2, END)]), [3]),
@@ -395,6 +396,7 @@ POSTGRESQL_NESTED: Forms = {
     'cast of the value': (_until < cast(END, Date), [1, 2]),
     'cast of the column': (cast(_until, DateTime) < LAST_MOMENT, [1, 2, 3, 4]),
     'date.max beside a DateTime': (_at != END, [1, 2, 3]),
+    'the last second beside columns of two kinds': (_at.between(_until, datetime(9999, 12, 31, 23, 59, 59)), [2, 4]),
     'midnight of the day beside a Date': (_until != MIDNIGHT, [1, 2]),
     'midnight of the day beside a Date, under a not_': (not_(and_(_until == MIDNIGHT, _D.id > 0)), [1, 2]),
     'midnight of the day beside a coalesce of a Date': (func.coalesce(_until, SIXTH) != MIDNIGHT, [1, 2, 5]),
@@ -548,7 +550,7 @@ async def test_a_comparison_that_could_show_more_is_refused_with_the_line_to_wri
         async with async_session.begin_nested() as begun:
             await async_session.run_sync(_store, stored)
             message = await _refusal(async_session, _table(), scope=DIRECT[form][0])
-            assert [part for part in ('scope', line) if part not in message] == [], message
+            assert re.search(rf'^scope .*Write {re.escape(line)}(, which| \(and)', message), message
             ignored = {4} if 'datetime' in line else set[int]()
             given = _ids(await _table().fetch(request('id'), async_session, scope=advised))
             assert set(given) - ignored == set(kept) - ignored
@@ -755,6 +757,9 @@ ANSWERED_PLACES: dict[str, tuple[Callable[[], SQLTable], dict[str, Any], str | N
     ),
     'right for both at the first day': (
         lambda: _table(_where(_since >= BEGIN)), {}, None, 'infinity', [1, 2, 3, 4],
+    ),
+    'a between right for both': (
+        lambda: _table(_where(_until.between(SIXTH, END))), {}, None, 'infinity', [2, 3, 4],
     ),
     'a coalesce right for both': (
         lambda: _table(_where(_open_end(_D) >= SIXTH)), {}, None, 'infinity', [2, 3, 4, 5],
