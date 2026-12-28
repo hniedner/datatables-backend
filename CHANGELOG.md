@@ -5,13 +5,13 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
-## [2.8.3] - 2026-12-30
+## [2.8.3] - 2026-12-31
 
 **A security release, of fixes alone.** It closes ways in which a limit of yours (`base_filter`, `scope`) could show rows that it is to hide: with the last day there is, 9999-12-31, through asyncpg, and limits that are always true. Some limits that ran with 2.8.2 are refused therefore. The list of them comes first, as an app pinned to 2.8 gets this release without asking for it.
 
 **Upgrade impact:** some limits raise `SchemaError` now, and some answers differ: the table that follows lists each, with what to do. Every other driver than asyncpg answers a limit with the last day as before.
 
-**Security:** this release completes the fix of [GHSA-5gm9-f46w-397w](https://github.com/hniedner/datatables-backend/security/advisories/GHSA-5gm9-f46w-397w) for the last day there is; the advisory names what to write until you upgrade.
+**Security:** this release goes on with the fix of [GHSA-5gm9-f46w-397w](https://github.com/hniedner/datatables-backend/security/advisories/GHSA-5gm9-f46w-397w) for the last day there is; the advisory names what to write until you upgrade. [The guide lists](docs/databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity) where the library still does not see that day, SQL text above all.
 
 ### What worked with 2.8.2 and is refused or answered differently now
 
