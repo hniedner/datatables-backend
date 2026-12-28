@@ -2262,8 +2262,49 @@ def _gives_in_text(given: dict[str, int]) -> Any:
 
 def _gives_in_a_joined_class(given: dict[str, int]) -> Any:
     """The same where the elements of the limit do not show the `select()`."""
-    every = aliased(Profile, select(Profile).params(**given).subquery())
-    return people.c.id.in_(select(Person.id).join(every, every.person_id == Person.id))
+    return _by_a_joined_class(select(Profile).params(**given))
+
+
+def _by_a_joined_class(profiles_of: Any) -> Any:
+    return people.c.id.in_(select(Person.id).join(Person.profile.of_type(aliased(Profile, profiles_of.subquery()))))
+
+
+class Unshown(ColumnElement[bool]):
+    """A construct of the app's that does not show SQLAlchemy what it writes."""
+
+    inherit_cache = False
+    type = Boolean()
+
+    def __init__(self, held: Any) -> None:
+        self.held = held
+
+
+@compiles(Unshown)
+def _write_the_unshown(element: Unshown, compiler: Any, **how: Any) -> str:
+    return f'({compiler.process(element.held, **how)})'
+
+
+_who = bindparam('who', type_=Integer)
+_mine, _with_mine = Profile.user == bindparam('who', USER), select(Profile.person_id)
+#: Two limits that each read one name by a `.params()` of their own, or one of them its default, where no element shows it
+UNSHOWN: dict[str, tuple[Any, Any]] = {
+    'two-joined-classes': (
+        _by_a_joined_class(select(Profile).where(Profile.user == _who).params(who=USER)),
+        _by_a_joined_class(select(Profile).where(Profile.person_id != _who).params(who=ANOTHER)),
+    ),
+    'two-constructs': (
+        Unshown(people.c.id.in_(select(Profile.person_id).where(Profile.user == _who).params(who=USER))),
+        Unshown(people.c.id.in_(select(Profile.person_id).where(Profile.person_id != _who).params(who=ANOTHER))),
+    ),
+    'one-condition-in-two-places': (
+        _by_a_joined_class(select(Profile).where(_mine)),
+        people.c.id.in_(_with_mine.where(_mine).params(who=ANOTHER)),
+    ),
+    'a-value-that-a-function-gives-beside-them': (
+        and_(Person.profile.has(_mine), people.c.id > bindparam(None, callable_=lambda: 0)),
+        and_(_gives_in_a_joined_class({'who': ANOTHER}), _gives_in_a_joined_class({'who': USER})),
+    ),
+}
 
 
 def _by_match(condition: Any) -> dict[str, Any]:
@@ -2314,6 +2355,26 @@ def _shown_or_refused(db: Databases, crossed: tuple[Any, dict[str, Any], Any], a
         assert all(sent.startswith('SELECT count(') for sent in db.sent), db.sent
         return str(refused)
     return sorted(ids(answer))
+
+
+@pytest.mark.parametrize('turned', [False, True])
+@pytest.mark.parametrize('limits', UNSHOWN)
+def test_a_value_by_params_that_no_element_shows_is_read_where_it_is_written(db: Databases, limits: str, turned: bool):
+    """PRD-F31: catches one user's value sent for the other's where only SQLAlchemy's own writing comes to both, and a
+    refusal of either limit alone."""
+    one, other = UNSHOWN[limits][::-1] if turned else UNSHOWN[limits]
+    both = set(db.paired(people, one)) & set(db.paired(people, other))
+    assert _shown_or_refused(db, (people, {}, one)) == sorted(db.paired(people, one))
+    outcome = _shown_or_refused(db, (people, {'base_filter': one}, other))
+    assert '"who"' in outcome if isinstance(outcome, str) else (OLD and outcome == sorted(both)), outcome
+
+
+def test_a_value_by_params_takes_the_place_of_its_own_default_where_no_element_shows_it(db: Databases):
+    """PRD-F31: catches the default taken for a second value, by which a right limit is refused."""
+    for user, kept in ((USER, [1]), (ANOTHER, [2, 3, 4]), (USER, [1])):
+        mine = select(Profile).where(Profile.user == bindparam('who', 0)).params(who=user)
+        limit = _by_a_joined_class(mine)
+        assert _shown_or_refused(db, (people, {'base_filter': limit}, limit)) == kept
 
 
 @pytest.mark.parametrize('named', NAMED)
