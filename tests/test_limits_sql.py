@@ -19,7 +19,9 @@ from contextlib import AbstractContextManager
 from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import replace
+from datetime import UTC
 from datetime import date
+from datetime import datetime
 from functools import partial
 from importlib import import_module
 from itertools import product
@@ -43,6 +45,7 @@ from sqlalchemy import Column as SQLColumn
 from sqlalchemy import ColumnElement
 from sqlalchemy import Connection
 from sqlalchemy import Date
+from sqlalchemy import DateTime
 from sqlalchemy import Engine
 from sqlalchemy import Integer
 from sqlalchemy import LargeBinary
@@ -1390,12 +1393,68 @@ async def test_a_limit_by_the_first_day_of_the_last_year_tells_open_rows_from_en
     else:
         stamps = await async_session.run_sync(partial(_open_ended, last=last))
     shown, year = SQLTable(stamps, [Column('id')], unique_key='id'), date(9999, 1, 1)
-    for scope, expected in ((stamps.c.until < year, PAST), (stamps.c.until >= year, LASTING)):
+    limits = {
+        stamps.c.until < year: PAST,
+        stamps.c.until >= year: LASTING,
+        or_(stamps.c.until.is_(None), stamps.c.until >= date(2024, 3, 2)): [2, *LASTING],
+    }
+    for scope, expected in limits.items():
         if mode == 'sync':
             response = shown.fetch_sync(request('id'), session, scope=scope)
         else:
             response = await shown.fetch(request('id'), async_session, scope=scope)
-        assert (_ids(response), response.recordsTotal) == (expected, 2)
+        assert (_ids(response), response.recordsTotal) == (expected, len(expected))
+
+
+async def test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity(async_session: AsyncSession):
+    """PRD-F31, today's result of the driver, which docs/usage.md warns of: asyncpg sends Python's `date.max` as
+    `infinity`, so a limit `until < 9999-12-31` shows the open rows that hold the plain day, with SQLAlchemy alone as
+    through the table. A failure here says that the driver or the library sends the day itself: correct the warning."""
+    if async_session.get_bind().dialect.driver != 'asyncpg':
+        pytest.skip('only asyncpg sends the last day as infinity')
+    stamps = await async_session.run_sync(partial(_open_ended, last='9999-12-31'))
+    ended = stamps.c.until < date.max
+    response = await SQLTable(stamps, [Column('id')]).fetch(request('id'), async_session, scope=ended)
+    alone = (await async_session.scalars(select(stamps.c.id).where(ended).order_by(stamps.c.id))).all()
+    assert _ids(response) == list(alone) == [*PAST, *LASTING]
+
+
+#: Limits that hold the last or the first day, of any type and at any place, by the table that they limit
+WARNED: dict[str, Callable[[Any], Any]] = {
+    'the last day': lambda c: c.until < date.max,
+    'the first day': lambda c: c.until > date.min,
+    'the last moment': lambda c: c.until < datetime.max,
+    'the last moment of UTC': lambda c: cast(c.until, DateTime(timezone=True)) < datetime.max.replace(tzinfo=UTC),
+    'in a list': lambda c: c.until.not_in([date(2024, 3, 1), date.max]),
+    'in a subquery': lambda c: c.id.in_(select(c.id).where(func.coalesce(c.until, date.max) >= date(2024, 3, 2))),
+}
+SILENT: dict[str, Callable[[Any], Any]] = {
+    'the first day of the last year': lambda c: c.until < date(9999, 1, 1),
+    'a day before the last': lambda c: c.until < date(9999, 12, 30),
+    'a list of numbers': lambda c: c.id.in_([1, 2]),
+}
+
+
+@pytest.mark.parametrize('argument', ['scope', 'base_filter'])
+@pytest.mark.parametrize('form', WARNED | SILENT)
+async def test_a_limit_that_holds_the_last_day_is_answered_with_one_warning_through_asyncpg(
+    async_session: AsyncSession, caplog: pytest.LogCaptureFixture, argument: str, form: str
+):
+    """PRD-F31: the log names the table, the argument and what to write, once for each table and argument. Catches the
+    app not told, told at each request, told of another day or through another driver, or its limit refused."""
+    stamps = await async_session.run_sync(partial(_open_ended, last='9999-12-31'))
+    limit = (WARNED | SILENT)[form](stamps.c)
+    table = SQLTable(stamps, [Column('id')], base_filter=limit if argument == 'base_filter' else None)
+    given = limit if argument == 'scope' else None
+    alone = (await async_session.scalars(select(stamps.c.id).where(limit))).all()
+    for _ in range(2):
+        assert _ids(await table.fetch(request('id'), async_session, scope=given)) == sorted(alone)
+    told: list[Any] = [each for each in caplog.records if 'limit_by_the_last_day' in each.getMessage()]
+    warned = form in WARNED and async_session.get_bind().dialect.driver == 'asyncpg'
+    assert [(each.levelname, each.table, each.argument) for each in told] == [
+        ('WARNING', stamps.name, argument)
+    ] * warned
+    assert all('Write until < date(9999, 1, 1)' in each.getMessage() for each in told)
 
 
 @pytest.mark.parametrize('listed', [False, True], ids=['a-value', 'a-list'])

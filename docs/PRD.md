@@ -1387,14 +1387,10 @@ its SQL for the request's own database alone, once it is connected. What the app
 does not judge.
 
 Through asyncpg, which sends the last and the first day of Python (`date.max`, `datetime.max`, `date.min`,
-`datetime.min`) as `infinity` and `-infinity`, a row may hold either of the two. A limit there raises `SchemaError` where
-a part of it that holds such a day can show a row that the plain reading of the day hides, or where the library cannot
-tell; the message says what to write. The comparisons of a column that cannot show one pass. One that can only miss
-rows (`==`, `in_()`, `>=` the last day, `<=` the first) passes with one WARNING for each table and argument,
-`datatables_limit_by_the_last_day`. In a source of the app's the comparisons of a column that show too many are refused,
-and any other use of the day gets the WARNING; so does the day in SQL text, which is never refused.
-[The page on databases](databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity) lists what passes, what is refused and
-what is not detected.
+`datetime.min`) as `infinity` and `-infinity`, a row may hold either of the two. What a limit by such a day means there is
+the app's to say, so it is answered as SQLAlchemy sends it, and one WARNING for each table and argument,
+`datatables_limit_by_the_last_day`, says what to write
+([the page on databases](databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity)).
 
 One of no conditions raises `SchemaError` too, wherever it stands in a scope or a base filter: on SQL an `or_()`, on
 OpenSearch a `bool` query that asks for one of an empty `should`. No row meets it, but the database reads it as no

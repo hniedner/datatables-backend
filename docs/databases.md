@@ -47,89 +47,15 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 ### asyncpg sends the day 9999-12-31 as `infinity`
 
-- **What you see:** asyncpg writes Python's `date.max`, 9999-12-31, as PostgreSQL's `infinity`, and `date.min`,
-  0001-01-01, as `-infinity`, whoever calls it; so it does with `datetime.max` and `datetime.min` (with a time zone,
-  those of UTC). SQL, a migration, psycopg and most other programs store the plain day. asyncpg reads both as the same
-  day, so neither you nor the library can tell from a cell which of the two a row holds. `infinity` is after every day:
-  with SQLAlchemy alone `until < date.max` shows the rows of the plain day, which it is to hide, without an error.
-- **What to do:** in your limits compare the column alone with 9999-01-01 by `<` and `>=`, and at the other end with 0002-01-01. That is right for both
-  kinds of rows. A row whose own day lies in the last year counts as one without an end then.
-- **What the library does with a `base_filter`, a `scope` and the condition of a `full_text_search`:** it asks whether
-  the limit can show a row too many by one of the two days. If so, or if it cannot tell, it raises `SchemaError`, which
-  says what to write. It changes no limit. The parts of an `and_()` or an `or_()` are judged each for itself, and one
-  without the day is not looked at.
-
-  **Works, and is tested** on rows of both kinds, over a table, an alias, a CTE, a union and `select(Doc).subquery()`.
-  At the other end the same with `date.min`, as `since >= date.min`; for a `DateTime` column with `datetime.max`, with
-  `tzinfo=UTC` where the column has a time zone. `day` is a usual day, `func.current_date()` or `func.now()`:
-
-  | Limit | Note |
-  | --- | --- |
-  | `until < date(9999, 1, 1)`, `until >= date(9999, 1, 1)` | what to write for "has ended" and "is open" |
-  | `until.is_(None)` | for a table that keeps no day for "no end" |
-  | `until <= date.max`, `until > date.max` | |
-  | `until.between(day, date.max)`, also under a `not_()` | |
-  | `func.coalesce(until, date.max) >= day` | also with `<`, `<=`, `>`, `==` and `!=` |
-  | `func.current_date().between(since, func.coalesce(until, date.max))` | "valid today"; each bound a column, a `coalesce()` or a `day` |
-
-  **Works, but not for every row or not fully tested.** A WARNING, `datatables_limit_by_the_last_day`, names the table
-  and the argument, once for each:
-
-  | Limit | What to know |
-  | --- | --- |
-  | `until == date.max`, `until >= date.max`, `until.in_([date.max])` | finds the rows that asyncpg stored and misses those of the plain day; in a limit never a row too many. `until >= date(9999, 1, 1)` finds both |
-  | the day in the select that is your source, a `ChildText` or a `ChildVectors`, in any other way than a plain comparison of a column with a day of its own kind: only shown, in a `coalesce()`, a `case()`, a `not_()`, a `cast()`, a function, a subquery or a `having()`, below an `EXCEPT`, in the `ON` of an outer join, beside a column of another kind | the library does not judge it there: the condition may show a row too many. Write 9999-01-01, `<` for what has ended and `>=` for what has no end |
-  | the day in SQL text, as `text("until <> '9999-12-31'")` | the library reads no SQL text and only finds the day written so. It misses the rows of `infinity`, and `<>` and `>` show them. Write `until < '9999-01-01'` |
-  | a limit by 9999-01-01 in a view, a function or a type of your own | expected right; not every combination is tested |
-
-  **Does not work.** Refused with `SchemaError`:
-
-  | Limit | What to write |
-  | --- | --- |
-  | `until < date.max`, `until != date.max`, `until.not_in([date.max])` | `until < date(9999, 1, 1)` |
-  | `until.is_distinct_from(date.max)` | `or_(until.is_(None), until < date(9999, 1, 1))` |
-  | `since > date.min`, `since != date.min` | `since >= date(2, 1, 1)` |
-  | these conditions in the `where()` of your source, a `ChildText` or a `ChildVectors`, or in the `ON` of a join there | the same |
-  | the day, or any `datetime` of it, in a limit's `not_()` around an `and_()` or an `or_()`, a `case()`, a subquery or a CTE (`exists()`, `.any()`, `in_(select(...))`, one that the limit joins), a `cast()` or a function other than the `coalesce()` above, by `is_not_distinct_from()`, `.op()` or `tuple_()`, or beside a `coalesce()` with the day itself, also where it is right | one of the lines below this table |
-  | in a limit: a day beside a `DateTime` column, or a moment without a time zone beside one with | `until_at < datetime(9999, 1, 1)`, with `tzinfo=UTC` where the column has a time zone |
-
-  **What to write deeper in a limit,** in a `not_()`, a `case()` or a subquery. Each line is tested there, on rows of
-  both kinds side by side. `day` is a usual day:
-
-  | In place of | Write |
-  | --- | --- |
-  | `until < date.max`, `until != date.max` | `until < date(9999, 1, 1)` |
-  | `until == date.max`, `until >= date.max` | `until >= date(9999, 1, 1)` |
-  | `until.is_distinct_from(date.max)` | `or_(until.is_(None), until < date(9999, 1, 1))` |
-  | `until.between(day, date.max)` | `until >= day` |
-  | `until <= date.max` | `or_(until < date(9999, 1, 1), until >= date(9999, 1, 1))` |
-  | `func.coalesce(until, date.max) >= day` | `or_(until.is_(None), until >= day)` |
-  | `func.coalesce(until, date.max) == date.max` | `or_(until.is_(None), until >= date(9999, 1, 1))` |
-  | `func.coalesce(until, date.max) >= func.coalesce(other, date.max)` | `or_(until.is_(None), until >= date(9999, 1, 1), and_(other.is_not(None), until >= other))` |
-  | `since > date.min`, `since != date.min` | `since >= date(2, 1, 1)` |
-  | `since == date.min`, `since <= date.min` | `since < date(2, 1, 1)` |
-  | `since >= date.min` | `or_(since < date(2, 1, 1), since >= date(2, 1, 1))` |
-  | `since.is_distinct_from(date.min)` | `or_(since.is_(None), since >= date(2, 1, 1))` |
-  | `since.between(date.min, day)` | `since <= day` |
-  | `func.coalesce(since, date.min) <= day` | `or_(since.is_(None), since <= day)` |
-  | `func.coalesce(since, date.min) == date.min` | `or_(since.is_(None), since < date(2, 1, 1))` |
-
-  `other` is a column of another table or row; neither it nor `until` may hold the first day there is. For "ends before
-  the other" put that line in a `not_()`.
-
-  Never write 9999-01-01 in a `coalesce()`, nor after `==`, `!=`, `<=` or `in_()`: a row without an end holds a later
-  day, so such a limit can show rows that it is to hide.
-
-  **Not detected,** so that silence proves nothing there: the day in a range or another container than a list, a tuple or
-  a set; in a text that the database casts (`cast(literal('9999-12-31'), Date)`) or beside a day cast to a text; in a value declared with another
-  type than its own (`literal(datetime(...), Date)`); in a `values()`; in a
-  construct of your own that does not show SQLAlchemy its parts; in a `bindparam(callable_=...)`; one given by `.params()` to a `text()` or a `select()`
-  with SQLAlchemy 2.1 (2.0 refuses it; write it in the condition, or for SQL text in `.bindparams()`); one that the
-  database makes (`make_date(9999, 12, 31)`, a view, a policy) or a listener of your session adds; `infinity` written
-  by you; two columns that hold different kinds of rows (`until != other.until`); a source that gives moments the type
-  `Date`; in the select of a derived table or a CTE that only a subquery in your source's `where()` reads; a moment of the last
-  day other than `datetime.max` in a subquery that a limit joins by a `DateTime` column; and a source with a `limit()` over a condition that misses rows, where others move up.
-- **To be sure, keep one kind of row.** Count both, with your table and column:
+- **What you see:** a wrong answer without an error. asyncpg writes Python's `date.max`, 9999-12-31, as PostgreSQL's
+  `infinity`, and `date.min`, 0001-01-01, as `-infinity`, whoever calls it; so it does with `datetime.max` and
+  `datetime.min` (with a time zone, those of UTC). `infinity` is after every day, so in a `base_filter` or a `scope` of
+  yours, or in the select that is your source, `until < date.max` shows rows of the plain day that it is to hide, and
+  `until == date.max` misses them.
+- **Who is hit:** an app on `postgresql+asyncpg` with rows that something else stored with the plain day: SQL, a
+  migration, psycopg, another program. Rows that asyncpg stored hold `infinity`, and every comparison through asyncpg is
+  right; psycopg cannot read those rows (`DataError`). asyncpg reads both as the same day, so a cell does not tell them
+  apart. Count both, with your table and column:
 
   ```sql
   SELECT count(*) FILTER (WHERE until = '9999-12-31') AS plain_day,
@@ -138,42 +64,34 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   ```
 
   For a `DateTime` column write `'9999-12-31 23:59:59.999999'` for the plain day, and `+00` after it where the column
-  has a time zone. For the other end count `'0001-01-01'`, or `'0001-01-01 00:00:00'`, and `'-infinity'`. Then let the
-  database refuse the other kind, with every row changed once:
+  has a time zone. For the other end count `'0001-01-01'`, or `'0001-01-01 00:00:00'`, and `'-infinity'`. With 0 under
+  `plain_day` you are not hit at this end.
+- **What to do:** compare the column alone with 9999-01-01 by `<` and `>=`, which is right for both kinds of rows. A row
+  whose own day lies in the last year counts as one without an end then.
 
-  ```sql
-  ALTER TABLE docs ADD CONSTRAINT until_is_a_day CHECK (isfinite(until)) NOT VALID;
-  UPDATE docs SET until = '9999-12-31' WHERE until = 'infinity';
-  ALTER TABLE docs VALIDATE CONSTRAINT until_is_a_day;
-  ```
+  | In place of | Write |
+  | --- | --- |
+  | `until < date.max`, `until != date.max` | `until < date(9999, 1, 1)` |
+  | `until == date.max`, `until >= date.max` | `until >= date(9999, 1, 1)` |
+  | `func.coalesce(until, date.max) >= day` | `or_(until.is_(None), until >= day)` |
+  | `since > date.min`, `since != date.min` | `since >= date(2, 1, 1)` |
+  | `since == date.min` | `since < date(2, 1, 1)` |
 
-  An insert of `date.max` through asyncpg then fails (`CheckViolationError`), until asyncpg sends the plain day. Tell it
-  so for each new connection of your engine:
-
-  ```python
-  from datetime import date
-
-  from sqlalchemy import event
-
-
-  @event.listens_for(engine.sync_engine, 'connect')
-  def send_the_plain_day(connection, _):
-      connection.run_async(
-          lambda asyncpg: asyncpg.set_type_codec(
-              'date', schema='pg_catalog', encoder=str, decoder=date.fromisoformat, format='text'
-          )
-      )
-  ```
-
-  With both steps `until < date.max` is right in your own statements. The library does not see the codec and refuses the
-  limit as before: write 9999-01-01 in it. With the codec alone and rows of both kinds, `until != date.max` shows the
-  rows of `infinity`, and reading one fails.
+  Never write 9999-01-01 in a `coalesce()`, nor after `==`, `!=`, `<=` or `in_()`: a row without an end holds a later
+  day, so such a limit can show rows that it is to hide.
+- **What the library does:** it changes and refuses no limit by such a day, as what your own expression means under its
+  driver is yours to say. Where the values of a `base_filter` or a `scope` hold one, the log says so once for each table
+  and argument, by the WARNING `datatables_limit_by_the_last_day`, also where the limit is right. **No WARNING proves
+  nothing:** the day in SQL text, in your source, given by `.params()` or a function (`callable_`), or made by a type of
+  yours or the database is not looked for.
 - **A user's filter** for 9999-12-31 finds the rows of both kinds. An order by the column puts the rows of `infinity`
   after those of the plain day, though their cells look the same.
-- **Example:** 13 rows, 4 of which hold the day: with SQLAlchemy alone `until < date(9999, 12, 31)` shows 13 rows
-  through asyncpg and 9 through psycopg; `until < date(9999, 1, 1)` shows 9 through both.
-- **How it is known:** RUN 2026-12-27 (asyncpg 0.32.0, SQLAlchemy 2.1.10, PostgreSQL 18), the statements above too.
-  `tests/test_limits_last_day.py` runs each form on rows stored both ways.
+- **Example:** 13 rows, 4 of which hold the day: the scope `until < date(9999, 12, 31)` shows 13 rows through asyncpg
+  and 9 through psycopg; `until < date(9999, 1, 1)` shows 9 through both.
+- **How it is known:** RUN 2026-12-27 (asyncpg 0.32.0, SQLAlchemy 2.1.10, PostgreSQL 18), the query above too.
+  `tests/test_limits_sql.py` runs the lines to write on rows stored both ways
+  (`test_a_limit_by_the_first_day_of_the_last_year_tells_open_rows_from_ended_ones`), the driver's own result
+  (`test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity`) and the WARNING.
 - **Requirement:** PRD-F24, PRD-F31.
 
 ### A `real` of a million or more is searched by its binary value

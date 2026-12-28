@@ -19,12 +19,15 @@ from sqlalchemy.exc import UnsupportedCompilationError
 from sqlalchemy.sql.visitors import replacement_traverse
 
 from ..protocol import SchemaError
-from .alike import is_one_value
-from .alike import is_sent_alike
 from .compiled import asks_a_function
 from .compiled import compiled_once
 from .places import params_of
+from .places import sees_params
 from .places import with_places
+from .sent import is_of_the_app
+from .sent import sent_as
+from .stored import python_type_of
+from .stored import types_within
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Compiled
@@ -32,6 +35,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql.cache_key import CacheKey
     from sqlalchemy.sql.compiler import SQLCompiler
     from sqlalchemy.sql.elements import ClauseElement
+    from sqlalchemy.types import TypeEngine
 
     from .places import Given
     from .places import Place
@@ -90,7 +94,7 @@ def refuse_shared_names(statement: ClauseElement, dialect: Dialect, own: frozens
     Raises:
         SchemaError: a name stands for two values, as ``:id`` in two limits, and SQLAlchemy sends one value for a name;
             or for one value that two types send in two ways, as a day and a time; or two names are written alike for
-            the driver.
+            the driver; or a ``.params()`` stands where this SQLAlchemy does not tell of it.
     """
     compiled, key = _compiled(statement, dialect, own, compiled_once)
     _refuse_names_sent_alike(compiled)
@@ -145,8 +149,19 @@ def _listed(key: CacheKey | None, given: Given) -> Iterator[Place]:
 
 def _given_by_params(compiled: Compiled, key: CacheKey | None) -> Given:
     """What the statement's ``.params()`` give, wherever they stand: SQLAlchemy 2.1 sends it for every value of the
-    name, and 2.0 gives it to the value itself. Of two for one name SQLAlchemy takes one."""
-    return cast('Given', getattr(key, 'params', None) or getattr(compiled, '_collected_params', None) or _NOTHING)
+    name, and 2.0 gives it to the value itself. Of two for one name SQLAlchemy takes one.
+
+    Raises:
+        SchemaError: there is one, and this SQLAlchemy does not tell where it stands (``sees_params``).
+    """
+    given = cast('Given', getattr(key, 'params', None) or getattr(compiled, '_collected_params', None) or _NOTHING)
+    if given and not sees_params(compiled.dialect):
+        raise SchemaError(
+            'A .params() in the limits or the source gives a value, and this version of SQLAlchemy does not tell the '
+            'library which other value of that name it changes. Write the value itself, owner == user.id, or give it '
+            'by bindparam(name, value).'
+        )
+    return given
 
 
 def _refuse_a_name_sqlalchemy_made(places: Places, given: Given) -> None:
@@ -180,18 +195,49 @@ def _refuse(one: _Meant, other: _Meant, dialect: Dialect) -> None:
     name = other[0].key
     if name in LIBRARY_NAMES:
         raise SchemaError(f'A limit or the source names a value "{name}", a name of the library. Give it another name.')
-    if not is_one_value(one[1], other[1]):
+    if not _is_one_value(one[1], other[1]):
         raise SchemaError(
             f'Two values of the limits and the source are named "{name}", and SQLAlchemy sends one value for a name. '
             'Give each a name of its own, or write the value itself: owner == user.id. In a construct of your own use '
             'bindparam(..., unique=True).'
         )
-    if not is_sent_alike(one[0], other[0], one[1], dialect):
+    if not _is_sent_alike(one, other, dialect):
         raise SchemaError(
             f'The value "{name}" of the limits and the source is compared with columns of two types, which send it to '
             'the database in two ways, and SQLAlchemy sends one value for a name. Give each a name of its own, or '
             'write the value itself: expires > now.'
         )
+
+
+def _is_one_value(one: object, other: object) -> bool:
+    """Whether two values are surely one to the database. Python calls more equal than it does: ``1`` and ``True``, also
+    within a JSON, or one moment in two time zones, which a column without a zone gets as two times."""
+    return one is other or (type(one) is type(other) and one == other and _as_written(one) == _as_written(other))
+
+
+def _as_written(value: object) -> object:
+    if isinstance(value, (set, frozenset)):  # in no order
+        return sorted(map(repr, cast('Iterable[object]', value)))
+    return repr(value)
+
+
+def _is_sent_alike(one: _Meant, other: _Meant, dialect: Dialect) -> bool:
+    (bind, value), (again, _) = one, other
+    if bind.type is again.type:
+        return True
+    if callable(value):  # asked when it is sent, and not before
+        return _are_of_a_kind(bind.type, again.type)
+    try:
+        return bool(sent_as(bind, value, dialect) == sent_as(again, value, dialect))
+    except Exception:  # what one of the types does not take, or no bool, as of two arrays
+        return False
+
+
+def _are_of_a_kind(one: TypeEngine[object], other: TypeEngine[object]) -> bool:
+    """Whether two types send any value alike, by what they are: a ``String`` and a ``Text``, no ``Date`` and
+    ``DateTime``; of the app's own only two of one class."""
+    own = any(map(is_of_the_app, chain(types_within(one), types_within(other))))
+    return type(one) is type(other) or (not own and python_type_of(one) is python_type_of(other))
 
 
 def _refuse_names_sent_alike(compiled: Compiled) -> None:

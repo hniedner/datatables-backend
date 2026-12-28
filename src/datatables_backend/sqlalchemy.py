@@ -8,7 +8,6 @@ async with AsyncSession(engine) as session:
 from __future__ import annotations
 
 from collections.abc import Collection
-from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -106,8 +105,7 @@ from ._sqlalchemy.inside import seen_inside
 from ._sqlalchemy.joined_limits import grouped
 from ._sqlalchemy.joined_limits import set_apart
 from ._sqlalchemy.known import unknown_part
-from ._sqlalchemy.last_day import ToldOfTheLastDay
-from ._sqlalchemy.last_day import refuse_the_last_day
+from ._sqlalchemy.last_day import warn_of_the_last_day
 from ._sqlalchemy.limits import check_limit
 from ._sqlalchemy.limits import joined_by
 from ._sqlalchemy.limits import own_tables
@@ -494,8 +492,9 @@ class SQLTable:
         self._child_text: ChildText | None = _check_child_text(child_text, full_text_search, self._tie_breakers[0])
         _check_text_limits(self._joined, self._child_text, self._full_text)
         #: The row fields of a search by meaning, the distance and the nearest child's columns (#602), None for none
-        self._told: ToldOfTheLastDay = ToldOfTheLastDay(called(source))
         self._shown: Shown | None = _shown_of(self._columns, self._vector_search, self._child)
+        #: The arguments whose limit had its WARNING (``warn_of_the_last_day``)
+        self._told: set[str] = set()
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
@@ -1210,33 +1209,18 @@ class SQLTable:
 
         Raises:
             SchemaError: SQLAlchemy would send the value of one for the other's, the source's or a child table's
-                (``refuse_shared_names``), or one of them compares with the last or the first day through asyncpg
-                (``refuse_the_last_day``).
+                (``refuse_shared_names``).
         """
         given = {'base_filter': self._base_filter, 'scope': scope}
         own = own_tables(self._source)
-        limits = [_beside_others(limit, name, own, dialect) for name, limit in _given(given)]
+        limits = [_beside_others(limit, name, own, dialect) for name, limit in given.items() if limit is not None]
         children = [exists(select(literal(1)).select_from(each).correlate(None)) for each in self._child_sources]
         _ = refuse_shared_names(select(literal(1)).select_from(self._source).where(*limits, *children), dialect)
         refuse_a_table_tied(
             given, self._source, dialect
         )  # for which SQLAlchemy writes the subqueries, so the names first
-        tables = own.union(*(own_tables(source) for _, source in self._sources()))
-        refuse_the_last_day(self._app_conditions(given), tables, dialect, self._told)
+        warn_of_the_last_day(given, called(self._source), dialect, self._told)
         return limits
-
-    def _app_conditions(self, limits: Mapping[str, Limit | None]) -> Iterator[tuple[str, Limit | FromClause]]:
-        """Each place in which the app decides what rows there are, by its argument's name: the sources and the
-        limits."""
-        yield from self._sources()
-        yield from _given(limits)
-        if self._full_text is not None:
-            yield 'full_text_search', self._full_text[0]
-
-    def _sources(self) -> Iterator[tuple[str, FromClause]]:
-        yield 'source', self._source
-        children = {'child_vectors': self._child, 'child_text': self._child_text}
-        yield from ((name, child.source) for name, child in children.items() if child)
 
     def _of_refused(self, columns: Sequence[Column], scope: Limit | None, dialect: Dialect) -> dict[str, Listed]:
         """The lists that a refused request is answered with (``_plain``)."""
@@ -1623,10 +1607,6 @@ async def _short(waits: Waits, nearest: Nearest, found: int, drawn: int | None) 
 
 
 # -- SQL helpers ---
-
-
-def _given(limits: Mapping[str, Limit | None]) -> Iterator[tuple[str, Limit]]:
-    return ((name, limit) for name, limit in limits.items() if limit is not None)
 
 
 def _beside_others(limit: Limit, argument: str, own: frozenset[FromClause], dialect: Dialect) -> Limit:

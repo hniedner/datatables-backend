@@ -120,6 +120,11 @@ def _calls() -> set[FrameType]:
     return calls
 
 
+def sees_params(dialect: Dialect) -> bool:
+    """Whether SQLAlchemy calls what ``Places`` notes each ``.params()`` by: a private name, which it may change."""
+    return hasattr(dialect.statement_compiler, '_add_to_params')
+
+
 def params_of(element: object) -> Given:
     return cast('Given', getattr(element, _PARAMS, None) or {})
 

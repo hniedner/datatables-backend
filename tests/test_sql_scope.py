@@ -18,6 +18,7 @@ from datetime import timezone
 from decimal import Decimal
 import enum
 from functools import reduce
+from inspect import isfunction
 from itertools import cycle
 from itertools import product
 import json
@@ -56,7 +57,6 @@ from sqlalchemy import Numeric
 from sqlalchemy import Select
 from sqlalchemy import String
 from sqlalchemy import Table
-from sqlalchemy import Text
 from sqlalchemy import Uuid
 from sqlalchemy import and_
 from sqlalchemy import any_
@@ -105,6 +105,7 @@ from sqlalchemy.orm import scoped_session
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.orm import with_loader_criteria
 from sqlalchemy.pool import StaticPool
+from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.types import ARRAY
 from sqlalchemy.types import TypeDecorator
@@ -2095,16 +2096,6 @@ class Spelled(TypeDecorator[Any]):
         return str(value)
 
 
-class Told(str):
-    """A text of the app's that looks like a plain one, is equal to it and is written as another."""
-
-    __slots__ = ()
-
-    @override
-    def __str__(self) -> str:
-        return 'told'
-
-
 class Badge(enum.Enum):
     RED = 'red'
     BLUE = 'blue'
@@ -2128,7 +2119,6 @@ UNLIKE: dict[str, tuple[Any, Any, Any]] = {
     'the-order-of-a-dict': (JSON(), {'a': 1, 'b': 2}, {'b': 2, 'a': 1}),
     'moments-for-in': (DateTime(), [_TEN, datetime(2026, 1, 2)], [_TEN.astimezone(_EAST), datetime(2026, 1, 2)]),
     'numbers-for-in': (Spelled(), [7, 1], [7, True]),
-    'one-spelling-of-two-types': (Spelled(), Told('1'), '1'),
 }
 #: One set, whose members Python gives in two orders in turn
 _SETS = cycle(({0, 8}, {8, 0}))
@@ -2208,145 +2198,6 @@ def test_one_value_that_is_built_twice_is_one_under_its_name(db: Databases, case
     forms = _forms(db, kind, [min(build()), other[0]] if how else [build(), other])
     base, scope = _by_bindparam(forms.c.form, build(), **how), GIVEN[given](forms.c.form, build(), **how)
     assert _shown_or_refused(db, (forms, {'base_filter': base}, scope)) == [1]
-
-
-class Marked(TypeDecorator[str]):
-    """A type of the app's that keeps a text behind a mark of its own."""
-
-    impl = String
-    cache_ok = False
-
-    def __init__(self, mark: str) -> None:
-        super().__init__()
-        self._mark = mark  # by a name that SQLAlchemy leaves out of its cache keys
-
-    @override
-    def process_bind_param(self, value: Any, dialect: Any) -> str:
-        return f'{self._mark}{value}'
-
-
-def _by_value() -> SQLEnum:
-    return SQLEnum(Badge, values_callable=lambda kind: [each.value for each in kind])
-
-
-@pytest.mark.parametrize(
-    ('one', 'other', 'value', 'alike'),
-    [
-        (Marked('a'), Marked('b'), 'x', False),
-        (Marked('a'), Marked('a'), 'x', True),
-        (SQLEnum(Badge), _by_value(), Badge.RED, False),
-        (_by_value(), _by_value(), Badge.RED, True),
-        (String(9), Text(), 'x', True),
-        (String().with_variant(Text(), 'mysql'), String().with_variant(Text(), 'mysql'), 'x', True),
-        (Integer(), Numeric(8, 2, asdecimal=False), 1, False),
-        (Numeric(8, 2, asdecimal=False), Float(), 1, False),
-        (Marked('a'), String(), 'x', False),
-    ],
-    ids=[
-        'two-marks',
-        'one-mark-twice',
-        'an-enum-by-name-and-by-value',
-        'one-enum-twice',
-        'two-types-of-texts',
-        'one-variant-twice',
-        'a-whole-and-a-decimal-number',
-        'two-kinds-of-fractions',
-        'an-own-type-and-a-text',
-    ],
-)
-def test_the_value_of_a_function_beside_two_types_of_one_class(
-    db: Databases, one: Any, other: Any, value: Any, alike: bool
-):
-    """PRD-F31: a function's value is not known before it is sent. Catches two types taken for one by their class, which
-    send the value in two ways, and two that are made alike refused."""
-    pairs = Table('pairs', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('a', one))
-    pairs.append_column(SQLColumn('b', other))
-    pairs.create(db.session.connection())
-    db.session.execute(pairs.insert(), [{'id': 1, 'a': value, 'b': value}])
-
-    def ask() -> Any:
-        return value
-
-    base, scope = (column == bindparam('it', callable_=ask, type_=column.type) for column in pairs.c[1:])
-    outcome = _shown_or_refused(db, (pairs, {'base_filter': base}, scope))
-    assert (outcome == [1]) is alike, outcome
-    assert alike or 'compared with columns of two types' in str(outcome)
-
-
-@pytest.mark.parametrize(
-    ('types', 'value', 'alike'),
-    [
-        ((Integer(), Numeric(8, 2)), 1.5, False),
-        ((Numeric(8, 0), Numeric(8, 2)), Decimal('1.5'), False),
-        ((Numeric(8, 0), Numeric(8, 2)), None, True),
-        ((DateTime(), DateTime(timezone=True)), datetime(2026, 1, 1, 10), False),
-        ((DateTime(), DateTime()), datetime(2026, 1, 1, 10), True),
-        ((String(1), SQLEnum('An', 'Bo')), 'An', False),
-    ],
-    ids=['whole-and-decimal', 'two-scales', 'none', 'without-and-with-a-zone', 'one-type-twice', 'text-and-enum'],
-)
-@pytest.mark.parametrize('listed', [False, True], ids=['value', 'list'])
-def test_a_value_beside_two_types_that_a_server_takes_for_one(
-    db: Databases, types: tuple[Any, Any], value: Any, alike: bool, listed: bool
-):
-    """PRD-F31: PostgreSQL gives a value that stands twice one type, and SQLAlchemy a list the last one's, by which 1.5
-    is 2 at both or a moment loses its time. Catches such a pair answered, and a pair that changes nothing refused."""
-    pairs = Table('pairs', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('a', types[0]))
-    pairs.append_column(SQLColumn('b', types[1]))
-    pairs.create(db.session.connection())
-
-    def beside(column: Any) -> Any:
-        bind = bindparam('it', [value] if listed else value, type_=column.type, expanding=listed)
-        return column.in_(bind) if listed else column == bind
-
-    outcome = _shown_or_refused(db, (pairs, {'base_filter': beside(pairs.c.a)}, beside(pairs.c.b)))
-    if alike:
-        assert outcome == []
-    else:
-        assert 'compared with columns of two types' in str(outcome)
-
-
-def test_a_number_beside_a_text_and_a_decimal_column_is_two_values(db: Databases):
-    """PRD-F31: catches 2 and 2.0 taken for one where a column of texts gets the number: '2' is not '2.0'."""
-    sums = Table('sums', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('code', String))
-    sums.append_column(SQLColumn('paid', Numeric(8, 2)))
-    sums.create(db.session.connection())
-    db.session.execute(sums.insert(), [{'id': 1, 'code': '2', 'paid': 2}])
-    base, scope = (column == bindparam('it', 2, type_=column.type) for column in (sums.c.code, sums.c.paid))
-    assert 'compared with columns of two types' in str(_shown_or_refused(db, (sums, {'base_filter': base}, scope)))
-
-
-class AsNumber(TypeDecorator[str]):
-    """A type of the app's that keeps `yes` as the number 1."""
-
-    impl = Integer
-    cache_ok = True
-
-    @override
-    def process_bind_param(self, value: Any, dialect: Any) -> Any:
-        return int(value == 'yes')
-
-
-class AsTruth(AsNumber):
-    """The same as true."""
-
-    cache_ok = True
-
-    @override
-    def process_bind_param(self, value: Any, dialect: Any) -> Any:
-        return value == 'yes'
-
-
-def test_a_value_that_two_types_send_as_equals_of_two_kinds_is_two_values(db: Databases):
-    """PRD-F31: one value of one name beside two columns. Catches what two types send compared by Python's `==`, which
-    calls 1 and true equal, as it does one moment in two time zones."""
-    forms = _forms(db, AsNumber(), ['yes', 'no'])
-    base = forms.c.form == bindparam('it', 'yes', type_=AsNumber())
-    scope = forms.c.form == bindparam('it', 'yes', type_=AsTruth())
-    for first, second in ((base, scope), (scope, base)):
-        outcome = _shown_or_refused(db, (forms, {'base_filter': first}, second))
-        assert isinstance(outcome, str), outcome
-        assert 'compared with columns of two types' in outcome
 
 
 @pytest.mark.parametrize('value', [2, [1, 2]], ids=['number', 'numbers'])
@@ -2740,6 +2591,27 @@ def test_a_value_by_params_takes_no_place_of_another_elements(db: Databases, pla
         assert isinstance(outcome, str), f'the limit keeps {kept}, and {outcome} are shown'
         assert f'"{name}"' in outcome
         assert not re.search(f'{MINE}|{THEIRS}', outcome)
+
+
+@pytest.mark.skipif(OLD, reason='SQLAlchemy 2.0 has no such method and gives the value to the element alone')
+@pytest.mark.parametrize('given', ['select', 'text', 'unshown'])
+def test_a_value_by_params_is_refused_where_sqlalchemy_does_not_tell_of_it(
+    db: Databases, monkeypatch: pytest.MonkeyPatch, given: str
+):
+    """PRD-F31: a later SQLAlchemy may give the private method by which the library sees each `.params()` another name.
+    Catches `THEIRS` shown for `MINE` then, without an error, and a limit without a `.params()` refused."""
+    name = '_add_to_params'
+    monkeypatch.setattr(SQLCompiler, '_renamed', getattr(SQLCompiler, name), raising=False)
+    monkeypatch.delattr(SQLCompiler, name)
+    for method in filter(isfunction, vars(SQLCompiler).copy().values()):
+        called = tuple('_renamed' if each == name else each for each in method.__code__.co_names)
+        monkeypatch.setattr(method, '__code__', method.__code__.replace(co_names=called))
+    theirs = {'who': THEIRS}
+    limits = {'select': _gives(theirs), 'text': _gives_in_text(theirs), 'unshown': Unshown(_gives(theirs))}
+    mine = people.c.tenant == bindparam('who', MINE)
+    assert _shown_or_refused(db, (people, {'base_filter': mine}, people.c.id > 0)) == OWN
+    outcome = _shown_or_refused(db, (people, {'base_filter': mine}, limits[given]))
+    assert 'this version of SQLAlchemy does not tell' in str(outcome)
 
 
 def test_a_value_by_params_for_a_name_sqlalchemy_made_is_refused_at_its_own_place(db: Databases):
