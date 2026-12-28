@@ -1379,13 +1379,20 @@ the app wrote it in, for which SQLAlchemy sends one; a named value that is given
 boolean in place of a condition; SQL text that closes a parenthesis it does not open; a subquery of one limit over a
 table that the other joins to the source, or any subquery in a construct of the app's beside such a join; beside a
 joined child table or a full-text pair that joins a table no limit joins, a table that a limit joins to the source
-where any limit holds a subquery, SQL text or a construct of the app's. Through asyncpg, which sends the last and the
-first day of Python (`date.max`, `datetime.max`, `date.min`, `datetime.min`) as `infinity` and `-infinity`, so does one
-of them wherever it stands, as a value or in SQL text, in a limit, the source, a child table's source or the condition of a full-text
-pair, but for a few comparisons of a column that answer alike for a row that holds the day itself and one that holds
-infinity. A comparison that can only miss the rows of the day itself (`==`, `in_()`, `>=` the last day, `<=` the first) passes with one WARNING for each argument, `datatables_limit_misses_the_last_day`, where it is `base_filter` or `scope` or a part of it joined by AND and OR alone, with no SQL text in that limit or the source, as which SQLAlchemy's own `*` and `1` in `exists()` and `count(*)` count too. A type or a construct of the app's is asked for
+where any limit holds a subquery, SQL text or a construct of the app's.
+A type or a construct of the app's is asked for
 its SQL for the request's own database alone, once it is connected. What the app's own SQL means besides, the library
 does not judge.
+
+Through asyncpg, which sends the last and the first day of Python (`date.max`, `datetime.max`, `date.min`,
+`datetime.min`) as `infinity` and `-infinity`, a row may hold either of the two. A limit there raises `SchemaError` where
+a part of it that holds such a day can show a row that the plain reading of the day hides, or where the library cannot
+tell; the message says what to write. The comparisons of a column that cannot show one pass. One that can only miss
+rows (`==`, `in_()`, `>=` the last day, `<=` the first) passes with one WARNING for each table and argument,
+`datatables_limit_by_the_last_day`. In a source of the app's the comparisons of a column that show too many are refused,
+and any other use of the day gets the WARNING; so does the day in SQL text, which is never refused.
+[The page on databases](databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity) lists what passes, what is refused and
+what is not detected.
 
 One of no conditions raises `SchemaError` too, wherever it stands in a scope or a base filter: on SQL an `or_()`, on
 OpenSearch a `bool` query that asks for one of an empty `should`. No row meets it, but the database reads it as no

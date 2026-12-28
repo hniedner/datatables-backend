@@ -106,7 +106,7 @@ from ._sqlalchemy.inside import seen_inside
 from ._sqlalchemy.joined_limits import grouped
 from ._sqlalchemy.joined_limits import set_apart
 from ._sqlalchemy.known import unknown_part
-from ._sqlalchemy.last_day import Missed
+from ._sqlalchemy.last_day import ToldOfTheLastDay
 from ._sqlalchemy.last_day import refuse_the_last_day
 from ._sqlalchemy.limits import check_limit
 from ._sqlalchemy.limits import joined_by
@@ -494,7 +494,7 @@ class SQLTable:
         self._child_text: ChildText | None = _check_child_text(child_text, full_text_search, self._tie_breakers[0])
         _check_text_limits(self._joined, self._child_text, self._full_text)
         #: The row fields of a search by meaning, the distance and the nearest child's columns (#602), None for none
-        self._missed: Missed = Missed(called(source))
+        self._told: ToldOfTheLastDay = ToldOfTheLastDay(called(source))
         self._shown: Shown | None = _shown_of(self._columns, self._vector_search, self._child)
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
@@ -1221,17 +1221,16 @@ class SQLTable:
         refuse_a_table_tied(
             given, self._source, dialect
         )  # for which SQLAlchemy writes the subqueries, so the names first
-        refuse_the_last_day(self._app_conditions(given), dialect, self._missed)
+        refuse_the_last_day(self._app_conditions(given), own, dialect, self._told)
         return limits
 
-    def _app_conditions(self, limits: Mapping[str, Limit | None]) -> Iterator[tuple[str, Select[int], Limit | None]]:
-        """Each place in which the app decides what rows there are, by its argument's name: the sources first, as every
-        other statement here holds the table's. A base filter and a scope stand beside the statement they go under."""
-        yield from ((name, select(literal(1)).select_from(source), None) for name, source in self._sources())
-        own = select(literal(1)).select_from(self._source)
-        yield from ((name, own, limit) for name, limit in _given(limits))
+    def _app_conditions(self, limits: Mapping[str, Limit | None]) -> Iterator[tuple[str, Limit | FromClause]]:
+        """Each place in which the app decides what rows there are, by its argument's name: the sources and the
+        limits."""
+        yield from self._sources()
+        yield from _given(limits)
         if self._full_text is not None:
-            yield 'full_text_search', own.where(self._full_text[0]), None
+            yield 'full_text_search', self._full_text[0]
 
     def _sources(self) -> Iterator[tuple[str, FromClause]]:
         yield 'source', self._source
