@@ -12,6 +12,8 @@ from collections.abc import Callable
 from datetime import UTC
 from datetime import date
 from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
 from datetime import tzinfo
 import logging
 import operator
@@ -35,6 +37,7 @@ from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import TypeDecorator
 from sqlalchemy import and_
+from sqlalchemy import bindparam
 from sqlalchemy import case
 from sqlalchemy import cast
 from sqlalchemy import event
@@ -53,6 +56,7 @@ from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.ext.compiler import compiles
@@ -277,6 +281,16 @@ ANSWERED: dict[str, tuple[Callable[[Any], Any], list[int]]] = {
         [4],
     ),
     'at_tz <= last': (lambda c: c.at_tz <= LAST_UTC, [1, 2, 3, 4]),
+    'at_tz <= the last moment in a zone': (
+        lambda c: c.at_tz <= datetime(9999, 12, 31, 18, 59, 59, 999999, timezone(timedelta(hours=-5))),
+        [1, 2, 3, 4],
+    ),
+    'at_tz between(now, the last second)': (
+        lambda c: c.at_tz.between(func.now(), datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)),
+        [4],
+    ),
+    'coalesce >= three days before the end': (lambda c: _open_end(c) >= date(9999, 12, 28), [3, 4, 5]),
+    'coalesce <= three days after the beginning': (lambda c: _open_start(c) <= date(1, 1, 4), [1, 3, 5]),
     'at_tz >= first': (lambda c: c.at_tz >= FIRST_UTC, [1, 2, 3, 4]),
     'at_tz between(moment, last)': (lambda c: c.at_tz.between(datetime(2024, 3, 6, tzinfo=UTC), LAST_UTC), [2, 3, 4]),
     'at_tz between(first, now)': (lambda c: c.at_tz.between(FIRST_UTC, func.now()), [1, 2]),
@@ -359,6 +373,17 @@ NESTED: Forms = {
     'a joined subquery': (_D.id == _ended_docs.c.id, [1, 2]),
     'a joined CTE': (_D.id == select(_D.id).where(_until == END).cte('open_docs').c.id, [3, 4]),
     'nullif': (func.nullif(_until, END).is_not(None), [1, 2]),
+    'coalesce >= two days before the end': (_open_end(_D) >= date(9999, 12, 29), [3, 4, 5]),
+    'coalesce <= two days after the beginning': (_open_start(_D) <= date(1, 1, 3), [1, 3, 5]),
+    'coalesce of three': (func.coalesce(_until, _since, END) >= SIXTH, [2, 3, 4, 5]),
+    'coalesce of a CASE': (func.coalesce(case((_D.id > 1, _until)), END) >= SIXTH, [1, 2, 3, 4, 5]),
+    'coalesce by op': (_open_end(_D).op('<', is_comparison=True)(SIXTH), [1]),
+    'the last day between two columns': (literal(END).between(_since, _until), [3, 4]),
+    'a day between a CASE and a coalesce': (literal(SIXTH).between(case((_D.id > 1, _since)), _open_end(_D)), [2, 3]),
+    'both ends in a list': (_until.in_([END, BEGIN]), [3, 4]),
+    'SQL text for the column': (literal_column('until') <= END, [1, 2, 3, 4]),
+    'at most, by a type that writes SQL around its value': (_until <= literal(END, Wrapped), [1, 2, 3, 4]),
+    'at most, written into the SQL': (_until <= bindparam('written', END, Date, literal_execute=True), [1, 2, 3, 4]),
     'tuple_': (tuple_(_D.id, _until).in_([(3, END), (2, END)]), [3]),
     'op': (_until.op('<', is_comparison=True)(END), [1, 2]),
     'a construct of the app': (Turned(_until <= END), [1, 2]),
@@ -725,6 +750,12 @@ ANSWERED_PLACES: dict[str, tuple[Callable[[], SQLTable], dict[str, Any], str | N
         lambda: _searched(_until == END), {'query_text': 'kiwi'}, 'full_text_search', 'infinity', [3],
     ),
     'right for both': (lambda: _table(_right), {}, None, 'infinity', [1, 2, 3, 4]),
+    'a coalesce beside a column': (
+        lambda: _table(_where(_open_end(_D) > _since)), {}, 'source', 'infinity', [1, 2, 3, 4],
+    ),
+    'right for both at the first day': (
+        lambda: _table(_where(_since >= BEGIN)), {}, None, 'infinity', [1, 2, 3, 4],
+    ),
     'a coalesce right for both': (
         lambda: _table(_where(_open_end(_D) >= SIXTH)), {}, None, 'infinity', [2, 3, 4, 5],
     ),
@@ -1045,3 +1076,35 @@ async def test_a_moment_of_a_zone_without_an_offset_is_answered(async_session: A
     await async_session.run_sync(_store)
     limit = _at > datetime(1, 1, 1, 12, tzinfo=NoOffset())
     assert _ids(await _table().fetch(request('id'), async_session, scope=limit)) == [2, 3, 4]
+
+
+class OnlyWeekdays(TypeDecorator[date]):
+    """A type of the app's that takes no Sunday."""
+
+    impl = Date
+    cache_ok = True
+
+    def process_bind_param(self, value: date | None, dialect: Dialect) -> date | None:
+        if value is not None and value.weekday() > 5:
+            raise ValueError('a Sunday')
+        return value
+
+
+@ON_ASYNCPG
+async def test_a_value_that_its_type_does_not_take_fails_as_it_is_sent(async_session: AsyncSession):
+    """PRD-F31: catches the check raising the type's own error, where SQLAlchemy tells the statement with it."""
+    await async_session.run_sync(_store)
+    with pytest.raises(StatementError, match='a Sunday'):
+        await _table().fetch(request('id'), async_session, scope=_until <= literal(date(2024, 3, 10), OnlyWeekdays))
+
+
+@ON_ASYNCPG
+async def test_a_function_that_gives_a_value_is_not_asked_by_the_check(
+    async_session: AsyncSession, caplog: pytest.LogCaptureFixture
+):
+    """PRD-F31: catches the check asking `bindparam(callable_=...)`, which may give the query another value then. The
+    guide names it as not detected."""
+    await async_session.run_sync(_store, 'infinity')
+    by_function: Any = bindparam('day', callable_=lambda: END, type_=Date())
+    assert _ids(await _table().fetch(request('id'), async_session, scope=_until != by_function)) == [1, 2]
+    assert caplog.records == []
