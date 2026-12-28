@@ -2428,6 +2428,14 @@ def test_a_value_by_params_for_a_name_sqlalchemy_made_is_refused_at_its_own_plac
         assert outcome == (OWN if base is None else []) if OLD else '"tenant_1"' in outcome
 
 
+def test_a_name_sqlalchemy_made_is_refused_beside_a_construct_it_keeps_no_statement_of(db: Databases):
+    """PRD-F31: SQLAlchemy has no cache key for such a statement, whose values stand in what is written alone. Catches
+    `THEIRS` shown for `MINE` where the app gave no value a name."""
+    limit = and_(people.c.tenant == MINE, Unshown(_gives({'tenant_1': THEIRS})))
+    outcome = _shown_or_refused(db, (people, {}, limit))
+    assert outcome == OWN if OLD else '"tenant_1"' in str(outcome)
+
+
 @pytest.mark.parametrize(('name', 'other'), [('param_1', 1), ('param_2', 1), ('dtb_value_1', 1)])
 def test_a_value_by_params_takes_no_place_of_the_librarys_own(db: Databases, name: str, other: int):
     """PRD-F31: SQLAlchemy names the size and the start of a page `param_1` and `param_2`, and the library a searched
