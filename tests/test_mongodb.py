@@ -343,6 +343,38 @@ async def test_a_field_is_sorted_once_by_its_first_entry(mode: str):
 
 
 @MODES
+async def test_an_order_by_more_fields_than_mongodb_sorts_by_is_refused_before_any_call(mode: str):
+    """PRD-C17: MongoDB sorts by at most 32 fields, the unique key among them. An order by 31 columns, or by 32 of which
+    one is the key, is sent; one more is the user's mistake, where the server's own error failed the request, and the message says how
+    many columns to sort by at most."""
+    names = [f'c{place}' for place in range(32)]
+    mongo = MongoTable('people', [Column('id', field='_id'), *map(Column, names)])
+
+    async def ordered(*by: str) -> tuple[object, int]:
+        db = database(mode)
+        order = [{'column': ['id', *names].index(name), 'dir': 'asc'} for name in by]
+        response = await fetch(mongo, request('id', *names, order=order), db)
+        if response.error:
+            assert 'at most 31. Sort' in response.error
+        return response.errorCode, len(db.finds[-1]['sort']) if db.calls else 0
+
+    assert await ordered(*names[:31]) == (None, 32)
+    assert await ordered('id', *names[:31]) == (None, 32)
+    assert await ordered(*names) == ('request_too_large', 0)
+    assert await ordered('id', *names) == ('request_too_large', 0)
+
+
+def test_the_refusal_of_a_long_order_counts_each_field_of_the_unique_key():
+    """PRD-C17: catches an order by 31 columns refused with "at most 31", as a key of two fields takes two places."""
+    names = [f'c{place}' for place in range(31)]
+    mongo = MongoTable('people', [Column('a'), Column('b'), *map(Column, names)], unique_key=('a', 'b'))
+    order = [{'column': place, 'dir': 'asc'} for place in range(2, 33)]
+    db: Any = database('sync')
+    response = mongo.fetch_sync(request('a', 'b', *names, order=order), db)
+    assert response.error is not None and 'at most 30. Sort' in response.error
+
+
+@MODES
 async def test_all_rows_beyond_the_maximum_are_refused_with_the_counts_and_no_find(mode: str):
     """SPEC-M1.8: more rows than the request's maximum are refused with `page_out_of_range` and the real counts, before
     any `find`. Catches all rows read without a bound."""
@@ -1631,6 +1663,11 @@ async def test_a_word_that_a_request_repeats_is_sent_once():
         await fetch(MongoTable('people', plain), params, db)
         found.append(db.finds[0]['filter'])
     assert found[0] == found[1] == found[2]
+    for text in ('an', 'an an'):
+        db = database('sync')
+        await fetch(MongoTable('people', plain), request(*(each.name for each in plain), search={'value': text}), db)
+        found.append(db.finds[0]['filter'])
+    assert found[3] == found[4]
     hooked = [Column('name', search_value=lambda text: text)]
     db = database('sync')
     await fetch(MongoTable('people', hooked), request('name', search={'value': 'an', 'fixed': [{'term': 'an'}]}), db)

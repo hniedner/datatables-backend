@@ -3,6 +3,7 @@
 It runs on SQLite, or on the database DTB_SQL_URL names, as tests/test_sql.py does, whose table and helpers it uses.
 """
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -341,6 +342,26 @@ async def test_an_apps_mistake_in_a_ranked_list_raises_before_any_statement_and_
         assert 'ranked' in message, message
         assert [name for name in mistake.named if name not in message] == [], message
         assert [word for word in mistake.unsaid if word in message] == [], message
+
+
+class ReadKeys(list[int]):
+    """A list that counts the keys read from it."""
+
+    read = 0
+
+    def __iter__(self) -> Iterator[int]:
+        for key in super().__iter__():
+            self.read += 1
+            yield key
+
+
+def test_a_ranked_list_far_too_long_is_refused_at_its_257th_key(session: Session):
+    """PRD-C17, PRD-F48: whole numbers that share one hash make each further key slower to tell apart: 10,000 of them
+    took 0.67 s before the refusal. Catches the whole list read before it is counted."""
+    keys = ReadKeys(range(1, 10_001))
+    with pytest.raises(ValueError, match='more than 256 different keys'):
+        table.fetch_sync(request(*ALL), session, **ranking(keys))
+    assert keys.read == 257
 
 
 def test_a_ranked_list_of_256_keys_and_their_duplicates_is_answered(session: Session):

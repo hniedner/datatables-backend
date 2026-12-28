@@ -5,6 +5,63 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [2.8.3] - 2026-12-28
+
+**A security release, of fixes alone.** It closes ways in which a limit of yours (`base_filter`, `scope`) could show rows that it is to hide: a value that `.params()` gives in one limit and SQLAlchemy 2.1 sends for another's, one name for two values that only look equal to Python, and limits that are always true. Some limits that ran with 2.8.2 are refused therefore. The list of them comes first, as an app pinned to 2.8 gets this release without asking for it.
+
+**Upgrade impact:** some limits raise `SchemaError` now, and some answers differ: the table that follows lists each, with what to do.
+
+**Security:** with 2.8.2 and earlier a limit could show rows that it is to hide, or two users share a total, in the cases that the table below marks "closes a security hole". An advisory for the shared names comes with this release. Until you upgrade, give each named value of your limits and your source a name of its own.
+
+**The last day there is, 9999-12-31, through asyncpg:** a limit of yours by `date.max`, as `until < date.max`, is answered as before, and can show rows that it is to hide, as with SQLAlchemy alone ([GHSA-5gm9-f46w-397w](https://github.com/hniedner/datatables-backend/security/advisories/GHSA-5gm9-f46w-397w)). New is a WARNING in the log that says what to write, `until < date(9999, 1, 1)`. [The guide](docs/databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity) tells which rows are hit, and where no WARNING comes, as for the day in SQL text.
+
+### What worked with 2.8.2 and is refused or answered differently now
+
+| With 2.8.2 | Now | What to do | Why in a patch |
+| --- | --- | --- | --- |
+| **SQLAlchemy 2.1**, every database: a `.params()` on a `select()` or a `text()` in one place (a limit, the source, a `full_text_search`) gives a value to a name that another place uses with another value: `select(...).params(o=2)` in the `base_filter` replaced the 1 of `docs.c.owner == bindparam('o', 1)` in the `scope`. Or it gives one to a name that SQLAlchemy made, as `owner_1` for `docs.c.owner == 1` | `SchemaError` at a request; also where such a name has its value from a function (`callable_`), and for a `.params()` on a function of your own with `@compiles`, `my_func(bindparam('o')).params(o=2)`, though these were right | a name of its own for each value, and none that ends in an underscore and a number; in a function of your own the value itself | closes a security hole: the rows of the other value were shown |
+| Every database and SQLAlchemy: one name in two places (two limits, a limit and the source) for two values that Python calls equal and the database is sent in two forms: one moment in two time zones, `1` and `True`, also within a JSON (`{'a': 1}` and `{'a': True}`) or a list | `SchemaError` at a request, unless both are of one type and written alike; so also where the two would have been right, as `1` and `1.0`, a UUID that asyncpg read from the database beside Python's `uuid.UUID`, or an object of your own whose `repr()` differs from its equal's | a name of its own for each value, or one `bindparam()` for both | closes a security hole: one was sent for both, and rows that the other hides were shown |
+| PostgreSQL through **asyncpg**: a user's filter, list or search for 9999-12-31 or 0001-01-01 found the rows of one kind alone | it finds the rows that hold the day and those that hold `infinity` or `-infinity` | nothing | corrects a wrong answer |
+| PostgreSQL through **asyncpg**: a search that leaves a word out (`!alpha`) dropped each row that holds `infinity` or `-infinity` | it finds them, where they do not hold the word | nothing | corrects a wrong answer |
+| `scope=literal(1, Boolean)`, which shows every row | `SchemaError` | `None` for no limit | closes a security hole |
+| `MongoTable`: a limit that every document meets, as an `$expr` of `$mergeObjects`, `$arrayToObject`, `$allElementsTrue` of an empty list, `$anyElementTrue` of `[True]` or `$not` of `False`, or a `$jsonSchema` that asks for nothing or for an object | `SchemaError` | `None` for no limit | closes a security hole |
+| A total or a list kept in a shared store, where a limit holds a JSON value and the engine is psycopg's | counted anew once after the upgrade | nothing | closes a security hole: two users could share a total |
+| SQLite: a search, `=` or a list by `12:30:00.000000` found the `Time` that the table shows as `12:30:00` | it finds none | ask for the text that the table shows | corrects a wrong answer |
+| OpenSearch: the order by a number column mapped as `scaled_float`, the usual type of a price, mostly from the greatest down, showed the wrong rows without an error, a fault of the server ([OpenSearch issue 17833](https://github.com/opensearch-project/OpenSearch/issues/17833)) | the right rows: the search asks for the scores too (`track_scores`), by which the server leaves the faulty shortcut out | nothing | corrects a wrong answer |
+| OpenSearch, Elasticsearch: the order by a column with `number='integer'` mixed rows without a value with -2147483648; decimals in the field were ordered by their fractions | rows without a value come below; decimals are ordered as whole numbers; a field mapped as `keyword` is searched twice for each sorted request | declare `number` as the field is mapped | corrects a wrong answer |
+| A filter for a fraction on your own type over an integer, as cents: `= 1.25` found nothing, `> 1.25` nearly every row | what the table shows; where the type raises a `ValueError` for the fraction, `invalid_filter`; an amount too large for the column is `invalid_number` | nothing | corrects a wrong answer |
+| `DjangoTable`: an unreachable MySQL, an expression that the server does not have, or wrong SQL text of a default manager failed when the table was built | it fails at the first request | ask each table once in your tests | building a table asks no server, as the guide says |
+
+### Changed
+
+- PostgreSQL through asyncpg: one WARNING for each table and argument, `datatables_limit_by_the_last_day`, where a `base_filter` or a `scope` holds 9999-12-31 or 0001-01-01 as a value; [where none comes](docs/databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity). No limit is changed or refused for it.
+
+### Fixed
+
+- PostgreSQL through asyncpg: a user's filter for 9999-12-31 or 0001-01-01 finds the rows of that day, whether they hold the day or infinity.
+- PostgreSQL: `=`, `!=`, a list entry and a pane selection work on a column of SQLAlchemy's `Interval`; a text that an address or an enum column cannot hold finds no row also where a `TypeDecorator` of yours stores one, in place of the database's error.
+- A number is held against the range of the type that a variant inside a `TypeDecorator` stores, where that is the wider one.
+- SQL: a filter for a text that a `TypeDecorator` of yours does not take, for which its `process_bind_param` raises `ValueError`, as SQLAlchemy's GUID recipe does of a text that is no UUID, is answered `invalid_filter`. The request failed.
+- SQL: a filter with a fraction on a `TypeDecorator` of yours over an integer, as an amount kept as whole cents, finds what the table shows. `= 1.25` found nothing and `> 1.25` every row, while `> 1` was right. An amount too large for the column is answered `invalid_number`.
+- SQL: a filter for a day works on a `TypeDecorator` of yours that raises for a moment without a time zone, as `TZDateTime` of SQLAlchemy's guide. The request failed. A day or a number that such a type refuses with a `ValueError` is answered `invalid_filter`.
+- `DjangoTable` on PostgreSQL with psycopg 3: a filter for the smallest number of a column's type works.
+- `DjangoTable` on MySQL and MariaDB: a table with an annotation that aggregates, as `Count('orders')`, opened a connection while it was built. In an async app the first request to each new process failed with `SynchronousOnlyOperation`, and with the database down the module could not be imported. No table asks a server while it is built now, on PostgreSQL neither, where an annotation whose SQL turns on the server's version did. **2.8.2 and earlier have this too. Until you upgrade,** build such a table at its first use: a function with `functools.cache` that returns the table, called in the view, in an async view as `await sync_to_async(orders_table)()`. What only the server's answer shows to be impossible, as an annotation of `UUID7` on MySQL, is refused at the first request now, not while the table is built.
+- `DjangoTable`: a QuerySet that compares a count or a window function with an empty list shows no row, in place of Django's `EmptyResultSet`.
+- DuckDB: a `VarInt` column is compared with whole numbers of any length.
+- SQLite: `=`, a list and a search find a `Time` by the text its cell shows, `12:30:00`, and no longer by `12:30:00.000000`.
+- OpenSearch and Elasticsearch: rows without a value sort below -2147483648 on a column declared `number='integer'`. A filter for a day that a `date_nanos` field cannot hold is answered `invalid_date`.
+- MongoDB: an order by more than 32 fields is answered `request_too_large`.
+- PostgreSQL with psycopg 3: what the engine's `json_serializer` makes of a value of your limit is in the key of a cache, so one that writes another value for each user no longer shares a total between them.
+- A `ranked` list of far more than 256 keys is refused at its 257th different key, before the rest is read.
+
+### Known limits
+
+- **A filter for a day on a `TypeDecorator` of yours that calls `astimezone()` on a moment without a zone,** in a process whose zone is not UTC: the day is moved by that zone, as in earlier releases. Let the type raise for such a moment or take it for UTC. [More](docs/databases.md#a-day-on-a-type-of-your-own-over-a-datetime).
+- **A type of yours that shows another value than it takes, with `options=True`,** in earlier releases too. The library gives your type the text that the table shows. A yes/no type that stores `Y` and `N` by `'Y' if value else 'N'` takes the text `false` for true: **a pick of `false`, and `= false`, find the wrong rows, without an error.** Let `process_bind_param` take the shown text: `'Y' if value in (True, 'true') else 'N'`. A type that gives members of a plain `enum.Enum` fails every request once the list has two values: use an `enum.StrEnum`, or SQLAlchemy's own `Enum`. An integer that your type shows as a word is listed and its pick is refused: leave `options=True` out. [More](docs/databases.md#a-type-of-your-own-that-shows-another-value-than-it-takes).
+- An integer type with a narrower variant for a database that has true ranges is held to the wider one, so a filter for a number between the two fails the request.
+- **A number of 27 or more digits, on a `TypeDecorator` of yours over a `Numeric` that rounds to two places with `Decimal.quantize`:** Python raises `decimal.InvalidOperation` in your type, and the request fails, in earlier releases too. Raise a `ValueError` from it in `process_bind_param`, and the filter is answered `invalid_filter`.
+- **A number with more decimal places than the column, on a `TypeDecorator` of yours over a `Numeric`, through asyncpg:** it is rounded on its way, as with SQLAlchemy alone and in every earlier release. On two places a user's filter `= 1.255` finds 1.26 and `> 1.255` misses it; `1.25` is right, and so is every number on a plain `Numeric` column. Where users ask with more places, build the table on a source that reads the column as a plain one: `rows = select(items.c.id, type_coerce(items.c.price, Numeric(12, 2)).label('price')).subquery()`, then `SQLTable(rows, ...)`. [All of it](docs/databases.md#a-number-on-a-type-of-your-own-over-a-numeric-may-be-rounded-on-its-way).
+
 ## [2.8.2] - 2026-12-27
 
 **A security release. Upgrade every version before it.** We checked the whole library for ways to show a user rows, counts or values that are not theirs, and for small requests that cost a lot. This release closes what we

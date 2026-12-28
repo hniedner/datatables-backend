@@ -105,6 +105,10 @@ REQUEST_TOO_LARGE = (
 TOO_LARGE_FOR_THE_CLUSTER = (
     f'The request is too large: it holds more conditions than the search cluster takes. {_FEWER}'
 )
+DAY_NOT_HELD = (
+    'A filter asks for a day outside 1970-01-01 to 2262-04-10, and its date column holds no other. '
+    'Use a day between them.'
+)
 SORT_NOT_OFFERED = 'The table was asked to sort by a column the server does not offer. Sort by another column.'
 FILTER_NOT_OFFERED = 'A filter is on a column the server does not offer. Remove that filter.'
 _HOLDS: Mapping[ColumnType, str] = {
@@ -143,6 +147,7 @@ MISTAKES: Mapping[str, tuple[ErrorCode, int]] = {
     'datatables_value_surplus': ('invalid_filter', 4),  # more values than the condition takes
     'datatables_boolean_unreadable': ('invalid_filter', 4),
     'datatables_uuid_unreadable': ('invalid_filter', 4),  # a value of a SQL `Uuid` column that is no UUID
+    'datatables_value_not_of_its_type': ('invalid_filter', 4),  # one that the `TypeDecorator` of a SQL column refuses
     'datatables_page_out_of_range': ('page_out_of_range', 5),
     'datatables_all_rows_refused': ('page_out_of_range', 5),  # more rows match than `length` -1 is answered with
 }

@@ -9,6 +9,7 @@ from dataclasses import replace
 from datetime import UTC
 from datetime import date
 from datetime import datetime
+from datetime import timedelta
 from decimal import Decimal
 import ipaddress
 import math
@@ -25,6 +26,7 @@ from sqlalchemy import DateTime
 from sqlalchemy import Enum
 from sqlalchemy import Float
 from sqlalchemy import Integer
+from sqlalchemy import Interval
 from sqlalchemy import Numeric
 from sqlalchemy import String
 from sqlalchemy import Time
@@ -71,16 +73,22 @@ from .._plan import filter_needs
 from .._plan import folds
 from .._plan import mistake
 from .._plan import without_trailing_zeros
+from .converted import AsStored
+from .converted import takes_no_plain_moment
+from .converted import whole_beside
 from .functions import DayStart
 from .functions import cast_text
 from .functions import day_text
+from .functions import has_uuids
 from .functions import number_text
 from .functions import utc
 from .functions import utc_midnight
+from .sent import bound_by_the_app
 from .stored import Expr
 from .stored import integer_range
 from .stored import is_integer
 from .stored import python_type_of
+from .stored import stored_on
 from .stored import stored_type
 
 if TYPE_CHECKING:
@@ -88,6 +96,7 @@ if TYPE_CHECKING:
 
     from ..columns import Column
     from ..columns import ColumnType
+    from ..protocol import InvalidFilterError
 
 #: A number as a column compares it (``_number``): a Python value, or a bound parameter that carries its own type
 type _Compared = int | float | Decimal | Expr
@@ -167,7 +176,7 @@ def _values_condition(node: AnyEquals | AnyOneOf, column: Expr, dialect: Dialect
 
 def _contains_condition(node: Contains, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     pattern = f'%{_escape_like(node.value, dialect)}%'
-    sql_type = stored_type(column)
+    sql_type = _day_type(column, dialect)
     if isinstance(sql_type, Date | DateTime):
         return day_text(utc(column) if _aware(sql_type) else column).ilike(pattern, escape='\\')
     return _text(column).ilike(pattern, escape='\\')
@@ -181,7 +190,7 @@ def _part_condition(node: Part, column: Expr, dialect: Dialect) -> ColumnElement
 
 def _equals_condition(node: AnyEquals, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     if node.type == 'number':
-        if _left_out(column, node.value):
+        if _left_out(column, node.value, node.column, dialect):
             return false()
         return column == _number(column, node.value, node.column, dialect, listed=False)
     if node.type == 'boolean':
@@ -215,48 +224,67 @@ def _listed(node: AnyOneOf, column: Expr, dialect: Dialect) -> list[ColumnElemen
         return [_texts_in(node, column, dialect)]
     if node.type == 'boolean':
         return [column.in_([_boolean(column, value) for value in node.values])]
-    return _dates_in(node, column)
+    return _dates_in(node, column, dialect)
 
 
 def _range_condition(node: Range | Days, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     match node:
         case Range():
             several = node.lower is not None and node.upper is not None  # the two values of a `between`
-            lower, upper = _whole_bounds(node, column)
+            lower, upper = _whole_bounds(node, column, dialect)
             return _between(
                 column,
                 replace(node, lower=lower, upper=upper).comparisons(),
                 lambda value: _number(column, value, node.column, dialect, listed=several),
             )
         case Days():
-            return _days(column, node.start, node.end)
+            return _days(column, node.start, node.end, node.column, dialect)
         case _:  # pragma: no cover  # unreachable, as in filter_condition
             assert_never(node)
 
 
-def _whole_bounds(node: Range, column: Expr) -> tuple[Bound | None, Bound | None]:
+def _whole_bounds(node: Range, column: Expr, dialect: Dialect) -> tuple[Bound | None, Bound | None]:
     """The bounds of a number range. On a plain integer column a bound with a fraction is the whole number next to it
     inside the range, which every database compares exactly: ``< 7.5`` is ``<= 7`` and ``> 7.5`` is ``>= 8``. A float
     of the fraction may equal a whole number (8.0000000000000000001 is 8.0), and SQL Server's driver refuses a decimal
-    of more than 38 digits. A ``TypeDecorator`` over an integer may convert the number, so it keeps the fraction
-    (``_integer``)."""
-    if not is_integer(column.type):
+    of more than 38 digits. Under a ``TypeDecorator`` it is the whole number stored next to it (``whole_beside``)."""
+    if not is_integer(stored_on(column.type, dialect)):
         return node.lower, node.upper
-    return _inward(node.lower, math.ceil), _inward(node.upper, math.floor)
+    return _inward(node, node.lower, 1, column, dialect), _inward(node, node.upper, 0, column, dialect)
 
 
-def _inward(bound: Bound | None, whole: Callable[[Decimal], int]) -> Bound | None:
-    """``bound``, or the whole number ``whole`` rounds its fraction to, included."""
-    if bound is None or not isinstance(bound.value, Decimal) or not _fraction(bound.value):
-        return bound
-    return Bound(whole(bound.value), True)
+def _inward(node: Range, bound: Bound | None, side: int, column: Expr, dialect: Dialect) -> Bound | None:
+    """What the column stores on that ``side`` of ``bound`` (``_stored_beside``), included unless it is the bound
+    itself."""
+    if bound is None:
+        return None
+    beside = _stored_beside(column, bound.value, node.column, dialect)
+    return Bound(beside[side], bound.included or beside[0] != beside[1])
 
 
-def _left_out(column: Expr, value: object) -> bool:
-    """Whether ``value`` is a number with a fraction on an integer column (also under a ``TypeDecorator``), which no
-    row equals: ``=`` matches nothing and a list leaves it out. Sent, it would be rounded on the way: PostgreSQL's cast
-    to INTEGER makes 31.4 31, and a float makes 8.0000000000000000001 8."""
-    return is_integer(stored_type(column)) and isinstance(value, Decimal) and _fraction(value)
+def _stored_beside(
+    column: Expr, value: int | Decimal, declared: Column, dialect: Dialect
+) -> tuple[int | Decimal, int | Decimal]:
+    """What an integer column stores at or below ``value`` and at or above it; ``value`` itself, which is then compared
+    as a float where it has a fraction (``_integer``), under a type of the app's that converts nothing or does not
+    tell. A fraction that such a type does not take is the user's mistake."""
+    if not isinstance(column.type, TypeDecorator):
+        return math.floor(value), math.ceil(value)
+    try:
+        return whole_beside(column.type, value, dialect) or (value, value)
+    except ValueError:
+        raise _not_taken(declared) from None
+
+
+def _left_out(column: Expr, value: int | Decimal, declared: Column, dialect: Dialect) -> bool:
+    """Whether ``value`` is a number that no row of an integer column equals, as one with a fraction: ``=`` matches
+    nothing and a list leaves it out. Sent, it would be rounded on the way: PostgreSQL's cast to INTEGER makes 31.4 31,
+    and a float makes 8.0000000000000000001 8. A type of the app's may hold it all the same, as 1.25 in cents, or hold
+    no 1500, as one that keeps thousands."""
+    if not is_integer(stored_on(column.type, dialect)):
+        return False
+    below, above = _stored_beside(column, value, declared, dialect)
+    return below != above or _fraction(below)
 
 
 def _number(column: Expr, value: int | Decimal, declared: Column, dialect: Dialect, *, listed: bool) -> _Compared:
@@ -274,20 +302,24 @@ def _number(column: Expr, value: int | Decimal, declared: Column, dialect: Diale
     A number goes as the column compares. To an exact ``Numeric`` column it goes as a ``Decimal`` with every digit
     written but a fraction's trailing zeros, when it has a point or an exponent or lies outside the signed 64-bit range
     that a driver sends a whole number in. A plain integer column never gets a fraction (``_whole_bounds``,
-    ``_left_out``); a ``TypeDecorator`` over an integer gets a range bound with one as the nearest float. A whole number
-    written with a point (``8.0``) goes to an integer column as that whole number.
+    ``_left_out``); under a ``TypeDecorator`` that converts it, it goes as what the type stores for it (``AsStored``),
+    under any other a range bound with one goes as the nearest float. A whole number written with a point (``8.0``) goes
+    to an integer column as that whole number.
     To any other column (a ``Float``, an expression without a type) it goes as the nearest float, which holds every
     number a request may carry (at most 255 characters, below 1.8e308).
 
     The reason names ``declared`` and the bounds, which are the column's, not the user's; ``listed`` says the value is
     one of several (a list, or the two of a ``between``), as for ``parse_number``."""
-    sql_type = stored_type(column)
+    sql_type = stored_on(column.type, dialect)
     needed = filter_needs(declared, 'number', listed=listed)
     if is_integer(sql_type):
         return _integer(column, value, needed, declared, dialect)
     if isinstance(sql_type, Numeric) and not isinstance(sql_type, Float):  # a Float is a Numeric in SQLAlchemy 2.0
-        return _exact_number(column, value, needed, declared, dialect)
+        compared = _exact_number(column, value, needed, declared, dialect)
+        _refuse_unless_taken(declared, column.type, compared, dialect)
+        return compared
     bound = value if _in_64_bits(value) else float(value)
+    _refuse_unless_taken(declared, column.type, bound, dialect)
     return _oracle_number(bound, sql_type, needed, declared, dialect)
 
 
@@ -341,16 +373,45 @@ def _check_oracle_number(value: float | Decimal, needed: str, declared: Column) 
 
 def _integer(column: Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> _Compared:
     """``value`` for an integer column: a whole number must lie in the column's range (``_number`` says how)."""
+    beside = _beside(column, value, dialect)
+    if beside is not None:
+        return _stored(column, beside[0], needed, declared, dialect)
     # Only a bound of a range under a TypeDecorator has a fraction here (`_whole_bounds`, `_left_out`). It is bound
     # as a float of its own: as the decorator's type, psycopg 3 and asyncpg would cast it to the impl's INTEGER,
     # which rounds 7.5 to 8
     if _fraction(value):
         return literal(_oracle_number(float(value), stored_type(column), needed, declared, dialect), Float())
-    number = int(value)  # 8.0 is the whole number 8
-    low, high = integer_range(stored_type(column))
+    _refuse_unless_taken(declared, column.type, int(value), dialect)
+    return _in_range(column, int(value), needed, declared, dialect)  # 8.0 is the whole number 8
+
+
+def _in_range(column: Expr, number: int, needed: str, declared: Column, dialect: Dialect) -> _Compared:
+    low, high = integer_range(stored_on(column.type, dialect))
     if not low <= number <= high:
         raise mistake('datatables_number_out_of_range', f'{needed} between {low} and {high}.', declared)
-    return number
+    return _duckdb_varint(column, number) if dialect.name == 'duckdb' and not _in_64_bits(number) else number
+
+
+def _beside(column: Expr, value: int | Decimal, dialect: Dialect) -> tuple[AsStored, AsStored] | None:
+    return (value, value) if isinstance(value, AsStored) else whole_beside(column.type, value, dialect)
+
+
+def _stored(column: Expr, number: AsStored, needed: str, declared: Column, dialect: Dialect) -> Expr:
+    """``number``, which a type of the app's made, as the integer column under it stores it, if that holds it."""
+    kind = stored_on(column.type, dialect)
+    low, high = integer_range(kind)
+    if not low <= number <= high:
+        raise mistake('datatables_number_out_of_range', f'{needed} that the column can hold.', declared)
+    return literal(int(number), kind)
+
+
+def _duckdb_varint(column: Expr, number: int) -> _Compared:
+    """``number``, wider than 64 bits, for a DuckDB integer column: for a ``VARINT``, which holds whole numbers of any
+    length, as a cast of its text, since the driver binds at most 128 bits (MEASURED, DuckDB 2.0.1); for a narrower
+    type, and under a ``TypeDecorator``, which converts what it is given, as it is."""
+    if type(column.type).__name__ != 'VarInt':
+        return number
+    return sql_cast(literal(str(number), String()), column.type)
 
 
 def _fraction(value: int | Decimal) -> bool:
@@ -439,9 +500,7 @@ def empty_condition(column: Expr, declared: ColumnType, dialect: Dialect) -> Col
 
     The empty string is compared with what is stored, not sent through a ``TypeDecorator``, whose conversion is
     written for the values of its column and may refuse ``''``."""
-    stored: TypeEngine[object] = column.type
-    while isinstance(stored, TypeDecorator):
-        stored = stored.load_dialect_impl(dialect)
+    stored = stored_on(column.type, dialect)
     # Oracle stores '' as no value, and `= ''` is never true there
     if not _holds_empty_text(stored, declared) or dialect.name == 'oracle':
         return column.is_(None)
@@ -496,8 +555,8 @@ def _folds(declared: Column, column: Expr) -> bool:
 
 
 #: The SQL types of a column that holds no text and has no conversion of its own: a number, a boolean, a date or a time,
-#: a PostgreSQL ``INTERVAL`` (SQLAlchemy's ``Interval`` is a ``TypeDecorator``)
-_NO_TEXT = (Integer, Numeric, Boolean, Date, DateTime, Time, INTERVAL)
+#: a PostgreSQL ``INTERVAL``, and SQLAlchemy's ``Interval``, a ``TypeDecorator`` that takes a ``timedelta`` alone
+_NO_TEXT = (Integer, Numeric, Boolean, Date, DateTime, Time, INTERVAL, Interval)
 
 
 #: The SQL types an exact match sends the value to as it is, as any text is one they can hold or a value they read:
@@ -545,22 +604,52 @@ def _as_sent(declared: Column, column: Expr, dialect: Dialect) -> tuple[Expr, Co
         return column, None
     sql_type: TypeEngine[object] = column.type
     labels = _postgresql_labels(sql_type, dialect)
-    if labels is None and not isinstance(sql_type, _SENT_AS_IS) and not _binary(sql_type):
+    if labels is None and not _takes_text(sql_type):
         return cast('Expr', _text(column)), None
     return column, labels
 
 
+class _Converted(Container[object]):
+    """The values that a type of the app's makes one of ``labels`` of."""
+
+    def __init__(self, labels: Container[object], kind: TypeDecorator[object], dialect: Dialect) -> None:
+        self._labels: Container[object] = labels
+        self._kind: TypeDecorator[object] = kind
+        self._dialect: Dialect = dialect
+
+    @override
+    def __contains__(self, value: object) -> bool:
+        try:
+            return bound_by_the_app(self._kind, value, self._dialect) in self._labels
+        except Exception:  # what the app's own refuses is told by ``_typed``
+            return True
+
+
 def _postgresql_labels(sql_type: TypeEngine[object], dialect: Dialect) -> Container[object] | None:
     """The only values a PostgreSQL column of the type ``sql_type`` can match, as ``_as_sent`` says: an ``INET``'s or a
-    ``CIDR``'s addresses, a native enum's labels; None for any, and on any other database."""
+    ``CIDR``'s addresses, a native enum's labels, also where a ``TypeDecorator`` stores one; None for any, and on any
+    other database."""
     if dialect.name != 'postgresql':
         return None
+    labels = _labels_of(stored_on(sql_type, dialect))
+    if labels is None or not isinstance(sql_type, TypeDecorator):
+        return labels
+    return _Converted(labels, sql_type, dialect)
+
+
+def _labels_of(sql_type: TypeEngine[object]) -> Container[object] | None:
     name = type(sql_type).__name__
     if name in {'INET', 'CIDR'}:
         return _Addresses(network=name == 'CIDR')
     if isinstance(sql_type, Enum) and bool(getattr(sql_type, 'native_enum', False)):
         return cast('Enum', sql_type).enums
     return None
+
+
+def _takes_text(sql_type: TypeEngine[object]) -> bool:
+    """Whether an exact match sends a value to a column of this type (``_SENT_AS_IS``, ``_binary``); SQLAlchemy's
+    ``Interval`` is a ``TypeDecorator`` that takes no text."""
+    return _binary(sql_type) or (isinstance(sql_type, _SENT_AS_IS) and not isinstance(sql_type, Interval))
 
 
 def _binary(sql_type: TypeEngine[object]) -> bool:
@@ -586,36 +675,91 @@ def _lower(column: Expr) -> Expr:
     return func.lower(_text(column))
 
 
-def _days(column: Expr, start: date | None, end: date | None) -> ColumnElement[bool]:
+def _days(
+    column: Expr, start: date | None, end: date | None, declared: Column, dialect: Dialect
+) -> ColumnElement[bool]:
     """The column's day lies from ``start``, included, up to ``end``, not included, either of them open, whether it
-    holds dates or datetimes: a datetime is compared with the midnight that begins the day, in UTC where the column
-    carries a zone."""
-    sql_type = stored_type(column)
-
-    def at(day: date) -> date | DayStart:
-        if not isinstance(sql_type, DateTime):
-            return day
-        midnight = datetime(day.year, day.month, day.day)
-        aware = _aware(sql_type)
-        bound = literal(midnight.replace(tzinfo=UTC) if aware else midnight, column.type)
-        return DayStart(utc_midnight(bound) if aware else bound)
-
+    holds dates or datetimes."""
     parts: list[ColumnElement[bool]] = []
     if start is not None:
-        parts.append(column >= at(start))
+        parts.append(_from_day(column, start, declared, dialect))
     if end is not None:
-        parts.append(column < at(end))
+        parts.append(not_(_from_day(column, end, declared, dialect)))
     return _all_of(column, parts)
 
 
-def _dates_in(node: DateOneOf, column: Expr) -> list[ColumnElement[bool]]:
+#: The days asyncpg sends as PostgreSQL's ``-infinity`` and ``infinity``, which a row holds only where asyncpg stored it
+_ENDS = (date.min, date.max)
+_LAST_BUT_ONE = date.max - timedelta(days=1)
+
+
+def _from_day(column: Expr, day: date, declared: Column, dialect: Dialect) -> ColumnElement[bool]:
+    """The column's day is ``day`` or a later one. A ``Date`` column of the last day there is lies after the day before
+    it, since asyncpg would send that day as ``infinity`` (``_ENDS``)."""
+    if day == date.max and isinstance(_day_type(column, dialect), Date):
+        return column > _LAST_BUT_ONE
+    return column >= _start(column, day, declared, dialect)
+
+
+def _start(column: Expr, day: date, declared: Column, dialect: Dialect) -> date | DayStart:
+    """Where ``day`` begins as the column compares it: its midnight for a datetime, in UTC where the column carries a
+    zone; and on PostgreSQL that of the last day there is for what has no type and may hold a time (``_ENDS``)."""
+    sql_type = _day_type(column, dialect)
+    if isinstance(sql_type, DateTime):
+        return _midnight_of(column, day, declared, dialect)
+    if (day, dialect.name) == (date.max, 'postgresql'):
+        return DayStart(literal(datetime(day.year, day.month, day.day), DateTime()))
+    _refuse_unless_taken(declared, column.type, day, dialect)
+    return day
+
+
+def _midnight_of(column: Expr, day: date, declared: Column, dialect: Dialect) -> DayStart:
+    """The midnight that begins ``day``, in UTC where the datetime ``column`` carries a zone. A type of the app's that
+    takes a moment without a zone is given the bare midnight and says which one it is; for one that raises for it, the
+    midnight is the one that the column stores."""
+    kind, midnight = column.type, datetime(day.year, day.month, day.day)
+    if not isinstance(kind, TypeDecorator):
+        return _bound(column, midnight, declared, dialect, aware=_aware(_day_type(column, dialect)))
+    aware, stored = _aware(stored_type(column)), stored_on(kind, dialect)
+    if aware or not takes_no_plain_moment(kind, midnight, dialect):
+        return _bound(column, midnight, declared, dialect, aware=aware)
+    return (
+        DayStart(literal(midnight, stored))
+        if _is_plain(stored)
+        else _bound(column, midnight, declared, dialect, aware=True)
+    )
+
+
+def _is_plain(stored: TypeEngine[object]) -> bool:
+    return isinstance(stored, DateTime) and not _aware(stored)
+
+
+def _bound(column: Expr, midnight: datetime, declared: Column, dialect: Dialect, *, aware: bool) -> DayStart:
+    if aware:
+        return DayStart(utc_midnight(_given(column, midnight.replace(tzinfo=UTC), declared, dialect)))
+    return DayStart(_given(column, midnight, declared, dialect))
+
+
+def _given(column: Expr, value: datetime, declared: Column, dialect: Dialect) -> Expr:
+    """``value`` as one of the column's own type."""
+    _refuse_unless_taken(declared, column.type, value, dialect)
+    return literal(value, column.type)
+
+
+def _dates_in(node: DateOneOf, column: Expr, dialect: Dialect) -> list[ColumnElement[bool]]:
     """The row's day is one of the list's days. A column whose SQL type is a ``Date`` holds a day and nothing else, so
-    its days are one IN list. A column of any other type, a datetime or one only declared a date, may hold a time, so
-    each entry gets the day's two bounds, as ``=`` gives it: two parameters each, which PRD-F38's bounds keep within
-    every database's limit (PRD-C17)."""
-    if isinstance(stored_type(column), Date):
-        return [column.in_(node.values)]
-    return [_days(column, *day_bounds(day)) for day in node.values]
+    its days are one IN list, but for the first and the last there is (``_ENDS``). Each of these, and each day of a
+    column of any other type, a datetime or one only declared a date, which may hold a time, gets the day's two bounds,
+    as ``=`` gives it: two parameters each, which PRD-F38's bounds keep within every database's limit (PRD-C17)."""
+    held = _listed_as_days(column, node.values, dialect)
+    for day in held:
+        _refuse_unless_taken(node.column, column.type, day, dialect)
+    ranges = [_days(column, *day_bounds(day), node.column, dialect) for day in node.values if day not in held]
+    return [column.in_(held), *ranges] if held else ranges
+
+
+def _listed_as_days(column: Expr, days: Sequence[date], dialect: Dialect) -> list[date]:
+    return [day for day in days if day not in _ENDS] if isinstance(_day_type(column, dialect), Date) else []
 
 
 def _numbers_in(node: NumberOneOf, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
@@ -625,7 +769,7 @@ def _numbers_in(node: NumberOneOf, column: Expr, dialect: Dialect) -> ColumnElem
     held = [
         _number(column, value, node.column, dialect, listed=True)
         for value in node.values
-        if not _left_out(column, value)
+        if not _left_out(column, value, node.column, dialect)
     ]
     return column.in_([typed_number(column, value) for value in held]) if held else false()
 
@@ -653,11 +797,11 @@ def _sent(
     (``_typed``): those of ``values`` that can match."""
     compared, labels = _as_sent(declared, column, dialect)
     return compared, [
-        _typed(declared, column, value, listed=listed) for value in values if labels is None or value in labels
+        _typed(declared, column, value, dialect, listed=listed) for value in values if labels is None or value in labels
     ]
 
 
-def _typed(declared: Column, column: Expr, value: object, *, listed: bool) -> object:
+def _typed(declared: Column, column: Expr, value: object, dialect: Dialect, *, listed: bool) -> object:
     """``value`` of an exact match as a ``Uuid`` column's type takes it (#517): the ``uuid.UUID`` it reads as, or
     that UUID's text where the type takes text (``as_uuid=False``), so a UUID in any case and spelling Python's
     ``uuid`` reads is compared as the one UUID. Sent as text, it fails the query where the type stores 32 hex digits
@@ -665,17 +809,47 @@ def _typed(declared: Column, column: Expr, value: object, *, listed: bool) -> ob
     result, go as sent (PRD-D15).
 
     Raises:
-        InvalidFilterError: the value is no UUID: no row holds it, and a database's own UUID type fails the query on
-            it.
+        InvalidFilterError: the value is no UUID, or none that a type of the app's takes: no row holds it, and the
+            query fails on it.
     """
     sql_type = column.type
     if declared.search_value is not None or not isinstance(value, str):
         return value
-    if _binary(sql_type):
-        return value.encode()
-    if not isinstance(sql_type, Uuid):
-        return value
-    return _read_uuid(declared, value, as_uuid=sql_type.as_uuid, listed=listed)
+    if isinstance(sql_type, Uuid):
+        return _read_uuid(declared, value, as_uuid=sql_type.as_uuid, listed=listed)
+    _refuse_unless_taken(declared, sql_type, value, dialect)
+    return value.encode() if _binary(sql_type) else value
+
+
+def _refuse_unless_taken(declared: Column, kind: TypeEngine[object], value: object, dialect: Dialect) -> None:
+    if isinstance(kind, TypeDecorator) and not _is_taken(kind, value, dialect):
+        raise _not_taken(declared)
+
+
+def _not_taken(declared: Column) -> InvalidFilterError:
+    fix = 'holds a value that the column cannot hold. Write it as the table shows it.'
+    return mistake('datatables_value_not_of_its_type', f'The filter on "{declared.name}" {fix}', declared)
+
+
+def _is_taken(kind: TypeDecorator[object], value: object, dialect: Dialect) -> bool:
+    """Whether a type of the app's takes ``value``, which it tells by a ``ValueError``, as SQLAlchemy's GUID recipe does
+    of a text that is no UUID; and whether what it makes of it is a UUID where a ``Uuid`` fails on another text
+    (``_asks_for_a_uuid``). Any other error is the app's own, and is raised as SQLAlchemy sends the value."""
+    try:
+        made = bound_by_the_app(kind, value, dialect)
+        if isinstance(made, str) and _asks_for_a_uuid(stored_on(kind, dialect), dialect):
+            _ = uuid.UUID(made)
+    except ValueError:
+        return False
+    except Exception:
+        return True
+    return True
+
+
+def _asks_for_a_uuid(stored: TypeEngine[object], dialect: Dialect) -> bool:
+    """Whether a text that is no UUID fails the request on a ``Uuid``: where SQLAlchemy takes a ``uuid.UUID`` alone, or
+    the column is of the database's own UUID type. Elsewhere it is compared with the stored digits, and equals none."""
+    return has_uuids(stored, dialect) or (isinstance(stored, Uuid) and stored.as_uuid)
 
 
 def _read_uuid(declared: Column, value: str, *, as_uuid: bool, listed: bool) -> uuid.UUID | str:
@@ -691,6 +865,13 @@ def _read_uuid(declared: Column, value: str, *, as_uuid: bool, listed: bool) -> 
 
 #: The UUID a refusal shows as an example: RFC 4122's own
 _A_UUID = 'f81d4fae-7dec-11d0-a765-00a0c91e6bf6'
+
+
+def _day_type(column: Expr, dialect: Dialect) -> TypeEngine[object]:
+    """What the column stores on ``dialect``, or what it stores by default where that is no day: a type of the app's may
+    keep a moment as a text or a number on some databases, and takes a moment there too."""
+    stored = stored_on(column.type, dialect)
+    return stored if isinstance(stored, Date | DateTime) else stored_type(column)
 
 
 def _aware(sql_type: TypeEngine[object]) -> bool:

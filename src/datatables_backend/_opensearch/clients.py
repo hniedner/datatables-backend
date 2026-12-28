@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 import inspect
 import logging
+import re
 from typing import Protocol
 from typing import TypedDict
 from typing import cast
@@ -211,6 +212,18 @@ def too_many_clauses(error: Exception) -> bool:
     OpenSearch 2 says so with a 500."""
     told = repr(error)
     return 'too many nested clauses' in told or (bad_request(error) and 'maxClauseCount' in told)
+
+
+#: The day of the reason both engines give for one a ``date_nanos`` field cannot hold (MEASURED on OpenSearch 3.10 and
+#: 2.19, Elasticsearch 9.5 and 8.19)
+_NOT_IN_NANOSECONDS = re.compile(r'date\[(\d{4}-\d\d-\d\d)T[^]]*\][^\[\]]*cannot be stored in nanosecond resolution')
+
+
+def day_not_held(error: Exception) -> str | None:
+    """The day, as ``YYYY-MM-DD``, for which the engine refused the search, since a ``date_nanos`` field holds none
+    outside 1970 to 2262; None for any other error."""
+    found = _NOT_IN_NANOSECONDS.search(repr(error)) if bad_request(error) else None
+    return None if found is None else found[1]
 
 
 def sorts_dates_as_text(error: Exception) -> bool:

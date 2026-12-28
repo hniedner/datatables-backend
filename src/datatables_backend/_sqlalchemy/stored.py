@@ -76,11 +76,20 @@ def as_variant(column: Expr, dialect: Dialect) -> Expr:
     recipe for a key SQLite autoincrements, stays 64 bits, and an unsigned type whose variant is signed (a database
     with no unsigned type) stays unsigned. SQLAlchemy keeps the variants in
     ``_variant_mapping`` (2.0 and 2.1), which no public name reads for one dialect."""
-    variants = cast('Mapping[str, TypeEngine[object]]', getattr(column.type, '_variant_mapping', None) or {})
-    variant = variants.get(dialect.name)
+    variant = _variant_of(column.type, dialect)
     if variant is None or _narrows(column.type, variant):
         return column
     return cast('Expr', type_coerce(column, variant))
+
+
+def variant_on(declared: TypeEngine[object], dialect: Dialect) -> TypeEngine[object]:
+    """``declared``, or its variant on ``dialect``."""
+    return _variant_of(declared, dialect) or declared
+
+
+def _variant_of(declared: TypeEngine[object], dialect: Dialect) -> TypeEngine[object] | None:
+    variants = cast('Mapping[str, TypeEngine[object]]', getattr(declared, '_variant_mapping', None) or {})
+    return variants.get(dialect.name)
 
 
 def _narrows(declared: TypeEngine[object], variant: TypeEngine[object]) -> bool:
@@ -98,6 +107,17 @@ def stored_type(column: Expr) -> TypeEngine[object]:
     while isinstance(stored, TypeDecorator) and not isinstance(stored, Interval):
         stored = stored.impl_instance
     return stored
+
+
+def stored_on(declared: TypeEngine[object], dialect: Dialect) -> TypeEngine[object]:
+    """The type ``declared`` stores on ``dialect``, seen through every ``TypeDecorator`` and variant in it, an
+    ``Interval`` as in ``stored_type``. An integer keeps the wider range of the two, as in ``as_variant``."""
+    variant = _variant_of(declared, dialect)
+    if variant is not None and not _narrows(declared, variant):
+        return stored_on(variant, dialect)
+    if isinstance(declared, TypeDecorator) and not isinstance(declared, Interval):
+        return stored_on(cast('TypeEngine[object]', declared.load_dialect_impl(dialect)), dialect)
+    return declared
 
 
 def as_stored(column: Expr) -> Expr:

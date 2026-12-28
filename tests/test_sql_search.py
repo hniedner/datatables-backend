@@ -1,5 +1,5 @@
 """The smart search on the SQL backend through the public API (PRD-F1 to F7, F14, F35): words, phrases, `!`, and the
-bounds of search text.
+bounds of search text. Its last part holds the filters that reach the last day there is (PRD-F24).
 
 The spec statements cited speak of their own four-row fixture; the rows here are the same cases on this table. A
 case that needs a row of its own inserts it into a table of one searchable column, `team`, which a base filter
@@ -7,32 +7,58 @@ limits to the rows the test inserted (ids from 11, named by their position in th
 """
 
 from collections.abc import Callable
+from collections.abc import Iterator
 from collections.abc import Sequence
+from datetime import date
 from datetime import datetime
+from datetime import time as day_time
+from datetime import timedelta
 from decimal import Decimal
+import ipaddress
+import re
 from typing import Any
+import uuid
 
 import pytest
+from sqlalchemy import CHAR
+from sqlalchemy import BigInteger
+from sqlalchemy import ColumnElement
+from sqlalchemy import Date
 from sqlalchemy import DateTime
+from sqlalchemy import Enum
 from sqlalchemy import Float
+from sqlalchemy import FromClause
 from sqlalchemy import Integer
+from sqlalchemy import Interval
 from sqlalchemy import MetaData
 from sqlalchemy import Numeric
+from sqlalchemy import Select
 from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy import Time
 from sqlalchemy import TypeDecorator
 from sqlalchemy import Uuid
+from sqlalchemy import cast
 from sqlalchemy import create_engine
 from sqlalchemy import event
+from sqlalchemy import func
+from sqlalchemy import literal
 from sqlalchemy import literal_column
 from sqlalchemy import select
+from sqlalchemy import type_coerce
 from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects import mysql
 from sqlalchemy.dialects import oracle
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects import sqlite
 from sqlalchemy.engine import Dialect
+from sqlalchemy.exc import StatementError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import Column as SQLColumn
+from sqlalchemy.types import NullType
+from sqlalchemy.types import TypeEngine
+from sqlalchemy.types import UserDefinedType
 
 from datatables_backend import Column
 from datatables_backend import DTParams
@@ -639,6 +665,15 @@ def test_search_text_over_the_word_bound_is_counted_with_no_column_to_search(ses
     assert refused(response, 'too_many_words')
 
 
+def test_a_day_after_the_last_day_is_answered_before_a_search_box_with_no_column_to_search(session: Session):
+    """PRD-E3: no column to search is a mistake of step 4, so the day of step 3 is answered though it is read
+    last."""
+    unmarked: dict[str, dict[str, Any]] = {name: {'searchable': False} for name in ALL}  # read by the search box only
+    body = {**glob('x'), **criterion('born', '>', '9999-12-31')}
+    response = table.fetch_sync(request(*ALL, flags=unmarked, **body), session)
+    assert refused(response, 'invalid_date')
+
+
 def test_a_trailing_blank_is_part_of_the_text_a_substring_condition_matches(session: Session):
     """SPEC-F11.10 (#263): PRD-F11 matches a substring, so a blank at the end of a stored value counts: `ends` `a`
     finds `a` but not `a `, and `contains` and `ends` a blank find the two values that end in one. SQL Server's LIKE
@@ -977,6 +1012,8 @@ def duckdb_dialect() -> Any:
         (postgresql.dialect, DateTime(timezone=True), "(dtb_test_tags.n AT TIME ZONE 'UTC')"),
         (duckdb_dialect, DateTime(timezone=True), "(dtb_test_tags.n AT TIME ZONE 'UTC')"),
         (oracle.dialect, oracle.TIMESTAMP(timezone=True), 'SYS_EXTRACT_UTC(dtb_test_tags.n)'),
+        # SQLAlchemy creates a `DATE` for this type, which stores no offset to take out
+        (oracle.dialect, DateTime(timezone=True), "to_char(dtb_test_tags.n, 'YYYY-MM-DD')"),
         (mssql.dialect, Float(), "FORMAT(dtb_test_tags.n, 'R', 'en-US')"),
         (oracle.dialect, Float(), "TO_CHAR(dtb_test_tags.n, 'TM9')"),
         (oracle.dialect, Numeric(10, 2), "TO_CHAR(dtb_test_tags.n, 'TM9')"),
@@ -990,6 +1027,7 @@ def duckdb_dialect() -> Any:
         'postgresql-utc-day',
         'duckdb-utc-day',
         'oracle-utc-day',
+        'oracle-date-under-a-zoned-type',
         'mssql-float',
         'oracle-float',
         'oracle-numeric',
@@ -1020,11 +1058,28 @@ def _one_column(sql_type: Any) -> Table:
         (oracle.dialect(), Float(), '1e126', False),
         (oracle.dialect(), Numeric(), '1' * 40, True),
         (oracle.dialect(), Numeric(), '1' * 41, False),
+        (oracle.dialect(), Float(), '1e127', False),
+        (oracle.dialect(), Numeric(), '1e-131', False),
+        (oracle.dialect(), Numeric(), '1e-130', True),
+        (oracle.dialect(), Numeric(), '0', True),
         (oracle.dialect(), oracle.BINARY_DOUBLE(), '1e200', True),
         (mysql.dialect(), Float(), '1e200', True),
         (postgresql.dialect(), Float(), '1e200', True),
     ],
-    ids=['number', 'float', 'too-large', '40-digits', '41-digits', 'binary-double', 'mysql', 'postgresql'],
+    ids=[
+        'number',
+        'float',
+        'too-large',
+        '40-digits',
+        '41-digits',
+        'larger-still',
+        'too-small',
+        'smallest',
+        'zero',
+        'binary-double',
+        'mysql',
+        'postgresql',
+    ],
 )
 def test_only_oracle_refuses_a_number_that_its_number_type_cannot_hold(
     dialect: Dialect, sql_type: Any, value: str, answered: bool
@@ -1056,6 +1111,20 @@ def test_empty_compares_the_empty_string_on_every_database_but_oracle(condition:
     assert ('' in source.values) is compared
 
 
+@pytest.mark.parametrize(
+    ('dialect', 'pattern'),
+    [(oracle.dialect(), '%[a]%'), (mssql.dialect(), '%\\[a]%')],
+    ids=['oracle', 'mssql'],
+)
+def test_a_bracket_is_escaped_in_a_pattern_on_every_database_but_oracle(dialect: Dialect, pattern: str):
+    """PRD-F11, compiled: SQL Server reads `[a]` as a character class unless the bracket is escaped, and Oracle refuses
+    an escape before it (ORA-01424). Catches the bracket escaped for Oracle, where every such search then fails."""
+    source: Any = Compiling(dialect)
+    table = SQLTable(_one_column(String(20)), [Column('id'), Column('n')])
+    assert table.fetch_sync(request('id', 'n', column_search={'n': {'value': '[a]'}}), source).error is None
+    assert pattern in source.values
+
+
 @pytest.mark.parametrize('sql_type', [Float(), None], ids=['a-float', 'no-type'])
 def test_a_column_that_is_not_exact_is_sent_a_float_however_long_the_number(sql_type: Any):
     """SPEC-F25.4, SPEC-F25.12, compiled for SQL Server: its limit of 38 digits is an exact column's. A float column, and
@@ -1068,6 +1137,21 @@ def test_a_column_that_is_not_exact_is_sent_a_float_however_long_the_number(sql_
     assert table.fetch_sync(request('id', 'n', **criterion('n', '=', '1e38')), source).error is None
     assert {type(value) for value in source.values if value == 1e38} == {float}
     assert source.decimals == []
+
+
+def test_a_whole_number_that_no_float_holds_is_found_in_an_expression_without_a_type():
+    """PRD-F25 on SQLite: within 64 bits a whole number is sent as that integer. Catches it sent as the nearest float,
+    which finds the row next to it."""
+    engine = create_engine('sqlite://')
+    numbers = _one_column(Integer)
+    with Session(engine) as database_session:
+        numbers.create(database_session.connection())
+        database_session.execute(numbers.insert(), [{'id': 1, 'n': 2**53}, {'id': 2, 'n': 2**53 + 1}])
+        untyped = select(numbers.c.id, literal_column('n').label('n')).subquery()
+        table = SQLTable(untyped, [Column('id'), Column('n', type='number')])
+        response = table.fetch_sync(request('id', 'n', **criterion('n', '=', str(2**53 + 1))), database_session)
+    engine.dispose()
+    assert ids(response) == [2]
 
 
 def test_the_lowest_whole_number_of_64_bits_is_sent_as_an_integer():
@@ -1128,6 +1212,251 @@ def test_a_type_of_the_apps_over_a_duckdb_decimal_is_given_the_number():
     assert ids(response) == [1]
 
 
+@pytest.mark.parametrize('name', ['AmountInCents', 'WideCents'])
+def test_a_type_of_the_apps_over_a_duckdb_hugeint_is_given_a_number_wider_than_64_bits(name: str):
+    """PRD-D15, PRD-F25 on DuckDB in memory: a `TypeDecorator` converts what it is given, whatever its name. Catches the
+    number cast past it, which finds no row."""
+    datatypes = pytest.importorskip('duckdb_engine.datatypes')
+
+    class Hundredfold(TypeDecorator[int]):
+        impl = datatypes.HugeInteger
+        cache_ok = True
+
+        def process_bind_param(self, value: int | None, dialect: Dialect) -> int | None:
+            return None if value is None else value * 100
+
+    kind: type[TypeDecorator[int]] = type(name, (Hundredfold,), {'cache_ok': True})
+    engine = create_engine('duckdb:///:memory:')
+    amounts = Table(
+        'dtb_test_numbers',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('n', kind()),
+    )
+    with Session(engine) as database_session:
+        amounts.create(database_session.connection())
+        database_session.execute(amounts.insert().values(id=1, n=2**70))
+        table = SQLTable(amounts, [Column('id'), Column('n')])
+        response = table.fetch_sync(request('id', 'n', **criterion('n', '=', str(2**70))), database_session)
+    engine.dispose()
+    assert ids(response) == [1]
+
+
+def test_a_native_enum_that_validates_its_strings_is_sent_only_its_labels():
+    """PRD-F9, compiled for PostgreSQL: a client's text that is no label matches nothing and is not sent. Catches it
+    sent, where the enum's own binder raises and the request fails."""
+    sizes = _one_column(Enum('SMALL', 'LARGE', name='size', validate_strings=True))
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(sizes, [Column('id'), Column('n', fold_case=False)])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '=', 'medium')), source).error is None
+    assert 'medium' not in source.values
+
+
+class DayNumber(UserDefinedType[date]):
+    """A day of the app's, stored as its number."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **_: Any) -> str:
+        return 'INTEGER'
+
+    def bind_processor(self, dialect: Dialect) -> Any:
+        def number(value: date | None) -> int | None:
+            return None if value is None else value.toordinal()
+
+        return number
+
+
+def test_the_last_day_there_is_is_compared_through_a_type_of_the_apps():
+    """PRD-F21 on SQLite: the day a filter asks for goes through the column's own type, the last one too. Catches that
+    day sent past the type, which finds no row."""
+    engine = create_engine('sqlite://')
+    days = _one_column(DayNumber())
+    with Session(engine) as database_session:
+        days.create(database_session.connection())
+        database_session.execute(days.insert(), [{'id': 1, 'n': date(2024, 3, 5)}, {'id': 2, 'n': date.max}])
+        table = SQLTable(days, [Column('id'), Column('n', type='date')])
+        response = table.fetch_sync(request('id', 'n', **criterion('n', '=', '9999-12-31')), database_session)
+    engine.dispose()
+    assert ids(response) == [2]
+
+
+def test_a_duckdb_varint_is_compared_with_a_number_wider_than_the_driver_binds():
+    """PRD-F25 on DuckDB in memory: a `VARINT` holds whole numbers of any length, and DuckDB's driver binds 128 bits.
+    Catches a filter for a longer number, which any client can send, ending in the driver's error, and one compared as
+    a rounded float, which finds the neighbour."""
+    datatypes = pytest.importorskip('duckdb_engine.datatypes')
+    engine = create_engine('duckdb:///:memory:')
+    wide = Table(
+        'dtb_test_numbers',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('n', datatypes.VarInt()),
+    )
+    table = SQLTable(wide, [Column('id'), Column('n')])
+    with Session(engine) as database_session:
+        wide.create(database_session.connection())
+        stored = literal_column(f"'{2**200}'")
+        database_session.execute(wide.insert().values(id=1, n=5))
+        database_session.execute(wide.insert().values(id=2, n=stored))
+        found = {
+            (condition, value): ids(
+                table.fetch_sync(request('id', 'n', **criterion('n', condition, str(value))), database_session)
+            )
+            for condition, value in [
+                ('=', 5),
+                ('=', 2**200),
+                ('=', 2**200 + 1),
+                ('<', 2**200),
+                ('>', -(2**200)),
+                ('>=', 2**128),
+            ]
+        }
+        listed = table.fetch_sync(
+            request('id', 'n', flags=columncontrol_list('n', ['5', str(2**200)])), database_session
+        )
+    engine.dispose()
+    assert list(found.values()) == [[1], [2], [], [1], [1, 2], [2]]
+    assert ids(listed) == [1, 2]
+
+
+def test_an_exact_match_that_keeps_case_on_an_interval_column_compares_its_text():
+    """PRD-D22, compiled for PostgreSQL: undeclared, an interval is a string to a filter, and its `INTERVAL` compares with
+    no text, so the column is compared as its text. Catches a client's text sent beside the interval, which fails the
+    query there."""
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(_one_column(Interval), [Column('id'), Column('n', fold_case=False)])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '=', 'soon')), source).error is None
+    assert [statement for statement in source.statements if 'CAST(dtb_test_tags.n AS VARCHAR) =' in statement]
+
+
+class Guid(TypeDecorator[uuid.UUID]):
+    """The recipe of SQLAlchemy's guide: a `UUID` on PostgreSQL, 32 digits elsewhere."""
+
+    impl = CHAR
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Dialect) -> TypeEngine[Any]:
+        return dialect.type_descriptor(postgresql.UUID() if dialect.name == 'postgresql' else CHAR(32))
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> str | None:
+        if value is None:
+            return None
+        read = value if isinstance(value, uuid.UUID) else uuid.UUID(value)
+        return str(read) if dialect.name == 'postgresql' else read.hex
+
+
+class PlainOverUuid(TypeDecorator[uuid.UUID]):
+    """A type of the app's over a `Uuid`, which converts nothing."""
+
+    impl = Uuid
+    cache_ok = True
+
+
+class OneOfTwo(TypeDecorator[str]):
+    """A type of the app's that takes two texts, over a native enum on PostgreSQL."""
+
+    impl = Enum('small', 'large', name='dtb_test_size')
+    cache_ok = True
+
+    def process_bind_param(self, value: str | None, dialect: Dialect) -> str | None:
+        if value not in ('small', 'large', None):
+            raise ValueError(f'no size {value}')
+        return value
+
+
+@pytest.mark.parametrize('dialect', [sqlite.dialect(), postgresql.dialect()], ids=['sqlite', 'postgresql'])
+@pytest.mark.parametrize('kind', [Guid(), PlainOverUuid(), OneOfTwo()], ids=['guid', 'over-uuid', 'one-of-two'])
+@pytest.mark.parametrize('how', ['=', 'list'])
+def test_a_text_that_a_type_of_the_apps_does_not_take_is_the_users_mistake(kind: Any, dialect: Dialect, how: str):
+    """PRD-F9: a user may write anything into a filter, and `process_bind_param` tells by a `ValueError` that the column
+    holds no such value. Catches the request failing as a fault of the app's, and the value or the type's own words
+    shown."""
+    source: Any = Compiling(dialect)
+    table = SQLTable(_one_column(kind), [Column('id'), Column('n', fold_case=False)])
+    asked = criterion('n', '=', 'junk') if how == '=' else {'column_search': {'n': {'multi_values': ['junk', 'more']}}}
+    response = table.fetch_sync(request('id', 'n', **asked), source)
+    assert response.errorCode == 'invalid_filter'
+    assert '"n"' in str(response.error)
+    assert not re.search('junk|size', str(response.error))
+
+
+class TextOverUuid(TypeDecorator[str]):
+    """A type of the app's over a `Uuid` that it writes and reads as a text."""
+
+    impl = Uuid(as_uuid=False)
+    cache_ok = True
+
+
+def test_a_text_that_is_no_uuid_fails_only_where_the_database_has_uuids():
+    """PRD-F9: on SQLite, which stores digits, it is compared as any text, as in every release before; PostgreSQL would
+    refuse the statement. Catches a filter refused that was answered, and one that fails the request."""
+    engine = create_engine('sqlite://')
+    held = _one_column(TextOverUuid())
+    held.create(engine)
+    table = SQLTable(held, [Column('id'), Column('n', fold_case=False)])
+    with Session(engine) as session:
+        session.execute(held.insert(), [{'id': 1, 'n': 'f81d4fae-7dec-11d0-a765-00a0c91e6bf6'}])
+        for condition, found in (('=', []), ('!=', [1])):
+            assert ids(table.fetch_sync(request('id', 'n', **criterion('n', condition, 'junk')), session)) == found
+    source: Any = Compiling(postgresql.dialect())
+    refused = table.fetch_sync(request('id', 'n', **criterion('n', '!=', 'junk')), source)
+    assert refused.errorCode == 'invalid_filter'
+
+
+def test_a_fault_in_a_type_of_the_apps_is_raised_as_sqlalchemy_raises_it(session: Session):
+    """PRD-F9: only a `ValueError` tells that the value is wrong. Catches a bug of the app's type told to the user as
+    their mistake, which hides it from the app's log."""
+
+    class Faulty(TypeDecorator[str]):
+        impl = String
+        cache_ok = True
+
+        def process_bind_param(self, value: str | None, dialect: Dialect) -> str | None:
+            return {'kiwi': 'kiwi'}[str(value)]
+
+    people = Table(
+        'dtb_test_people', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('name', Faulty())
+    )
+    table = SQLTable(people, [Column('id'), Column('name', fold_case=False)])
+    with pytest.raises(StatementError, match='KeyError'):
+        table.fetch_sync(request('id', 'name', **criterion('name', '=', 'plum')), session)
+
+
+def test_a_text_that_a_type_of_the_apps_takes_is_sent():
+    """PRD-F9: the other half of the refusal above, with the UUID in another spelling."""
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(_one_column(Guid()), [Column('id'), Column('n', fold_case=False)])
+    asked = criterion('n', '=', 'F81D4FAE7DEC11D0A76500A0C91E6BF6')
+    assert table.fetch_sync(request('id', 'n', **asked), source).error is None
+
+
+def test_a_time_on_sqlite_is_found_by_the_text_its_cell_shows():
+    """PRD-F23, PRD-D22: SQLAlchemy stores a `Time` on SQLite as `12:30:00.000000`, and the cell shows `12:30:00`.
+    Catches a whole second that `=` and a list find only as the text nobody sees, and a fraction cut off."""
+    engine = create_engine('sqlite://')
+    shifts = Table(
+        'dtb_test_shifts', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('starts', Time())
+    )
+    table = SQLTable(shifts, [Column('id'), Column('starts')])
+    with Session(engine) as database_session:
+        shifts.create(database_session.connection())
+        times = [day_time(12, 30), day_time(12, 30, 0, 500000), None]
+        database_session.execute(shifts.insert(), [{'id': i, 'starts': at} for i, at in enumerate(times, 1)])
+        shown = [row['starts'] for row in table.fetch_sync(request('id', 'starts'), database_session).to_dict()['data']]
+        found = [
+            ids(table.fetch_sync(request('id', 'starts', **body), database_session))
+            for body in (
+                criterion('starts', '=', shown[0]),
+                criterion('starts', '=', shown[1]),
+                {'flags': columncontrol_list('starts', [shown[0]])},
+                criterion('starts', 'contains', '12:30:00'),
+            )
+        ]
+    engine.dispose()
+    assert (shown, found) == (['12:30:00', '12:30:00.500000', None], [[1], [2], [1], [1, 2]])
+
+
 def test_a_number_past_mysqls_mediumint_is_the_users_mistake():
     """SPEC-F25.20: MySQL's `MEDIUMINT` holds 24 bits. Catches it read as a wider integer, which sends the database a
     number its column cannot hold."""
@@ -1177,3 +1506,477 @@ def test_mysql_and_mariadb_are_sent_a_day_as_the_first_ten_characters_of_its_tex
     source: Any = Compiling(dialect())
     assert table.fetch_sync(request('id', 'born', column_search={'born': {'value': '2024'}}), source).error is None
     assert [statement for statement in source.statements if 'LEFT(CAST(dtb_test_people.born AS CHAR), 10)' in statement]
+
+
+# -- the last day there is, 9999-12-31, however a row stores it (PRD-F24) ---
+
+LAST = '9999-12-31'
+LAST_DAY = date.max
+#: A day as a row stores it, and the day it counts as: `infinity` and a later day, which PostgreSQL alone holds, count as
+#: the last one
+type Stored = tuple[str | None, date | None]
+STORED_DAYS: list[Stored] = [
+    ('0001-01-01', date.min),
+    ('2024-03-05', date(2024, 3, 5)),
+    ('2024-03-06', date(2024, 3, 6)),
+    ('9999-12-30', date(9999, 12, 30)),
+    (LAST, LAST_DAY),
+    ('infinity', LAST_DAY),
+    ('10000-01-05', LAST_DAY),
+    (None, None),
+]
+STORED_TIMES: list[Stored] = [
+    ('2024-03-05 13:00:00', date(2024, 3, 5)),
+    ('2024-03-06 00:00:00', date(2024, 3, 6)),
+    ('9999-12-30 23:30:00', date(9999, 12, 30)),
+    ('9999-12-31 00:00:00', LAST_DAY),
+    ('9999-12-31 18:30:00', LAST_DAY),
+    ('infinity', LAST_DAY),
+    ('10000-01-05 00:00:00', LAST_DAY),
+    (None, None),
+]
+#: Days the driver under test stores itself
+OWN_DAYS = [date.min, date(2024, 3, 5), date(2024, 3, 6), date(9999, 12, 30), date.max, None]
+#: What a filter finds, by the day a row counts as; None is a row without a value
+type Finds = Callable[[date | None], bool]
+
+
+def _until(condition: str, *values: str) -> dict[str, Any]:
+    return criterion('until', condition, *values)
+
+
+def _listed(*values: str) -> dict[str, Any]:
+    return {'column_search': {'until': {'multi_values': list(values)}}}
+
+
+def _pane(*values: str) -> dict[str, Any]:
+    return {'searchPanes': {'until': list(values)}}
+
+
+def _any_of(*days: date | None) -> Finds:
+    return lambda day: day in days
+
+
+def _valued(finds: Callable[[date], bool]) -> Finds:
+    """A condition that leaves out a row without a value."""
+    return lambda day: day is not None and finds(day)
+
+
+def _negative(finds: Callable[[date], bool]) -> Finds:
+    """A negative condition, which finds a row without a value."""
+    return lambda day: day is None or not finds(day)
+
+
+#: Each filter that reaches the last day, or the one before it (whose end is the last day), and two of ordinary days
+LAST_DAY_FILTERS: dict[str, tuple[dict[str, Any], Finds]] = {
+    '=': (_until('=', LAST), _any_of(LAST_DAY)),
+    '!=': (_until('!=', LAST), _negative(lambda day: day == LAST_DAY)),
+    '<': (_until('<', LAST), _valued(lambda day: day < LAST_DAY)),
+    '<=': (_until('<=', LAST), _valued(lambda _: True)),
+    '>=': (_until('>=', LAST), _any_of(LAST_DAY)),
+    'between': (_until('between', '2024-03-06', LAST), _valued(lambda day: day >= date(2024, 3, 6))),
+    'between it and it': (_until('between', LAST, LAST), _any_of(LAST_DAY)),
+    '!between': (_until('!between', '2024-03-06', LAST), _negative(lambda day: day >= date(2024, 3, 6))),
+    'contains the year': (_until('contains', '9999'), _valued(lambda day: day.year == 9999)),
+    'contains the day': (_until('contains', LAST), _any_of(LAST_DAY)),
+    '!contains the day': (_until('!contains', LAST), _negative(lambda day: day == LAST_DAY)),
+    '= the day before': (_until('=', '9999-12-30'), _any_of(date(9999, 12, 30))),
+    '!= the day before': (_until('!=', '9999-12-30'), _negative(lambda day: day == date(9999, 12, 30))),
+    '<= the day before': (_until('<=', '9999-12-30'), _valued(lambda day: day < LAST_DAY)),
+    '> the day before': (_until('>', '9999-12-30'), _any_of(LAST_DAY)),
+    'between to the day before': (
+        _until('between', '2024-03-06', '9999-12-30'),
+        _valued(lambda day: date(2024, 3, 6) <= day < LAST_DAY),
+    ),
+    'list': (_listed(LAST), _any_of(LAST_DAY)),
+    'list with others': (
+        _listed('2024-03-05', LAST, '9999-12-30'),
+        _any_of(date(2024, 3, 5), date(9999, 12, 30), LAST_DAY),
+    ),
+    'list with empty': (_listed('', LAST), _any_of(None, LAST_DAY)),
+    'list with others and empty': (_listed(LAST, '', '2024-03-05'), _any_of(None, date(2024, 3, 5), LAST_DAY)),
+    'list without it': (_listed('2024-03-05', '9999-12-30'), _any_of(date(2024, 3, 5), date(9999, 12, 30))),
+    'columncontrol list': ({'flags': columncontrol_list('until', [LAST])}, _any_of(LAST_DAY)),
+    'pane': (_pane(LAST), _any_of(LAST_DAY)),
+    'pane with others': (_pane('2024-03-05', LAST), _any_of(date(2024, 3, 5), LAST_DAY)),
+    'pane with empty': (_pane(LAST, ''), _any_of(None, LAST_DAY)),
+    '= an ordinary day': (_until('=', '2024-03-05'), _any_of(date(2024, 3, 5))),
+    '> an ordinary day': (_until('>', '2024-03-05'), _valued(lambda day: day > date(2024, 3, 5))),
+}
+#: The first day there is, whose stored form asyncpg changes too (`-infinity`)
+FIRST_DAY_FILTERS: dict[str, tuple[dict[str, Any], Finds]] = {
+    '= the first': (_until('=', '0001-01-01'), _any_of(date.min)),
+    '!= the first': (_until('!=', '0001-01-01'), _negative(lambda day: day == date.min)),
+    '< the first': (_until('<', '0001-01-01'), _any_of()),
+    '>= the first': (_until('>=', '0001-01-01'), _valued(lambda _: True)),
+    'list with the first': (_listed('0001-01-01', '2024-03-05'), _any_of(date.min, date(2024, 3, 5))),
+    'searched, the first': ({'column_search': {'until': {'value': '0001-01'}}}, _any_of(date.min)),
+}
+#: A search of the day's text, as the cell shows it
+SEARCHED: dict[str, tuple[dict[str, Any], Finds]] = {
+    'searched, the year': ({'column_search': {'until': {'value': '9999'}}}, _valued(lambda day: day.year == 9999)),
+    'searched, the day': ({'column_search': {'until': {'value': LAST}}}, _any_of(LAST_DAY)),
+    'searched, everywhere': ({'search': {'value': LAST}}, _any_of(LAST_DAY)),
+    'searched, an ordinary day': ({'column_search': {'until': {'value': '2024-03-05'}}}, _any_of(date(2024, 3, 5))),
+}
+
+
+class Kept(TypeDecorator[date]):
+    """A day of the app's, stored as it is."""
+
+    impl = Date
+    cache_ok = True
+
+
+class StoredTheDayBefore(TypeDecorator[date]):
+    """A day of the app's, stored as the day before it: 9999-12-31 is stored as 9999-12-30."""
+
+    impl = Date
+    cache_ok = True
+
+    def process_bind_param(self, value: date | None, dialect: Dialect) -> date | None:
+        return None if value is None else value - timedelta(days=1)
+
+
+def _stamps(until: TypeEngine[Any]) -> Table:
+    return Table(
+        'dtb_test_stamps',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('tenant', Integer),
+        SQLColumn('until', until),
+    )
+
+
+def _held(stored: list[Stored], *, on_postgresql: bool) -> Iterator[tuple[int, str | None, date | None]]:
+    """The rows of ``stored`` the database can hold, by their ids 1, 2, ...: PostgreSQL alone holds a day after
+    9999-12-31."""
+    for key, (text, day) in enumerate(stored, 1):
+        if on_postgresql or text is None or not text.startswith(('infinity', '10000')):
+            yield key, text, day
+
+
+def _store(session: Session, until: Date | DateTime, stored: list[Stored], tenants: int = 1) -> None:
+    """``stored`` as the rows of tenant 1, and again with 100 added to each id as those of tenant 2. On PostgreSQL each
+    goes as text that the server casts, so that no driver turns it: asyncpg would send 9999-12-31 as `infinity`."""
+    stamps = _stamps(until)
+    stamps.create(session.connection())
+    on_postgresql = session.get_bind().dialect.name == 'postgresql'
+
+    def value(text: str) -> object:
+        if on_postgresql:
+            return cast(literal(text, String), until)
+        return date.fromisoformat(text) if isinstance(until, Date) else datetime.fromisoformat(text)
+
+    for tenant in range(tenants):
+        for key, text, _ in _held(stored, on_postgresql=on_postgresql):
+            row = {'id': key + 100 * tenant, 'tenant': tenant + 1, 'until': None if text is None else value(text)}
+            session.execute(stamps.insert().values(row))
+
+
+class Leg:
+    """The sync session with `fetch_sync`, or the async one with `fetch`, whose page leaves ``until`` out: psycopg and
+    Python cannot read `infinity` or a day after 9999-12-31, and a row carries every declared column. So the statement
+    of the page alone gets a NULL in the column's place; its conditions, its order and its limit are the library's."""
+
+    def __init__(self, session: Session, async_session: AsyncSession, mode: str) -> None:
+        self.session, self.async_session, self.mode = session, async_session, mode
+        bind: Any = (session if mode == 'sync' else async_session).get_bind()
+        self.on_postgresql = bind.dialect.name == 'postgresql'
+        event.listen(bind, 'before_execute', _without_until, retval=True)
+
+    async def run(self, work: Callable[[Session], None]) -> None:
+        if self.mode == 'sync':
+            work(self.session)
+        else:
+            await self.async_session.run_sync(work)
+
+    async def answered(self, table: SQLTable, params: DTParams, **limits: Any) -> DTResponse:
+        if self.mode == 'sync':
+            return table.fetch_sync(params, self.session, **limits)
+        return await table.fetch(params, self.async_session, **limits)
+
+    async def wrong(
+        self,
+        source: FromClause,
+        stored: list[Stored],
+        filters: dict[str, tuple[dict[str, Any], Finds]],
+        *,
+        panes: dict[str, list[str]] | None = None,
+        **limits: Any,
+    ) -> dict[str, str]:
+        """Each of ``filters`` that does not find the rows of tenant 1 that ``stored`` says, with what it found.
+        ``panes`` are selected beside it, and ``limits`` holds a `scope` or a `base_filter`."""
+        declared = [Column('id'), Column('tenant'), Column('until', type='date')]
+        table = SQLTable(source, declared, unique_key='id', base_filter=limits.pop('base_filter', None))
+        held = [(key, day) for key, _, day in _held(stored, on_postgresql=self.on_postgresql)]
+        wrong: dict[str, str] = {}
+        for name, (body, finds) in filters.items():
+            asked = {**body, 'searchPanes': {**body.get('searchPanes', {}), **(panes or {})}}
+            response = await self.answered(table, request('id', 'tenant', 'until', length=50, **asked), **limits)
+            expected = [key for key, day in held if finds(day)]
+            if (ids(response), response.recordsFiltered) != (expected, len(expected)):
+                wrong[name] = f'found {ids(response)}, not {expected}'
+        return wrong
+
+
+def _without_until(_conn: object, statement: Any, multiparams: Any, params: Any, _options: object) -> Any:
+    if isinstance(statement, Select) and 'until' in statement.selected_columns:
+        shown = [
+            literal_column('NULL').label('until') if each.key == 'until' else each
+            for each in statement.selected_columns
+        ]
+        statement = statement.with_only_columns(*shown, maintain_column_froms=True)
+    return statement, multiparams, params
+
+
+@pytest.fixture(params=['sync', 'async'])
+def leg(session: Session, async_session: AsyncSession, request: pytest.FixtureRequest) -> Leg:
+    return Leg(session, async_session, request.param)
+
+
+async def test_a_filter_that_reaches_the_last_day_finds_it_however_a_date_column_stores_it(leg: Leg):
+    """PRD-F24: a `Date` column's plain 9999-12-31, `infinity` and 10000-01-05 are the last day to every filter, through
+    every driver. Catches asyncpg's `infinity` sent for the day, which misses the plain one (and shows it for `<`, `!=`
+    and the day before), a list or a pane that compares with the one day, which misses the two later forms, and a search
+    of the text that PostgreSQL makes of them, where the cell shows 9999-12-31."""
+    await leg.run(lambda session: _store(session, Date(), STORED_DAYS))
+    assert await leg.wrong(_stamps(Date()), STORED_DAYS, LAST_DAY_FILTERS | FIRST_DAY_FILTERS | SEARCHED) == {}
+
+
+@pytest.mark.parametrize('beside', ['scope', 'base_filter', 'pane'])
+async def test_a_filter_that_reaches_the_last_day_stays_within_the_condition_beside_it(leg: Leg, beside: str):
+    """PRD-F24, PRD-F31: tenant 2 holds the same rows as tenant 1 (ids from 101), and no filter shows them beside a
+    limit, or a user's own selection, of tenant 1. Catches an OR for the forms of the last day, or for a list's empty
+    entry, that takes in the condition beside it."""
+    await leg.run(lambda session: _store(session, Date(), STORED_DAYS, tenants=2))
+    stamps = _stamps(Date())
+    given: dict[str, Any] = {'panes': {'tenant': ['1']}} if beside == 'pane' else {beside: stamps.c.tenant == 1}
+    assert await leg.wrong(stamps, STORED_DAYS, LAST_DAY_FILTERS, **given) == {}
+
+
+@pytest.mark.parametrize('decorated', [Kept(), StoredTheDayBefore()], ids=['kept', 'shifted'])
+async def test_a_filter_that_reaches_the_last_day_goes_through_a_type_of_the_apps(leg: Leg, decorated: Any):
+    """PRD-F24 on a `TypeDecorator` over `Date`. A shifted type stores the last day as 9999-12-30, so a row that holds
+    9999-12-30 or any later day counts as it. Catches the day compared past the type, which misses the 9999-12-30."""
+    rows = STORED_DAYS
+    if isinstance(decorated, StoredTheDayBefore):
+        # A stored 9999-12-31 is a day after the app's last one, which only PostgreSQL's rows are to answer for
+        rows = [
+            (text, day if day in (None, LAST_DAY) else day + timedelta(days=1))
+            for text, day in STORED_DAYS
+            if leg.on_postgresql or text != LAST
+        ]
+    await leg.run(lambda session: _store(session, Date(), rows))
+    assert await leg.wrong(_stamps(decorated), rows, LAST_DAY_FILTERS) == {}
+
+
+@pytest.mark.parametrize('expression', ['a-day', 'a-time'])
+async def test_a_filter_that_reaches_the_last_day_reads_an_expression_without_a_type(leg: Leg, expression: str):
+    """PRD-F24 on an expression that has no SQL type and is declared a date: `date(...)`, and one that holds a time,
+    where 9999-12-31 18:30 is the last day too. Catches asyncpg's `infinity` for the day, and an equality with the day
+    in place of the open range, which misses its times."""
+    stamps = _stamps(DateTime())
+    if expression == 'a-day' and leg.session.get_bind().dialect.name in ('mssql', 'oracle'):
+        pytest.skip('SQL Server and Oracle have no function DATE()')
+    until: ColumnElement[Any] = (
+        func.date(stamps.c.until) if expression == 'a-day' else type_coerce(stamps.c.until, NullType())
+    )
+    source = select(stamps.c.id, stamps.c.tenant, until.label('until')).subquery()
+    assert isinstance(source.c.until.type, NullType)
+    await leg.run(lambda session: _store(session, DateTime(), STORED_TIMES))
+    assert await leg.wrong(source, STORED_TIMES, LAST_DAY_FILTERS) == {}
+
+
+@pytest.mark.parametrize('aware', [False, True], ids=['naive', 'aware'])
+async def test_a_datetime_after_the_last_day_counts_as_it(leg: Leg, aware: bool):
+    """PRD-F24 on PostgreSQL's `timestamp` and `timestamptz`, whose rows after 9999-12-31 tests/test_sql.py's test of the
+    last day does not hold. Catches a change for `Date` columns that reaches these."""
+    if not leg.on_postgresql:
+        pytest.skip('only PostgreSQL holds infinity or a later day')
+    stored = [(text and f'{text}+00' if aware and text != 'infinity' else text, day) for text, day in STORED_TIMES]
+    await leg.run(lambda session: _store(session, DateTime(timezone=aware), stored))
+    assert await leg.wrong(_stamps(DateTime(timezone=aware)), stored, LAST_DAY_FILTERS | SEARCHED) == {}
+
+
+async def test_the_days_a_driver_stored_itself_answer_every_filter_through_it(leg: Leg):
+    """PRD-F24: rows stored through the driver that reads them. asyncpg stores Python's first and last day as `-infinity`
+    and `infinity`, and every answer about them is right. Catches a day sent plain to rows that hold it so, which no
+    longer finds 0001-01-01."""
+    stored: list[Stored] = [(None if day is None else day.isoformat(), day) for day in OWN_DAYS]
+    stamps = _stamps(Date())
+
+    def store(session: Session) -> None:
+        stamps.create(session.connection())
+        session.execute(
+            stamps.insert(), [{'id': key, 'tenant': 1, 'until': day} for key, day in enumerate(OWN_DAYS, 1)]
+        )
+
+    await leg.run(store)
+    assert await leg.wrong(stamps, stored, LAST_DAY_FILTERS | FIRST_DAY_FILTERS | SEARCHED) == {}
+
+
+class LoadsAddress(TypeDecorator[str]):
+    """Text of the app's that PostgreSQL stores as an address."""
+
+    impl = String
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Dialect) -> TypeEngine[Any]:
+        return dialect.type_descriptor(postgresql.INET() if dialect.name == 'postgresql' else String(40))
+
+
+class HoldsAddress(TypeDecorator[str]):
+    """The same by a variant of the type inside."""
+
+    impl = String(40).with_variant(postgresql.INET(), 'postgresql')
+    cache_ok = True
+
+
+class FromHost(HoldsAddress):
+    """The same, which finds the address of a host by its name."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: str | None, dialect: Dialect) -> str | None:
+        return '10.0.0.1' if value == 'gate' else value
+
+
+class AsAddress(HoldsAddress):
+    """The same, which binds the driver's own object."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: str | None, dialect: Dialect) -> Any:
+        # psycopg2 takes no such object
+        takes = dialect.name == 'postgresql' and dialect.driver != 'psycopg2'
+        return ipaddress.ip_address(value) if takes and value and value[0].isdigit() else value
+
+
+class Size(TypeDecorator[str]):
+    """A PostgreSQL enum under a type of the app's."""
+
+    impl = Enum('small', 'large', name='dtb_test_size', validate_strings=False)
+    cache_ok = True
+
+
+class Wide(TypeDecorator[int]):
+    """A whole number that is wider on some databases."""
+
+    impl = Integer().with_variant(BigInteger(), 'postgresql', 'sqlite', 'mysql', 'mariadb', 'mssql')
+    cache_ok = True
+
+
+@pytest.mark.parametrize(
+    ('kind', 'held', 'found', 'missed'),
+    [
+        (LoadsAddress(), '10.0.0.1', '10.0.0.1', 'abc'),
+        (HoldsAddress(), '10.0.0.1', '10.0.0.1', 'abc'),
+        (FromHost(), '10.0.0.1', 'gate', 'abc'),
+        (AsAddress(), '10.0.0.1', '10.0.0.1', 'abc'),
+        (Size(), 'small', 'small', 'abc'),
+    ],
+    ids=['loads-inet', 'holds-inet', 'converts-to-inet', 'binds-an-address', 'enum'],
+)
+def test_a_text_no_row_can_hold_finds_none_under_a_type_of_the_apps(
+    session: Session, kind: TypeEngine[Any], held: str, found: str, missed: str
+):
+    """PRD-F9, SPEC-F9.22: PostgreSQL refuses to compare an `INET` or an enum with any other text. Catches the type the
+    app's own stores not seen, so that anyone's search for `abc` ends in the database's error; and an empty entry
+    compared with text there."""
+    tags = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('kind', kind),
+    )
+    tags.create(session.connection())
+    session.execute(tags.insert(), [{'id': 1, 'kind': held}, {'id': 2, 'kind': None}])
+    by_kind = SQLTable(tags, [Column('id'), Column('kind')])
+    answers = {
+        (condition, *values): ids(
+            by_kind.fetch_sync(request('id', 'kind', **criterion('kind', condition, *values)), session)
+        )
+        for condition, *values in (('=', found), ('=', missed), ('!=', missed), ('null',))
+    }
+    listed = by_kind.fetch_sync(request('id', 'kind', flags=columncontrol_list('kind', [found, missed])), session)
+    assert list(answers.values()) == [[1], [], [1, 2], [2]]
+    assert ids(listed) == [1]
+
+
+def test_a_number_that_a_variant_inside_a_type_of_the_apps_holds_is_found(session: Session):
+    """SPEC-F25.20: catches a row's own number refused by the range of the type the variant takes the place of."""
+    if session.get_bind().dialect.name in {'oracle', 'duckdb'}:
+        pytest.skip('the type has no variant there')
+    tags = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('wide', Wide()),
+    )
+    tags.create(session.connection())
+    session.execute(tags.insert().values(id=1, wide=5_000_000_000))
+    by_number = SQLTable(tags, [Column('id'), Column('wide')])
+    assert ids(by_number.fetch_sync(request('id', 'wide', **criterion('wide', '=', '5000000000')), session)) == [1]
+
+
+class Shouted(TypeDecorator[str]):
+    """A PostgreSQL enum under a type of the app's, which writes a label from what the client sends."""
+
+    impl = Enum('SMALL', 'LARGE', name='dtb_test_size')
+    cache_ok = True
+
+    def process_bind_param(self, value: str | None, dialect: Dialect) -> str | None:
+        return None if value is None else value.upper()
+
+
+class ShoutedOnPostgresql(TypeDecorator[str]):
+    """A text that is `Shouted` on PostgreSQL."""
+
+    impl = String().with_variant(Shouted(), 'postgresql')
+    cache_ok = True
+
+
+class ShoutedWithin(TypeDecorator[str]):
+    """`Shouted` under one more type of the app's."""
+
+    impl = Shouted
+    cache_ok = True
+
+
+@pytest.mark.parametrize('kind', [ShoutedOnPostgresql(), ShoutedWithin()], ids=['a-variant', 'a-type-in-a-type'])
+def test_an_enum_deeper_in_the_apps_types_is_sent_what_their_binders_are_to_convert(kind: TypeEngine[str]):
+    """PRD-D15: the type that writes the label may be the variant for the database, or stand under another of the app's.
+    Catches its binder passed over, so that the value is taken for no label and its row is not found."""
+    sizes = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', kind))
+    source: Any = Compiling(postgresql.dialect())
+    by_size = SQLTable(sizes, [Column('id'), Column('n', fold_case=False)])
+    assert by_size.fetch_sync(request('id', 'n', **criterion('n', '=', 'small')), source).error is None
+    assert 'small' in source.values
+
+
+class Unsaid(UserDefinedType[str]):
+    """A type of the app's that does not say which Python type it reads as, as none did before SQLAlchemy 2.1."""
+
+    cache_ok = True
+
+    @property
+    def python_type(self) -> type[str]:
+        raise NotImplementedError
+
+    def get_col_spec(self, **_: Any) -> str:
+        return 'VARCHAR(10)'
+
+
+def test_a_column_whose_type_names_no_python_type_is_matched_as_its_text(session: Session):
+    """SPEC-F9.22: catches the type's `NotImplementedError` raised to the caller in place of the matching row."""
+    tags = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('kind', Unsaid()),
+    )
+    tags.create(session.connection())
+    session.execute(tags.insert(), [{'id': 1, 'kind': 'ash'}, {'id': 2, 'kind': 'oak'}])
+    table = SQLTable(tags, [Column('id'), Column('kind')])
+    assert ids(table.fetch_sync(request('id', 'kind', **criterion('kind', '=', 'oak')), session)) == [2]

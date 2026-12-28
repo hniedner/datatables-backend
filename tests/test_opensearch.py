@@ -5,6 +5,7 @@ intended is tested against a real cluster in tests/test_opensearch_live.py.
 """
 
 import asyncio
+from collections import UserDict
 from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Mapping
@@ -1311,7 +1312,7 @@ def test_sorting_uses_the_whole_string_and_puts_a_missing_value_lowest():
     table.fetch_sync(request(*NAMES, order=order), client)
     assert client.searches[0]['sort'] == [
         {'title.keyword': {'order': 'desc', 'missing': '_last', 'unmapped_type': 'keyword'}},
-        {'pages': {'order': 'asc', 'missing': '_first', 'unmapped_type': 'integer'}},
+        {'pages': {'order': 'asc', 'missing': '_first', 'numeric_type': 'long', 'unmapped_type': 'integer'}},
         {'id': {'order': 'desc', 'missing': '_last'}},  # PRD-O3: the key follows the first entry; it names no type
     ]
 
@@ -1350,7 +1351,7 @@ def test_an_order_on_analysed_text_is_refused_or_skipped_as_the_request_marks_it
     assert client.searches == []
     table.fetch_sync(request(*NAMES, flags={'body': {'orderable': False}}, order=order), client)
     assert client.searches[0]['sort'] == [
-        {'pages': {'order': 'asc', 'missing': '_first', 'unmapped_type': 'integer'}},
+        {'pages': {'order': 'asc', 'missing': '_first', 'numeric_type': 'long', 'unmapped_type': 'integer'}},
         {'id': {'order': 'asc', 'missing': '_first'}},
     ]
 
@@ -1386,7 +1387,7 @@ def keyed(key: str | tuple[str, ...], columns: list[Column] | None = None) -> Se
 ID_ASC = {'id': {'order': 'asc', 'missing': '_first'}}
 ID_DESC = {'id': {'order': 'desc', 'missing': '_last'}}
 TITLE_DESC = {'title.keyword': {'order': 'desc', 'missing': '_last', 'unmapped_type': 'keyword'}}
-PAGES_ASC = {'pages': {'order': 'asc', 'missing': '_first', 'unmapped_type': 'integer'}}
+PAGES_ASC = {'pages': {'order': 'asc', 'missing': '_first', 'numeric_type': 'long', 'unmapped_type': 'integer'}}
 #: As keys, the two name no type for an index without the field (SPEC-O2.6)
 TITLE_KEY_DESC = {'title.keyword': {'order': 'desc', 'missing': '_last'}}
 PAGES_KEY_ASC = {'pages': {'order': 'asc', 'missing': '_first'}}
@@ -1429,6 +1430,17 @@ def test_a_key_of_several_columns_follows_the_order_one_after_the_other():
     assert client.searches[0]['sort'] == [TITLE_KEY_DESC, ID_DESC]
     keyed(('author', 'id')).fetch_sync(request(*NAMES, order=[{'column': 3, 'dir': 'desc'}]), client)
     assert client.searches[1]['sort'][1:] == [{'meta.author.keyword': {'order': 'desc', 'missing': '_last'}}, ID_DESC]
+
+
+def test_an_integer_kind_read_at_run_time_sorts_as_a_long_like_one_written_in_the_code():
+    """PRD-O2: an app that builds its columns from a file or a catalogue names the kind in a string of its own. Catches
+    such a column sorted as an `integer`, where the engine takes a missing value for the lowest number."""
+    kind = cast('NumberKind', ''.join(('inte', 'ger')))
+    columns = [IndexColumn('id', text='keyword'), IndexColumn('pages', type='number', number=kind)]
+    read = SearchTable('docs', columns, unique_key='id')
+    client = Client()
+    read.fetch_sync(request('id', 'pages', order=[{'column': 1, 'dir': 'asc'}]), client)
+    assert client.searches[0]['sort'] == [PAGES_ASC, ID_ASC]
 
 
 def test_a_key_declared_unorderable_still_breaks_ties_but_cannot_be_ordered_by():
@@ -1551,9 +1563,68 @@ def test_a_reversed_page_flips_every_entry_of_the_order_with_the_mode_each_one_h
     assert len(client.searches) == 1
     assert client.searches[0]['sort'] == [
         {'title.keyword': {'order': 'asc', 'missing': '_first', 'mode': 'max', 'unmapped_type': 'keyword'}},
-        {'pages': {'order': 'desc', 'missing': '_last', 'mode': 'min', 'unmapped_type': 'integer'}},
+        {
+            'pages': {
+                'order': 'desc',
+                'missing': '_last',
+                'mode': 'min',
+                'numeric_type': 'long',
+                'unmapped_type': 'integer',
+            }
+        },
         {'id': {'order': 'asc', 'missing': '_first', 'mode': 'max'}},
     ]
+
+
+BY_V = [{'column': 1, 'dir': 'desc'}]
+
+
+@pytest.mark.parametrize(
+    ('column', 'key', 'order', 'tracked'),
+    [
+        (IndexColumn('v', type='number', number='scaled_float'), 'id', BY_V, True),
+        (IndexColumn('v', type='number', number='scaled_float', scaling_factor=100), 'id', BY_V, True),
+        (IndexColumn('v', type='number', searchable=False), 'id', BY_V, True),
+        (Column('v', type='number', searchable=False), 'id', BY_V, True),
+        (IndexColumn('v', type='number', number='scaled_float'), 'v', [], True),
+        (IndexColumn('v', type='number', number='scaled_float'), 'id', [], False),
+        *(
+            (IndexColumn('v', type='number', number=kind), 'id', BY_V, False)
+            for kind in get_args(NumberKind.__value__)
+            if kind != 'scaled_float'
+        ),
+        (Column('v', type='date'), 'id', BY_V, False),
+        (Column('v', type='boolean'), 'id', BY_V, False),
+        (IndexColumn('v', text='keyword'), 'id', BY_V, False),
+    ],
+    ids=[
+        'scaled_float',
+        'with-its-factor',
+        'no-kind',
+        'plain-column',
+        'the-key-without-an-order',
+        'not-ordered-by',
+        *(kind for kind in get_args(NumberKind.__value__) if kind != 'scaled_float'),
+        'date',
+        'boolean',
+        'string',
+    ],
+)
+def test_a_page_sorted_by_what_may_be_a_scaled_float_tracks_scores_and_no_other_does(
+    column: Column, key: str, order: list[dict[str, Any]], tracked: bool
+):
+    """PRD-O3, PRD-O4, PRD-C10: OpenSearch sorts a `scaled_float` wrongly unless the search tracks scores
+    (tests/test_opensearch_live.py), so a page ordered by one, or by a number column of no declared kind, whose field
+    may be one, asks for them: the ordinary page, and the one read from the end. Catches the setting missing from
+    either, and sent where it buys nothing, as for a table that only holds such a column."""
+    client = Counting(total=10, filtered=10)
+    windowed = SearchTable('docs', [IndexColumn('id', text='keyword'), column], unique_key=key, max_result_window=3)
+    for start in (0, 7):  # 7 is past the window: read by the reversed sort
+        assert windowed.fetch_sync(request('id', 'v', start=start, length=3, order=order), client).error is None
+    assert ['mode' in str(body['sort']) for body in client.searches] == [False, True]
+    asked = {'track_scores': True} if tracked else {}
+    sent = [{name: body[name] for name in body if name == 'track_scores'} for body in client.searches]
+    assert sent == [asked, asked]
 
 
 def test_a_reversed_page_answers_the_counts_that_decided_it_though_the_index_has_changed():
@@ -3575,6 +3646,30 @@ async def test_a_search_the_cluster_finds_too_large_is_the_users_mistake(through
         await fetched(fails('failed to parse'))
     with pytest.raises(TransportError):
         await fetched(fails('the query cache holds a maxClauseCount that it cannot read', status=500))
+
+
+def test_a_day_a_nanosecond_field_cannot_hold_is_the_users_mistake_only_where_the_user_asked_for_it():
+    """PRD-F24, PRD-E2: a `date_nanos` field holds 1970 to 2262, and the engine refuses a filter of another day with a
+    400, by the reason it was MEASURED to give. Catches it raised, which the user sees as a failure of the server, and
+    the 400 of a day in the app's own limit told to the user."""
+    before = 'date[1969-12-31T00:00:00Z] is before the epoch in 1970 and cannot be stored in nanosecond resolution'
+
+    def fails(**_kw: Any) -> Any:
+        raise TransportError(400, 'search_phase_execution_exception', {'error': {'root_cause': [{'reason': before}]}})
+
+    client: Any = Client()
+    client.search = fails
+    asked = request('created', **criterion('created', '=', '1969-12-31'))
+    told = refused(table.fetch_sync(asked, client), 'invalid_date')
+    assert '1970-01-01 to 2262-04-10' in told
+    assert '1969' not in told
+    limit = {'range': {'created': {'gte': '1969-12-31'}}}
+    for params in (request('created'), request('created', **criterion('created', '=', '2024-03-05'))):
+        with pytest.raises(TransportError):
+            table.fetch_sync(params, client, scope=limit)
+    before = 'the cluster failed for a reason that names no day'
+    with pytest.raises(TransportError):  # the text a user searched for is not taken for a day the engine named
+        table.fetch_sync(request('title', **criterion('title', '=', 'None')), client)
 
 
 class Unreachable(Client):
@@ -7058,6 +7153,21 @@ def test_a_client_inside_a_class_of_the_apps_shares_no_cache_entry(
         totals.append(cached.fetch_sync(searched, around, cache_namespace=namespace).recordsTotal)
     assert totals == [1, 3]
     assert namespace is not None or 'the class OfOneTenant of your own' in caplog.text
+
+
+def test_a_standard_library_object_around_the_client_shares_no_cache_entry():
+    """PRD-C15: an object that holds a client's methods, the count among them narrowed to one user, is no client of
+    either package although no class of the app's is in it. Catches one user's total shown to the next."""
+    client = Client(count=1)
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(60))
+    around: Any = UserDict[str, Any]()
+    around.search, around.count = client.search, client.count
+    totals = []
+    for rows in (1, 3):
+        client.count_answer = {'count': rows, '_shards': SHARDS}
+        searched = request(*NAMES, search={'value': 'ann'})
+        totals.append(cached.fetch_sync(searched, around).recordsTotal)
+    assert totals == [1, 3]
 
 
 def test_a_transport_of_the_apps_shares_no_cache_entry():

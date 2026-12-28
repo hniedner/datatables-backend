@@ -16,11 +16,14 @@ from sqlalchemy import BindParameter
 from sqlalchemy import bindparam
 from sqlalchemy.exc import CompileError
 from sqlalchemy.exc import UnsupportedCompilationError
-from sqlalchemy.sql.visitors import iterate
 from sqlalchemy.sql.visitors import replacement_traverse
 
 from ..protocol import SchemaError
+from .compiled import asks_a_function
 from .compiled import compiled_once
+from .places import params_of
+from .places import sees_params
+from .places import with_places
 from .sent import is_of_the_app
 from .sent import sent_as
 from .stored import python_type_of
@@ -34,6 +37,10 @@ if TYPE_CHECKING:
     from sqlalchemy.sql.elements import ClauseElement
     from sqlalchemy.types import TypeEngine
 
+    from .places import Given
+    from .places import Place
+    from .places import Places
+
 #: The bound parameter of the keys of a query vector's draw that the page reads (PRD-F49); the vector's own is
 #: ``pgvector.QUERY_VECTOR``
 NEAREST_KEYS = 'dtb_nearest_keys'
@@ -43,15 +50,11 @@ QUERY_TEXT = 'dtb_query_text'
 LIBRARY_NAMES = frozenset((NEAREST_KEYS, QUERY_TEXT, 'dtb_query_vector', 'dtb_request'))
 
 type _Named = BindParameter[object]
-#: The values that ``.params()`` gives, by name
-type _Given = Mapping[str, object]
-#: What a name stands for at one place: its value, or the function SQLAlchemy asks for it when it sends the statement
+#: What a name stands for at one place: its value, or the function SQLAlchemy asks when it sends the statement
 type _Meant = tuple[_Named, object]
 _NOBODY: frozenset[str] = frozenset()
-_NOTHING: _Given = {}
+_NOTHING: Given = {}
 
-#: Where SQLAlchemy 2.1 keeps the values ``.params()`` gives a ``text()`` or a ``select()``, for the whole statement
-_PARAMS = '_params'
 _NUMBERED = re.compile(r'(.+)_\d+', re.DOTALL)
 
 
@@ -90,28 +93,25 @@ def refuse_shared_names(statement: ClauseElement, dialect: Dialect, own: frozens
 
     Raises:
         SchemaError: a name stands for two values, as ``:id`` in two limits, and SQLAlchemy sends one value for a name;
-            or for one value that two types send in two ways, as a day and a time; or two names are written alike for
-            the driver.
+            or for one value that two types send in two ways, as far as Python shows it; or two names are written
+            alike for the driver; or a ``.params()`` stands where this SQLAlchemy does not tell of it.
     """
     compiled, key = _compiled(statement, dialect, own, compiled_once)
     _refuse_names_sent_alike(compiled)
     _refuse_a_list_over_a_value(statement, compiled)
-    if all(bind.unique for bind in _written(compiled)):
-        return compiled, key  # no name but SQLAlchemy's own
-    fresh, _ = _compiled(statement, dialect, own, _compiled_anew)  # with this request's values
-    listed = cast('Iterable[_Named]', getattr(key, 'bindparams', ()))
-    meant = _all_meant(statement, chain(_written(fresh), listed), own)
-    _refuse_two_meanings(meant, dialect)
+    given = _given_by_params(compiled, key)
+    if not (given or asks_a_function(compiled, key)) and all(bind.unique for bind in _written(compiled)):
+        return compiled, key  # no name but SQLAlchemy's own; for a function's value it writes the statement anew
+    places = _compiled(statement, dialect, own, with_places)
+    _refuse_a_name_sqlalchemy_made(places, given)
+    meant = _all_meant(chain(_shown(statement, {}), _listed(key, given), places.places()), own)
+    _refuse_two_meanings(chain(meant, _given_to_all(places, given)), dialect)
     return compiled, key
 
 
-def _compiled_anew(statement: ClauseElement, dialect: Dialect) -> _Written:
-    return statement.compile(dialect=dialect), None
-
-
-def _compiled(
-    statement: ClauseElement, dialect: Dialect, own: frozenset[str], write: Callable[[ClauseElement, Dialect], _Written]
-) -> _Written:
+def _compiled[Made](
+    statement: ClauseElement, dialect: Dialect, own: frozenset[str], write: Callable[[ClauseElement, Dialect], Made]
+) -> Made:
     try:
         return write(statement, dialect)
     except AssertionError as error:  # SQLAlchemy 2.0's own, which says nothing
@@ -119,7 +119,7 @@ def _compiled(
     except CompileError as error:
         if not _is_of_names(error):
             raise  # what the database lacks, or the app's own
-        _refuse_two_meanings(_all_meant(statement, (), own), dialect)  # one name for a list and for a value
+        _refuse_two_meanings(_all_meant(_shown(statement, {}), own), dialect)  # one name for a list and for a value
         raise _unwritable(error) from error
 
 
@@ -136,31 +136,66 @@ def _unwritable(error: CompileError) -> SchemaError:
     )
 
 
-def _all_meant(statement: ClauseElement, written: Iterable[_Named], own: frozenset[str]) -> Iterator[_Meant]:
-    """What each name but the library's ``own`` means at each place of ``statement``, and in the binds ``written`` that
-    it does not show. A ``.params()`` gives a value to these too, wherever they stand."""
-    shown = list(_shown(statement, {}))
-    given = own.union(chain.from_iterable(map(_params_of, iterate(statement))))
-    found = [*shown, *((bind, _NOTHING) for bind in _hidden(written, shown) if bind.key not in given)]
-    return (_meant(bind, params) for bind, params in found if bind.key not in own)
+def _all_meant(places: Iterable[Place], own: frozenset[str]) -> Iterator[_Meant]:
+    """What each name means at each of ``places``, but for those SQLAlchemy made and the library's ``own``."""
+    return (_meant(bind, given) for bind, given in places if not bind.unique and bind.key not in own)
 
 
-def _hidden(written: Iterable[_Named], shown: list[tuple[_Named, _Given]]) -> Iterator[_Named]:
-    seen = {id(bind) for bind, _ in shown}
-    return (bind for bind in written if not bind.unique and id(bind) not in seen)
+def _listed(key: CacheKey | None, given: Given) -> Iterator[Place]:
+    """The values that SQLAlchemy sends from the statement's cache key: all but those of a ``given`` name."""
+    listed = cast('Iterable[_Named]', getattr(key, 'bindparams', ()))
+    return ((bind, _NOTHING) for bind in listed if bind.key not in given)
+
+
+def _given_by_params(compiled: Compiled, key: CacheKey | None) -> Given:
+    """What the statement's ``.params()`` give, wherever they stand: SQLAlchemy 2.1 sends it for every value of the
+    name, and 2.0 gives it to the value itself. Of two for one name SQLAlchemy takes one.
+
+    Raises:
+        SchemaError: there is one, and this SQLAlchemy does not tell where it stands (``sees_params``).
+    """
+    given = cast('Given', getattr(key, 'params', None) or getattr(compiled, '_collected_params', None) or _NOTHING)
+    if given and not sees_params(compiled.dialect):
+        raise SchemaError(
+            'A .params() in the limits or the source gives a value, and this version of SQLAlchemy does not tell the '
+            'library which other value of that name it changes. Write the value itself, owner == user.id, or give it '
+            'by bindparam(name, value).'
+        )
+    return given
+
+
+def _refuse_a_name_sqlalchemy_made(places: Places, given: Given) -> None:
+    """Raise ``SchemaError`` where a ``.params()`` gives a value to a name that SQLAlchemy made, as ``id_1`` for
+    ``id == 1``: it takes the value, and which value has the name depends on what stands before it in the statement."""
+    names = set(chain(given, *places.given()))
+    name = next((name for bind, name in _written(places).items() if bind.unique and name in names), None)
+    if name is not None:
+        raise SchemaError(
+            f'A .params() in the limits or the source gives a value for "{name}", a name that SQLAlchemy made for a '
+            'value of the statement, as id_1 for id == 1. Give .params() only names of your own bindparam(), none that '
+            'ends in an underscore and a number.'
+        )
+
+
+def _given_to_all(places: Places, given: Given) -> Iterator[_Meant]:
+    """Each value that a ``.params()`` gives, as the meaning of its name everywhere, beside what a value of that name
+    has at its own place."""
+    named = {bind.key: bind for bind, _ in places.places() if not bind.unique}
+    for params in (given, *places.given()):
+        yield from ((named[name], params[name]) for name in named.keys() & params.keys())
 
 
 def _refuse_two_meanings(meant: Iterable[_Meant], dialect: Dialect) -> None:
     first: dict[str, _Meant] = {}
-    for bind, value in meant:
-        _refuse(first.setdefault(bind.key, (bind, value)), (bind, value), dialect)
+    for one in meant:
+        _refuse(first.setdefault(one[0].key, one), one, dialect)
 
 
 def _refuse(one: _Meant, other: _Meant, dialect: Dialect) -> None:
     name = other[0].key
     if name in LIBRARY_NAMES:
         raise SchemaError(f'A limit or the source names a value "{name}", a name of the library. Give it another name.')
-    if one[1] is not other[1] and one[1] != other[1]:
+    if not _is_one_value(one[1], other[1]):
         raise SchemaError(
             f'Two values of the limits and the source are named "{name}", and SQLAlchemy sends one value for a name. '
             'Give each a name of its own, or write the value itself: owner == user.id. In a construct of your own use '
@@ -172,6 +207,18 @@ def _refuse(one: _Meant, other: _Meant, dialect: Dialect) -> None:
             'the database in two ways, and SQLAlchemy sends one value for a name. Give each a name of its own, or '
             'write the value itself: expires > now.'
         )
+
+
+def _is_one_value(one: object, other: object) -> bool:
+    """Whether two values are surely one to the database. Python calls more equal than it does: ``1`` and ``True``, also
+    within a JSON, or one moment in two time zones, which a column without a zone gets as two times."""
+    return one is other or (type(one) is type(other) and one == other and _as_written(one) == _as_written(other))
+
+
+def _as_written(value: object) -> object:
+    if isinstance(value, (set, frozenset)):  # in no order
+        return sorted(map(repr, cast('Iterable[object]', value)))
+    return repr(value)
 
 
 def _is_sent_alike(one: _Meant, other: _Meant, dialect: Dialect) -> bool:
@@ -261,10 +308,10 @@ def _written_twice(compiled: Compiled) -> Iterator[str]:
     return (name for name, times in written.items() if times > 1)
 
 
-def _shown(element: ClauseElement, given: _Given) -> Iterator[tuple[_Named, _Given]]:
+def _shown(element: ClauseElement, given: Given) -> Iterator[Place]:
     """Each named value in ``element``, with the values that ``.params()`` gave around it: the outermost one's counts,
     as in SQLAlchemy, so that a request's value takes the place of a default."""
-    own = _params_of(element)
+    own = params_of(element)
     given = {**own, **given} if own else given
     if isinstance(element, BindParameter) and not element.unique:
         yield cast('_Named', element), given
@@ -272,7 +319,7 @@ def _shown(element: ClauseElement, given: _Given) -> Iterator[tuple[_Named, _Giv
         yield from _shown(child, given)
 
 
-def _meant(bind: _Named, given: _Given) -> _Meant:
+def _meant(bind: _Named, given: Given) -> _Meant:
     """The name of ``bind`` and what it stands for.
 
     Raises:
@@ -289,9 +336,5 @@ def _meant(bind: _Named, given: _Given) -> _Meant:
     return bind, bind.callable or bind.value
 
 
-def _params_of(element: object) -> _Given:
-    return cast('_Given', getattr(element, _PARAMS, None) or {})
-
-
-def _written(compiled: Compiled) -> Iterable[_Named]:
+def _written(compiled: Compiled) -> Mapping[_Named, str]:
     return cast('Mapping[_Named, str]', getattr(compiled, 'bind_names', {}))

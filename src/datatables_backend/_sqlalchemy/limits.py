@@ -11,6 +11,7 @@ The check is for the mistake an app makes by accident. A comparison that holds f
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Hashable
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
@@ -33,6 +34,7 @@ from sqlalchemy import SelectBase
 from sqlalchemy import SQLColumnExpression
 from sqlalchemy import TableValuedAlias
 from sqlalchemy import TextClause
+from sqlalchemy import TypeDecorator
 from sqlalchemy import UnaryExpression
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import BooleanClauseList
@@ -272,10 +274,24 @@ def _always_holds(limit: ClauseElement) -> bool:
     """Whether a bound ``True`` alone decides ``limit``: itself, one part of an ``or_()`` or all of an ``and_()``."""
     held = tuple(_joined_in(limit) or ())
     if not held:
-        return getattr(limit, 'value', None) is True
+        return _is_a_bound_true(limit)
     operator = getattr(limit, 'operator', None)
     decides = any if operator is operators.or_ else all
     return operator not in _NEGATIONS and decides(map(_always_holds, held))
+
+
+def _is_a_bound_true(limit: ClauseElement) -> bool:
+    """Whether ``limit`` is a value SQLAlchemy sends as true: ``True``, and a 1 whose type is a ``Boolean``."""
+    value: object = getattr(limit, 'value', None)
+    if value is True:
+        return True
+    return _is_boolean(getattr(limit, 'type', None)) and isinstance(value, Hashable) and bool(value == 1)
+
+
+def _is_boolean(kind: object) -> bool:
+    while isinstance(kind, TypeDecorator):
+        kind = cast('object', kind.impl_instance)
+    return isinstance(kind, Boolean)
 
 
 #: The type of what SQLAlchemy knows none of, such as SQL text

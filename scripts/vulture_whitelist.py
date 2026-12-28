@@ -55,6 +55,7 @@ _BooleanBucket  # _opensearch.lists
 
 # Read by a library
 _bindparams  # _django.source._DjangoSQL: SQLAlchemy's TextClause builds its cache key from it (_traverse_internals)
+statement_compiler  # _django.connection._DjangoPsycopg: SQLAlchemy writes its statements by it
 rounding  # _mongodb.query: decimal's Context rounds by it
 
 # Read outside the package

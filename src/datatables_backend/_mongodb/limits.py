@@ -21,12 +21,25 @@ if TYPE_CHECKING:
 _JOINING: dict[str, Callable[[Iterable[bool]], bool]] = {'$and': all, '$or': any}
 
 
-#: The operators of an expression that give a list, which is true whatever is in it
+#: The operators of an expression that give a list or an object, which is true whatever is in it
 _GIVING_LISTS = frozenset({
-    '$concatArrays', '$filter', '$firstN', '$lastN', '$map', '$maxN', '$minN', '$objectToArray', '$range',
-    '$regexFindAll', '$reverseArray', '$setDifference', '$setIntersection', '$setUnion', '$slice', '$sortArray',
-    '$split', '$zip',
+    '$arrayToObject', '$concatArrays', '$filter', '$firstN', '$lastN', '$map', '$maxN', '$mergeObjects', '$minN',
+    '$objectToArray', '$range', '$regexFindAll', '$reverseArray', '$setDifference', '$setIntersection', '$setUnion',
+    '$slice', '$sortArray', '$split', '$zip',
 })  # fmt: skip
+
+
+#: The operators that ask whether the values of one list are true, and how many of them must be
+_OF_A_LIST: dict[str, Callable[[Iterable[bool]], bool]] = {'$allElementsTrue': all, '$anyElementTrue': any}
+#: What a ``$jsonSchema`` says that limits no document: a note, and that a document is an object
+_NOTES = frozenset({'title', 'description'})
+_OF_EVERY_DOCUMENT: tuple[tuple[str, object], ...] = (
+    ('bsonType', 'object'),
+    ('type', 'object'),
+    ('properties', {}),
+    ('patternProperties', {}),
+    ('dependencies', {}),
+)
 
 
 def filter_limit(limit: object, argument: str) -> Query | None:
@@ -34,8 +47,8 @@ def filter_limit(limit: object, argument: str) -> Query | None:
 
     Raises:
         TypeError: as ``document_limit``.
-        SchemaError: ``limit`` is empty, or holds nothing but a ``$comment``, an ``$expr`` that asks for nothing, or an
-            ``$or`` one part of which does, itself or beside other conditions.
+        SchemaError: ``limit`` is empty, or holds nothing but a ``$comment``, an ``$expr`` or a ``$jsonSchema`` that
+            asks for nothing, or an ``$or`` one part of which does, itself or beside other conditions.
     """
     query = document_limit(limit, argument)
     if _joins_no_list(query):
@@ -104,13 +117,20 @@ def _admits_all(query: object) -> bool:
 def _holds_for_all(name: str, asked: object) -> bool:
     if name in _JOINING:
         return _JOINING[name](map(_admits_all, cast('list[object]', asked)))
-    return name == '$comment' or (_is_true(asked) if name == '$expr' else _is_of_any_part(asked))
+    return name == '$comment' or _ASKED.get(name, _is_of_any_part)(asked)
 
 
 def _is_of_any_part(asked: object) -> bool:
     """Whether ``asked`` of a field is an ``$elemMatch`` that asks nothing of the part it is to find."""
     held = cast('Query', asked) if isinstance(asked, dict) else {}
     return held.keys() == {'$elemMatch'} and _admits_all(held['$elemMatch'])
+
+
+def _is_any_schema(schema: object) -> bool:
+    """Whether ``schema`` of a ``$jsonSchema`` is met by every document: empty, or of nothing but notes, empty rules (as
+    ``properties`` of none) and the type of an object, which each document has."""
+    rules = cast('Query', schema).items() if isinstance(schema, dict) else ((None, None),)
+    return all(name in _NOTES or (name, rule) in _OF_EVERY_DOCUMENT for name, rule in rules)
 
 
 def _is_true(expression: object) -> bool:
@@ -139,7 +159,26 @@ def _is_false(value: object) -> bool:
 def _is_true_by(operator: str, asked: object) -> bool:
     if operator in _JOINING:
         return _JOINING[operator](map(_is_true, _each(asked)))
-    return operator in _GIVING_LISTS or (operator == '$literal' and not _is_false(asked))
+    if operator in _OF_A_LIST:
+        return _is_true_of_a_list(operator, asked)
+    return operator in _GIVING_LISTS or _is_a_value(operator, asked)
+
+
+def _is_true_of_a_list(operator: str, asked: object) -> bool:
+    """The same of a list that is written out: that of a field is not known here."""
+    given = next(iter(_each(asked)), None)
+    return isinstance(given, list) and _OF_A_LIST[operator](map(_is_true, cast('list[object]', given)))
+
+
+def _is_a_value(operator: str, asked: object) -> bool:
+    """Whether it is true of a value written as it is, or not of one that is false."""
+    if operator == '$not':
+        return any(map(_is_false, _each(asked)))
+    return operator == '$literal' and not _is_false(asked)
+
+
+#: What a condition by its name asks for nothing by; any other is of a field
+_ASKED: dict[str, Callable[[object], bool]] = {'$expr': _is_true, '$jsonSchema': _is_any_schema}
 
 
 def _each(asked: object) -> list[object]:

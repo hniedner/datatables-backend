@@ -8,11 +8,14 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 from typing import cast
 
+from sqlalchemy import Enum
+from sqlalchemy.types import JSON
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
 
 from ..cache import exact_json
 from .stored import types_within
+from .stored import variant_on
 
 if TYPE_CHECKING:
     from sqlalchemy import BindParameter
@@ -66,12 +69,28 @@ def _row(kinds: Sequence[TypeEngine[object]], row: Sequence[object], dialect: Di
 def _processed(kind: TypeEngine[object], values: Sequence[object], dialect: Dialect) -> object:
     """``values`` as ``kind`` sends them, asked for a list as a whole, which may be long. What SQLAlchemy's or a
     driver's own type makes of them is the same for everybody and may have no exact text (psycopg's ``Jsonb``): the
-    values themselves then stand for it, beside the type's name."""
+    values themselves then stand for it, beside the type's name, and what the engine's serializer makes of a JSON
+    (``_serialized``)."""
     here = kind.dialect_impl(dialect)
     if isinstance(here, TypeDecorator) and type(here).bind_processor is TypeDecorator.bind_processor:  # pyright: ignore[reportUnknownMemberType]
         return _decorated(here, values, dialect)
     sent = _by_its_processor(here, values, dialect)
-    return sent if _is_told_by(sent, here) else [type(here).__name__, values]
+    return sent if _is_told_by(sent, here) else [type(here).__name__, values, _serialized(here, sent, dialect)]
+
+
+def _serialized(kind: TypeEngine[object], sent: object, dialect: Dialect) -> object:
+    """What the engine's ``json_serializer``, which may read who asks, makes of the objects psycopg is ``sent`` for a
+    JSON column or a list of JSON: psycopg calls it itself, as it sends them. None where there is none, or no JSON."""
+    write = cast('Callable[[object], object] | None', getattr(dialect, '_json_serializer', None))
+    if write is None or not any(isinstance(each, JSON) for each in types_within(kind)):
+        return None
+    return _each_written(sent, write)
+
+
+def _each_written(sent: object, write: Callable[[object], object]) -> object:
+    if isinstance(sent, list | tuple):
+        return [_each_written(each, write) for each in cast('Sequence[object]', sent)]
+    return write(cast('object', getattr(sent, 'obj', None)))
 
 
 def _by_its_processor(kind: TypeEngine[object], values: Sequence[object], dialect: Dialect) -> Sequence[object]:
@@ -84,9 +103,45 @@ def _is_told_by(sent: object, kind: TypeEngine[object]) -> bool:
 
 
 def _decorated(kind: TypeDecorator[object], values: Sequence[object], dialect: Dialect) -> object:
-    own = type(kind).process_bind_param is not TypeDecorator.process_bind_param  # pyright: ignore[reportUnknownMemberType]
-    held = [cast('object', kind.process_bind_param(value, dialect)) for value in values] if own else values
+    held = [cast('object', kind.process_bind_param(value, dialect)) for value in values] if _binds(kind) else values
     return _processed(kind.load_dialect_impl(dialect), held, dialect)
+
+
+def bound_by_the_app(kind: TypeDecorator[object], value: object, dialect: Dialect) -> object:
+    """What every ``TypeDecorator`` in ``kind`` makes of ``value`` before the type that ``dialect`` stores, which writes
+    a member of an ``Enum`` as its label."""
+    inside: TypeEngine[object] = kind
+    while isinstance(inside, TypeDecorator):
+        value = cast('object', inside.process_bind_param(value, dialect)) if _binds(inside) else value
+        inside = variant_on(inside.load_dialect_impl(dialect), dialect)
+    write = inside.bind_processor(dialect) if isinstance(inside, Enum) else None
+    return value if write is None else cast('object', write(value))
+
+
+def read_by_the_app(kind: TypeEngine[object], value: object, dialect: Dialect) -> object:
+    """What every ``TypeDecorator`` in ``kind`` makes of ``value``, which the database holds, the innermost first."""
+    if not isinstance(kind, TypeDecorator):
+        return value
+    held = read_by_the_app(variant_on(kind.load_dialect_impl(dialect), dialect), value, dialect)
+    return cast('object', kind.process_result_value(held, dialect)) if _reads(kind) else held
+
+
+def converts(kind: TypeDecorator[object]) -> bool:
+    """Whether a ``TypeDecorator`` in ``kind`` has code of the app's for the values it is given."""
+    return any(isinstance(each, TypeDecorator) and _binds(each) for each in types_within(kind))
+
+
+def reads(kind: TypeDecorator[object]) -> bool:
+    """Whether a ``TypeDecorator`` in ``kind`` has code of the app's for the values it reads."""
+    return any(isinstance(each, TypeDecorator) and _reads(each) for each in types_within(kind))
+
+
+def _reads(kind: TypeDecorator[object]) -> bool:
+    return type(kind).process_result_value is not TypeDecorator.process_result_value  # pyright: ignore[reportUnknownMemberType]
+
+
+def _binds(kind: TypeDecorator[object]) -> bool:
+    return type(kind).process_bind_param is not TypeDecorator.process_bind_param  # pyright: ignore[reportUnknownMemberType]
 
 
 def is_of_the_app(kind: TypeEngine[object]) -> bool:

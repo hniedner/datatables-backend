@@ -10,9 +10,18 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from dataclasses import field
+from datetime import UTC
+from datetime import date
 from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
+from decimal import Decimal
+import enum
 from functools import reduce
+from inspect import isfunction
+from itertools import cycle
 from itertools import product
+import json
 import operator
 from pathlib import Path
 import re
@@ -23,7 +32,9 @@ from typing import Any
 from typing import ClassVar
 from typing import cast as typing_cast
 from typing import override
+from uuid import UUID
 import warnings
+from zoneinfo import ZoneInfo
 
 import pytest
 import sqlalchemy
@@ -46,6 +57,7 @@ from sqlalchemy import Numeric
 from sqlalchemy import Select
 from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy import Uuid
 from sqlalchemy import and_
 from sqlalchemy import any_
 from sqlalchemy import bindparam
@@ -85,12 +97,15 @@ from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.orm import Mapped
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import aliased
+from sqlalchemy.orm import column_property
 from sqlalchemy.orm import mapped_column
+from sqlalchemy.orm import registry
 from sqlalchemy.orm import relationship
 from sqlalchemy.orm import scoped_session
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.orm import with_loader_criteria
 from sqlalchemy.pool import StaticPool
+from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.types import ARRAY
 from sqlalchemy.types import TypeDecorator
@@ -120,6 +135,7 @@ from .conftest import OLD_NAMES
 from .conftest import AsyncStore
 from .conftest import Store
 from .conftest import VecEngines
+from .conftest import criterion
 from .conftest import nearest
 from .conftest import ranking
 from .conftest import request
@@ -1005,6 +1021,20 @@ def test_the_message_for_a_mapped_class_names_the_way_to_its_own_rows(db: Databa
     assert shown == [[2], [1, 2]]
 
 
+@pytest.mark.parametrize('how', ['a class that shares its table', 'a subquery joined by its column'])
+def test_an_or_of_a_select_that_a_limit_reads_is_refused(db: Databases, how: str):
+    """PRD-F31: SQLAlchemy adds a subclass's own condition beside the one of its `select()`, and shows of a joined
+    subquery its column alone. Catches the `OR` in either not found, and rows shown that the limit leaves out."""
+    either = text('id = 1 OR id = 2')
+    if how == 'a class that shares its table':
+        limit = people.c.id.in_(select(Manager.id).where(either))
+    else:
+        joined = select(people.c.id.label('found')).where(either, people.c.tenant > 0).subquery()
+        limit = people.c.id == joined.c.found
+    with pytest.raises(SchemaError, match='holds SQL text with an OR beside another condition'):
+        table_of(people).fetch_sync(request('id'), db.session, scope=limit)
+
+
 #: Documents of two tenants, numbered by each from 1, and their chunks, each of one reader
 papers = Table(
     'papers',
@@ -1466,6 +1496,7 @@ def test_a_value_as_a_limit_is_still_compared_with_true(db: Databases, limit: An
     [
         people.c.tenant,
         bindparam('tenant', 7),
+        literal(1),  # a number, which SQLAlchemy does not take for True
         people.c.tenant + 0,
         -people.c.tenant,
         func.coalesce(people.c.tenant, 0),
@@ -1505,7 +1536,10 @@ def test_a_bound_true_is_no_limit_and_refused(db: Databases):
     """PRD-F31: `literal(user.is_admin)` and `or_(literal(True), ...)` show every row as `True` itself does. A bound
     `False` shows none, and beside a condition of an `and_()` each means what it says."""
     either = or_(people.c.id == 1, literal(True))
-    for limit in (literal(True), either, and_(literal(True), literal(True)), literal(True).label('open')):
+    flag = literal(1, Boolean)  # SQLAlchemy takes 1 for True where the type is a Boolean
+    for limit in (
+        literal(True), either, and_(literal(True), literal(True)), literal(True).label('open'), flag, literal(1, Twice),
+    ):  # fmt: skip
         with pytest.raises(SchemaError, match='bound True'):
             table_of(people).fetch_sync(request('id'), db.session, scope=limit)
     with pytest.raises(SchemaError, match='base_filter is True, so every row would be shown'):
@@ -1513,6 +1547,7 @@ def test_a_bound_true_is_no_limit_and_refused(db: Databases):
     with pytest.raises(SchemaError, match=r'SQL text without a condition.*None for a user who may see'):
         table_of(people).fetch_sync(request('id'), db.session, scope=text(' AND '.join([])))
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=literal(False))) == []
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=literal(0, Boolean))) == []
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=not_(literal(True)))) == []
     for held in (and_(literal(True), people.c.id == 2), or_(literal(False), people.c.id == 2)):
         assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=held)) == [2]
@@ -2050,6 +2085,189 @@ def test_a_value_that_is_not_equal_to_itself_is_one_value_under_its_name(db: Dat
     assert ids(table.fetch_sync(request('id'), db.session, scope=limit)) == [2]
 
 
+class Spelled(TypeDecorator[Any]):
+    """A type of the app's that keeps a value as it is written, as an exact number or a time with its zone."""
+
+    impl = String
+    cache_ok = True
+
+    @override
+    def process_bind_param(self, value: Any, dialect: Any) -> str:
+        return str(value)
+
+
+class Told(str):
+    """A text of the app's that looks like a plain one, is equal to it and is written as another."""
+
+    __slots__ = ()
+
+    @override
+    def __str__(self) -> str:
+        return 'told'
+
+
+class Short(str):
+    """A text of the app's that Python shows without what it holds."""
+
+    __slots__ = ()
+
+    @override
+    def __repr__(self) -> str:
+        return 'Short(...)'
+
+
+class Badge(enum.Enum):
+    RED = 'red'
+    BLUE = 'blue'
+
+
+_EAST = timezone(timedelta(hours=2))
+_TEN = datetime(2026, 1, 1, 10, tzinfo=UTC)
+_TURNED_BACK = datetime(2026, 11, 1, 1, 30, tzinfo=ZoneInfo('America/New_York'))
+#: Two values that Python calls equal, or shows alike, and the type sends in two forms; those of `LISTS` are lists for an `in_()`
+UNLIKE: dict[str, tuple[Any, Any, Any]] = {
+    'one-moment-in-two-zones': (DateTime(), _TEN, _TEN.astimezone(_EAST)),
+    'the-two-times-of-an-hour-that-is-repeated': (Spelled(), _TURNED_BACK, _TURNED_BACK.replace(fold=1)),
+    'one-and-true': (Spelled(), 1, True),
+    'an-int-and-a-float': (Spelled(), 1, 1.0),
+    'two-exponents-of-a-decimal': (Spelled(), Decimal('1.0'), Decimal('1.00')),
+    'two-zeros': (Spelled(), 0.0, -0.0),
+    'in-a-dict': (JSON(), {'a': 1}, {'a': True}),
+    'in-a-list-in-a-dict': (JSON(), {'a': [0.0]}, {'a': [-0.0]}),
+    'in-a-dict-in-a-list': (JSON(), [{'a': 1}], [{'a': 1.0}]),
+    'the-keys-of-a-dict': (JSON(), {1: 'a'}, {True: 'a'}),
+    'the-order-of-a-dict': (JSON(), {'a': 1, 'b': 2}, {'b': 2, 'a': 1}),
+    'moments-for-in': (DateTime(), [_TEN, datetime(2026, 1, 2)], [_TEN.astimezone(_EAST), datetime(2026, 1, 2)]),
+    'numbers-for-in': (Spelled(), [7, 1], [7, True]),
+    'one-spelling-of-two-types': (Spelled(), Told('1'), '1'),
+    'two-that-look-alike': (Spelled(), Short('a'), Short('b')),
+}
+#: One set, whose members Python gives in two orders in turn
+_SETS = cycle(({0, 8}, {8, 0}))
+#: A type, a function that builds one value anew at each call, and another value
+ALIKE: dict[str, tuple[Any, Callable[[], Any], Any]] = {
+    'str': (String(), lambda: ''.join(['An', 'n']), 'Bob'),
+    'int': (Integer(), lambda: int('81230'), ANOTHER),
+    'date': (Date(), lambda: date(2026, 1, 1), date(2026, 1, 2)),
+    'datetime': (DateTime(), lambda: datetime(2026, 1, 1, 10), datetime(2026, 1, 2)),
+    'datetime-in-a-zone': (
+        DateTime(),
+        lambda: datetime(2026, 1, 1, 10, tzinfo=timezone(timedelta(hours=2))),
+        datetime(2026, 1, 2),
+    ),
+    'uuid': (Uuid(), lambda: UUID(int=81230), UUID(int=81340)),
+    'decimal': (Spelled(), lambda: Decimal('1.50'), Decimal('2.50')),
+    'enum': (SQLEnum(Badge), lambda: Badge('red'), Badge.BLUE),
+    'dict': (JSON(), lambda: {'a': [1, {'b': None}], 'c': 0.5}, {'a': []}),
+    'numbers-for-in': (Integer(), lambda: [int('81230'), int('81231')], [ANOTHER]),
+    'a-set-for-in': (Integer(), lambda: next(_SETS), [ANOTHER]),
+}
+LISTS = {'moments-for-in', 'numbers-for-in', 'a-set-for-in'}
+
+
+def _by_bindparam(form: Any, value: Any, **how: Any) -> Any:
+    bind = bindparam('it', value, type_=form.type, **how)
+    return form.in_(bind) if how else form == bind
+
+
+def _by_text(form: Any, value: Any, **how: Any) -> Any:
+    return text('form IN :it' if how else 'form = :it').bindparams(bindparam('it', value, type_=form.type, **how))
+
+
+def _by_params(form: Any, value: Any, **how: Any) -> Any:
+    twin = form.table.alias()
+    bind = bindparam('it', type_=form.type, **how)
+    kept = select(twin.c.id).where(twin.c.form.in_(bind) if how else twin.c.form == bind)
+    return form.table.c.id.in_(kept.params(it=value))
+
+
+#: How an app gives a limit the value of the name `it`
+GIVEN = {'bindparam': _by_bindparam, 'text': _by_text, 'params': _by_params}
+
+
+def _forms(db: Databases, kind: Any, stored: list[Any]) -> Table:
+    """A table of the column `form` of the type ``kind``, with a row for each of ``stored``."""
+    forms = Table('forms', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('form', kind))
+    forms.create(db.session.connection())
+    db.session.execute(forms.insert(), [{'id': key, 'form': each} for key, each in enumerate(stored, start=1)])
+    return forms
+
+
+@pytest.mark.parametrize('given', GIVEN)
+@pytest.mark.parametrize('case', UNLIKE)
+def test_two_values_that_python_calls_equal_are_two_under_one_name(db: Databases, case: str, given: str):
+    """PRD-F31: a name stands for one value only where the database is surely sent one form of it. Catches two values
+    compared by Python's `==` alone: one is sent for both, and rows that a limit hides are shown."""
+    kind, one, other = UNLIKE[case]
+    how = {'expanding': True} if case in LISTS else {}
+    forms = _forms(db, kind, [*one, *other] if how else [one, other])
+    first, second = _by_bindparam(forms.c.form, one, **how), GIVEN[given](forms.c.form, other, **how)
+    both = sorted(set(db.paired(forms, first)) & set(db.paired(forms, second)))
+    assert db.paired(forms, first) != both != db.paired(forms, second)
+    for base, scope in ((first, second), (second, first)):
+        outcome = _shown_or_refused(db, (forms, {'base_filter': base}, scope))
+        told = isinstance(outcome, str) and 'Two values of the limits and the source are named "it"' in outcome
+        assert told, f'both limits keep {both}, and the answer is {outcome}'
+
+
+@pytest.mark.parametrize('given', GIVEN)
+@pytest.mark.parametrize('case', ALIKE)
+def test_one_value_that_is_built_twice_is_one_under_its_name(db: Databases, case: str, given: str):
+    """PRD-F31: a request builds the user's value for each limit. Catches a right limit refused because its value is not
+    the same object."""
+    kind, build, other = ALIKE[case]
+    how = {'expanding': True} if case in LISTS else {}
+    forms = _forms(db, kind, [min(build()), other[0]] if how else [build(), other])
+    base, scope = _by_bindparam(forms.c.form, build(), **how), GIVEN[given](forms.c.form, build(), **how)
+    assert _shown_or_refused(db, (forms, {'base_filter': base}, scope)) == [1]
+
+
+@pytest.mark.parametrize('value', [2, [1, 2]], ids=['number', 'numbers'])
+def test_one_number_beside_a_whole_and_a_decimal_column_is_one_value(db: Databases, value: Any):
+    """PRD-F31: catches a right limit refused because one type sends the number as 2 and the other as 2.0."""
+    sums = Table('sums', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('paid', Numeric(8, 2)))
+    sums.create(db.session.connection())
+    db.session.execute(sums.insert(), [{'id': key, 'paid': key} for key in (1, 2, 3)])
+
+    def beside(column: Any) -> Any:
+        listed = isinstance(value, list)
+        bind = bindparam('it', value, type_=column.type, expanding=listed)
+        return column.in_(bind) if listed else column == bind
+
+    outcome = _shown_or_refused(db, (sums, {'base_filter': beside(sums.c.id)}, beside(sums.c.paid)))
+    assert outcome == (value if isinstance(value, list) else [value])
+
+
+def _ask_the_tenant() -> int:
+    return MINE
+
+
+class Asker:
+    """What an app keeps of a request, whose method SQLAlchemy asks for the tenant."""
+
+    def tenant(self) -> int:
+        return MINE
+
+
+_SHARED, _ASKER = bindparam('who', MINE), Asker()
+
+
+@pytest.mark.parametrize(
+    'bind',
+    [
+        lambda: _SHARED,
+        lambda: bindparam('who', callable_=_ask_the_tenant, type_=Integer),
+        lambda: bindparam('who', callable_=_ASKER.tenant, type_=Integer),
+    ],
+    ids=['one-bindparam', 'one-function', 'one-method-taken-twice'],
+)
+def test_one_bindparam_or_function_in_two_limits_is_one_value(db: Databases, bind: Callable[[], Any]):
+    """PRD-F31: catches a right limit refused where the two share a `bindparam()`, a function or an object's method,
+    which Python makes anew each time it is read."""
+    base, scope = people.c.tenant == bind(), people.c.tenant <= bind()
+    assert _shown_or_refused(db, (people, {'base_filter': base}, scope)) == OWN
+
+
 class Nowhere(ColumnElement[bool]):
     """A condition of the app's that only its own database writes, and no row meets."""
 
@@ -2215,6 +2433,252 @@ def test_one_expression_given_two_values_shows_what_each_keeps_or_is_refused(db:
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=same)) == [1]
 
 
+#: SQLAlchemy 2.0, whose `.params()` gives a value to what it is written on alone
+OLD = sqlalchemy.__version__.startswith('2.0.')
+#: A limit to the people of one tenant, and the name by which the statement sends the tenant: the app's own name, the one
+#: that SQLAlchemy gives a plain value, and the one it gives the second value of a column
+NAMED: dict[str, tuple[Callable[[int], Callable[[Any], Any]], str]] = {
+    'the-apps-name': (lambda tenant: lambda source: source.c.tenant == bindparam('who', tenant), 'who'),
+    'sqlalchemys-name': (lambda tenant: lambda source: source.c.tenant == tenant, 'tenant_1'),
+    'sqlalchemys-second': (
+        lambda tenant: lambda source: and_(source.c.tenant != 0, source.c.tenant == tenant),
+        'tenant_2',
+    ),
+}
+
+
+def _gives(given: dict[str, int]) -> Any:
+    """A condition that every person meets, by a `select()` that reads none of the names it gives a value."""
+    return exists(select(profiles.c.word).where(profiles.c.person_id == people.c.id).params(**given))
+
+
+def _gives_in_text(given: dict[str, int]) -> Any:
+    return text('people.id > :least').bindparams(least=0).params(**given)
+
+
+def _gives_in_a_joined_class(given: dict[str, int]) -> Any:
+    """The same where the elements of the limit do not show the `select()`."""
+    return _by_a_joined_class(select(Profile).params(**given))
+
+
+def _by_a_joined_class(profiles_of: Any) -> Any:
+    return people.c.id.in_(select(Person.id).join(Person.profile.of_type(aliased(Profile, profiles_of.subquery()))))
+
+
+class Unshown(ColumnElement[bool]):
+    """A construct of the app's that does not show SQLAlchemy what it writes."""
+
+    inherit_cache = False
+    type = Boolean()
+
+    def __init__(self, held: Any) -> None:
+        self.held = held
+
+
+@compiles(Unshown)
+def _write_the_unshown(element: Unshown, compiler: Any, **how: Any) -> str:
+    return f'({compiler.process(element.held, **how)})'
+
+
+_who = bindparam('who', type_=Integer)
+_mine, _with_mine = Profile.user == bindparam('who', USER), select(Profile.person_id)
+_whose_profiles = select(Profile).where(_mine).cte()
+#: Two limits that each read one name by a `.params()` of their own, or one of them its default, where no element shows it
+UNSHOWN: dict[str, tuple[Any, Any]] = {
+    'two-joined-classes': (
+        _by_a_joined_class(select(Profile).where(Profile.user == _who).params(who=USER)),
+        _by_a_joined_class(select(Profile).where(Profile.person_id != _who).params(who=ANOTHER)),
+    ),
+    'two-constructs': (
+        Unshown(people.c.id.in_(select(Profile.person_id).where(Profile.user == _who).params(who=USER))),
+        Unshown(people.c.id.in_(select(Profile.person_id).where(Profile.person_id != _who).params(who=ANOTHER))),
+    ),
+    'one-condition-in-two-places': (
+        _by_a_joined_class(select(Profile).where(_mine)),
+        people.c.id.in_(_with_mine.where(_mine).params(who=ANOTHER)),
+    ),
+    'a-cte-named-again-by-an-alias': (
+        people.c.id.in_(select(_whose_profiles.c.person_id).params(who=ANOTHER)),
+        people.c.id.in_(select(Person.id).join(Person.profile.of_type(aliased(Profile, _whose_profiles.alias())))),
+    ),
+    'a-value-that-a-function-gives-beside-them': (
+        and_(Person.profile.has(_mine), people.c.id > bindparam(None, callable_=lambda: 0)),
+        and_(_gives_in_a_joined_class({'who': ANOTHER}), _gives_in_a_joined_class({'who': USER})),
+    ),
+}
+
+
+def _by_match(condition: Any) -> dict[str, Any]:
+    return {'full_text_search': words_search(lambda words: (condition, func.length(words)))}
+
+
+#: Where a `.params()` stands and where the value of its name: the source, the table's options and the scope
+type _Crossed = Callable[[Callable[[Any], Any], dict[str, int]], tuple[Any, dict[str, Any], Any]]
+CROSSED: dict[str, _Crossed] = {
+    'the-source-gives': lambda reads, given: (
+        source := select(people).params(**given).subquery('mine'),
+        {},
+        reads(source),
+    ),
+    'the-base-filter-gives': lambda reads, given: (people, {'base_filter': _gives(given)}, reads(people)),
+    'the-scope-gives': lambda reads, given: (people, {'base_filter': reads(people)}, _gives(given)),
+    'sql-text-gives': lambda reads, given: (people, {'base_filter': reads(people)}, _gives_in_text(given)),
+    'a-joined-class-gives': lambda reads, given: (
+        people,
+        {'base_filter': reads(people)},
+        _gives_in_a_joined_class(given),
+    ),
+    'the-first-half-of-one-limit-gives': lambda reads, given: (people, {}, and_(_gives(given), reads(people))),
+    'the-second-half-of-one-limit-gives': lambda reads, given: (people, {}, and_(reads(people), _gives(given))),
+    'the-scope-gives-to-a-relationships-join': lambda reads, given: (
+        people,
+        {'base_filter': people.c.id.in_(select(Person.id).join(Person.profile.and_(reads(people))))},
+        _gives(given),
+    ),
+    'the-scope-gives-to-the-source': lambda reads, given: (
+        source := select(people).where(reads(people)).subquery('mine'),
+        {},
+        source.c.id.in_(select(profiles.c.person_id).params(**given)),
+    ),
+    'the-match-gives': lambda reads, given: (people, _by_match(_gives(given)), reads(people)),
+    'the-scope-gives-to-the-match': lambda reads, given: (people, _by_match(reads(people)), _gives(given)),
+}
+
+
+def _shown_or_refused(db: Databases, crossed: tuple[Any, dict[str, Any], Any], asked: Any = None) -> list[int] | str:
+    """The ids shown, or the refusal's message, before which the page is not read: at most the rows were counted."""
+    source, options, scope = crossed
+    query: dict[str, Any] = {'query_text': 'kiwi'} if options.keys() & {'full_text_search'} else {}
+    db.sent.clear()
+    try:
+        answer = table_of(source, **options).fetch_sync(asked or request('id'), db.session, scope=scope, **query)
+    except SchemaError as refused:
+        assert all(sent.startswith('SELECT count(') for sent in db.sent), db.sent
+        return str(refused)
+    return sorted(ids(answer))
+
+
+@pytest.mark.parametrize('turned', [False, True])
+@pytest.mark.parametrize('limits', UNSHOWN)
+def test_a_value_by_params_that_no_element_shows_is_read_where_it_is_written(db: Databases, limits: str, turned: bool):
+    """PRD-F31: catches one user's value sent for the other's where only SQLAlchemy's own writing comes to both, and a
+    refusal of either limit alone."""
+    one, other = UNSHOWN[limits][::-1] if turned else UNSHOWN[limits]
+    both = set(db.paired(people, one)) & set(db.paired(people, other))
+    assert _shown_or_refused(db, (people, {}, one)) == sorted(db.paired(people, one))
+    outcome = _shown_or_refused(db, (people, {'base_filter': one}, other))
+    if OLD:  # which gives each its own value, or cannot write the two CTEs
+        assert isinstance(outcome, str) or outcome == sorted(both)
+    else:
+        assert '"who"' in str(outcome)
+
+
+def test_a_cte_that_names_another_may_be_named_twice(db: Databases):
+    """PRD-F31: SQLAlchemy writes each once. Catches the `.params()` inside the first forgotten at the second place of the
+    other, by which a right limit is refused."""
+    for user, kept in ((USER, [1]), (ANOTHER, [2, 3, 4]), (USER, [1])):
+        one = select(Profile.person_id).where(Profile.user == _who).params(who=user).cte()
+        other = select(one.c.person_id).cte()
+        named = people.c.id.in_(select(other.c.person_id))
+        limit = and_(named, or_(named, people.c.id == 0))
+        base = people.c.id.in_(select(one.c.person_id))
+        assert _shown_or_refused(db, (people, {'base_filter': base}, limit)) == kept
+
+
+def test_a_value_by_params_takes_the_place_of_its_own_default_where_no_element_shows_it(db: Databases):
+    """PRD-F31: catches the default taken for a second value, by which a right limit is refused."""
+    for user, kept in ((USER, [1]), (ANOTHER, [2, 3, 4]), (USER, [1])):
+        mine = select(Profile).where(Profile.user == bindparam('who', 0)).params(who=user)
+        limit = _by_a_joined_class(mine)
+        assert _shown_or_refused(db, (people, {'base_filter': limit}, limit)) == kept
+
+
+@pytest.mark.parametrize('named', NAMED)
+@pytest.mark.parametrize('place', CROSSED)
+def test_a_value_by_params_takes_no_place_of_another_elements(db: Databases, place: str, named: str):
+    """PRD-F31: SQLAlchemy 2.1 gives the value of `.params()` to the whole statement. Catches the rows of the other
+    tenant shown where a `select()` or a `text()` gives a value to a name that it does not read and another element
+    does, also one SQLAlchemy made; the same with the statement kept from an earlier request; and a refusal of the same
+    value for the app's own name, or of a name that nothing reads."""
+    limit, name = NAMED[named]
+    for tenant, other, kept in ((MINE, THEIRS, OWN), (THEIRS, MINE, [2, 4]), (MINE, THEIRS, OWN)):
+        reads = limit(tenant)
+        same = _shown_or_refused(db, CROSSED[place](reads, {name: tenant}))
+        assert same == kept or (named != 'the-apps-name' and f'"{name}"' in str(same))
+        assert _shown_or_refused(db, CROSSED[place](reads, {'nobodys_1': other})) == kept
+        outcome = _shown_or_refused(db, CROSSED[place](reads, {name: other}))
+        if OLD:  # which gives the value to the element alone
+            assert outcome == kept
+            continue
+        assert isinstance(outcome, str), f'the limit keeps {kept}, and {outcome} are shown'
+        assert f'"{name}"' in outcome
+        assert not re.search(f'{MINE}|{THEIRS}', outcome)
+
+
+@pytest.mark.skipif(OLD, reason='SQLAlchemy 2.0 has no such method and gives the value to the element alone')
+@pytest.mark.parametrize('given', ['select', 'text', 'unshown'])
+def test_a_value_by_params_is_refused_where_sqlalchemy_does_not_tell_of_it(
+    db: Databases, monkeypatch: pytest.MonkeyPatch, given: str
+):
+    """PRD-F31: a later SQLAlchemy may give the private method by which the library sees each `.params()` another name.
+    Catches `THEIRS` shown for `MINE` then, without an error, and a limit without a `.params()` refused."""
+    name = '_add_to_params'
+    monkeypatch.setattr(SQLCompiler, '_renamed', getattr(SQLCompiler, name), raising=False)
+    monkeypatch.delattr(SQLCompiler, name)
+    for method in filter(isfunction, vars(SQLCompiler).copy().values()):
+        called = tuple('_renamed' if each == name else each for each in method.__code__.co_names)
+        monkeypatch.setattr(method, '__code__', method.__code__.replace(co_names=called))
+    theirs = {'who': THEIRS}
+    limits = {'select': _gives(theirs), 'text': _gives_in_text(theirs), 'unshown': Unshown(_gives(theirs))}
+    mine = people.c.tenant == bindparam('who', MINE)
+    assert _shown_or_refused(db, (people, {'base_filter': mine}, people.c.id > 0)) == OWN
+    outcome = _shown_or_refused(db, (people, {'base_filter': mine}, limits[given]))
+    assert 'this version of SQLAlchemy does not tell' in str(outcome)
+
+
+def test_a_value_by_params_for_a_name_sqlalchemy_made_is_refused_at_its_own_place(db: Databases):
+    """PRD-F31: `tenant_1` is the first value of the statement, `tenant_2` the next. Catches a limit that means `THEIRS`
+    alone, by its own `.params()`, and beside another limit the value written in it."""
+    own = people.c.id.in_(select(Person.id).where(Person.tenant == MINE).params(tenant_1=THEIRS))
+    for base in (None, people.c.tenant == THEIRS):
+        outcome = _shown_or_refused(db, (people, {'base_filter': base}, own))
+        assert outcome == (OWN if base is None else []) if OLD else '"tenant_1"' in outcome
+
+
+def test_a_value_by_params_of_a_mapped_column_takes_no_place_in_a_statement_written_anew(db: Databases):
+    """PRD-F31: SQLAlchemy keeps no value of a mapped class's own `select()` with a statement, and sends it where the
+    statement is written anew, as for a value that a function gives. Catches `THEIRS` shown for `MINE`."""
+
+    class Counted:
+        tenant: Any = None
+
+    given = select(func.count(profiles.c.word)).where(profiles.c.person_id == people.c.id).params(tenant_1=THEIRS)
+    mapped = registry()
+    mapped.map_imperatively(Counted, people, properties={'words': column_property(given.scalar_subquery())})
+    source = select(Counted).subquery('mine')
+    for base in (None, source.c.id > bindparam('least', callable_=lambda: 0, unique=True)):
+        outcome = _shown_or_refused(db, (source, {'base_filter': base}, source.c.tenant == MINE))
+        assert outcome == OWN or (not OLD and '"tenant_1"' in str(outcome))
+    mapped.dispose()
+
+
+def test_a_name_sqlalchemy_made_is_refused_beside_a_construct_it_keeps_no_statement_of(db: Databases):
+    """PRD-F31: SQLAlchemy has no cache key for such a statement, whose values stand in what is written alone. Catches
+    `THEIRS` shown for `MINE` where the app gave no value a name."""
+    limit = and_(people.c.tenant == MINE, Unshown(_gives({'tenant_1': THEIRS})))
+    outcome = _shown_or_refused(db, (people, {}, limit))
+    assert outcome == OWN if OLD else '"tenant_1"' in str(outcome)
+
+
+@pytest.mark.parametrize(('name', 'other'), [('param_1', 1), ('param_2', 1), ('dtb_value_1', 1)])
+def test_a_value_by_params_takes_no_place_of_the_librarys_own(db: Databases, name: str, other: int):
+    """PRD-F31: SQLAlchemy names the size and the start of a page `param_1` and `param_2`, and the library a searched
+    value `dtb_value`. Catches a page cut short or moved, and the rows of another search."""
+    asked = request('id', length=3, column_search={'id': {'value': '2'}})
+    given = _shown_or_refused(db, (people, {}, _gives({name: other})), asked)
+    assert given == [2] if OLD else f'"{name}"' in given
+
+
 def _by_join(name: str, user: int) -> Any:
     """The people of ``user``, by the condition of a relationship's join, which SQLAlchemy keeps as the app wrote it."""
     return people.c.id.in_(select(Person.id).join(Person.profile.and_(Profile.user == bindparam(name, user))))
@@ -2344,6 +2808,23 @@ def test_an_orm_option_in_a_limits_subquery_is_ignored_as_sqlalchemy_does(db: Da
     read = select(Person.id).where(Person.id < 3).options(with_loader_criteria(Person, Person.id == 1))
     limit = people.c.id.in_(read)
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == db.paired(people, limit)
+
+
+@pytest.mark.parametrize('place', ['source', 'scope', 'base_filter'])
+def test_an_orm_option_beside_a_value_by_params_is_answered(db: Databases, place: str):
+    """PRD-F31: a `select()` with `with_loader_criteria()` and a `.params()`, which works with SQLAlchemy alone. Catches
+    a reading of the values that fails on the option, and the first user's value sent for the second."""
+    for key in (1, 2, 1):
+        # the option last: SQLAlchemy 2.0 itself fails on a `.params()` behind it
+        given = select(Person).where(Person.id == bindparam('who')).params(who=key)
+        given = given.options(with_loader_criteria(Profile, Profile.user > 0))
+        if place == 'source':
+            table, scope = table_of(given.subquery('mine')), None
+        else:
+            limit = people.c.id.in_(given.with_only_columns(Person.id))
+            table = table_of(people, base_filter=limit if place == 'base_filter' else None)
+            scope = limit if place == 'scope' else None
+        assert ids(table.fetch_sync(request('id'), db.session, scope=scope)) == [key]
 
 
 class Folded(String):
@@ -2617,10 +3098,11 @@ def test_a_name_in_any_two_places_of_a_table_stands_for_one_value(paged: VecEngi
         table, given = _written({place: _named(0) < 1 for place in (one, other)})
         assert ids(table.fetch_sync(_BY_MAIL, session, **given)) == [1, 2]
         assert any(0 in values for _, values, _ in paged.sent)
-        table, given = _written({one: _named(0) < 1, other: _named(-1) < 1})
-        if _meet(one, other):
-            with pytest.raises(SchemaError, match='are named "lvl"'):
-                table.fetch_sync(_BY_MAIL, session, **given)
+        for unlike in (-1, False):  # False is equal to 0, and another value
+            table, given = _written({one: _named(0) < 1, other: _named(unlike) < 1})
+            if _meet(one, other):
+                with pytest.raises(SchemaError, match='are named "lvl"'):
+                    table.fetch_sync(_BY_MAIL, session, **given)
 
 
 def test_a_value_of_a_callable_in_a_joined_subquery_is_asked_for(paged: VecEngines):
@@ -3067,6 +3549,15 @@ def test_a_value_named_as_the_second_item_of_a_list_takes_no_place_in_it(db: Dat
         assert OLD_NAMES and 'both sent as' in str(refused)
     else:
         assert ids(answer) == [1, 2]
+
+
+def test_a_value_of_the_apps_named_as_that_of_a_users_search_leaves_the_search_answered(db: Databases):
+    """PRD-F31: SQLAlchemy names the value a search compares after its column, `name_1`. Catches the
+    library's own value left with such a name, by which a right limit that uses it is refused when a user searches."""
+    limit = people.c.id != bindparam('name_1', 0, type_=Integer)
+    table = SQLTable(people, [Column('id'), Column('name')], unique_key='id')
+    searched = request('id', 'name', column_search={'name': {'value': 'a'}})
+    assert table.fetch_sync(searched, db.session, scope=limit).error is None
 
 
 @pytest.mark.parametrize(
@@ -3967,6 +4458,55 @@ def test_a_value_the_driver_takes_as_an_object_of_its_own_is_in_the_cache_key(db
     db.sent.clear()
     _ = _shown(table, db.session, scope=literal(b'a', LargeBinary) == literal(b'a', LargeBinary))
     assert sum('count(' in each for each in db.sent) == 1  # the filtered count alone
+
+
+def test_a_list_whose_name_the_driver_cannot_take_keeps_its_total(db: Databases):
+    """PRD-C15: SQLAlchemy sends a name with a dot under another. Catches the list looked up by the one and held by the
+    other, which raises."""
+    table = _cached()
+    for given in ([1], [1, 2], [1]):
+        limit = people.c.id.in_(bindparam('org.id', given, expanding=True))
+        assert _shown(table, db.session, scope=limit)[0] == len(given)
+
+
+def test_an_engines_serializer_is_asked_for_json_alone(db: Databases):
+    """PRD-C15: catches the engine's `json_serializer` called for a value that is no JSON, as bytes, which raises in one
+    that takes JSON objects alone."""
+
+    def objects_alone(given: object) -> str:
+        assert isinstance(given, dict)
+        return json.dumps(given)
+
+    engine = create_engine('sqlite://', json_serializer=objects_alone)
+    values = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True))
+    table = SQLTable(values, [Column('id')], total_cache=TotalCache(60))
+    with Session(engine) as session:
+        values.create(session.connection())
+        session.execute(values.insert(), [{'id': 1}])
+        limit = literal(b'a', LargeBinary) == literal(b'a', LargeBinary)
+        assert table.fetch_sync(request('id'), session, scope=limit).recordsTotal == 1
+    engine.dispose()
+
+
+def test_a_member_of_an_enum_that_a_type_of_the_apps_returns_is_sent():
+    """PRD-D15: over a native PostgreSQL enum of a Python `Enum`, a type of the app's may return a member, which is stored
+    under its label. Catches the member compared with the labels as it is, and the value left out."""
+
+    class Size(enum.Enum):
+        SMALL = 1
+
+    class Upper(TypeDecorator[str]):
+        impl = SQLEnum(Size, name='size')
+        cache_ok = True
+
+        def process_bind_param(self, value: str | None, dialect: Dialect) -> Any:
+            return None if value is None else Size[value.upper()]
+
+    sizes = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', Upper()))
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(sizes, [Column('id'), Column('n', fold_case=False)])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '=', 'small')), source).error is None
+    assert 'small' in source.values
 
 
 def test_a_value_that_is_a_tuple_keeps_its_cache(db: Databases):

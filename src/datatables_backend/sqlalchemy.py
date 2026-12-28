@@ -105,6 +105,7 @@ from ._sqlalchemy.inside import seen_inside
 from ._sqlalchemy.joined_limits import grouped
 from ._sqlalchemy.joined_limits import set_apart
 from ._sqlalchemy.known import unknown_part
+from ._sqlalchemy.last_day import warn_of_the_last_day
 from ._sqlalchemy.limits import check_limit
 from ._sqlalchemy.limits import joined_by
 from ._sqlalchemy.limits import own_tables
@@ -492,6 +493,8 @@ class SQLTable:
         _check_text_limits(self._joined, self._child_text, self._full_text)
         #: The row fields of a search by meaning, the distance and the nearest child's columns (#602), None for none
         self._shown: Shown | None = _shown_of(self._columns, self._vector_search, self._child)
+        #: The arguments whose limit had its WARNING (``warn_of_the_last_day``)
+        self._told: set[str] = set()
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
@@ -1216,6 +1219,7 @@ class SQLTable:
         refuse_a_table_tied(
             given, self._source, dialect
         )  # for which SQLAlchemy writes the subqueries, so the names first
+        warn_of_the_last_day(given, called(self._source), dialect, self._told)
         return limits
 
     def _of_refused(self, columns: Sequence[Column], scope: Limit | None, dialect: Dialect) -> dict[str, Listed]:

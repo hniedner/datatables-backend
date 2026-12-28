@@ -8,6 +8,7 @@ place Django keeps its driver connection (`DatabaseWrapper.connection`), which e
 connection passes, whichever way the library reaches it.
 """
 
+import asyncio
 from collections.abc import Callable
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -366,6 +367,7 @@ def test_django_sees_every_statement_a_fetch_runs(books: None):
 
     table = books_table()
     params = every(*NAMES, search={'value': 'café'})  # a date column's text is searched too: SQL holding no `%`
+    table.fetch_sync(params, app().Book.objects.all())  # SQLAlchemy's first connect asks the server's settings, once
     with recorder('default') as recording, connection.execute_wrapper(wrapper):
         answer = table.fetch_sync(params, app().Book.objects.all())
     assert answered(answer) == [2]
@@ -684,15 +686,17 @@ def test_a_filter_on_an_aggregate_beside_a_window_function_is_refused_on_mariadb
 ):
     """PRD-F31: MariaDB 12.3 can leave the filter out of a QuerySet that has both, and which rows it then gives turns on
     the order. Catches these rows shown, and the QuerySet refused on the others."""
-    if DJANGO_VENDOR == 'mariadb':  # the library asks the server, which must say so
-        mariadb = True
-    elif mariadb:  # else the library asks the database, which is no MariaDB
-        monkeypatch.setattr('datatables_backend._django.declaration.is_mariadb', lambda _alias: True)
+    mariadb = mariadb or DJANGO_VENDOR == 'mariadb'
     counted = app().Book.objects.annotate(n=count_of('tags')).filter(n__gt=1)
     answers_as_django(counted)
     answers_as_django(
         app().Book.objects.annotate(n=count_of('tags'), place=place_of_each_author())
     )  # no filter to lose
+    if mariadb and DJANGO_VENDOR != 'mariadb':  # as Django's MySQL backend tells of a MariaDB server
+        from django.db import connections
+
+        monkeypatch.setattr(connections['default'], 'vendor', 'mysql')
+        monkeypatch.setattr(connections['default'], 'mysql_is_mariadb', True, raising=False)
     shown = counted.annotate(place=place_of_each_author())
     filtered_on = counted.alias(place=place_of_each_author()).filter(place=1)  # the window in the filter alone
     for placed in (shown, filtered_on):
@@ -701,6 +705,124 @@ def test_a_filter_on_an_aggregate_beside_a_window_function_is_refused_on_mariadb
                 books_table().fetch_sync(every(*NAMES), placed)
         else:
             answers_as_django(placed)
+
+
+@contextmanager
+def no_server() -> Iterator[None]:
+    """Django's `default` connection replaced by one like it that has not asked the server anything and cannot."""
+    from django.db import connections
+
+    def refused(_: Any) -> None:
+        raise AssertionError('a connection was opened')
+
+    kept = connections['default']
+    connections['default'] = kept.copy()
+    try:
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(type(kept), 'connect', refused)
+            yield
+    finally:
+        connections['default'] = kept
+
+
+def _on_the_servers_version() -> Any:
+    """An expression whose SQL turns on the server's version, as Django's own `UUID7` is written."""
+    from django.db.models import Func
+    from django.db.models import IntegerField
+
+    class ByVersion(Func):
+        template = '(%(expressions)s)'
+
+        def as_postgresql(self, compiler: Any, connection: Any) -> Any:
+            assert connection.pg_version >= 140000
+            return self.as_sql(compiler, connection)
+
+        def as_mysql(self, compiler: Any, connection: Any) -> Any:
+            assert connection.mysql_version >= (8,)
+            return self.as_sql(compiler, connection)
+
+    return ByVersion('pages', output_field=IntegerField())
+
+
+def _that_not_every_server_takes() -> Any:
+    """An expression of Django's own that it refuses for some servers, or has the server's driver write: so nothing can
+    be assumed of a server that is not asked."""
+    import django
+    from django.db import models
+    from django.db.models.functions import Cast
+    from django.db.models.functions import JSONObject
+
+    if DJANGO_ON_POSTGRESQL:
+        return importlib.import_module('django.contrib.postgres.search').SearchHeadline('title', 'plain', start_sel='<')
+    if DJANGO_VENDOR == 'mysql' and django.VERSION >= (6,):  # MariaDB has none
+        return cast('Any', models).AnyValue('tags__name')
+    return Cast(JSONObject(pages='pages'), models.CharField(max_length=80))
+
+
+def _with_default_rows(monkeypatch: pytest.MonkeyPatch, rows: Callable[[Any], Any]) -> None:
+    """Let Book's default manager give `rows` of its QuerySet, as an app's own does."""
+    from django.db.models import Manager
+
+    class Chosen(Manager[Any]):
+        def get_queryset(self) -> Any:
+            return rows(super().get_queryset())
+
+    chosen = Chosen()
+    chosen.model = app().Book
+    monkeypatch.setitem(vars(app().Book._meta), 'default_manager', chosen)
+
+
+@pytest.mark.parametrize(
+    'rows', ['plain', 'filtered by an aggregate beside a window', 'none by a window', 'chosen by SQL text', 'locked']
+)
+@pytest.mark.parametrize('shown', ['an aggregate', 'by version', 'not everywhere', 'SQL text'])
+def test_a_table_is_built_without_a_connection(relations: None, monkeypatch: pytest.MonkeyPatch, shown: str, rows: str):
+    """PRD-J1: a view's module builds its table when it is imported: in Django's async server that is inside the first
+    request, where Django refuses to connect, and before a fork the workers would share the connection. Catches a
+    table that asks the server which SQL to write, that takes another server's answer for it and refuses what this one
+    has, that lets the server read the default manager's rows, or that Django's own error for an empty one ends."""
+    from django.db.models import IntegerField
+    from django.db.models.expressions import RawSQL
+
+    added = {
+        'an aggregate': count_of('tags'),
+        'by version': _on_the_servers_version(),
+        'not everywhere': _that_not_every_server_takes(),
+        'SQL text': RawSQL('pages + 0', (), IntegerField()),
+    }
+    chosen: dict[str, Callable[[Any], Any]] = {
+        'plain': lambda every_row: every_row,
+        'filtered by an aggregate beside a window': lambda every_row: every_row.annotate(
+            n=count_of('tags'), place=place_of_each_author()
+        ).filter(n__gt=1),
+        'none by a window': lambda every_row: every_row.annotate(place=place_of_each_author()).filter(place__in=[]),
+        'chosen by SQL text': lambda every_row: every_row.extra(where=['pages > 5']),
+        'locked': lambda every_row: every_row.select_for_update(),
+    }
+    book = app().Book
+
+    async def built_in_a_loop() -> Any:
+        return django_table(book, [Column('id'), Column('extra')], annotations={'extra': added[shown]})
+
+    with monkeypatch.context() as patched, no_server():
+        _with_default_rows(patched, chosen[rows])
+        _ = asyncio.run(built_in_a_loop())
+        table = django_table(book, [Column('id'), Column('extra')], annotations={'extra': added[shown]})
+    expected = list(book.objects.annotate(extra=added[shown]).order_by('pk').values_list('pk', 'extra'))
+    answer = table.fetch_sync(every('id', 'extra'), book.objects.all())
+    assert [(row['id'], row['extra']) for row in answer.data] == expected
+
+
+def test_an_annotation_may_read_one_of_the_default_managers(books: None, monkeypatch: pytest.MonkeyPatch):
+    """PRD-J1: as a manager that computes a total for every page of an app. Catches a table that is built over the
+    model's own rows, which have no such name, so that the module cannot be imported."""
+    from django.db.models import F
+
+    book = app().Book
+    _with_default_rows(monkeypatch, lambda every_row: every_row.annotate(double=F('pages') * 2))
+    table = django_table(book, [Column('id'), Column('more')], annotations={'more': F('double') + 1})
+    answer = table.fetch_sync(every('id', 'more', search={'value': '401'}), book._default_manager.all())
+    assert [row['more'] for row in answer.data] == [401]
 
 
 def test_a_database_the_table_does_not_answer_from_is_refused_naming_it(
@@ -780,10 +902,14 @@ def _written(rows: Any, name: str, how: str) -> Any:
     class Ours(BooleanField):  # pyright: ignore[reportMissingTypeArgument]  # no generic when it runs
         """A field class of the app's, which writes SQL around its value."""
 
-        def get_placeholder_sql(self, value: object, compiler: object, connection: object) -> tuple[str, tuple[object]]:
-            return f"(%s AND {_OWNER} = '{name}')", (value,)
+        if VERSION >= (6, 1):
 
-        if VERSION < (6, 1):
+            def get_placeholder_sql(
+                self, value: object, compiler: object, connection: object
+            ) -> tuple[str, tuple[object]]:
+                return f"(%s AND {_OWNER} = '{name}')", (value,)
+
+        else:  # the one hook Django 5.2 knows
 
             def get_placeholder(self, value: object, compiler: object, connection: object) -> str:
                 return f"(%s AND {_OWNER} = '{name}')"
@@ -1282,11 +1408,28 @@ def test_a_window_a_table_shows_counts_the_chosen_rows_of_a_grouped_queryset(
     assert [(row['id'], row['age']) for row in answer.data] == [(key, at) for at, key in enumerate(chosen, 1)]
 
 
+def tagged(models: Any) -> Any:
+    from django.db.models import Count
+
+    return models.Book.objects.annotate(tagged=Count('tags'))
+
+
+def numbered(models: Any) -> Any:
+    from django.db.models import F
+    from django.db.models import Window
+    from django.db.models.functions import RowNumber
+
+    return models.Book.objects.annotate(place=Window(RowNumber(), order_by=F('id').asc()))
+
+
 @pytest.mark.parametrize(
     'queryset',
     [
         pytest.param(lambda m: m.Book.objects.none(), id='none()'),
         pytest.param(lambda m: m.Book.objects.filter(pk__in=[]), id='a filter on an empty list'),
+        pytest.param(lambda m: tagged(m).filter(tagged__in=[]), id='a count in an empty list'),
+        pytest.param(lambda m: tagged(m).filter(tagged__in=[], pages__gt=1), id='a count in none, and a field'),
+        pytest.param(lambda m: numbered(m).filter(place__in=[]), id='a window function in an empty list'),
     ],
 )
 def test_a_queryset_django_knows_is_empty_answers_no_rows(books: None, queryset: Callable[[Any], Any]):
@@ -1455,6 +1598,34 @@ def test_a_value_of_every_field_type_is_the_one_django_reads(books: None):
     assert answered(answer)
     expected = [tuple(row) for row in book.objects.annotate(**kinds).order_by('pk').values_list(*names)]
     assert [tuple(row[name] for name in names) for row in answer.data] == expected
+
+
+@pytest.mark.parametrize('kind', ['SmallIntegerField', 'IntegerField', 'BigIntegerField'])
+def test_the_lowest_number_of_an_integer_field_is_found(books: None, kind: str):
+    """PRD-F25 on Django's own connection: `=`, `!=`, a range, a list and a pane take the lowest number the field holds.
+    Django's psycopg 3 backend writes a value into the SQL, where `-32768::SMALLINT` is the negative of a number that is
+    no SMALLINT, so PostgreSQL refused the query. Breaks when such a value stands without parentheses before its cast."""
+    from django.db import models as db
+    from django.db.models.functions import Cast
+
+    book, bits = app().Book, {'SmallIntegerField': 16, 'IntegerField': 32, 'BigIntegerField': 64}[kind]
+    lowest = -(2 ** (bits - 1))
+    held = book.objects.get(title='Plain').pk
+    _ = book.objects.filter(pk=held).update(pages=max(lowest, -(2**31)))
+    field = getattr(db, kind)()
+    held_there = Cast('pages', output_field=field)
+    # -2**31 * 2**32, in two steps: MySQL finds the product itself out of range, though a BIGINT holds it
+    number = held_there * (2**32 - 1) + held_there if bits == 64 else held_there
+    kinds = {'number': db.ExpressionWrapper(number, output_field=field)}
+    table = django_table(book, [Column('id'), Column('number')], annotations=kinds)
+
+    def found(**asked: Any) -> list[int]:
+        return answered(table.fetch_sync(every('id', 'number', **asked), book.objects.all()))
+
+    others = sorted(set(book.objects.values_list('pk', flat=True)) - {held})
+    for condition, expected in (('=', [held]), ('<=', [held]), ('!=', others)):
+        assert found(**criterion('number', condition, str(lowest))) == expected
+    assert found(searchPanes={'number': [str(lowest), '5']}) == [held]
 
 
 def test_a_ranked_key_of_more_digits_than_a_decimal_key_declares_is_refused(books: None):
@@ -2225,7 +2396,8 @@ def test_a_nearest_childs_filter_is_read_on_the_querysets_database_and_not_by_th
     """PRD-D26, #682: an expression in `nearest_child_filter` that Django writes otherwise for each database (its
     `as_sql` is given the connection) is written for the QuerySet's, here a PostgreSQL alias beside a default database of
     any kind; `check_vector_search_sync` does not read it, as it looks the chunks' own table up. Breaks when the chunks
-    are read on the default alias, whose SQL the QuerySet's database may refuse, when a request leaves the filter out,
+    are read on the default alias, whose SQL the QuerySet's database may refuse, when a table asks a server how to write
+    the filter while it is built, when a request leaves the filter out,
     and when the check is given the filtered chunks, a select whose vector column and index it cannot look up."""
     from django.db import OperationalError
     from django.db.models import BooleanField
@@ -2237,15 +2409,18 @@ def test_a_nearest_childs_filter_is_read_on_the_querysets_database_and_not_by_th
     class Written(Func):
         def as_sql(self, compiler: Any, connection: Any, **_: Any) -> tuple[str, list[Any]]:
             written.append(connection.alias)
+            asked = {'postgresql': 'pg_version', 'mysql': 'mysql_version'}.get(connection.vendor)
+            assert asked is None or getattr(connection, asked)
             return '1 = 1', []
 
     document = app().VecDocument
-    table = django_table(
-        document,
-        [Column('id')],
-        vector_search=VectorSearch('chunks__meaning', 3),
-        nearest_child_filter=Q(Written(output_field=BooleanField())),
-    )
+    with no_server():
+        table = django_table(
+            document,
+            [Column('id')],
+            vector_search=VectorSearch('chunks__meaning', 3),
+            nearest_child_filter=Q(Written(output_field=BooleanField())),
+        )
     rows = document.objects.using(unreachable).all()
     written.clear()  # the table was built on the default alias
     with pytest.raises(OperationalError):

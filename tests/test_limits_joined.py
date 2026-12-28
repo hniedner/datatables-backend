@@ -15,6 +15,7 @@ from hypothesis import example
 from hypothesis import given
 from hypothesis import strategies as st
 import pytest
+import sqlalchemy
 from sqlalchemy import Connection
 from sqlalchemy import and_
 from sqlalchemy import bindparam
@@ -107,6 +108,8 @@ def _with_a_default(name: str, value: int) -> Any:
     return docs.c.id.in_(kept.params(**{name: value}))
 
 
+GIVES = 'a value for a name it does not read'
+
 type Shape = Callable[[str, str, Any, Any], Any]
 #: Each a condition with the names ``a`` and ``b`` for the values ``x`` and ``y``
 SHAPES: dict[str, Shape] = {
@@ -134,6 +137,9 @@ SHAPES: dict[str, Shape] = {
     'a default': lambda a, b, x, y: _with_a_default(b, y),
     'a default in a cte': lambda a, b, x, y: docs.c.id.in_(
         select(_shared_with(b).params(**{b: 0}).cte().c.shared_id).params(**{b: y})),
+    # a value given to a name that the select() does not read, which SQLAlchemy 2.1 gives the whole statement
+    GIVES: lambda a, b, x, y: exists(select(shares.c.reader).where(
+        shares.c.shared_id == docs.c.id, shares.c.reader == y).params(**{a: x})),
 }  # fmt: skip
 
 
@@ -144,6 +150,7 @@ NAMED: dict[str, tuple[int, ...]] = {
     'exists over the chunks': (1,), 'not in the chunks': (1,), 'not in the chunks and users': (1,),
     'chunks in text': (0, 1), 'any of a relationship': (1,), 'text in any of a relationship': (1,),
     'none of a relationship': (1,), 'a default': (1,), 'a default in a cte': (1,),
+    GIVES: (),
 }  # fmt: skip
 
 
@@ -154,6 +161,22 @@ def share_a_name(one: Drawn, other: Drawn) -> bool:
     same = ours.keys() & theirs.keys()
     return any(ours[name] != theirs[name] for name in same) or bool(same & lists and one != other)
 
+
+def gives_the_other_a_value(one: Drawn, other: Drawn) -> bool:
+    """Whether one of the limits gives a name of the other's another value, which SQLAlchemy 2.0 does not send there."""
+    if sqlalchemy.__version__.startswith('2.0.'):
+        return False
+    return any(
+        limit.shape == GIVES
+        and limit.names[0] in beside.meant()
+        and (beside.shape == 'a list' or beside.meant()[limit.names[0]] != limit.values[0])
+        for limit, beside in ((one, other), (other, one))
+    )
+
+
+#: The shapes whose value a `.params()` of their own gives: which of two counts in SQLAlchemy 2.1 depends on their order,
+#: so these are refused or shown right
+GIVEN_THERE = {'text in any of a relationship', 'a default', 'a default in a cte'}
 
 DRAWN = st.builds(
     Drawn,
@@ -207,18 +230,28 @@ def shown(answer: DTResponse) -> tuple[set[int], int, int]:
 @example(Drawn('any of a relationship'), Drawn('any of a relationship', values=(1, 1)))
 @example(Drawn('text in any of a relationship'), Drawn('a default', values=(1, 1)))
 @example(Drawn('a default in a cte'), Drawn('none of a relationship', values=(1, 1)))
+@example(Drawn(GIVES), Drawn('columns', values=(2, 3)))
+@example(Drawn('a default'), Drawn(GIVES, TURNED))
+@example(Drawn(GIVES), Drawn('columns', values=(1, 3)))
 @server_examples(200)
 def test_two_limits_that_share_names_keep_what_each_keeps_alone(leg: Leg, base: Drawn, scope: Drawn):
     """PRD-F31, PRD-D26: the rows, both counts and the option lists are those of the rows both keep, also over a table
     that joins the chunks and ranks by their texts. Catches an OR in one limit that lets rows past the other, a name
-    whose value the other limit gives, a value given twice that becomes two or the other's, and a subquery over the
-    chunks that is tied to the joined one."""
+    whose value the other limit gives, also by a `.params()` on a `select()` that does not read it, a value given twice
+    that becomes two or the other's, and a subquery over the chunks that is tied to the joined one."""
     if share_a_name(base, scope):
         with leg.engine.connect() as connection, pytest.raises(SchemaError, match='are named "'):
             table_of(base.written()).fetch_sync(WHOLE, connection, scope=scope.written())
         return
     with leg.engine.connect() as connection:
         both = alone(connection, base.written()) & alone(connection, scope.written())
+        if gives_the_other_a_value(base, scope):
+            try:
+                rows, *_ = shown(table_of(base.written()).fetch_sync(WHOLE, connection, scope=scope.written()))
+            except SchemaError as refused:
+                assert re.search('"(me|other)"', str(refused))
+                return
+            assert {base.shape, scope.shape} & GIVEN_THERE and rows == both, f'both keep {both}, and {rows} are shown'
         red = set(connection.scalars(select(chunks.c.doc_id).where(chunks.c.body.contains('red'))))
         keys = docs.c.id.in_(sorted(both))
         for texts in (False, True):

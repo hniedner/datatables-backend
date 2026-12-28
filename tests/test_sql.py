@@ -1672,6 +1672,7 @@ NO_TEXT_COLUMNS: dict[str, tuple[TypeEngine[Any], object, object]] = {
     'flag': (Boolean(), True, False),
     'day': (Date(), date(2024, 3, 5), date(2024, 3, 6)),
     'stamp': (DateTime(), datetime(2024, 3, 5, 10, 0), datetime(2024, 3, 6, 10, 0)),
+    'lapse': (Interval(), timedelta(days=1, hours=2), timedelta(minutes=5)),
     'clock': (Time(), day_time(10, 30), day_time(11, 30)),  # not `at`: DuckDB reads `at TIME` as `AT TIME ZONE`
 }
 
@@ -1712,6 +1713,8 @@ def stored_as_other_types(session: Session) -> tuple[SQLTable, dict[str, str]]:
     )
     if oracle_session:  # its CAST writes a date as the session's NLS_DATE_FORMAT says
         texts |= {'day': '2024-03-05', 'stamp': '2024-03-05 10:00:00'}
+    if session.get_bind().dialect.name == 'sqlite':
+        texts['clock'] = '10:30:00'  # as the cell shows it
     table = SQLTable(
         tags,
         [
@@ -1742,6 +1745,7 @@ def test_an_exact_match_on_a_column_declared_string_compares_the_text_the_databa
         (criterion(name, '!=', 'abc'), [1, 2, 3]),
         ({'column_search': {name: {'multi_values': [text, 'abc']}}}, [1]),
         ({'flags': columncontrol_list(name, [text, 'abc'])}, [1]),
+        ({'searchPanes': {name: [text, 'abc']}}, [1]),
     ]:
         assert ids(table.fetch_sync(request('id', name, **body), session)) == expected, (body, text)
 
@@ -9628,8 +9632,8 @@ def _endless() -> SQLTable:
     """A table over every pairing of the people eighteen times over, which no server counts in a minute."""
     twins = [people.alias(f'p{number}') for number in range(18)]
     paired: Any = twins[0]
-    for twin in twins[1:]:
-        paired = paired.join(twin, twin.c.id + twins[0].c.id > 0)
+    for at in range(1, 18):
+        paired = paired.join(twins[at], twins[at].c.id + twins[at - 1].c.id > 0)
     source = select(twins[0].c.id.label('id'), (twins[1].c.id + twins[2].c.id).label('n')).select_from(paired)
     return SQLTable(source.subquery('endless'), [Column('id'), Column('n')], unique_key='id')
 

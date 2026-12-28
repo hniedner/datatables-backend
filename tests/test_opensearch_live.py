@@ -462,6 +462,139 @@ def test_a_page_sorted_by_a_date_nanos_field_ends_on_a_document_without_one(clie
     assert pages == {(direction, length): whole[direction][:length] for direction, length in pages}
 
 
+def test_a_document_without_a_number_sorts_below_the_lowest_an_integer_field_holds(client: SearchClient):
+    """PRD-O2: both engines sort a missing `integer` as -2147483648, so documents without a value stood among those
+    that hold it, by their key. Catches them mixed, in either direction, from the front of the list or its end."""
+    index = 'dtb-test-docs-lowest'
+    if client.indices.exists(index=index):
+        client.indices.delete(index=index)
+    properties = {'id': {'type': 'keyword'}, 'n': {'type': 'integer'}}
+    client.indices.create(index=index, body={'mappings': {'properties': properties}, 'settings': SETTINGS})
+    for key, body in {'a': {'n': -(2**31)}, 'b': {}, 'c': {'n': -(2**31)}, 'd': {}, 'e': {'n': 5}}.items():
+        client.index(index=index, id=key, body={'id': key, **body})
+    client.indices.refresh(index=index)
+    columns = [IndexColumn('id', text='keyword'), IndexColumn('n', type='number', number='integer')]
+    by_number = SearchTable(index, columns, unique_key='id')
+    pages = {
+        (direction, start): [
+            row['id']
+            for row in by_number.fetch_sync(
+                request('id', 'n', start=start, length=3, order=[{'column': 1, 'dir': direction}]), client
+            ).data
+        ]
+        for direction in ('asc', 'desc')
+        for start in (0, 3)
+    }
+    client.indices.delete(index=index)
+    assert pages == {
+        ('asc', 0): ['b', 'd', 'a'],
+        ('asc', 3): ['c', 'e'],
+        ('desc', 0): ['e', 'c', 'a'],
+        ('desc', 3): ['d', 'b'],
+    }
+
+
+PRICES = 'dtb-test-docs-prices'
+
+
+def priced() -> list[dict[str, Any]]:
+    """600 documents: a price of 0 to 1000 which about two of them share, 5 % without one, and a rank of 0 to 4."""
+    draw = random.Random(1)  # noqa: S311
+    amounts = [round(draw.uniform(0, 1000), 2) for _ in range(300)]
+    documents: list[dict[str, Any]] = []
+    for number in range(600):
+        price = {} if draw.random() < 0.05 else {'price': draw.choice(amounts)}
+        documents.append({'id': f'{number:03}', 'rank': draw.randrange(5), **price})
+    return documents
+
+
+@pytest.fixture(scope='module')
+def prices(client: SearchClient) -> Iterator[list[dict[str, Any]]]:
+    """The documents of the index PRICES, one shard, whose `price` is a `scaled_float`."""
+    if client.indices.exists(index=PRICES):
+        client.indices.delete(index=PRICES)
+    properties = {
+        'id': {'type': 'keyword'},
+        'price': {'type': 'scaled_float', 'scaling_factor': 100},
+        'rank': {'type': 'integer'},
+    }
+    settings = {'number_of_shards': 1, 'number_of_replicas': 0}
+    client.indices.create(index=PRICES, body={'mappings': {'properties': properties}, 'settings': settings})
+    documents = priced()
+    actions = [action for each in documents for action in ({'index': {'_index': PRICES, '_id': each['id']}}, each)]
+    if isinstance(client, Elasticsearch):  # it has no `params`, and takes the actions as `operations`
+        answer = client.bulk(operations=actions, refresh=True)
+    else:
+        answer = client.bulk(body=actions, params={'refresh': 'true'})
+    assert not answer['errors'], answer
+    yield documents
+    client.indices.delete(index=PRICES)
+
+
+@pytest.mark.parametrize('direction', ['desc', 'asc'])
+@pytest.mark.parametrize('kind', ['scaled_float', None], ids=['declared', 'undeclared'])
+def test_a_page_sorted_by_a_scaled_float_field_holds_the_rows_of_that_order(
+    client: SearchClient, prices: list[dict[str, Any]], kind: NumberKind | None, direction: str
+):
+    """PRD-O3, PRD-C10: OpenSearch 2.19 and 3.10 answer a sort by a `scaled_float` first with other documents, mostly
+    descending, unless the search tracks scores (OpenSearch issue 17833); Elasticsearch answers it right. The price
+    comes first, the rank the other way second, then the key as the price. The last page is past a window of 50, so it
+    is read by the reversed sort. Catches the wrong rows on any of the three pages, for either declaration."""
+    down = direction == 'desc'
+    whole = sorted(prices, key=lambda each: each['id'], reverse=down)
+    whole.sort(key=lambda each: each['rank'], reverse=not down)
+    whole.sort(key=lambda each: each.get('price', -1), reverse=down)  # a missing price is the lowest (PRD-O2)
+    price = IndexColumn('price', type='number', number=kind, searchable=kind is not None)  # a searched one declares it
+    columns = [IndexColumn('id', text='keyword'), price, IndexColumn('rank', type='number', number='integer')]
+    order = [{'column': 1, 'dir': direction}, {'column': 2, 'dir': 'asc' if down else 'desc'}]
+
+    def page(start: int, window: int) -> list[tuple[str, float | None]]:
+        by_price = SearchTable(PRICES, columns, unique_key='id', max_result_window=window)
+        response = by_price.fetch_sync(request('id', 'price', 'rank', start=start, order=order), client)
+        assert response.error is None, response.error
+        return [(row['id'], row['price']) for row in response.data]
+
+    pages = {'first': page(0, 10_000), 'later': page(200, 10_000), 'last': page(590, 50)}
+    starts = {'first': 0, 'later': 200, 'last': 590}
+    assert pages == {
+        name: [(each['id'], each.get('price')) for each in whole[start : start + 10]] for name, start in starts.items()
+    }
+
+
+def test_a_filter_for_a_day_a_nanosecond_field_cannot_hold_is_refused_and_one_at_its_ends_answered(
+    client: SearchClient,
+):
+    """PRD-F24, PRD-E2: both engines refuse a range of a `date_nanos` field outside 1970 to 2262 with a 400, in words of
+    their own, which the library reads. Catches the 400 raised, and the ends refused that the field holds."""
+    index = 'dtb-test-docs-nanos'
+    if client.indices.exists(index=index):
+        client.indices.delete(index=index)
+    properties = {'id': {'type': 'keyword'}, 'at': {'type': 'date_nanos'}}
+    client.indices.create(index=index, body={'mappings': {'properties': properties}, 'settings': SETTINGS})
+    for key, body in {'a': {'at': '1970-01-01'}, 'b': {}, 'c': {'at': '2262-04-10T10:00:00Z'}}.items():
+        client.index(index=index, id=key, body={'id': key, **body})
+    client.indices.refresh(index=index)
+    days = SearchTable(index, [IndexColumn('id', text='keyword'), Column('at', type='date')], unique_key='id')
+
+    def answer(condition: str, *values: str) -> object:
+        response = days.fetch_sync(request('id', 'at', **criterion('at', condition, *values)), client)
+        return response.errorCode or [row['id'] for row in response.data]
+
+    answers = {
+        (condition, day): answer(condition, day)
+        for condition in ('=', '!=', '<', '>=')
+        for day in ('1969-12-31', '1970-01-01', '2262-04-10', '2262-04-12', '9999-12-31')
+    }
+    client.indices.delete(index=index)
+    outside = {key: found for key, found in answers.items() if key[1] in ('1969-12-31', '2262-04-12', '9999-12-31')}
+    assert set(map(str, outside.values())) == {'invalid_date'}, outside
+    assert [answers['=', '1970-01-01'], answers['=', '2262-04-10'], answers['>=', '1970-01-01']] == [
+        ['a'],
+        ['c'],
+        ['a', 'c'],
+    ]
+
+
 def test_dates_in_a_keyword_field_are_sorted_as_text(client: SearchClient):
     """PRD-O2: a date column over a `keyword` field of ISO dates sorts by their text. Both engines refuse the
     `numeric_type` that a `date_nanos` field needs there. Catches that 400 raised, for a table 2.8.1 answered."""

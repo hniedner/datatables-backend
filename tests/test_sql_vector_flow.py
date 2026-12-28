@@ -122,6 +122,9 @@ class Rows:
     def one(self) -> Any:
         return self.rows[0]
 
+    def one_or_none(self) -> Any:
+        return self.rows[0] if self.rows else None
+
     def scalar_one(self) -> Any:
         return self.rows[0][0]
 
@@ -401,6 +404,8 @@ embedded = Table(
     [
         pytest.param({'max_exact_rows': 3}, False, ['approximate'], id='above the bound the index answers alone'),
         pytest.param({'max_exact_rows': 3, 'top_k': 3}, False, ['approximate', 'exact'], id='the index finds too few'),
+        pytest.param({'max_exact_rows': 5}, False, ['exact'], id='at the bound'),
+        pytest.param({'max_exact_rows': 6}, False, ['exact'], id='below the bound'),
         pytest.param({}, False, ['exact'], id='no bound set'),
         pytest.param({'max_exact_rows': 3}, True, ['exact'], id='child vectors'),
     ],
@@ -409,9 +414,9 @@ def test_on_oracle_a_set_max_exact_rows_draws_from_the_index_for_the_tables_own_
     options: dict[str, Any], of_children: bool, draws: list[str]
 ):
     """PRD-C21, PRD-D26 on Oracle (#691): where more rows than a set `max_exact_rows` have a vector, one `FETCH APPROX`
-    draw answers if it finds `top_k` rows, else the exact draw follows; with the bound unset, and under child vectors,
-    the exact draw is the only one. Catches an index never asked, one asked unbidden, and an exact draw sent beside a
-    full answer of the index."""
+    draw answers if it finds `top_k` rows, else the exact draw follows; at or below the bound, with the bound unset,
+    and under child vectors, the exact draw is the only one. Catches an index never asked, one asked unbidden, and an exact draw sent beside a
+    full answer of the index, or rows without a vector counted against the bound."""
     declared: dict[str, Any] = {'vector_search': VectorSearch('embedding', 3, **{'top_k': 2, **options})}
     if of_children:
         declared['child_vectors'] = ChildVectors(chunks, 'parent_id')
@@ -419,5 +424,136 @@ def test_on_oracle_a_set_max_exact_rows_draws_from_the_index_for_the_tables_own_
     source: Any = Canned(oracledb.dialect())
     response = table.fetch_sync(request('id', 'label', 'team'), source, **nearest([1, 0, 0]))
     assert (response.error, ids(response)) == (None, [1, 2])
+    assert oracle_draws(source) == draws, source.statements
+    bounded = [each for each in source.statements if 'count(' in each and 'FETCH FIRST 4 ROWS' in each]
+    assert all('embedding IS NOT NULL' in each for each in bounded), bounded  # only rows with a vector are counted
+
+
+def oracle_draws(source: Canned) -> list[str]:
     drawn = [each for each in source.statements if 'VECTOR_DISTANCE' in each and 'count(' not in each]
-    assert ['approximate' if 'FETCH APPROX' in each else 'exact' for each in drawn] == draws, drawn
+    return ['approximate' if 'FETCH APPROX' in each else 'exact' for each in drawn]
+
+
+class Catalogued(Canned):
+    """``Canned`` whose catalogue shows a unique key and an HNSW index, or neither."""
+
+    def __init__(self, dialect: Dialect, shown: int) -> None:
+        super().__init__(dialect)
+        self.shown = shown
+
+    def execute(self, statement: Any, values: Any = None, **options: Any) -> Rows:
+        if 'all_ind' not in str(statement).lower():
+            return super().execute(statement, values, **options)
+        return Rows([(self.shown, self.shown)])
+
+
+@pytest.mark.parametrize(
+    ('shown', 'draws'), [(1, ['approximate']), (0, ['exact'])], ids=['with an index', 'without an index']
+)
+@pytest.mark.parametrize('by_source', [False, True], ids=["the request's filter", "the source's own filter"])
+def test_on_oracle_a_filtered_draw_takes_the_index_only_where_the_catalogue_shows_one_to_probe(
+    by_source: bool, shown: int, draws: list[str]
+):
+    """PRD-C21 on Oracle (#691): under a filter, of the request or inside the source, the index is probed only where the
+    catalogue shows a unique key and an HNSW index, else the exact draw answers. Catches a probe that measures every
+    row for want of an index, an index there is never read, and a filtered source drawn from as if it were whole."""
+    table = SQLTable(
+        select(embedded).where(embedded.c.team == 'a').subquery('s') if by_source else embedded,
+        [Column('id'), Column('label'), Column('team')],
+        unique_key='id',
+        vector_search=VectorSearch('embedding', 3, top_k=2, max_exact_rows=3),
+    )
+    source: Any = Catalogued(oracledb.dialect(), shown)
+    filters = {} if by_source else {'column_search': {'team': {'value': 'a'}}}
+    params = request('id', 'label', 'team', **filters)
+    assert table.fetch_sync(params, source, **nearest([1, 0, 0])).error is None
+    assert oracle_draws(source) == draws, source.statements
+
+
+class Crowded(Catalogued):
+    """``Catalogued`` over 500 rows, more than any bound the test below sets."""
+
+    def execute(self, statement: Any, values: Any = None, **options: Any) -> Rows:
+        answer = super().execute(statement, values, **options)
+        return Rows([(500,)]) if answer.rows == [(5,)] else answer
+
+
+@pytest.mark.parametrize(
+    ('source', 'top_k'),
+    [
+        pytest.param(
+            select(
+                embedded.c.id,
+                embedded.c.label,
+                embedded.c.team,
+                func.coalesce(embedded.c.embedding, None).label('embedding'),
+            ).subquery('s'),
+            2,
+            id='a computed vector column',
+        ),
+        pytest.param(embedded, 101, id='more rows than a probe is asked for'),
+    ],
+)
+def test_on_oracle_a_filtered_draw_that_no_probe_serves_measures_every_row(source: Any, top_k: int):
+    """PRD-C21 on Oracle (#691): above a set `max_exact_rows`, a filtered request whose source holds no stored rows to
+    probe (its vector is computed), or whose `top_k` is above 100, is answered by the exact draw although the catalogue shows an index. Catches
+    the request failing for want of a probe, and a probe taken for more rows than it can be relied on to find."""
+    table = SQLTable(
+        source,
+        [Column('id'), Column('label'), Column('team')],
+        unique_key='id',
+        vector_search=VectorSearch('embedding', 3, top_k=top_k, max_exact_rows=top_k),
+    )
+    canned: Any = Crowded(oracledb.dialect(), 1)
+    params = request('id', 'label', 'team', column_search={'team': {'value': 'a'}})
+    assert table.fetch_sync(params, canned, **nearest([1, 0, 0])).error is None
+    assert oracle_draws(canned) == ['exact'], canned.statements
+
+
+class Unindexed(Canned):
+    """``Canned`` whose catalogue shows a column of 3 FLOAT32 values in a table without a vector index."""
+
+    def execute(self, statement: Any, values: Any = None, **options: Any) -> Rows:
+        rows = super().execute(statement, values, **options)
+        asked = self.statements[-1].lower()
+        if 'all_tab_columns' not in asked:
+            return rows
+        return Rows([(0, 1)] if 'case when' in asked else [('VECTOR', 'VECTOR(3,FLOAT32,DENSE)')])
+
+
+@pytest.mark.parametrize(('of_children', 'indexed_draw'), [(False, True), (True, False)], ids=['its own', "a child's"])
+def test_on_oracle_the_check_asks_for_an_index_only_where_a_draw_would_take_one(
+    caplog: pytest.LogCaptureFixture, of_children: bool, indexed_draw: bool
+):
+    """PRD-D25, PRD-D26 on Oracle (#691): with `max_exact_rows` set, the check of a column without an HNSW index warns
+    and returns False for the table's own vector column, and passes under child vectors, whose draw takes no index.
+    Catches an app not told that every request reads the whole table, and one sent to build an index no request takes."""
+    declared: dict[str, Any] = {'vector_search': VectorSearch('embedding', 3, max_exact_rows=100)}
+    if of_children:
+        declared['child_vectors'] = ChildVectors(chunks, 'parent_id')
+    table = SQLTable(parents if of_children else embedded, [Column('id')], **declared)
+    source: Any = Unindexed(oracledb.dialect())
+    assert table.check_vector_search_sync(source) is not indexed_draw
+    assert ('HNSW' in caplog.text) is indexed_draw, caplog.text
+
+
+class Full(Canned):
+    """``Canned`` over 500 rows with a vector, whose index draw finds 300 of them."""
+
+    def execute(self, statement: Any, values: Any = None, **options: Any) -> Rows:
+        rows = super().execute(statement, values, **options)
+        asked = self.statements[-1]
+        if rows.rows == [(5,)]:
+            return Rows([(500,)])
+        return Rows([(key, 0.1) for key in range(1, 301)]) if 'FETCH APPROX' in asked else rows
+
+
+def test_on_oracle_an_index_draw_that_finds_all_of_a_large_top_k_answers_alone():
+    """PRD-C21 on Oracle (#691): an index draw that finds `top_k` rows answers, however large `top_k` is. Catches the
+    count of the rows found compared with `top_k` by identity, so that every row is measured after all."""
+    columns = [Column('id'), Column('label'), Column('team')]
+    declared = VectorSearch('embedding', 3, top_k=300, max_exact_rows=300)
+    source: Any = Full(oracledb.dialect())
+    table = SQLTable(embedded, columns, vector_search=declared)
+    assert table.fetch_sync(request('id', 'label', 'team'), source, **nearest([1, 0, 0])).error is None
+    assert oracle_draws(source) == ['approximate'], source.statements

@@ -19,16 +19,20 @@ from contextlib import AbstractContextManager
 from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import replace
+from datetime import UTC
 from datetime import date
+from datetime import datetime
 from functools import partial
 from importlib import import_module
 from itertools import product
+import json
 import os
 from platform import python_version_tuple
 import sqlite3
 from typing import Any
 from typing import Literal
 from typing import NamedTuple
+from typing import override
 
 from hypothesis import assume
 from hypothesis import example
@@ -42,6 +46,7 @@ from sqlalchemy import Column as SQLColumn
 from sqlalchemy import ColumnElement
 from sqlalchemy import Connection
 from sqlalchemy import Date
+from sqlalchemy import DateTime
 from sqlalchemy import Engine
 from sqlalchemy import Integer
 from sqlalchemy import LargeBinary
@@ -67,6 +72,7 @@ from sqlalchemy import text
 from sqlalchemy import true
 from sqlalchemy import tuple_
 from sqlalchemy import type_coerce
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
@@ -75,6 +81,7 @@ from sqlalchemy.orm import foreign
 from sqlalchemy.orm import registry
 from sqlalchemy.orm import relationship
 from sqlalchemy.orm import with_loader_criteria
+from sqlalchemy.sql.elements import Grouping
 from sqlalchemy.sql.functions import FunctionElement
 
 from datatables_backend import Column
@@ -554,8 +561,19 @@ NAMED: dict[str, Any] = {
 }  # fmt: skip
 
 
+def left_alone(limit: Limit | None) -> Limit | None:
+    """What SQLAlchemy makes of ``limit``: one condition without parentheses where only it stays beside `true()` in an
+    `and_()`, or beside `false()` in an `or_()`."""
+    if limit is None or isinstance(limit, str):
+        return limit
+    parts: Any = [left_alone(each) for each in limit[1:]]
+    stay = [each for each in parts if each != {'and': 'true', 'or': 'false'}.get(limit[0])]
+    return stay[0] if limit[0] != 'not' and len(stay) == 1 else (limit[0], *parts)
+
+
 def opens(limit: Limit | None) -> bool:
-    """Whether ``limit`` holds an OR in text beside another condition, or in a `not_()`."""
+    """Whether ``limit``, as SQLAlchemy writes it, holds an OR in text beside another condition, or in a `not_()`."""
+    limit = left_alone(limit)
     if limit is None or isinstance(limit, str):
         return limit in OPEN_INSIDE
     wide = OPEN | ({'a type'} if limit[0] == 'not' else set[str]())  # which an `and_()` puts in parentheses itself
@@ -1003,6 +1021,9 @@ FAULTS = {
     'text inside a limit': Case(
         UNFILTERED, SEEDS, 'table', None, (('and', 'text with an or', 'a boolean'), ('not', 'a literal column'))
     ),
+    'a condition left alone in an or': Case(
+        UNFILTERED, SEEDS, 'table', None, ('tenant 1', ('not', ('or', 'false', 'a type')))
+    ),
     'one name in two limits': Case(
         UNFILTERED, SEEDS, 'subquery', 'a named value', ('the same name in text', 'a value by params')
     ),
@@ -1278,6 +1299,40 @@ def test_a_construct_that_a_later_sqlalchemy_brings_is_read_by_the_sql_it_gives(
         shown(leg, and_(Later(), docs.c.tenant == 1))
 
 
+#: SQL texts whose `OR` stands outside every parenthesis, as some database reads them
+OUTSIDE = {
+    'behind a quote that a backslash may end': r"s <> '\') OR (1 = 1",
+    'an xor, which MySQL has': 'tenant = 1 XOR owner = 1',
+    'behind a pair': '(tenant = 1) OR owner = 1',
+    'behind a pair of full width, which Oracle reads': '\uff08tenant = 1\uff09 OR owner = 1',
+    'behind a parenthesis closed in full width': 'tenant = (1\uff09 OR owner = 1',
+}
+#: SQL texts that end no condition around them
+INSIDE = {
+    'an or in a pair of full width': '\uff08tenant = 1 OR owner = 1\uff09',
+    'a pair closed in full width': "(tenant = 1\uff09 AND s = 'a'",
+    'a pair around a quote with a backslash': r"(s <> 'a\b')",
+    'a comment ended by a line break': 'id > 1 -- mine\n',
+    'a comment over two lines': 'id > 1 /* this or\n that */',
+    'a name that ends in or behind a letter beyond ASCII': 'se\u00f1or = 1',
+    'such a name behind a quote with a backslash': "s <> 'a\\b' AND se\u00f1or = 1",
+}
+
+
+@pytest.mark.parametrize('sql', OUTSIDE.values(), ids=OUTSIDE)
+def test_an_or_outside_every_parenthesis_is_refused_when_the_table_is_built(sql: str):
+    """PRD-F31: catches the `OR` taken for one inside parentheses, a quote or a comment, and the rows that the other
+    conditions leave out shown."""
+    with pytest.raises(SchemaError, match='holds SQL text with an OR beside another condition'):
+        SQLTable(docs, [Column('id')], base_filter=and_(text(sql), docs.c.id > 0))
+
+
+@pytest.mark.parametrize('sql', INSIDE.values(), ids=INSIDE)
+def test_sql_text_that_ends_no_condition_is_taken(sql: str):
+    """PRD-F31: catches a right limit refused, so that the app cannot be built."""
+    SQLTable(docs, [Column('id')], base_filter=and_(text(sql), docs.c.id > 0))
+
+
 def test_a_value_given_by_a_callable_is_read_after_a_plain_one(leg: Leg):
     """PRD-F31: `bindparam('id', callable_=...)` limits as the value it gives, also where the same condition with a plain
     value was sent before. Catches SQLAlchemy's kept statement used for it: NULL is sent, and `is_distinct_from` shows
@@ -1358,3 +1413,138 @@ async def test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity(async_se
     response = await SQLTable(stamps, [Column('id')]).fetch(request('id'), async_session, scope=ended)
     alone = (await async_session.scalars(select(stamps.c.id).where(ended).order_by(stamps.c.id))).all()
     assert _ids(response) == list(alone) == [*PAST, *LASTING]
+
+
+class OwnDay(date):
+    """A day of the app's, which Python cannot hash."""
+
+    @override
+    def __eq__(self, other: object) -> bool:
+        return super().__eq__(other)
+
+    __hash__ = None  # pyright: ignore[reportAssignmentType]
+
+
+#: Limits that hold the last or the first day, of any type and at any place, by the table that they limit
+WARNED: dict[str, Callable[[Any], Any]] = {
+    'the last day': lambda c: c.until < date.max,
+    'the first day': lambda c: c.until > date.min,
+    'the last moment': lambda c: c.until < datetime.max,
+    'the last moment of UTC': lambda c: cast(c.until, DateTime(timezone=True)) < datetime.max.replace(tzinfo=UTC),
+    'midnight of the last day': lambda c: c.until != datetime(9999, 12, 31),
+    'a day of the apps own class': lambda c: c.until < OwnDay(9999, 12, 31),
+    'in a list': lambda c: c.until.not_in([date(2024, 3, 1), date.max]),
+    'in a subquery': lambda c: c.id.in_(select(c.id).where(func.coalesce(c.until, date.max) >= date(2024, 3, 2))),
+}
+SILENT: dict[str, Callable[[Any], Any]] = {
+    'the first day of the last year': lambda c: c.until < date(9999, 1, 1),
+    'a day before the last': lambda c: c.until < date(9999, 12, 30),
+    'a usual day of the apps own class': lambda c: c.until < OwnDay(2024, 3, 3),
+    'a list of numbers': lambda c: c.id.in_([1, 2]),
+}
+
+
+@pytest.mark.parametrize('argument', ['scope', 'base_filter'])
+@pytest.mark.parametrize('form', WARNED | SILENT)
+async def test_a_limit_that_holds_the_last_day_is_answered_with_one_warning_through_asyncpg(
+    async_session: AsyncSession, caplog: pytest.LogCaptureFixture, argument: str, form: str
+):
+    """PRD-F31: the log names the table, the argument and what to write, once for each table and argument. Catches the
+    app not told, told at each request, told of another day or through another driver, or its limit refused."""
+    stamps = await async_session.run_sync(partial(_open_ended, last='9999-12-31'))
+    limit = (WARNED | SILENT)[form](stamps.c)
+    table = SQLTable(stamps, [Column('id')], base_filter=limit if argument == 'base_filter' else None)
+    given = limit if argument == 'scope' else None
+    alone = await async_session.run_sync(lambda session: session.scalars(select(stamps.c.id).where(limit)).all())
+    for _ in range(2):
+        assert _ids(await table.fetch(request('id'), async_session, scope=given)) == sorted(alone)
+    told: list[Any] = [each for each in caplog.records if 'limit_by_the_last_day' in each.getMessage()]
+    warned = form in WARNED and async_session.get_bind().dialect.driver == 'asyncpg'
+    assert [(each.levelname, each.table, each.argument) for each in told] == [
+        ('WARNING', stamps.name, argument)
+    ] * warned
+    assert all('Write until < date(9999, 1, 1)' in each.getMessage() for each in told)
+
+
+#: A row for each way to store a day: missing, the first and the last one, plain and as asyncpg sends them, and two usual
+STORED = [
+    None,
+    '0001-01-01 00:00',
+    '-infinity',
+    '2024-03-01',
+    '2024-03-05',
+    '9999-12-31 00:00',
+    '9999-12-31 23:59:59.999999',
+    'infinity',
+]
+#: What the guide says to write, with `on` for a day of the column's type, and the rows of `STORED` that it means
+ADVISED: dict[str, tuple[Callable[[Any, Any], Any], list[int]]] = {
+    'what has ended': (lambda c, on: c < on(9999, 1, 1), [2, 3, 4, 5]),
+    'what has no end': (lambda c, on: c >= on(9999, 1, 1), [6, 7, 8]),
+    'what has not ended by a day': (lambda c, on: or_(c.is_(None), c >= on(2024, 3, 2)), [1, 5, 6, 7, 8]),
+    'what has a beginning': (lambda c, on: c >= on(2, 1, 1), [4, 5, 6, 7, 8]),
+    'what has no beginning': (lambda c, on: c < on(2, 1, 1), [2, 3]),
+}
+
+
+@pytest.mark.parametrize(
+    ('kind', 'on'),
+    [(Date(), date), (DateTime(), datetime), (DateTime(timezone=True), partial(datetime, tzinfo=UTC))],
+    ids=['days', 'moments', 'moments-with-a-zone'],
+)
+async def test_what_the_guide_says_to_write_is_right_for_every_stored_form(
+    async_session: AsyncSession, kind: Any, on: Any
+):
+    """PRD-F31: rows of both forms side by side. Catches a line of the guide or the advisory that shows a row that the
+    limit is to hide, or loses one."""
+    if async_session.get_bind().dialect.name != 'postgresql':
+        pytest.skip('only PostgreSQL has the date infinity')
+    ends = Table('dtb_test_stamps', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('day', kind))
+    await async_session.run_sync(lambda session: ends.create(session.connection()))
+    zone = '+00' if kind.python_type is datetime and kind.timezone else ''
+    for key, each in enumerate(STORED, start=1):
+        written = None if each is None else literal_column(f"'{each}{'' if 'infinity' in each else zone}'")
+        await async_session.execute(ends.insert().values(id=key, day=written))
+    table = SQLTable(ends, [Column('id')])
+    for line, kept in ADVISED.values():
+        assert _ids(await table.fetch(request('id'), async_session, scope=line(ends.c.day, on))) == kept
+
+
+@pytest.mark.parametrize('listed', [False, True], ids=['a-value', 'a-list'])
+def test_what_the_engines_json_serializer_makes_of_a_value_is_in_the_cache_key(session: Session, listed: bool):
+    """PRD-C15 on psycopg 3, whose driver writes the JSON itself with the engine's `json_serializer`, after the value
+    has left SQLAlchemy: one that reads who asks sends two users two limits by the same value. Catches one user's total
+    shown to the next. A value that nobody changes keeps its entry."""
+    if session.get_bind().dialect.driver != 'psycopg':
+        pytest.skip('only psycopg writes the JSON after SQLAlchemy has sent the value')
+    asking = {'most': 1}
+    engine = create_engine(session.get_bind().engine.url, json_serializer=lambda value: json.dumps(value | asking))
+    rows = Table('dtb_test_limits_json', MetaData(), SQLColumn('id', Integer, primary_key=True, autoincrement=False))
+    store = TotalCache(600)
+    table = SQLTable(rows, [Column('id')], total_cache=store)
+    kind = postgresql.JSONB()
+    given: Any = Grouping(literal([{'most': 0}], postgresql.ARRAY(kind)))[1] if listed else literal({'most': 0}, kind)
+    limit = rows.c.id <= cast(given['most'].astext, Integer)
+    with Session(engine) as asked:
+        rows.create(asked.connection())
+        asked.execute(rows.insert(), [{'id': 1}, {'id': 2}, {'id': 3}])
+        totals = []
+        for asking['most'] in (1, 2, 1):
+            totals.append(table.fetch_sync(request('id'), asked, scope=limit).recordsTotal)
+        asked.execute(rows.delete())
+        totals.append(table.fetch_sync(request('id'), asked, scope=limit).recordsTotal)
+    engine.dispose()
+    assert totals == [1, 2, 1, 1]
+
+
+def test_a_json_value_keeps_its_total_on_an_engine_without_a_serializer_of_its_own(session: Session):
+    """PRD-C15 on psycopg 3, whose driver writes the JSON itself: with no `json_serializer` of the engine's there is
+    nothing to ask for what it writes. Catches the missing one called, which raises."""
+    if session.get_bind().dialect.driver != 'psycopg':
+        pytest.skip('only psycopg is handed the JSON as an object of its own')
+    rows = Table('dtb_test_limits_json', MetaData(), SQLColumn('id', Integer, primary_key=True, autoincrement=False))
+    rows.create(session.connection())
+    session.execute(rows.insert(), [{'id': 1}, {'id': 2}])
+    table = SQLTable(rows, [Column('id')], total_cache=TotalCache(600))
+    limit = rows.c.id <= cast(literal({'most': 1}, postgresql.JSONB())['most'].astext, Integer)
+    assert [table.fetch_sync(request('id'), session, scope=limit).recordsTotal for _ in range(2)] == [1, 1]

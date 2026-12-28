@@ -1060,7 +1060,8 @@ whose own SQL type is a string type or an `Enum`; a column with a type of its ow
 `Uuid`) and an expression declared without a type are compared and searched as sent, but an exact match on a `Uuid`
 column sends the UUID its value reads as in any case and spelling Python's `uuid.UUID` reads, and refuses a value that
 is no UUID with `invalid_filter` (sent as text, it fails the query where the type stores 32 hex digits, and its case and
-dashes would decide the match). A number, boolean, date, time or PostgreSQL `INTERVAL` column declared `string` is
+dashes would decide the match). So is a value of any filter, a number or a day too, for which a `TypeDecorator`'s
+`process_bind_param` raises a `ValueError`, or of which one over a `Uuid` makes no UUID where the database or SQLAlchemy takes only one; any other error of the app's type is raised. A number, boolean, date, time or PostgreSQL `INTERVAL` column declared `string` is
 compared as its text, folded as a string column is (SPEC-D22.4), and on PostgreSQL a native `Enum` compared as sent
 finds no row for a value that is none of its labels (SPEC-D21.4).
 
@@ -1194,7 +1195,8 @@ column of any other type; so is such an alternative of a categorical filter.
 #### PRD-F21
 
 Dates are matched by day: `=`, `<`, `<=`, `>`, `>=` and `between` refer to whole days, for date and datetime columns
-alike. For a timezone-aware column the day is its UTC day, on every backend (OpenSearch included). A timezone-aware
+alike. For a timezone-aware column the day is its UTC day, on every backend (OpenSearch included). Under a
+`TypeDecorator` over a column without a time zone the type says which moment a day's midnight, given without a zone, is; for one that raises for such a moment, the day is that of the moment as stored. A timezone-aware
 column is a SQL column whose type carries a time zone (e.g. `DateTime(timezone=True)`), or any OpenSearch date column,
 which OpenSearch stores as a UTC instant. On SQLite, in a MySQL `DATETIME` and in the Oracle `DATE` SQLAlchemy creates
 for a `DateTime(timezone=True)`, which store no offset, the stored time is read as UTC, so the app must write UTC there:
@@ -1258,8 +1260,10 @@ A number is parsed and bounded: a non-finite or non-numeric value is refused, an
 integer range. A number with a fraction is compared as that number against an integer column (`> 7.5` finds 8, `= 7.5`
 finds nothing), never cut to a whole one, and exactly on every database: a bound is the whole number next to it inside
 the range (`< 7.5` is `<= 7`, `> 7.5` is `>= 8`, and so checked against the column's range), and `=` or a list entry
-matches nothing, so the database never gets the fraction (not through a `TypeDecorator`, whose number goes as the
-nearest float, since it may convert it). An unsigned MySQL integer column is bounded by its unsigned range. On SQL
+matches nothing, so the database never gets the fraction. Under a `TypeDecorator` that converts its numbers to
+integers (an amount kept as cents) a number is compared with what the type stores next to it, as its `process_bind_param` and
+`process_result_value` tell, and one whose stored number the column cannot hold is out of range; under one that
+converts nothing, or writes SQL of its own, a fraction goes as the nearest float. An unsigned MySQL integer column is bounded by its unsigned range. On SQL
 Server a number with more than 38 digits in all, before and after the decimal point (a fraction's trailing zeros not
 counted, nor a leading zero, the zero before the point of a number below one, for one; a zero between the point and the
 first digit counts), is out of range on a `Numeric` column, whatever precision the column declares (MEASURED 2026-11-22
@@ -1371,13 +1375,22 @@ joins itself, in its own `and_()`, `not_()` or `where()`, SQLAlchemy and the dat
 what it can see to go wrong and promises to find no more. What would mean something else raises `SchemaError` before the statement that holds it runs, of the
 limits before any: SQL text, an operator or a construct of the app's with an `OR` outside parentheses beside another
 condition of a limit or under a `not_()`, a `lambda`, SQL text that ends in a comment; a name that stands for two values in one statement, whatever place of a table
-the app wrote it in, for which SQLAlchemy sends one; a named value that is given none; a value of a type known to be no
+the app wrote it in, for which SQLAlchemy sends one (two values are one only where they are of one type and written alike: `1` and `True`,
+or one moment in two time zones, are two), also where a `.params()` gives one of them, and where the name is
+one that SQLAlchemy made for a plain value, as `id_1`; a named value that is given none; a value of a type known to be no
 boolean in place of a condition; SQL text that closes a parenthesis it does not open; a subquery of one limit over a
 table that the other joins to the source, or any subquery in a construct of the app's beside such a join; beside a
 joined child table or a full-text pair that joins a table no limit joins, a table that a limit joins to the source
-where any limit holds a subquery, SQL text or a construct of the app's. A type or a construct of the app's is asked for
+where any limit holds a subquery, SQL text or a construct of the app's.
+A type or a construct of the app's is asked for
 its SQL for the request's own database alone, once it is connected. What the app's own SQL means besides, the library
 does not judge.
+
+Through asyncpg, which sends the last and the first day of Python (`date.max`, `datetime.max`, `date.min`,
+`datetime.min`) as `infinity` and `-infinity`, a row may hold either of the two. What a limit by such a day means there is
+the app's to say, so it is answered as SQLAlchemy sends it, and one WARNING for each table and argument,
+`datatables_limit_by_the_last_day`, says what to write
+([the page on databases](databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity)).
 
 One of no conditions raises `SchemaError` too, wherever it stands in a scope or a base filter: on SQL an `or_()`, on
 OpenSearch a `bool` query that asks for one of an empty `should`. No row meets it, but the database reads it as no
@@ -2401,8 +2414,8 @@ several words, `!` or quotes on an OpenSearch date column (PRD-F34) or number co
 outside the range is `invalid_date` for a day after the last day (PRD-F24) and `invalid_number` for a number its SQL
 column does not take (PRD-F25: outside an integer's range, signed or unsigned, or of more than 38 digits in all on SQL
 Server on a `Numeric` column, or wider than DuckDB compares with the column, or outside an Oracle `NUMBER`, or of more than 16,383 digits after the decimal point on any backend); (4) every other
-filter error, a boolean value outside PRD-F43's set and a value of a SQL `Uuid` column that is no UUID (PRD-F9)
-included, is `invalid_filter`; (5) only then, a page of PRD-C12 is
+filter error, a boolean value outside PRD-F43's set and a value that a SQL column's `Uuid` or `TypeDecorator` does not
+take (PRD-F9) included, is `invalid_filter`; (5) only then, a page of PRD-C12 is
 `page_out_of_range`, since it needs a valid count.
 
 Within each of steps 2 to 4, the first mistake is the one found first in step 1's read order: the global search, then

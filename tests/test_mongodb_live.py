@@ -165,6 +165,15 @@ LISTED = MongoTable(
 )
 
 
+def test_an_order_by_as_many_fields_as_the_library_sends_is_answered(database: Any):
+    """PRD-C17: the server sorts by the 31 columns and the key that the library allows (tests/test_mongodb.py)."""
+    names = [f'c{place}' for place in range(31)]
+    db = holding(database, {'c30': 2}, {'c30': 1})
+    mongo = MongoTable(COLLECTION, [Column('id'), *map(Column, names)], unique_key='id')
+    order = [{'column': place, 'dir': 'asc'} for place in range(1, 32)]
+    assert [row['id'] for row in mongo.fetch_sync(request('id', *names, order=order), db).data] == [2, 1]
+
+
 def test_a_list_leaves_out_arrays_and_merges_a_number_of_three_types(database: Any):
     """SPEC-M1.11 on the server: a value reached through an array of sub-documents is in no entry, and an int 7, a
     double 7.0 and a Decimal128 `7` are one entry whose selection finds all three. Catches an array grouped as a value

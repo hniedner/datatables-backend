@@ -408,11 +408,12 @@ def test_a_key_that_is_no_text_is_refused():
         parse_request([('draw', '1'), (1, 'x')])  # pyright: ignore[reportArgumentType]  # what the test sends
 
 
-def test_an_item_of_three_is_no_pair_and_is_refused():
-    """PRD-P6: a list of key-value pairs holds pairs only. Catches an item of more than two read as a pair, which fails
-    to unpack instead of being refused."""
+@pytest.mark.parametrize('item', [('draw', '1', 'x'), ('draw',), ()], ids=['three', 'one', 'none'])
+def test_an_item_of_other_than_two_is_no_pair_and_is_refused(item: tuple[str, ...]):
+    """PRD-P6: a list of key-value pairs holds pairs only. Catches another item read as a pair, which fails to unpack
+    instead of being refused."""
     with pytest.raises(MalformedRequestError):
-        parse_request([('draw', '1', 'x')])  # pyright: ignore[reportArgumentType]  # what the test sends
+        parse_request([item])  # pyright: ignore[reportArgumentType]  # what the test sends
 
 
 def test_a_tuple_value_is_the_wrong_type_and_not_a_list_of_values():
@@ -1167,6 +1168,7 @@ ACTIVE_COLUMNCONTROL = {
     'empty': {'search': {**_CLIENT_SEARCH, 'logic': 'empty'}},
     'notEmpty': {'search': {**_CLIENT_SEARCH, 'logic': 'notEmpty'}},
     'greater': {'search': {'value': '5', 'logic': 'greater', 'type': 'num'}},
+    'lessOrEqual': {'search': {'value': '5', 'logic': 'lessOrEqual', 'type': 'num'}},
     'date': {'search': {'value': '2024-03-05', 'logic': 'greater', 'type': 'date', 'mask': 'YYYY-MM-DD'}},
     'list': {'list': {'0': 'a', '1': 'b'}},
 }

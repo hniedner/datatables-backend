@@ -5842,6 +5842,38 @@ async def test_djangotables_child_rows_carry_no_order_of_the_related_models_meta
     assert [statement for statement in children if 'ORDER BY "' in statement] == []
 
 
+@ON_PGVECTOR
+async def test_djangotable_takes_child_vectors_without_a_filter_straight_from_the_index(
+    session: Session, django_configured: None, monkeypatch: pytest.MonkeyPatch
+):
+    """PRD-C21, PRD-D26: a QuerySet of every document and no filter on the chunks, above the bound, is drawn as an
+    unfiltered request is: no statement looks up whether an index serves a probe. Catches the table's own rows taken
+    for a source that leaves rows out, and every such search counted and drawn as a filtered one."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    lowered(monkeypatch, bound=3)
+    shown_loaded(session, FAMILY_PARENTS, SHOWN_CHUNKS)
+    table = await sync_to_async_built(lambda: by_shown_chunks(top_k=3))
+    sent: list[str] = []
+
+    def record(execute: Callable[..., Any], sql: str, *args: Any) -> Any:
+        sent.append(sql)
+        return execute(sql, *args)
+
+    # Django's thread-sensitive calls share one thread, so `fetch` runs on the connection the wrapper is on
+    wrappers = await sync_to_async(lambda: connections['reference'].execute_wrappers)()
+    wrappers.append(record)
+    try:
+        answers = await django_answers(table, request(*ITEM_NAMES), **nearest(FAMILY_QUERY))
+    finally:
+        wrappers.remove(record)
+    assert [response.recordsFiltered for response in answers] == [3, 3]
+    assert [statement for statement in sent if 'dtb_children' in statement or 'dtb_test_vec_chunks' in statement]
+    assert [statement for statement in sent if 'pg_index' in statement or 'dtb_probe' in statement] == []
+
+
 #: pgvector's l2 between two vectors near float32's largest overflows to infinity
 INFINITE_L2 = text("SELECT CAST('[3e38,0,0]' AS vector) <-> CAST('[-3e38,0,0]' AS vector)")
 
@@ -7122,9 +7154,9 @@ def plan_of(session: Session, statement: str, parameters: Any, settings: dict[st
 
 
 def limits(statement: str, parameters: Any) -> set[int]:
-    """The row limits of a statement as it was sent."""
-    named = [parameters[name] for name in re.findall(r'LIMIT %\((\w+)\)s', statement)]
-    return {int(each) for each in [*named, *re.findall(r'LIMIT (\d+)', statement)]}
+    """The row limits of a statement as it was sent; Django's connection is sent each value in parentheses."""
+    named = [parameters[name] for name in re.findall(r'LIMIT \(?%\((\w+)\)s', statement)]
+    return {int(each) for each in [*named, *re.findall(r'LIMIT \(?(\d+)', statement)]}
 
 
 def drawn_as(session: Session, statement: str, parameters: Any, probe_rows: int, index: str) -> str:
