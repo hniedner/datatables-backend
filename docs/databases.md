@@ -1942,6 +1942,22 @@ values, and it sees nothing else.
   by `test_the_cluster_reads_a_bool_of_an_empty_should_as_every_document` (`tests/test_opensearch_live.py`).
 - **Requirement:** PRD-F31.
 
+### OpenSearch sorts a `scaled_float` field wrongly, and the library asks for the scores too
+
+- **What you see:** nothing: the rows are right. A search of your own that sorts by a `scaled_float`, as a price, can
+  answer the wrong documents without an error, mostly from the greatest down
+  ([OpenSearch issue 17833](https://github.com/opensearch-project/OpenSearch/issues/17833)). With
+  `"track_scores": true` the server leaves out the shortcut that goes wrong. The library sends it for a page sorted
+  first by a column declared `number='scaled_float'`, and by a number column that declares no kind, as its field may be
+  one. Up to 2.8.2 it did not. On a million documents it cost some 3 ms; declare `number=` as the field is mapped, and
+  no other kind pays it.
+- **Example:** 600 documents with prices from 0 to 1000, sorted by the price from the greatest down.
+- **How it is known:** MEASURED 2026-12-28 on OpenSearch 3.10.0 and 2.19.7, without the library too: of 200 sets of
+  documents 177 and 186 were wrong in first place, none in second place and none with the scores; Elasticsearch 9.5.7
+  and 8.19.26 answer right. Run by `test_a_page_sorted_by_a_scaled_float_field_holds_the_rows_of_that_order`
+  (`tests/test_opensearch_live.py`).
+- **Requirement:** PRD-O3.
+
 ### A page sorted by a `date_nanos` field is ordered to the millisecond
 
 - **What you see:** two documents within one millisecond come in the order of the `unique_key`. The library asks for every date column in milliseconds, since OpenSearch never answers a page sorted by a `date_nanos` field

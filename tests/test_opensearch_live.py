@@ -494,6 +494,73 @@ def test_a_document_without_a_number_sorts_below_the_lowest_an_integer_field_hol
     }
 
 
+PRICES = 'dtb-test-docs-prices'
+
+
+def priced() -> list[dict[str, Any]]:
+    """600 documents: a price of 0 to 1000 which about two of them share, 5 % without one, and a rank of 0 to 4."""
+    draw = random.Random(1)  # noqa: S311
+    amounts = [round(draw.uniform(0, 1000), 2) for _ in range(300)]
+    documents: list[dict[str, Any]] = []
+    for number in range(600):
+        price = {} if draw.random() < 0.05 else {'price': draw.choice(amounts)}
+        documents.append({'id': f'{number:03}', 'rank': draw.randrange(5), **price})
+    return documents
+
+
+@pytest.fixture(scope='module')
+def prices(client: SearchClient) -> Iterator[list[dict[str, Any]]]:
+    """The documents of the index PRICES, one shard, whose `price` is a `scaled_float`."""
+    if client.indices.exists(index=PRICES):
+        client.indices.delete(index=PRICES)
+    properties = {
+        'id': {'type': 'keyword'},
+        'price': {'type': 'scaled_float', 'scaling_factor': 100},
+        'rank': {'type': 'integer'},
+    }
+    settings = {'number_of_shards': 1, 'number_of_replicas': 0}
+    client.indices.create(index=PRICES, body={'mappings': {'properties': properties}, 'settings': settings})
+    documents = priced()
+    actions = [action for each in documents for action in ({'index': {'_index': PRICES, '_id': each['id']}}, each)]
+    if isinstance(client, Elasticsearch):  # it has no `params`, and takes the actions as `operations`
+        answer = client.bulk(operations=actions, refresh=True)
+    else:
+        answer = client.bulk(body=actions, params={'refresh': 'true'})
+    assert not answer['errors'], answer
+    yield documents
+    client.indices.delete(index=PRICES)
+
+
+@pytest.mark.parametrize('direction', ['desc', 'asc'])
+@pytest.mark.parametrize('kind', ['scaled_float', None], ids=['declared', 'undeclared'])
+def test_a_page_sorted_by_a_scaled_float_field_holds_the_rows_of_that_order(
+    client: SearchClient, prices: list[dict[str, Any]], kind: NumberKind | None, direction: str
+):
+    """PRD-O3, PRD-C10: OpenSearch 2.19 and 3.10 answer a sort by a `scaled_float` first with other documents, mostly
+    descending, unless the search tracks scores (OpenSearch issue 17833); Elasticsearch answers it right. The price
+    comes first, the rank the other way second, then the key as the price. The last page is past a window of 50, so it
+    is read by the reversed sort. Catches the wrong rows on any of the three pages, for either declaration."""
+    down = direction == 'desc'
+    whole = sorted(prices, key=lambda each: each['id'], reverse=down)
+    whole.sort(key=lambda each: each['rank'], reverse=not down)
+    whole.sort(key=lambda each: each.get('price', -1), reverse=down)  # a missing price is the lowest (PRD-O2)
+    price = IndexColumn('price', type='number', number=kind, searchable=kind is not None)  # a searched one declares it
+    columns = [IndexColumn('id', text='keyword'), price, IndexColumn('rank', type='number', number='integer')]
+    order = [{'column': 1, 'dir': direction}, {'column': 2, 'dir': 'asc' if down else 'desc'}]
+
+    def page(start: int, window: int) -> list[tuple[str, float | None]]:
+        by_price = SearchTable(PRICES, columns, unique_key='id', max_result_window=window)
+        response = by_price.fetch_sync(request('id', 'price', 'rank', start=start, order=order), client)
+        assert response.error is None, response.error
+        return [(row['id'], row['price']) for row in response.data]
+
+    pages = {'first': page(0, 10_000), 'later': page(200, 10_000), 'last': page(590, 50)}
+    starts = {'first': 0, 'later': 200, 'last': 590}
+    assert pages == {
+        name: [(each['id'], each.get('price')) for each in whole[start : start + 10]] for name, start in starts.items()
+    }
+
+
 def test_a_filter_for_a_day_a_nanosecond_field_cannot_hold_is_refused_and_one_at_its_ends_answered(
     client: SearchClient,
 ):

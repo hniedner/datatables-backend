@@ -1576,6 +1576,57 @@ def test_a_reversed_page_flips_every_entry_of_the_order_with_the_mode_each_one_h
     ]
 
 
+BY_V = [{'column': 1, 'dir': 'desc'}]
+
+
+@pytest.mark.parametrize(
+    ('column', 'key', 'order', 'tracked'),
+    [
+        (IndexColumn('v', type='number', number='scaled_float'), 'id', BY_V, True),
+        (IndexColumn('v', type='number', number='scaled_float', scaling_factor=100), 'id', BY_V, True),
+        (IndexColumn('v', type='number', searchable=False), 'id', BY_V, True),
+        (Column('v', type='number', searchable=False), 'id', BY_V, True),
+        (IndexColumn('v', type='number', number='scaled_float'), 'v', [], True),
+        (IndexColumn('v', type='number', number='scaled_float'), 'id', [], False),
+        *(
+            (IndexColumn('v', type='number', number=kind), 'id', BY_V, False)
+            for kind in get_args(NumberKind.__value__)
+            if kind != 'scaled_float'
+        ),
+        (Column('v', type='date'), 'id', BY_V, False),
+        (Column('v', type='boolean'), 'id', BY_V, False),
+        (IndexColumn('v', text='keyword'), 'id', BY_V, False),
+    ],
+    ids=[
+        'scaled_float',
+        'with-its-factor',
+        'no-kind',
+        'plain-column',
+        'the-key-without-an-order',
+        'not-ordered-by',
+        *(kind for kind in get_args(NumberKind.__value__) if kind != 'scaled_float'),
+        'date',
+        'boolean',
+        'string',
+    ],
+)
+def test_a_page_sorted_by_what_may_be_a_scaled_float_tracks_scores_and_no_other_does(
+    column: Column, key: str, order: list[dict[str, Any]], tracked: bool
+):
+    """PRD-O3, PRD-O4, PRD-C10: OpenSearch sorts a `scaled_float` wrongly unless the search tracks scores
+    (tests/test_opensearch_live.py), so a page ordered by one, or by a number column of no declared kind, whose field
+    may be one, asks for them: the ordinary page, and the one read from the end. Catches the setting missing from
+    either, and sent where it buys nothing, as for a table that only holds such a column."""
+    client = Counting(total=10, filtered=10)
+    windowed = SearchTable('docs', [IndexColumn('id', text='keyword'), column], unique_key=key, max_result_window=3)
+    for start in (0, 7):  # 7 is past the window: read by the reversed sort
+        assert windowed.fetch_sync(request('id', 'v', start=start, length=3, order=order), client).error is None
+    assert ['mode' in str(body['sort']) for body in client.searches] == [False, True]
+    asked = {'track_scores': True} if tracked else {}
+    sent = [{name: body[name] for name in body if name == 'track_scores'} for body in client.searches]
+    assert sent == [asked, asked]
+
+
 def test_a_reversed_page_answers_the_counts_that_decided_it_though_the_index_has_changed():
     """SPEC-C13.1: the count says 10, the reversed search finds 11 (an index that grew in between): the rows are what
     it found, in ascending order, with no error, no point in time (the client has no `create_pit`), and the answer

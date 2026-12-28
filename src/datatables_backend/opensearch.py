@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from dataclasses import replace
 import logging
 from typing import TYPE_CHECKING
+from typing import NotRequired
 from typing import Protocol
 from typing import SupportsFloat
 from typing import TypedDict
@@ -108,6 +109,7 @@ from ._opensearch.mapping import not_checked
 from ._opensearch.query import Query
 from ._opensearch.query import all_of
 from ._opensearch.query import compile_node
+from ._opensearch.query import needs_scores
 from ._opensearch.query import sort_entries
 from ._opensearch.query_vector import Vector
 from ._opensearch.ranked import first_place
@@ -315,7 +317,15 @@ type _Beside = tuple[tuple[object, ...] | None, Vector | None, str | None]
 #: The body of a search (``from`` is a keyword, hence the functional form)
 _SearchBody = TypedDict(
     '_SearchBody',
-    {'query': Query, 'from': int, 'size': int, 'track_total_hits': bool, '_source': list[str], 'sort': list[Query]},
+    {
+        'query': Query,
+        'from': int,
+        'size': int,
+        'track_total_hits': bool,
+        'track_scores': NotRequired[bool],
+        '_source': list[str],
+        'sort': list[Query],
+    },
 )
 
 
@@ -1025,7 +1035,7 @@ class SearchTable:
     def _search_body(self, request: Plan, query: Query, start: int, size: int) -> _SearchBody:
         """The page's search: the documents ``query`` matches from ``start``, ``size`` of them (all rows:
         ``_counted_page`` sets it from the filtered count), in the plan's order."""
-        return {
+        body: _SearchBody = {
             'query': query,
             'from': start,
             'size': size,
@@ -1034,6 +1044,9 @@ class SearchTable:
             '_source': [column.source for column in self._columns if column.source != DOCUMENT_ID],
             'sort': sort_entries(request, self._unique_key),
         }
+        if needs_scores(request, self._unique_key):
+            body['track_scores'] = True
+        return body
 
     def _counting(
         self, params: DTParams, request: Plan, limits: Sequence[Query], *, filters: bool, counted: bool

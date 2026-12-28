@@ -445,6 +445,14 @@ def _entries(request: Plan, key: tuple[Column, ...]) -> list[tuple[Column, bool]
     return entries + [(column, request.key_descending) for column in key if id(column) not in named]
 
 
+def needs_scores(request: Plan, key: tuple[Column, ...]) -> bool:
+    """Whether the search must ask for the scores too (``track_scores``): sorted first by a ``scaled_float``, OpenSearch
+    skips documents that belong on the page and answers others, silently (OpenSearch issue 17833, MEASURED on 2.19.7 and
+    3.10.0), and with the scores it skips none. A number column without a declared kind may be one."""
+    first = _entries(request, key)[0][0]
+    return type_of(first) == 'number' and getattr(first, 'number', None) in {None, 'scaled_float'}
+
+
 #: How one entry sorts, by its direction and whether the page is flipped: a missing value always the lowest, and a
 #: flipped entry the ``mode`` of the direction it flips
 _PLACED: dict[tuple[bool, bool], Query] = {
