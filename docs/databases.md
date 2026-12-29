@@ -2629,6 +2629,18 @@ both. OpenSearch before 2.19 is not tested. The suite also passed once on each o
   each answer compared with the first as text. At 768 dimensions, under `faiss`, and on 2.19.7 every score repeated. Other sizes and 3.x releases were not run.
 - **Requirement:** PRD-F49, PRD-O10.
 
+### OpenSearch 3.10 counts too few rows for "not empty" on a text field
+
+- **What you see:** a filter for "not empty" (`!null`), alone on a column of analysed text, can answer too small a `recordsFiltered` where
+  some values hold no word, as `-` or `!!`. The rows on the page are right, but the pages past the count cannot be reached. Of six documents
+  with `open`, `-`, `-`, none, `!!` and `x` the page shows five rows and the count says 2. It is the server's own count: its `exists` query
+  alone gives the same total. "Empty" (`null`) counts right.
+- **What to do:** in a new index map the field as `keyword`, or as `text` with `"norms": false`: both count right. Or leave the field out of a
+  document rather than write a placeholder of signs alone.
+- **How it is known:** RUN 2026-12-29 with the library and with plain requests: 3.10.0 counts 2, 2.19.7 and Elasticsearch 9.5.7 count 5. Other
+  3.x releases were not run.
+- **Requirement:** PRD-C2.
+
 ### Amazon OpenSearch Service: the version it reports and its replicas
 
 - **What you see:** nothing is known to answer wrongly. A domain in compatibility mode reports version 7.10, so `check_vector_search` with `nested_vectors` logs its WARNING of a server

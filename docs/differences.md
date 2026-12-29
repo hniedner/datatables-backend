@@ -206,6 +206,8 @@ past 9999).
   SQL answers every condition ([the rule](rules.md#opensearch)).
 - A page in the middle of more than `max_result_window` rows is refused (`page_out_of_range`); the first and last pages
   work, and SQL serves every page ([paging past the window](rules.md#opensearch)).
+- On OpenSearch 3.10 a filter for "not empty" on analysed text can count too few rows where a value holds no word, as `-`, so later pages
+  cannot be reached ([the entry][not-empty-opensearch]).
 - A stored `""` is not empty, where on SQL it is ([the rule](rules.md#opensearch)).
 - A searchable number column declares its field's kind, `IndexColumn('pages', type='number', number='integer')`, or the
   table raises `SchemaError`. A number outside the range its mapping holds is then answered with `invalid_number` (a
@@ -262,6 +264,7 @@ past 9999).
   refused when the table is built ([the guide](django.md)).
 
 [prd]: https://github.com/hniedner/datatables-backend/blob/main/docs/PRD.md
+[not-empty-opensearch]: databases.md#opensearch-310-counts-too-few-rows-for-not-empty-on-a-text-field
 [number-opensearch]: databases.md#a-number-outside-the-range-of-a-wrongly-declared-field-fails-the-request
 [number-elasticsearch]: databases.md#a-number-outside-the-range-of-a-wrongly-declared-field-finds-nothing
 [float-rounding]: databases.md#a-double-float-or-half_float-field-keeps--00-apart-from-00-float-and-half_float-round-a-tiny-number
