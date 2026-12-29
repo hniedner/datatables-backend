@@ -1980,3 +1980,11 @@ def test_a_column_whose_type_names_no_python_type_is_matched_as_its_text(session
     session.execute(tags.insert(), [{'id': 1, 'kind': 'ash'}, {'id': 2, 'kind': 'oak'}])
     table = SQLTable(tags, [Column('id'), Column('kind')])
     assert ids(table.fetch_sync(request('id', 'kind', **criterion('kind', '=', 'oak')), session)) == [2]
+
+
+def test_a_column_control_whose_text_is_empty_is_idle_also_on_a_column_nobody_declared(session: Session):
+    """PRD-F45: ColumnControl sends its condition also while its input is empty, for the page's own columns too. Catches
+    a request refused for a column that the server did not declare, though the user has set no filter."""
+    asked = request('id', 'name', 'buttons', flags=columncontrol('buttons', 'equal'))
+    answer = SQLTable(people, [Column('id'), Column('name')]).fetch_sync(asked, session)
+    assert (answer.errorCode, answer.recordsFiltered) == (None, answer.recordsTotal)
