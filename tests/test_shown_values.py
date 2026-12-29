@@ -17,8 +17,10 @@ from typing import get_args
 import pytest
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import Enum as SQLEnum
+from sqlalchemy import Float
 from sqlalchemy import Integer
 from sqlalchemy import MetaData
+from sqlalchemy import Numeric
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import Unicode
@@ -825,3 +827,18 @@ def test_a_list_beside_a_cache_holds_what_one_without_does(
     assert listed(fresh) == listed(kept) == listed(kept) == shown
     session.execute(source.delete())
     assert listed(kept) == (shown if cached else [])
+
+
+def test_a_fraction_in_single_precision_is_found_by_a_cast_or_a_range(session: Session):
+    """PRD-F25: the ways round that docs/databases.md gives, and today's answer without them: `=` compares the stored
+    0.699999988 with 0.7 and misses the row that shows 0.7."""
+    if session.get_bind().dialect.name not in {'postgresql', 'mysql', 'mariadb', 'mssql'}:
+        pytest.skip('PRD-F25: this database has no single precision column that shows 0.7')
+    table = _held(session, Float(24), [0.7, 1.5, None, 0.8], options=False)
+    items = _source(Float(24))
+    source = select(items.c.id, cast(items.c.n, Numeric(12, 2)).label('n')).subquery()
+    rounded = SQLTable(source, [Column('id'), Column('n')], unique_key='id')
+    answers = [(_found(session, each, **criterion('n', '=', '0.7'))) for each in (table, rounded)]
+    assert answers == [[], [1]]
+    assert _found(session, rounded, **criterion('n', '!=', '0.7')) == [2, 3, 4]
+    assert _found(session, table, **criterion('n', 'between', '0.69', '0.71')) == [1]

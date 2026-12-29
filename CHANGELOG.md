@@ -31,6 +31,13 @@ A page that was open during the upgrade shows the old entries until it is loaded
 - SQL: a member of an `Enum` whose value is the empty text counts as empty, as it is shown.
 - **The order of the rows** by an `Enum` that stores names goes on by the stored name. [What to do](docs/databases.md#an-enum-is-shown-and-found-by-its-value-and-sorted-by-its-name).
 
+### Known limits
+
+Both are in earlier releases too, and are to be repaired in the next one.
+
+- **A filter for a fraction on a single precision column** (`Float` on MySQL and MariaDB, `REAL` on PostgreSQL and SQL Server): SearchBuilder's `= 0.7` and a list find no row whose cell shows 0.7, and `!= 0.7` finds it, without an error. Make the column double precision or `NUMERIC` in the database, or cast it in the table's source: [how](docs/databases.md#a-fraction-on-a-real-column-is-missed-by-an-exact-filter).
+- **SearchBuilder on a page's column with `data: null` and a `name`,** with DataTables 2 and an ordinary form request: the filter is left out, and the table shows all rows without an error. Name the field in `data` too, as `{ data: 'email', render: ... }`: `render` is given the whole row as its third argument.
+
 ## [2.8.3] - 2026-12-28
 
 **A security release, of fixes alone.** It closes ways in which a limit of yours (`base_filter`, `scope`) could show rows that it is to hide: a value that `.params()` gives in one limit and SQLAlchemy 2.1 sends for another's, one name for two values that only look equal to Python, and limits that are always true. Some limits that ran with 2.8.2 are refused therefore. The list of them comes first, as an app pinned to 2.8 gets this release without asking for it.

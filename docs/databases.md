@@ -114,6 +114,19 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `docs/decisions/006-number-search-text.md`).
 - **Requirement:** PRD-F23.
 
+### A fraction on a `real` column is missed by an exact filter
+
+- **What you see:** 0.7 in a single precision column is stored as 0.699999988, and the table shows 0.7. The library
+  compares the column with the double precision 0.7, as the database does in plain SQL. So SearchBuilder's `= 0.7` and
+  a list of values find no row, `!= 0.7` finds that row, `>= 0.7` leaves it out, and nothing says so. A number that a
+  float holds exactly (1.5, 20) is found, and so is 0.7 by the search box and a column search, which compare the text.
+- **What to do:** where users filter by fractions, make the column `DOUBLE PRECISION` or `NUMERIC` in the database.
+  Declaring it so in the model alone changes nothing. Or build the table on a `select()` that casts it to the places
+  that your app shows: `cast(items.c.weight, Numeric(12, 2)).label('weight')`; no index then serves a filter on it. A
+  user can ask for a range around the number: `between` 0.69 and 0.71.
+- **How it is known:** `tests/test_shown_values.py`, on PostgreSQL, MySQL, MariaDB and SQL Server.
+- **Requirement:** PRD-F25.
+
 ### pgvector: the versions the library takes and the bounds it checks
 
 - **What you see:** a search by meaning runs on pgvector 0.8.0 or later. An older one has no iterative scan, so an
@@ -518,6 +531,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   double precision column keeps every digit. Declare the column double precision (`Float(53)`, `DOUBLE`) to see
   them.
 - **Example:** a `FLOAT` column holding 1234567: the column search `1234570` finds the row, and `1234567` does not.
+- **A fraction** in such a column, which SQLAlchemy's plain `Float` makes on MySQL and MariaDB, is not found by `=`:
+  [what to do](#a-fraction-on-a-real-column-is-missed-by-an-exact-filter).
 - **How it is known:** MEASURED 2026-11-23 on MySQL 8.4.13 (`docs/decisions/006-number-search-text.md`), and the
   same on MariaDB by CI's run of the test (2026-11-29); pinned by
   `tests/test_sql.py` (`test_a_number_as_the_table_shows_it_finds_its_row`), which CI's MySQL and MariaDB jobs run.
