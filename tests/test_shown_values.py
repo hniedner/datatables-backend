@@ -22,7 +22,10 @@ from sqlalchemy import MetaData
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import Unicode
+from sqlalchemy import cast
 from sqlalchemy import event
+from sqlalchemy import select
+from sqlalchemy import type_coerce
 from sqlalchemy.types import TypeDecorator
 
 from datatables_backend import Column
@@ -360,6 +363,19 @@ def test_a_member_that_the_databases_type_lacks_yet_fails_no_filter(session: Ses
     table = _held(session, _named(Grown), _members(Color, NAMES), stored=_named(Color))
     assert _found(session, table, **criterion('n', 'contains', 'red')) == [1, 2]
     assert _found(session, table, **_listed('late red')) == []
+
+
+def test_an_enum_read_as_text_is_shown_listed_and_found_by_its_names(session: Session):
+    """PRD-R8: the guide's way for an app that shows the names. Catches a value in one of the three places."""
+    _ = _held(session, _named(Color), _members(Color, NAMES))
+    items = _source(_named(Color))
+    text = (
+        cast(items.c.n, String) if session.get_bind().dialect.name == 'postgresql' else type_coerce(items.c.n, String)
+    )
+    names = select(items.c.id, text.label('n')).subquery()
+    table = SQLTable(names, [Column('id'), Column('n', options=True)], searchbuilder_options=True)
+    assert _totals(session, table) == [('BLUE', 1), ('GREEN', 1), ('RED', 2), (None, 1)]
+    assert _found(session, table, **criterion('n', 'contains', 're')) == [1, 2, 3]
 
 
 class Aliased(Enum):

@@ -1665,12 +1665,20 @@ This is a fault of the database, with plain SQL too.
   or MySQL by the order in which the type names its labels. The option lists are ordered by the value.
 - **What to do:** for rows in the order of the values store the values:
   `Enum(Color, values_callable=lambda kind: [member.value for member in kind])`, or declare the column `orderable=False`.
+- **Letters and accents:** the library compares the shown values itself, without regard to case, but not as a collation
+  does: `= zuruck` does not find `zurück`, also on MySQL, whose own comparison does.
 - **The names stay in the lists and the filters** where two members show one text (an alias under `omit_aliases=False`, `1`
   and `'1'`, `None` and `''`), where a value is no text and no number, as a date, for a column with a `search_value` hook, and
   under a `TypeDecorator` of yours around the `Enum`. **If your cells show the names,** as by a `shape` hook that gives
-  `member.name`, the library cannot see it, and the lists and filters use the values all the same: declare the column as text,
-  `type_coerce(items.c.color, String)` (on a native enum of PostgreSQL `cast(items.c.color, String)`), and cells, lists and
-  filters speak of the names. Take the `.name` out of the hook then, as it is given the name itself.
+  `member.name`, the library cannot see it, and the lists and filters use the values all the same: read the column as text, and
+  cells, lists and filters speak of the names (on a native enum of PostgreSQL write `cast` for `type_coerce`):
+
+  ```python
+  names = select(items.c.id, type_coerce(items.c.color, String).label('color')).subquery()
+  table = SQLTable(names, [Column('id'), Column('color', options=True)])
+  ```
+
+  Take the `.name` out of the hook then, as it is given the name itself.
 - **Since 2.8.4.** Before, the lists held the names, and a filter for a value found nothing where it differed from the
   name by more than its case.
 - **How it is known:** `tests/test_shown_values.py`.
@@ -1692,7 +1700,10 @@ This is a fault of the database, with plain SQL too.
     it finds the rows without a value;
   - a type around an `Enum` that shows true and false: it is given the text, not the boolean. So is one around a `Boolean`
     that you declare `type='string'`, if it passes its value on; leave the `type` out;
-  - an integer that the type shows as a word is listed as that word, and a pick of it is answered `invalid_number`.
+  - an integer that the type shows as a word, or as true and false, is listed as that word, and a pick of it is answered
+    `invalid_number`. For true and false declare the column `type='boolean'`, without `options=True`, and the filters work;
+  - a type that shows several stored values as one text, as `Y` and `J` as true, or a missing value as false: the list
+    holds the text once for each stored value, and a pick finds the rows of one of them.
 
   The search box, and a filter for a part of the text, as "contains", read what is stored: on a yes/no type over `Y` and `N`
   they find `Y`, not `true`.
