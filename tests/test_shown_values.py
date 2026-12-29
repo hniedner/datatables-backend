@@ -4,6 +4,8 @@ lists and what a filter takes are one text, whatever the database stores for it 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import date
+from decimal import Decimal
 from enum import Enum
 from enum import IntEnum
 from enum import StrEnum
@@ -195,8 +197,6 @@ def test_an_enum_declared_without_folding_is_compared_in_its_own_letters(
     session: Session, asked: dict[str, Any], found: list[int]
 ):
     """PRD-F9: catches `fold_case=False` lost on the way from the shown value to the stored name."""
-    if session.get_bind().dialect.name in {'mysql', 'mariadb', 'mssql'}:
-        pytest.skip('the collation of the column decides there, and ignores case')
     table = _held(session, _named(Color), _members(Color, NAMES), fold_case=False)
     assert _found(session, table, **asked) == found
 
@@ -319,6 +319,47 @@ def test_an_enum_of_whole_numbers_is_listed_and_found_by_its_digits(session: Ses
     assert _totals(session, table) == [('1', 1), ('2', 1), ('3', 2), (None, 1)]
     assert _found(session, table, **criterion('n', '!=', '3')) == [2, 4, 5]
     assert _found(session, table, **criterion('n', 'starts', '3')) == [1, 3]
+
+
+class Price(Enum):
+    LOW = Decimal('1.50')
+    HIGH = Decimal('2.00')
+
+
+def test_an_enum_of_decimals_is_listed_and_found_with_its_places(session: Session):
+    """PRD-R8, PRD-F9: the cell is `1.50`. Catches an entry `1.5`, which a filter for what the cell shows misses."""
+    table = _held(session, _named(Price), [Price.LOW, Price.HIGH, None])
+    assert _totals(session, table) == [('1.50', 1), ('2.00', 1), (None, 1)]
+    assert _found(session, table, **criterion('n', 'contains', '.50')) == [1]
+
+
+class Quarter(Enum):
+    FIRST = date(2026, 1, 1)
+    SECOND = date(2026, 4, 1)
+
+
+def test_an_enum_of_days_keeps_its_names_in_the_lists_and_filters(session: Session):
+    """PRD-R8: holds in 2.8.3 too. Catches a value that is no plain one listed in a form of its own."""
+    table = _held(session, _named(Quarter), [Quarter.FIRST, Quarter.SECOND])
+    answer = table.fetch_sync(request('id', 'n'), session).to_dict()
+    assert [entry['value'] for entry in answer['columnControl']['n']] == ['FIRST', 'SECOND']
+    assert _found(session, table, **criterion('n', '=', 'SECOND')) == [2]
+
+
+class Grown(Enum):
+    """`Color` with one member more, as an app has it before its database's type is changed."""
+
+    RED = 'light red'
+    GREEN = 'Dark green'
+    BLUE = 'azure'
+    LATE = 'late red'
+
+
+def test_a_member_that_the_databases_type_lacks_yet_fails_no_filter(session: Session):
+    """PRD-F9: catches a label sent to PostgreSQL's own type, which refuses one that it does not know."""
+    table = _held(session, _named(Grown), _members(Color, NAMES), stored=_named(Color))
+    assert _found(session, table, **criterion('n', 'contains', 'red')) == [1, 2]
+    assert _found(session, table, **_listed('late red')) == []
 
 
 class Aliased(Enum):
@@ -508,6 +549,14 @@ def test_a_text_of_the_client_is_never_read_as_a_stored_value(session: Session, 
     assert set(Trusting.read) == {'a', 'b'}
 
 
+def test_the_words_true_and_false_alone_are_read_as_the_type_stores_them(session: Session):
+    """PRD-F9: the exception to the test before, by which the library learns whether a type takes them as a text."""
+    table = _held(session, TrustingWithBind(), ['a', 'b'], stored=String(40))
+    Trusting.read.clear()
+    assert _send_all(session, table, 'fAlSe') > 30
+    assert {text.lower() for text in Trusting.read} == {'a', 'b', 'false'}
+
+
 @pytest.mark.parametrize('sent', ['7.25', '__import__'])
 def test_a_type_over_an_integer_reads_nothing_but_whole_numbers(session: Session, sent: str):
     """PRD-F9: the library asks such a type how it reads the number that it stores for the user's. Catches anything but
@@ -636,6 +685,14 @@ def test_a_flag_of_the_apps_is_found_by_the_true_and_false_that_the_table_shows(
     assert _found(session, table, **_listed('true', 'false')) == [1, 2, 3]
 
 
+@pytest.mark.parametrize('kind', [YesNo, YesNoOfFlag])
+def test_true_and_false_are_found_in_any_letters(session: Session, kind: Any):
+    """PRD-F9: a user writes them in SearchBuilder. Catches the boolean given for the small letters alone."""
+    table = _held(session, kind, ['Y', 'N', 'N', None], stored=String(10))
+    assert _found(session, table, **criterion('n', '=', 'FALSE')) == [2, 3]
+    assert _found(session, table, **criterion('n', '=', 'True')) == [1]
+
+
 class Answer(TypeDecorator[Any]):
     """Yes, no, or a word: true and false are two answers of several. It takes what the table shows."""
 
@@ -705,6 +762,25 @@ def test_a_search_value_hook_on_a_flag_of_the_apps_still_gives_the_flag(session:
     table = _held(session, YesNo, rows, stored=String(10), options=False, search_value=lambda text: text == 'yes')
     assert _found(session, table, **criterion('n', '=', 'yes')) == [1]
     assert _found(session, table, **criterion('n', '=', 'no')) == [2, 3]
+
+
+class Given(YesNo):
+    """Records what it is given to store."""
+
+    cache_ok = True
+    given: ClassVar[list[object]] = []
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> str | None:
+        self.given.append(value)
+        return super().process_bind_param(value, dialect)
+
+
+def test_the_text_that_a_search_value_hook_gives_goes_to_the_type_as_it_is(session: Session):
+    """PRD-F9: catches the boolean put in the place of a hook's own `false`."""
+    table = _held(session, Given, ['Y'], stored=String(10), options=False, search_value=lambda _: 'false')
+    Given.given.clear()
+    _ = _found(session, table, **criterion('n', '=', 'no'))
+    assert set(Given.given) == {'false'}
 
 
 @pytest.mark.parametrize(

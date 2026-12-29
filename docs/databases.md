@@ -1667,7 +1667,10 @@ This is a fault of the database, with plain SQL too.
   `Enum(Color, values_callable=lambda kind: [member.value for member in kind])`, or declare the column `orderable=False`.
 - **The names stay in the lists and the filters** where two members show one text (an alias under `omit_aliases=False`, `1`
   and `'1'`, `None` and `''`), where a value is no text and no number, as a date, for a column with a `search_value` hook, and
-  under a `TypeDecorator` of yours around the `Enum`.
+  under a `TypeDecorator` of yours around the `Enum`. **If your cells show the names,** as by a `shape` hook that gives
+  `member.name`, the library cannot see it, and the lists and filters use the values all the same: declare the column as text,
+  `type_coerce(items.c.color, String)` (on a native enum of PostgreSQL `cast(items.c.color, String)`), and cells, lists and
+  filters speak of the names.
 - **Since 2.8.4.** Before, the lists held the names, and a filter for a value found nothing where it differed from the
   name by more than its case.
 - **How it is known:** `tests/test_shown_values.py`.
@@ -1685,9 +1688,13 @@ This is a fault of the database, with plain SQL too.
   - **a type that shows words of its own and writes by truth,** as `yes` and `no` by `'Y' if value else 'N'`: it takes the text
     `no` for true, so `= no` finds the wrong rows, without an error;
   - a type that stores an enum's **name:** a pick of the shown value is refused or fails. Use SQLAlchemy's `Enum` itself;
+  - a type that gives a member whose value is `None` for a stored text: the lists get a second empty entry, and a pick of
+    it finds the rows without a value;
+  - a type around an `Enum` or a `Boolean` that shows true and false: it is given the text, not the boolean;
   - an integer that the type shows as a word is listed as that word, and a pick of it is answered `invalid_number`.
 
-  The search box reads what is stored: on a yes/no type over `Y` and `N` it finds `Y`, not `true`.
+  The search box, and a filter for a part of the text, as "contains", read what is stored: on a yes/no type over `Y` and `N`
+  they find `Y`, not `true`.
 - **What to do:** let `process_bind_param` take the text that the table shows, as `'Y' if value in (True, 'yes') else 'N'`. For
   an integer shown as a word leave `options=True` out.
 - **How it is known:** `tests/test_types_of_the_app.py` and `tests/test_shown_values.py`.

@@ -1063,14 +1063,14 @@ is no UUID with `invalid_filter` (sent as text, it fails the query where the typ
 dashes would decide the match). So is a value of any filter, a number or a day too, for which a `TypeDecorator`'s
 `process_bind_param` raises a `ValueError`, or of which one over a `Uuid` makes no UUID where the database or SQLAlchemy takes only one; any other error of the app's type is raised. A number, boolean, date, time or PostgreSQL `INTERVAL` column declared `string` is
 compared as its text, folded as a string column is (SPEC-D22.4), and on PostgreSQL a native `Enum` compared as sent
-finds no row for a value that is none of its labels (SPEC-D21.4).
+finds no row for a text that is neither a shown value nor one of its labels (SPEC-D21.4).
 
 A SQLAlchemy `Enum` over a class of the app's stores the names of the members, and a cell shows their values. Every condition on
 such a column is compared with the values; a text that matches none is compared with the names, so `= A` finds the
 member whose value is `A` before the one whose name is `A`. A member whose value is `''` is empty (PRD-F26). Two members that show one
-text, a value that is no text and no number, and a search-value hook leave the names in place. A `TypeDecorator` is given
-the boolean for `true` and `false` where a cell shows them and it does not take the text for them. No text of a client's is given to its
-`process_result_value`, which may trust what it reads.
+text, a value that is no text and no number, and a search-value hook leave the names in place. A `TypeDecorator` over a
+type other than `Enum` and `Boolean` is given the boolean for `true` and `false` in any letters where a cell shows them and it does
+not take the text for them. No other text of a client's is given to its `process_result_value`, which may trust what it reads.
 
 - **Reason:** Case-insensitivity is portable, and `docs/databases.md` records each database's means; SQLite's LIKE
   folds ASCII only (MEASURED: `'ÄPFEL' LIKE '%äpfel%'` is false). On a `term` and a `wildcard` query OpenSearch's

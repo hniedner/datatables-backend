@@ -3,7 +3,7 @@
 A cell, an option list and a filter speak of one text.
 
 A text of the client's is never given to code that reads what is stored (``process_result_value``), which may trust
-it."""
+it, but for the words true and false in any letters, as the type itself stores them."""
 
 from __future__ import annotations
 
@@ -68,7 +68,8 @@ def _values_of(kind: Enum, dialect: Dialect) -> dict[str, object]:
 
 
 def _told_apart(values: dict[str, object]) -> Shown | None:
-    shown = {label: value_text(value) for label, value in values.items()}
+    # A cell keeps the places of a decimal, `1.50`
+    shown = {label: str(value) if isinstance(value, Decimal) else value_text(value) for label, value in values.items()}
     texts = list(shown.values())
     return tuple(shown.items()) if texts != list(shown) and len(set(texts)) == len(texts) else None
 

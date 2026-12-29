@@ -1240,7 +1240,7 @@ class SQLTable:
         selection uses keeps the two equal also where a PAD SPACE collation finds ``' '`` equal to ``''``."""
         expr = as_variant(self._sql(column), dialect)
         empty = named_apart(empty_condition(expr, self._type_of(column), dialect))
-        value = _listed_as(column, expr, dialect)
+        value = _listed_as(expr, dialect)
         counted = select(func.count()).select_from(self._source).where(*limits, empty)
         grouped = (
             select(value, func.count())
@@ -1269,7 +1269,7 @@ class SQLTable:
             return counted.add_columns(func.count()), grouped.add_columns(func.count())
         expr = as_variant(self._sql(column), dialect)
         empty = named_apart(empty_condition(expr, self._type_of(column), dialect))
-        value = _listed_as(column, expr, dialect)
+        value = _listed_as(expr, dialect)
         source = self._source
         totals = select(value.label('value'), func.count().label('row_count')).select_from(source)
         totals = totals.where(*limits, not_(empty)).group_by(value).subquery()
@@ -1611,10 +1611,9 @@ async def _short(waits: Waits, nearest: Nearest, found: int, drawn: int | None) 
 # -- SQL helpers ---
 
 
-def _listed_as(column: Column, expr: Expr, dialect: Dialect) -> Expr:
-    """The column as its option list reads it: what a cell shows, or what is stored where a hook transforms what is
-    searched for."""
-    shown = as_shown(expr, dialect) if column.search_value is None else None
+def _listed_as(expr: Expr, dialect: Dialect) -> Expr:
+    """The column as its option list reads it: what a cell shows. One with a ``search_value`` hook has no list."""
+    shown = as_shown(expr, dialect)
     return as_stored(expr) if shown is None else shown
 
 
