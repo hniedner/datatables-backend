@@ -104,12 +104,20 @@ The tests run the blocks above on each server they run on; the other lines were 
 
 ## A shared total cache
 
-**If your database decides who sees what,** by row-level security or by a view with the current user or tenant in it, give
-`fetch` a `cache_namespace` with what the database asks for in it: the tenant, as `cache_namespace=f'app:{tenant}'`, or the user
-where a policy or a view reads the user. Without it, one tenant can get
-another's total and list values: both tenants' statements are the same, and the library does not yet ask the database
-what stands behind a table's name. The rows are always right. A `scope` or a `base_filter` with the tenant's value needs
-nothing of this.
+**If your database decides who sees what,** by row-level security or by a view with the current user or tenant in it, the
+library keeps nothing for such a table: the answers are right, and each request counts and lists again. To have the
+cache there too, give `fetch` a `cache_namespace` with what the database asks for in it: the tenant, as
+`cache_namespace=f'app:{tenant}'`, or the user where a policy or a view reads the user. **Under a `cache_namespace` the
+library does not ask the database,** so one name for all tenants shares one tenant's total and list values with the
+next.
+
+How it knows: before it keeps the first total of a table, it asks the database's catalogue what stands behind each name in
+the SQL, and again after five minutes: a view that asks who the user is (its definition is read as SQL text
+of yours is), a row policy, a synonym for one of these, or a view over one. It keeps nothing either where
+the database does not show it the definition (MySQL and MariaDB to a user without the `SHOW VIEW` right, SQL Server an
+encrypted view), and logs the WARNING `datatables_cache_unused` with the name. It cannot see what a table in another
+database behind a link does, a foreign table's own policies, or a role or a schema search path that changes from
+request to request: see "What you must not cache" below.
 
 `recordsTotal` is a count of every row, the slowest part of a draw on a large table. A `TotalCache` keeps it for `ttl`
 seconds (300 by default) and is passed to a table as `total_cache=`:
@@ -147,7 +155,7 @@ users = SQLTable(users_table, columns, total_cache=cache)
   - a MongoDB limit that names `$$USER_ROLES`, under a `cache_namespace`;
   - an option list alone: of a column whose type is a class of yours that changes a value as it is read (`process_result_value`), or of a MongoDB database with a `TypeDecoder` or a `document_class` of your own.
 - **What you must not cache,** as the library cannot see it. Give such a table no cache, or each such scope a cache of its own:
-  - what the database session decides: row-level security, a role, a schema search path, a temporary table, a view that asks who the user is, a function written as a column (Oracle's `app_ctx.tenant`, PostgreSQL's `docs.visible` for `visible(docs)`) or one of yours with the name of a standard one (`position`, SQLite's `match` and `regexp`), an operator of yours with the sign of a standard one (`&&` on two texts) or a cast of yours whose function asks (`owner::seen`). [databases.md](databases.md#a-shared-totalcache-cannot-tell-two-scopes-apart-that-the-session-sets) has the case;
+  - what the database session decides: a role, a schema search path, a temporary table, a function written as a column (Oracle's `app_ctx.tenant`, PostgreSQL's `docs.visible` for `visible(docs)`) or one of yours with the name of a standard one (`position`, SQLite's `match` and `regexp`), an operator of yours with the sign of a standard one (`&&` on two texts) or a cast of yours whose function asks (`owner::seen`). [databases.md](databases.md#a-shared-totalcache-cannot-tell-two-scopes-apart-that-the-session-sets) has the case;
   - settings of the session that change an answer: its time zone, text search configuration, `pg_trgm.similarity_threshold` (the `%` operator) or Oracle's `NLS_DATE_FORMAT`, which `created::date`, `to_tsvector(body)` and `to_char(day)` follow. Where they differ between users, name them in the `cache_namespace`;
   - what is added below the statement: a `before_cursor_execute` or `do_execute` listener, an option that a listener sets for a copy of an engine, a dialect, a Django database backend or a search client's `connection_class`, `node_class` or serializer of your own, or a method replaced on a driver's class itself;
   - one pool that reaches several databases: a `creator`, a `do_connect` listener or a replaced `connect` of the dialect that picks one for each request, or `sqlite://`, one in-memory database for each thread;

@@ -1791,22 +1791,20 @@ This is a fault of the database, with plain SQL too.
 
 ### A shared `TotalCache` cannot tell two scopes apart that the session sets
 
-This is a limit of the library, not a rule of the databases: the cache keeps a total under whose data it is (the
-app's `cache_namespace`, else the engine's pool), the `schema_translate_map` and the count statement with its bound
-values, and it sees nothing else.
+The cache keeps a total under whose data it is (the app's `cache_namespace`, else the engine's pool), the
+`schema_translate_map` and the count statement with its bound values. The library asks the database what stands behind each
+name in the statement, and keeps nothing for a view that asks who the user is and for a table with a row policy (PRD-C15).
 
-- **What you see:** two requests whose rows differ only by the state of their database session share one cached
-  `recordsTotal`, so one scope can be shown the total of another. That state is row-level security or `SET ROLE`
-  on PostgreSQL, a tenant per schema through `search_path`, and `USE` of
-  another database on MySQL or SQL Server. A scope written into the source, the base filter or the `scope` of `fetch`
-  is told apart, and one that asks the session in the SQL itself is not cached (`current_setting('app.tenant')`, `current_user`, a function of yours). Give
-  `fetch` a `cache_namespace` with what the database asks for in it, the tenant or the user (`cache_namespace=f'app:{tenant}'`), or each such scope a `TotalCache` of its own. An `OptionsCache` keeps its lists the same way
-  (PRD-C19), so it shares them across such scopes too, which shows one scope the values of another: give each such
-  scope an `OptionsCache` of its own as well.
-- **Example:** one engine, one `SQLTable` with a cache, and `SET ROLE` per request with a row-level security
-  policy: the second role is answered the first role's total until the TTL ends.
-- **How it is known:** MEASURED 2026-12-29 on PostgreSQL 18, through a view and through a row policy; pinned, with the
-  remedy, by `tests/test_limits_ledger.py`.
+- **What you see:** two requests whose rows differ only by another state of their database session share one cached
+  `recordsTotal`, so one scope can be shown the total of another. That state is a tenant per schema through `search_path`,
+  and `USE` of another database on MySQL or SQL Server; and, under one `cache_namespace` for all, row-level security, `SET
+  ROLE` with it, and a view that asks. An `OptionsCache` keeps its lists the same way (PRD-C19). Give `fetch` a
+  `cache_namespace` with what the database asks for in it, the tenant or the user (`cache_namespace=f'app:{tenant}'`), or
+  each such scope a `TotalCache` and an `OptionsCache` of its own.
+- **What the library cannot ask:** DuckDB ends a transaction when any statement in it fails, also this one, and has no
+  savepoints; on PostgreSQL it stands in one.
+- **How it is known:** MEASURED 2026-12-29 on PostgreSQL 18, MySQL 8.4, SQLite and DuckDB; `tests/test_cache_catalogue.py`
+  runs on every database, and `tests/test_limits_ledger.py` pins the remedy.
 - **Requirement:** PRD-C15.
 
 ### A date stored as a number is read by the engine's own function

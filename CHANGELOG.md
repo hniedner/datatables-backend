@@ -9,7 +9,12 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 A release of fixes: what a cell shows, what an option list holds and what a filter takes are one text now, on SQLAlchemy's `Enum` and on types of your own that show an enum or true and false.
 
-**If your database decides who sees what** (row-level security, or a view with the current user or tenant in it) **and you set a shared cache, give `fetch` a `cache_namespace` with what the database asks for in it: the tenant, as `cache_namespace=f'app:{tenant}'`, or the user where a policy or a view reads the user.** Without it, one tenant can get another's total and list values, in every release and in this one. The rows are right. The next minor release keeps nothing there by itself. Nothing to do without a `total_cache` and an `options_cache`, or where the tenant stands in your `scope` or `base_filter` ([more](docs/usage.md#a-shared-total-cache)).
+**If your database decides who sees what** (row-level security, or a view with the current user or tenant in it) **and you set a shared cache, update now:** in every release before this one, one tenant could get another's total and list values. The rows were right. This release asks the database what stands behind a table's name and keeps nothing there. Two effects:
+
+- A table with a `total_cache` or an `options_cache` costs one more small query to the database's catalogue in each process and every five minutes, not for each request.
+- A view whose definition the database does not show your app's user (MySQL and MariaDB without the `SHOW VIEW` right, an encrypted one on SQL Server) keeps no cache any more, and the log says so (`datatables_cache_unused`). The answers are right, and are counted on each request.
+
+To have the cache in either case, give `fetch` a `cache_namespace` with what the database asks for in it: the tenant, as `cache_namespace=f'app:{tenant}'`, or the user ([more](docs/usage.md#a-shared-total-cache)). **A `cache_namespace` of yours that is the same for all tenants still shares:** add the tenant to it. Nothing to do without these caches, or where the tenant stands in your `scope` or `base_filter`.
 
 **Upgrade impact:** some lists show other entries and some filters find other rows, as the table says. No rows outside your `base_filter` or `scope` were or are shown.
 

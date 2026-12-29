@@ -2,7 +2,9 @@
 the SQL that is sent, so it holds for whatever wrote it: SQLAlchemy, Django, SQL text or a construct of the app's."""
 
 from collections.abc import Callable
+from collections.abc import Iterator
 import re
+from typing import NamedTuple
 
 type _PatternOn = dict[str, re.Pattern[str]]
 
@@ -169,6 +171,47 @@ def asks_the_session(sql: str, dialect: str) -> str | None:
     if _READ_ON.get(dialect, _READ_ELSEWHERE).fullmatch(said) is None:
         return 'a comment, a backslash, a dollar quote or another sign, which the library does not read past'
     return _relation(listed, dialect) or _named(said, dialect) or _unknown(said, dialect)
+
+
+class Name(NamedTuple):
+    """A name in a statement that may be a table's, in lower case, and as the statement writes it."""
+
+    schema: str  #: empty where the statement names none
+    name: str
+    written: str
+
+
+#: A name in the quotes of any database, and several with points between them
+_PART = r'(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[(?:[^\]]|\]\])*\]|[^\W\d][\w$#]*)'
+_NAMES = re.compile(rf"'(?:[^']|'')*'|{_PART}(?:\s*\.\s*{_PART})*")
+_PARTS = re.compile(_PART)
+_READ_FROM = re.compile(rf'\b(?:from|join)\s+((?:{_PART}\s*\.\s*)*{_PART})', re.IGNORECASE)
+#: What stands before a view's own select in the text that some databases hold of it
+_HEAD = re.compile(r'\A\s*create\b.*?\bas\b', re.IGNORECASE | re.DOTALL)
+
+
+def defined(view: str) -> str:
+    """The select of a ``view``, of the text that the database holds of it."""
+    return _HEAD.sub('', view, count=1).strip().rstrip(';')
+
+
+def names_in(sql: str, dialect: str) -> frozenset[Name]:
+    """Every name in ``sql`` that may be a table's: each before a point, of ``org.docs.id`` ``org`` and ``org.docs``,
+    also the last."""
+    listed = _scanned(sql, dialect, lambda quoted: quoted[0])
+    chains = (found[0] for found in _NAMES.finditer(listed) if not found[0].startswith("'"))
+    return frozenset(name for each in chains for name in _of_parts(_PARTS.findall(each)))
+
+
+def tables_in(sql: str) -> frozenset[str]:
+    """The names right after a ``FROM`` or a ``JOIN``, as ``sql`` writes them, for a line in the log."""
+    return frozenset(_READ_FROM.findall(sql))
+
+
+def _of_parts(parts: list[str]) -> Iterator[Name]:
+    bare = [part if part[0] not in '"`[' else part[1:-1].replace(part[-1] * 2, part[-1]) for part in parts]
+    for before, name in zip(['', *bare], bare, strict=False):
+        yield Name(before.lower(), name.lower(), name)
 
 
 def _scanned(sql: str, dialect: str, write: Callable[[re.Match[str]], str]) -> str:

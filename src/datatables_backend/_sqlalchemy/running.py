@@ -24,6 +24,7 @@ from ..cache import cache_identity
 from ..cache import cache_key
 from ..cache import note_uncached
 from ..cache import sends_as_written
+from .catalogue import asks_behind
 from .compiled import COMPILED
 from .compiled import asks_a_function
 from .inside import called
@@ -163,9 +164,22 @@ def schema_map(bind: Engine | Connection | AsyncConnection, source: AsyncSource 
     """The ``schema_translate_map`` the statements run under, which SQLAlchemy applies when a statement runs, not when
     it is compiled, so the key holds it (PRD-C15): the connection's, and that of the session ``source`` itself, which an
     app may change after the session took its connection."""
-    of_connection = _map_of(synced_bind(bind).get_execution_options())
-    of_session = _map_of(getattr(getattr(source, 'sync_session', source), 'execution_options', None))
+    of_connection, of_session = _maps(bind, source)
     return repr([_map_text(of_connection), _map_text(of_session)]) if of_connection or of_session else ''
+
+
+def _maps(
+    bind: Engine | Connection | AsyncConnection, source: AsyncSource | SyncSource
+) -> tuple[Mapping[object, object], Mapping[object, object]]:
+    of_session = getattr(getattr(source, 'sync_session', source), 'execution_options', None)
+    return _map_of(synced_bind(bind).get_execution_options()), _map_of(of_session)
+
+
+def _schemas(bind: Engine | Connection | AsyncConnection, source: AsyncSource | SyncSource) -> dict[str, str]:
+    """The schema that each one in a statement stands for, in lower case, as the names of ``names_in`` are."""
+    of_connection, of_session = _maps(bind, source)
+    both = {**of_connection, **of_session}
+    return {'' if each is None else str(each).lower(): str(real).lower() for each, real in both.items() if real}
 
 
 def _map_of(options: object) -> Mapping[object, object]:
@@ -320,31 +334,63 @@ async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, f
     whatever the ``cache_namespace``, which says whose data it is: the request reads and keeps nothing in a cache."""
     # what a limit holds may ask who the user is (``unknown_part``), and so may what is added after this key
     running = await waits.running(statement)
-    if running is None:
+    if running is None or _changes(waits, running):
         return None
-    if unknown := _session_changes(waits.source) or waits.unknown or _engine_changes(running):
+    written = _written(waits, running, (statement, *others))
+    if written is None or await _asks_behind(waits, running, written):
+        return None
+    return _statements_key(waits, running, written, facts)
+
+
+def _changes(waits: Waits, running: Engine | Connection | AsyncConnection) -> bool:
+    """Whether what the statements go through, or a limit in them, may answer by who asks."""
+    unknown = _session_changes(waits.source) or waits.unknown or _engine_changes(running)
+    if unknown is not None:
         note_uncached(called(waits.table), unknown)
-        return None
-    return _statements_key(waits, running, (statement, *others), facts)
+    return unknown is not None
+
+
+def _written(
+    waits: Waits, running: Engine | Connection | AsyncConnection, statements: tuple[_Counted, ...]
+) -> list[tuple[str, str]] | None:
+    """The SQL and the values of each statement (``_key_text``); None where one of them has none."""
+    dialect = synced_bind(running).dialect
+    written = [_key_text(each, dialect, called(waits.table)) for each in statements]
+    return None if None in written else list(filter(None, written))
+
+
+async def _asks_behind(
+    waits: Waits, running: Engine | Connection | AsyncConnection, written: list[tuple[str, str]]
+) -> bool:
+    """Whether what stands behind a name in the SQL ``written`` may answer by who asks (``asks_behind``). Not asked
+    under a ``cache_namespace``, by which the app says whose data it is."""
+    if waits.namespace is not None:
+        return False
+    schemas, statements = _schemas(running, waits.source), [sql for sql, _ in written]
+    if isinstance(running, Connection):
+        asked = asks_behind(running, statements, schemas)
+    else:
+        asked = await cast('AsyncConnection', running).run_sync(asks_behind, statements, schemas)
+    if asked is not None:
+        note_uncached(called(waits.table), asked)
+    return asked is not None
 
 
 def _statements_key(
-    waits: Waits, running: Engine | Connection | AsyncConnection, statements: tuple[_Counted, ...], facts: str
+    waits: Waits, running: Engine | Connection | AsyncConnection, written: list[tuple[str, str]], facts: str
 ) -> str | None:
-    dialect = synced_bind(running).dialect
-    written = [_key_text(each, dialect, called(waits.table)) for each in statements]
     identity = cache_identity(waits.namespace, pool_of(running))
     address = _address(running)
-    if identity is None or address is None or None in written:
+    if identity is None or address is None:
         return None
     return cache_key(
         'sql',
         identity,
         address,
-        dialect.name,
+        synced_bind(running).dialect.name,
         schema_map(running, waits.source),
         facts,
-        *filter(None, written),
+        *(f'{sql} {values}' for sql, values in written),
     )
 
 
@@ -356,8 +402,8 @@ def bound_by(statement: ClauseElement) -> dict[str, object]:
     return {'clause': statement} | ({} if mapper is None else {'mapper': mapper})
 
 
-def _key_text(statement: _Counted, dialect: Dialect, table: str) -> str | None:
-    """A statement as a cache key writes it: the SQL and all the values the database is sent for it, exact
+def _key_text(statement: _Counted, dialect: Dialect, table: str) -> tuple[str, str] | None:
+    """A statement as a cache key writes it: the SQL, and all the values the database is sent for it, exact
     (``written_out``), of this request's statement, compiled anew; None where one has no exact text or is asked of a
     function when it is sent, and for SQL that may ask the session."""
     compiled = statement.compile(dialect=dialect)
@@ -366,7 +412,7 @@ def _key_text(statement: _Counted, dialect: Dialect, table: str) -> str | None:
     if asked is not None:
         note_uncached(table, asked)
         return None
-    return None if values is None else f'{sql} {values}'
+    return None if values is None else (sql, values)
 
 
 #: The methods by which a type changes a value it reads, or stands for another that may

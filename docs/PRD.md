@@ -2135,8 +2135,15 @@ nothing in a cache where a limit holds SQL text, a construct of the app's, or a 
 answer everybody alike; and where the SQL, as it is sent, calls a function or an operator not known to answer everybody
 alike, names a value of the session or a relation of the database's own, or holds a sign the library does not know (a comment, a backslash). A
 `cache_namespace` changes nothing in that, as it names a data source and no user. The library logs the WARNING
-`datatables_cache_unused` once for each table and such part, and names both. A view, a temporary table and an Oracle function written
+`datatables_cache_unused` once for each table and such part, and names both. A temporary table and an Oracle function written
 without parentheses do not show in the SQL (`docs/usage.md`).
+
+A name in the SQL may stand for a view that asks who the user is, or for a table with a row policy. Without a
+`cache_namespace` the library asks the database's catalogue once in five minutes for each name and engine, and reads and
+keeps nothing in a cache where the statement reads a view whose definition asks, or cannot be read, directly or through
+another view or a synonym; a table with a row policy (PostgreSQL, SQL Server, Oracle); or where the catalogue does not
+answer. It logs the same WARNING with the name. With a `cache_namespace` it does not ask: the app then says whose data it
+is, and puts the tenant or the user into it.
 
 Two requests with equal scopes may share a total within the TTL. That is a saving the cache happens to make, not a
 promise: nothing may rely on it.

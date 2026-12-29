@@ -472,7 +472,7 @@ BY_SETTING = (
 @pytest.mark.parametrize('name', ['dtb_test_limits_mine', 'dtb_test_limits_tenants'], ids=['a view', 'a row policy'])
 def test_tenants_told_apart_by_the_database_share_nothing_under_a_namespace_each(leg: Leg, name: str):
     """PRD-C15: the remedy that docs/usage.md gives at the start of its cache chapter. Catches one tenant's total and
-    list given to the other in spite of it. Without it they are shared, pinned as today's result."""
+    list given to the other in spite of it, and without a namespace too."""
     if leg.engine.dialect.name != 'postgresql':
         return  # the statements are PostgreSQL's
     source = Table(name, MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('tenant', String))
@@ -488,7 +488,7 @@ def test_tenants_told_apart_by_the_database_share_nothing_under_a_namespace_each
         columns = [Column('id'), Column('tenant', options=True)]
         table = SQLTable(source, columns, total_cache=TotalCache(60), options_cache=OptionsCache(60))
         assert [told(tenant, f'app:{tenant}') for tenant in 'abab'] == [(1, ['a']), (2, ['b'])] * 2
-        assert [told(tenant, None) for tenant in 'ab'] == [(1, ['a'])] * 2
+        assert [told(tenant, None) for tenant in 'ab'] == [(1, ['a']), (2, ['b'])]
         connection.rollback()
 
 
@@ -544,7 +544,9 @@ def test_a_limit_is_sent_as_sqlalchemy_writes_it_and_stays_as_it_was(ledger: Leg
         for texts in (False, True):
             words: dict[str, Any] = {'query_text': 'red'} if texts else {}
             with listening(connection) as sent, suppress(SchemaError):
-                table_of(None, texts=texts, **caches).fetch_sync(SEARCHED, connection, scope=limit, **words)
+                table_of(None, texts=texts, **caches).fetch_sync(
+                    SEARCHED, connection, scope=limit, cache_namespace='one', **words
+                )
             for statement, given in sent:
                 assert sql in statement
                 assert values <= Counter(map(repr, given))
@@ -673,7 +675,9 @@ def test_a_type_of_the_apps_answers_alike_whoever_asks_it_first(words: Leg, kind
         columns = [Column('id'), Column('word', options=True)]
         caches: dict[str, Any] = {'total_cache': TotalCache(60), 'options_cache': OptionsCache(60)}
         with listening(connection) as sent:
-            shown = SQLTable(table, columns, **caches).fetch_sync(request('id', 'word'), connection, scope=condition)
+            shown = SQLTable(table, columns, **caches).fetch_sync(
+                request('id', 'word'), connection, scope=condition, cache_namespace='one'
+            )
         return sent, shown
 
     with words.engine.connect() as connection:
