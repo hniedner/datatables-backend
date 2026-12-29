@@ -14,7 +14,7 @@ until somebody asks for it.
 - **Every backend that is in the package stays.**
 - **Search by meaning gets no further engine.**
 - **No adapter interface for now.** One was designed ([043](043-what-an-adapter-would-face-on-neo4j.md),
-  [044](044-what-a-small-adapter-interface-can-carry.md)) and a first form of it was built, but not published. It is
+  [044](044-what-a-small-adapter-interface-can-carry.md)) and a first form of it was built, but is in no release. It is
   no longer on `main`, whose last commit with it is `9fb0c06`; the branch `parked/adapters` holds the furthest state, with its
   requirements (section 4.13 of its `docs/PRD.md`) and contract tests. A public interface is a promise for
   years, and nobody has asked for one. [Issue #737](https://github.com/hniedner/datatables-backend/issues/737) is the

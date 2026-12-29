@@ -78,8 +78,8 @@ What exists (READ, researched 2026-11-19):
 - A backend for a graph database, or for any further engine. The package ships the backends listed in the README and
   keeps each working on every release of its engine that it supports; one more engine is that work again, and graph
   engines share no one query language to plan for. Records that a supported source holds are served as rows whatever
-  graph they also form, and a table is linked to a graph view as the guide shows. How an application connects a database
-  the package does not ship, with code it maintains itself, is section 4.13.
+  graph they also form, and a table is linked to a graph view as the guide shows. For a database the
+  package does not ship see [the guide's page](other-databases.md).
 - Building, tuning or measuring a search index. The app creates its full-text and vector indexes and measures how well
   they find; the library reads them, refuses one it cannot use, and says when an answer may miss the nearest rows.
 - Computing embeddings. The app turns text into vectors, for the rows and for the query, with the model it chose; the
