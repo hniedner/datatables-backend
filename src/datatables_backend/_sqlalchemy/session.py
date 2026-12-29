@@ -1,6 +1,7 @@
 """Whether a statement may answer differently by who asks, by what none of its values shows (PRD-C15). It is read from
 the SQL that is sent, so it holds for whatever wrote it: SQLAlchemy, Django, SQL text or a construct of the app's."""
 
+from collections.abc import Callable
 import re
 
 type _PatternOn = dict[str, re.Pattern[str]]
@@ -119,8 +120,8 @@ _RELATION = re.compile(
 _ORACLE = re.compile(
     r"""(?<![\w$#])(?:user|all)_(?:users|objects|tables|tab_\w+|views|synonyms|sequences|constraints|cons_columns|indexes
     |ind_\w+|policies|source|triggers|types|segments|catalog|dependencies|procedures|proxies|ts_quotas|jobs|errors|lobs
-    |db_links|mviews|tablespaces|scheduler_\w+|arguments|recyclebin|directories|queues|libraries|col_comments|part_\w+
-    |external_tables|object_tables|nested_tables|clusters|type_\w+|refresh)(?![\w$#])""",
+    |db_links|mviews|tablespaces|scheduler_\w+|arguments|recyclebin|directories|queues|libraries|col_comments|part_(?:tables|indexes|\w+_columns)
+    |external_tables|object_tables|nested_tables|clusters|type_(?:attrs|methods|versions)|refresh)(?![\w$#])""",
     re.IGNORECASE | re.VERBOSE,
 )
 #: SQL Server's views of what the user may see, which it finds without their schema
@@ -137,7 +138,9 @@ _USER = re.compile(r'(?<![\w.$#])(?:user|uid)(?![\w$#])', re.IGNORECASE)
 _WORDS: dict[str, tuple[re.Pattern[str], ...]] = dict.fromkeys(('mysql', 'mariadb', 'sqlite'), (_WHO,))
 _RELATIONS = {'oracle': (_RELATION, _ORACLE), 'mssql': (_RELATION, _SQL_SERVER)}
 #: The place of a value, which is no operator: ``?``, ``%s``, ``%(name)s``, ``:name`` and ``$1``
-_PLACE = re.compile(r'%\([\w ]+\)s|%s|(?<!:):\w+|\$\d+|(?<![\w"?@])\?(?![|&?=])')
+_PLACE = re.compile(r'%\([\w ]+\)s|%s|(?<!:):\w+|\$\d+|\?')
+#: PostgreSQL's drivers get no ``?``: it is an operator there, as in ``?|``
+_PLACE_ON = {'postgresql': re.compile(r'%\([\w ]+\)s|%s|(?<!:):\w+|\$\d+')}
 #: The operators known to compare and compute for everybody alike. Another may be one the app made, or a variable of the
 #: session (``@tenant``)
 _OPERATOR = re.compile(r'[-+*/<>=~!@#%^&|?:]+')
@@ -150,6 +153,7 @@ OPERATORS = frozenset(
     ).split()
 )
 _TAKES_A_SIGN = re.compile(r'[~!@#%^&|?]')
+_JOINS_A_SIGN = frozenset(('postgresql', 'duckdb'))
 #: Where ``@`` starts a variable of the session or of the server
 _AT_IS_A_VARIABLE = frozenset(('mysql', 'mariadb', 'mssql'))
 
@@ -159,15 +163,25 @@ def asks_the_session(sql: str, dialect: str) -> str | None:
     a relation not known to answer everybody alike, a value of the session, or SQL that cannot be read. None for none.
     Two users' statements are the same then, and so would be their entry in a cache."""
     listed = _ESCAPE_ON.get(dialect, _ESCAPE).sub('', sql)
-    said = _QUOTED_ON.get(dialect, _QUOTED).sub(_as_name, listed)
+    said = _scanned(listed, dialect, _as_name)
     if _READ_ON.get(dialect, _READ_ELSEWHERE).fullmatch(said) is None:
         return 'a comment, a backslash, a dollar quote or another sign, which the library does not read past'
     return _relation(listed, dialect) or _named(said, dialect) or _unknown(said, dialect)
 
 
+def _scanned(sql: str, dialect: str, write: Callable[[re.Match[str]], str]) -> str:
+    """``sql`` with each quoted text or name as ``write`` gives it, also in what surrounds the values of a list."""
+    quoted = _QUOTED_ON.get(dialect, _QUOTED)
+
+    def written(found: re.Match[str]) -> str:
+        return quoted.sub(write, _as_list(found)) if found[0].startswith('__') else write(found)
+
+    return quoted.sub(written, sql)
+
+
 def _relation(listed: str, dialect: str) -> str | None:
     """The first relation of the database's own, in quotes too, as Django writes every table."""
-    bare = _QUOTED_ON.get(dialect, _QUOTED).sub(_unquoted, listed)
+    bare = _scanned(listed, dialect, _unquoted)
     found = next(filter(None, (each.search(bare) for each in _RELATIONS.get(dialect, (_RELATION,)))), None)
     return None if found is None else f'the relation {found[0]}'
 
@@ -177,15 +191,11 @@ def _as_list(marked: re.Match[str]) -> str:
 
 
 def _as_name(quoted: re.Match[str]) -> str:
-    if quoted[0].startswith('__'):
-        return _as_list(quoted)
     return '\\' if '\\' in quoted[0] else _NAME
 
 
 def _unquoted(quoted: re.Match[str]) -> str:
     """The name in ``quoted``, which may touch the word beside it, and nothing of a text."""
-    if quoted[0].startswith('__'):
-        return _as_list(quoted)
     return "''" if quoted[0].startswith("'") else f' {quoted[0][1:-1]} '
 
 
@@ -200,7 +210,7 @@ def _named(said: str, dialect: str) -> str | None:
 
 def _unknown(said: str, dialect: str) -> str | None:
     """The first function or operator of ``said`` that is not known."""
-    return _unknown_function(said, _KNOWN_ON.get(dialect, FOR_ALL)) or _unknown_operator(said)
+    return _unknown_function(said, _KNOWN_ON.get(dialect, FOR_ALL)) or _unknown_operator(said, dialect)
 
 
 def _unknown_function(said: str, known: frozenset[str]) -> str | None:
@@ -209,13 +219,14 @@ def _unknown_function(said: str, known: frozenset[str]) -> str | None:
     return None if function is None else f'the function {function}'.replace(_NAME, 'with a quoted name')
 
 
-def _unknown_operator(said: str) -> str | None:
-    marks = (each[0] for each in _OPERATOR.finditer(_PLACE.sub(' ', said)))
-    operator = next((mark for mark in marks if not _is_known(mark)), None)
+def _unknown_operator(said: str, dialect: str) -> str | None:
+    marks = (each[0] for each in _OPERATOR.finditer(_PLACE_ON.get(dialect, _PLACE).sub(' ', said)))
+    operator = next((mark for mark in marks if not _is_known(mark, dialect)), None)
     return None if operator is None else f'the operator {operator}'
 
 
-def _is_known(mark: str) -> bool:
+def _is_known(mark: str, dialect: str) -> bool:
     """Whether ``mark`` is an operator known, also with a sign after it (``=-1``), which PostgreSQL takes for a part of
     one that holds any of some other signs (``@@-``)."""
-    return mark in OPERATORS or (mark.rstrip('-+') in OPERATORS and _TAKES_A_SIGN.search(mark) is None)
+    joined = dialect in _JOINS_A_SIGN and _TAKES_A_SIGN.search(mark) is not None
+    return mark in OPERATORS or (mark.rstrip('-+') in OPERATORS and not joined)
