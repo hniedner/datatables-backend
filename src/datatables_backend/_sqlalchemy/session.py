@@ -59,26 +59,37 @@ _FOR_ALL_ON = {
 }
 _KNOWN_ON = {dialect: FOR_ALL.union(names.split()) for dialect, names in _FOR_ALL_ON.items()}
 _KNOWN_ON['mariadb'] = _KNOWN_ON['mysql']
-#: A quoted text or name, which is no word of the statement. Before a parenthesis it is a function's name
-_QUOTES = r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`"""
+#: SQLAlchemy's own mark for a list of values, and what it writes around each of them; and a quoted text or name, which
+#: is no word of the statement. Before a parenthesis it is a function's name
+_QUOTES = r"""__\[POSTCOMPILE_[^\]]*\]|'(?:[^']|'')*'|"(?:[^"]|"")*\""""
+_BACKTICKS = r'|`(?:[^`]|``)*`'
+#: On SQL Server and SQLite brackets quote a name; elsewhere they hold an array, whose items may ask
+_BRACKETS = r'|\[(?:[^\]]|\]\])*\]'
 _QUOTED = re.compile(_QUOTES)
-#: The same on SQL Server and SQLite, where brackets quote a name; elsewhere they hold an array, whose items may ask
-_BRACKETED = re.compile(_QUOTES + r'|\[(?:[^\]]|\]\])*\]')
-_QUOTED_ON = {'mssql': _BRACKETED, 'sqlite': _BRACKETED}
+_QUOTED_ON = {
+    'mssql': re.compile(_QUOTES + _BRACKETS),
+    'sqlite': re.compile(_QUOTES + _BACKTICKS + _BRACKETS),
+    'mysql': re.compile(_QUOTES + _BACKTICKS),
+    'mariadb': re.compile(_QUOTES + _BACKTICKS),
+}
 _NAME = '"'
 #: The escape a LIKE names, a backslash that ends no quoted text: on MySQL, where one would take in the quote, two
 _ESCAPE = re.compile(r"\bescape\s+'\\'", re.IGNORECASE)
 _ESCAPE_ON: _PatternOn = dict.fromkeys(('mysql', 'mariadb'), re.compile(r"\bescape\s+'\\\\'", re.IGNORECASE))
 #: All that the library reads, each quoted text or name in it being a ``_NAME``: words, numbers, the places of values,
 #: the signs of operators, brackets, commas and points. A sign it does not know may start a comment or a text that ends
-#: elsewhere than it seems to, and so may a letter right before a quote, but for the ``N'...'`` of SQL Server
+#: elsewhere than it seems to, and so may a letter right before a quote, but for those of ``N'...'``, ``x'00'``,
+#: ``DATE'...'`` and the like, which end as any text does
 _READ = r"""(?:
-    \s+ | [nN]?" | [^\W\d][\w$]*+(?!") | \d[\w.]*+(?![$"]) | \$\d+ | %\([^()]*\)s | [(),.\[\]]
+    \s+ | (?:n|x|as|date|time|timestamp|interval)?" | [^\W\d][\w$]*+(?!&?") | \d[\w.]*+(?![$"]) | \$\d+
+    | %\([\w\ ]+\)s | [(),.\[\]]
     | (?:(?!--|/\*)[-+*/<>=~!@%^&|?:])++{hash}
     )*+"""
-_READ_ON: _PatternOn = dict.fromkeys(('mysql', 'mariadb'), re.compile(_READ.format(hash=''), re.VERBOSE))
+_READ_ON: _PatternOn = dict.fromkeys(
+    ('mysql', 'mariadb'), re.compile(_READ.format(hash=''), re.IGNORECASE | re.VERBOSE)
+)
 #: Elsewhere than on MySQL, where it starts a comment, ``#`` stands in operators, as in ``#>`` and ``<#>``
-_READ_ELSEWHERE = re.compile(_READ.format(hash=r' | \#>'), re.VERBOSE)
+_READ_ELSEWHERE = re.compile(_READ.format(hash=r' | \#>'), re.IGNORECASE | re.VERBOSE)
 #: The name before the columns of a table: an alias's, or the first of a ``WITH``, told by the ``AS`` after its columns.
 #: Anything else before a parenthesis is a call, as in Oracle's ``START WITH may_read(id) = 1``
 _TABLE = re.compile(
@@ -107,7 +118,9 @@ _RELATION = re.compile(
 #: Oracle's views of what the user owns or may see, whose names an app's table may have elsewhere
 _ORACLE = re.compile(
     r"""(?<![\w$#])(?:user|all)_(?:users|objects|tables|tab_\w+|views|synonyms|sequences|constraints|cons_columns|indexes
-    |ind_\w+|policies|source|triggers|types|segments|catalog|dependencies|procedures|proxies|ts_quotas)(?![\w$#])""",
+    |ind_\w+|policies|source|triggers|types|segments|catalog|dependencies|procedures|proxies|ts_quotas|jobs|errors|lobs
+    |db_links|mviews|tablespaces|scheduler_\w+|arguments|recyclebin|directories|queues|libraries|col_comments|part_\w+
+    |external_tables|object_tables|nested_tables|clusters|type_\w+|refresh)(?![\w$#])""",
     re.IGNORECASE | re.VERBOSE,
 )
 #: SQL Server's views of what the user may see, which it finds without their schema
@@ -124,7 +137,7 @@ _USER = re.compile(r'(?<![\w.$#])(?:user|uid)(?![\w$#])', re.IGNORECASE)
 _WORDS: dict[str, tuple[re.Pattern[str], ...]] = dict.fromkeys(('mysql', 'mariadb', 'sqlite'), (_WHO,))
 _RELATIONS = {'oracle': (_RELATION, _ORACLE), 'mssql': (_RELATION, _SQL_SERVER)}
 #: The place of a value, which is no operator: ``?``, ``%s``, ``%(name)s``, ``:name`` and ``$1``
-_PLACE = re.compile(r'%\([^)]*\)s|%s|(?<!:):\w+|\$\d+|(?<![\w"?@])\?(?![|&?])')
+_PLACE = re.compile(r'%\([\w ]+\)s|%s|(?<!:):\w+|\$\d+|(?<![\w"?@])\?(?![|&?=])')
 #: The operators known to compare and compute for everybody alike. Another may be one the app made, or a variable of the
 #: session (``@tenant``)
 _OPERATOR = re.compile(r'[-+*/<>=~!@#%^&|?:]+')
@@ -136,17 +149,16 @@ OPERATORS = frozenset(
         )
     ).split()
 )
+_TAKES_A_SIGN = re.compile(r'[~!@#%^&|?]')
 #: Where ``@`` starts a variable of the session or of the server
 _AT_IS_A_VARIABLE = frozenset(('mysql', 'mariadb', 'mssql'))
-#: SQLAlchemy's own mark for a list of values, and what it writes around each of them
-_LIST = re.compile(r'__\[POSTCOMPILE_[^\]]*\]')
 
 
 def asks_the_session(sql: str, dialect: str) -> str | None:
     """What in ``sql`` may answer two users differently on ``dialect``, in words for the log: a function, an operator or
     a relation not known to answer everybody alike, a value of the session, or SQL that cannot be read. None for none.
     Two users' statements are the same then, and so would be their entry in a cache."""
-    listed = _LIST.sub(_as_list, _ESCAPE_ON.get(dialect, _ESCAPE).sub('', sql))
+    listed = _ESCAPE_ON.get(dialect, _ESCAPE).sub('', sql)
     said = _QUOTED_ON.get(dialect, _QUOTED).sub(_as_name, listed)
     if _READ_ON.get(dialect, _READ_ELSEWHERE).fullmatch(said) is None:
         return 'a comment, a backslash, a dollar quote or another sign, which the library does not read past'
@@ -165,12 +177,16 @@ def _as_list(marked: re.Match[str]) -> str:
 
 
 def _as_name(quoted: re.Match[str]) -> str:
+    if quoted[0].startswith('__'):
+        return _as_list(quoted)
     return '\\' if '\\' in quoted[0] else _NAME
 
 
 def _unquoted(quoted: re.Match[str]) -> str:
-    """The name in ``quoted``, and nothing of a text."""
-    return "''" if quoted[0].startswith("'") else quoted[0][1:-1]
+    """The name in ``quoted``, which may touch the word beside it, and nothing of a text."""
+    if quoted[0].startswith('__'):
+        return _as_list(quoted)
+    return "''" if quoted[0].startswith("'") else f' {quoted[0][1:-1]} '
 
 
 def _named(said: str, dialect: str) -> str | None:
@@ -200,5 +216,6 @@ def _unknown_operator(said: str) -> str | None:
 
 
 def _is_known(mark: str) -> bool:
-    """Whether ``mark`` is an operator known, also with a sign after it (``=-1``)."""
-    return mark in OPERATORS or mark.rstrip('-+') in OPERATORS
+    """Whether ``mark`` is an operator known, also with a sign after it (``=-1``), which PostgreSQL takes for a part of
+    one that holds any of some other signs (``@@-``)."""
+    return mark in OPERATORS or (mark.rstrip('-+') in OPERATORS and _TAKES_A_SIGN.search(mark) is None)
