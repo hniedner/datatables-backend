@@ -209,7 +209,15 @@ jobs:
           curl -sSfL -o "$archive" "$release/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "${GITLEAKS_SHA256}  $archive" | sha256sum --check --strict
           tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
-      - run: '"$RUNNER_TEMP/gitleaks" git --redact --no-banner --log-opts=--all .'
+      # Every branch and tag, the messages too, and on a pull request GitHub's merge commit; the script says what it reads
+      # `--all` shows where a finding is, and may show a part of a secret beside it: this log is public, so it gets only the
+      # script's own lines. The whole output is for your own machine: bash scripts/gate/secrets.sh --all
+      - name: No secret in any commit
+        run: |
+          code=0
+          PATH="$RUNNER_TEMP:$PATH" bash scripts/gate/secrets.sh --all > "$RUNNER_TEMP/secrets.log" 2>&1 || code=$?
+          grep '^secrets:' "$RUNNER_TEMP/secrets.log" || echo "secrets: a scan found something or could not run"
+          exit "$code"
 
   # Installs the built wheel as a user would, outside the checkout. With only the leg's extra, the core modules and that
   # extra's module must import. With every extra and greenlet installed, importing them must not load a package another
