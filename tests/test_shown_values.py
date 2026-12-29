@@ -10,6 +10,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import ClassVar
+from typing import get_args
 
 import pytest
 from sqlalchemy import Column as SQLColumn
@@ -23,6 +24,7 @@ from sqlalchemy import event
 from sqlalchemy.types import TypeDecorator
 
 from datatables_backend import Column
+from datatables_backend import Condition
 from datatables_backend import OptionsCache
 from datatables_backend.sqlalchemy import SQLTable
 
@@ -416,15 +418,93 @@ class Trusting(TypeDecorator[Any]):
         return value
 
 
+class TrustingWithBind(Trusting):
+    """The same with a word of its own for what it stores, so the library asks it more."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> str | None:
+        return None if value is None else str(value)
+
+
+class TrustingAmount(TypeDecorator[Any]):
+    """Whole cents shown as an amount, which records what it is given to read."""
+
+    impl = Integer
+    cache_ok = True
+    read: ClassVar[list[object]] = []
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        return None if value is None else round(float(value) * 100)
+
+    def process_result_value(self, value: int | None, dialect: Dialect) -> float | None:
+        self.read.append(value)
+        return None if value is None else value / 100
+
+
+LOGICS = [
+    'contains',
+    'notContains',
+    'equal',
+    'notEqual',
+    'starts',
+    'ends',
+    'empty',
+    'notEmpty',
+    'greater',
+    'greaterOrEqual',
+    'less',
+    'lessOrEqual',
+]
+
+
+def _every_way_to_send(text: str) -> list[dict[str, Any]]:
+    """A request for each place in which a client may put ``text`` for the column ``n``."""
+    builder = [criterion('n', each, text, text) for each in get_args(Condition.__value__)]
+    control = [{'flags': columncontrol('n', each, text)} for each in LOGICS]
+    panes = {'searchPanes_options': PANES | {'cascade': True}, 'searchPanesLast': 'n'}
+    return [
+        *builder,
+        *control,
+        {'flags': columncontrol_list('n', [text])},
+        {'search': {'value': text}},
+        {'search': {'value': '', 'fixed': [{'term': text}], 'groups': [{'columns': [1], 'term': text}]}},
+        {'search': {'value': '', 'groupsFixed': [{'columns': [1], 'term': text}]}},
+        {'column_search': {'n': {'value': text, 'fixed': [{'term': text}]}}},
+        _listed(text, 'a'),
+        _pick(text),
+        _pick(text) | panes,
+    ]
+
+
+def _send_all(session: Session, table: SQLTable, text: str) -> int:
+    """Sends ``text`` in every way, twice for what a cache kept; how many requests were answered without an error."""
+    answers = [
+        table.fetch_sync(request('id', 'n', **asked), session).to_dict() for asked in _every_way_to_send(text) * 2
+    ]
+    return sum('error' not in answer for answer in answers)
+
+
+@pytest.mark.parametrize('kind', [Trusting(), TrustingWithBind()], ids=['reads only', 'converts too'])
 @pytest.mark.parametrize('sent', ['__import__', 'true1', 'light red'])
-def test_a_text_of_the_client_is_never_read_as_a_stored_value(session: Session, sent: str):
-    """PRD-F9: catches a filter's text given to `process_result_value`, which may unpickle or run what it reads."""
-    table = _held(session, Trusting(), ['a', 'b'], stored=String(40))
+def test_a_text_of_the_client_is_never_read_as_a_stored_value(session: Session, kind: Trusting, sent: str):
+    """PRD-F9: catches a text of any part of a request given to `process_result_value`, which may unpickle or run what
+    it reads."""
+    table = _held(session, kind, ['a', 'b'], stored=String(40))
     Trusting.read.clear()
-    assert _found(session, table, **criterion('n', '=', sent)) == []
-    assert _found(session, table, **_pick(sent)) == []
-    assert _found(session, table, **_listed(sent)) == []
-    assert sent not in Trusting.read
+    assert _send_all(session, table, sent) > 30
+    assert set(Trusting.read) == {'a', 'b'}
+
+
+@pytest.mark.parametrize('sent', ['7.25', '__import__'])
+def test_a_type_over_an_integer_reads_nothing_but_whole_numbers(session: Session, sent: str):
+    """PRD-F9: the library asks such a type how it reads the number that it stores for the user's. Catches anything but
+    that number given to it, as the text the client sent."""
+    table = _held(session, TrustingAmount(), [100, 725], stored=Integer)
+    TrustingAmount.read.clear()
+    assert _send_all(session, table, sent) > 0
+    assert {type(value) for value in TrustingAmount.read} == {int}
+    assert set(TrustingAmount.read) <= {100, 724, 725, 726}
 
 
 def test_two_enums_of_one_name_share_no_list(session: Session):

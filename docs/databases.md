@@ -1679,8 +1679,9 @@ This is a fault of the database, with plain SQL too.
   user picks or writes, which is the one that the table shows. Where the type shows true and false and does not take
   these texts for them, the library gives it the boolean. The lists hold the value of an enum's member. Some cases the library
   leaves to you:
-  - **a type that gives members of an enum and takes only a member** (`value.value`): every filter fails, as it is given a
-    text. Write `Color(value).value`, which takes both;
+  - **a type that gives members of an enum and takes only a member** (`return value.value`) **does not work out of the
+    box:** every filter fails, as the type is given a text. One line changes that: `return Color(value).value`, which
+    takes both (with `None` answered before it, as in every such type);
   - **a type that shows words of its own and writes by truth,** as `yes` and `no` by `'Y' if value else 'N'`: it takes the text
     `no` for true, so `= no` finds the wrong rows, without an error;
   - a type that stores an enum's **name:** a pick of the shown value is refused or fails. Use SQLAlchemy's `Enum` itself;
