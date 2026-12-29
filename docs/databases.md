@@ -1657,33 +1657,61 @@ This is a fault of the database, with plain SQL too.
   through asyncpg.
 - **Requirement:** PRD-F25.
 
+### An `Enum` is shown and found by its value, and sorted by its name
+
+- **What you see:** SQLAlchemy's `Enum` over a class stores the names of the members unless you give it `values_callable`, and a
+  cell shows their values. The lists and the filters of the library use the values too; a text that no value matches is
+  compared with the names. **The order of the rows is the database's,** by the stored name, or for a native enum of PostgreSQL
+  or MySQL by the order in which the type names its labels. The option lists are ordered by the value.
+- **What to do:** for rows in the order of the values store the values:
+  `Enum(Color, values_callable=lambda kind: [member.value for member in kind])`, or declare the column `orderable=False`.
+- **Letters and accents:** the library compares the shown values itself, without regard to case, but not as a collation
+  does: `= zuruck` does not find `zurück`, also on MySQL, whose own comparison does.
+- **The names stay in the lists and the filters** where two members show one text (an alias under `omit_aliases=False`, `1`
+  and `'1'`, `None` and `''`), where a value is no text and no number, as a date, for a column with a `search_value` hook, and
+  under a `TypeDecorator` of yours around the `Enum`. **If your cells show the names,** as by a `shape` hook that gives
+  `member.name`, the library cannot see it, and the lists and filters use the values all the same: read the column as text, and
+  cells, lists and filters speak of the names (on a native enum of PostgreSQL write `cast` for `type_coerce`):
+
+  ```python
+  names = select(items.c.id, type_coerce(items.c.color, String).label('color')).subquery()
+  table = SQLTable(names, [Column('id'), Column('color', options=True)])
+  ```
+
+  Take the `.name` out of the hook then, as it is given the name itself.
+- **Since 2.8.4.** Before, the lists held the names, and a filter for a value found nothing where it differed from the
+  name by more than its case.
+- **How it is known:** `tests/test_shown_values.py`.
+- **Requirement:** PRD-F9, PRD-R8.
+
 ### A type of your own that shows another value than it takes
 
 - **What you see:** on a column whose SQLAlchemy type is a `TypeDecorator`, the library gives the type the text that a
-  user picks or writes, which is the one that the table shows. A yes/no type over a text that stores `'Y' if value else
-  'N'` takes the text `false` for true, so a pick of `false` in a pane, `= false` and `!= false` find the wrong rows, without an
-  error. A type that gives members of a plain `enum.Enum` fails every request with `options=True` once two values are listed
-  (`TypeError`, as members have no order), and every filter, as it is given a text. An integer that the type shows as a
-  word is listed as that word, and a pick of it is answered `invalid_number`.
-- **What to do:** let `process_bind_param` take the text that the table shows:
+  user picks or writes, which is the one that the table shows. Where the type shows true and false and does not take
+  these texts for them, the library gives it the boolean. The lists hold the value of an enum's member. Some cases the library
+  leaves to you:
+  - **a type that gives members of an enum and takes only a member** (`return value.value`) **does not work out of the
+    box:** every filter fails, as the type is given a text. One line changes that: `return Color(value).value`, which
+    takes both (with `None` answered before it, as in every such type);
+  - **a type that shows words of its own and writes by truth,** as `yes` and `no` by `'Y' if value else 'N'`: it takes the text
+    `no` for true, so `= no` finds the wrong rows, without an error;
+  - a type that stores an enum's **name:** a pick of the shown value is refused or fails. Use SQLAlchemy's `Enum` itself;
+  - a type that gives a member whose value is `None` for a stored text: the lists get a second empty entry, and a pick of
+    it finds the rows without a value;
+  - a type around an `Enum` that shows true and false: it is given the text, not the boolean. So is one around a `Boolean`
+    that you declare `type='string'`, if it passes its value on; leave the `type` out;
+  - an integer that the type shows as a word, or as true and false, is listed as that word, and a pick of it is answered
+    `invalid_number`. For true and false declare the column `type='boolean'`, without `options=True`, and the filters work;
+  - a type that shows several stored values as one text, as `Y` and `J` as true: the list holds the text once for each
+    stored value, and a pick finds the rows of one of them;
+  - a type that shows a missing value as a text, as false: the list holds an empty entry for it, and a pick of `false`
+    does not find these rows.
 
-  ```python
-  class YesNo(TypeDecorator):
-      impl = String(1)
-      cache_ok = True
-
-      def process_bind_param(self, value, dialect):
-          return None if value is None else 'Y' if value in (True, 'true') else 'N'
-
-      def process_result_value(self, value, dialect):
-          return None if value is None else value == 'Y'
-  ```
-
-  For an enum use members that are texts (`enum.StrEnum`) and give `Color(value).value`, or SQLAlchemy's own type,
-  `Enum(Color, native_enum=False, values_callable=lambda kind: [member.value for member in kind])`. For an integer shown as a
-  word leave `options=True` out.
-- **How it is known:** `tests/test_types_of_the_app.py` runs both ways on every database, and holds the wrong answer as
-  today's result.
+  The search box, and a filter for a part of the text, as "contains", read what is stored: on a yes/no type over `Y` and `N`
+  they find `Y`, not `true`.
+- **What to do:** let `process_bind_param` take the text that the table shows, as `'Y' if value in (True, 'yes') else 'N'`. For
+  an integer shown as a word leave `options=True` out.
+- **How it is known:** `tests/test_types_of_the_app.py` and `tests/test_shown_values.py`.
 - **Requirement:** PRD-R8.
 
 ### A day on a type of your own over a `DateTime`
@@ -2602,6 +2630,18 @@ both. OpenSearch before 2.19 is not tested. The suite also passed once on each o
 - **How it is known:** MEASURED 2026-12-23 on 3.10.0, freshly started three times: 4,000 documents, 30 queries, with and without a filter, 400 repeats in the first run,
   each answer compared with the first as text. At 768 dimensions, under `faiss`, and on 2.19.7 every score repeated. Other sizes and 3.x releases were not run.
 - **Requirement:** PRD-F49, PRD-O10.
+
+### OpenSearch 3.10 counts too few rows for "not empty" on a text field
+
+- **What you see:** a filter for "not empty" (`!null`), alone on a column of analysed text, can answer too small a `recordsFiltered` where
+  some values hold no word, as `-` or `!!`. The rows on the page are right, but the pages past the count cannot be reached. Of six documents
+  with `open`, `-`, `-`, none, `!!` and `x` the page shows five rows and the count says 2. It is the server's own count: its `exists` query
+  alone gives the same total. "Empty" (`null`) counts right.
+- **What to do:** in a new index map the field as `keyword`, or as `text` with `"norms": false`: both count right. Or leave the field out of a
+  document rather than write a placeholder of signs alone.
+- **How it is known:** RUN 2026-12-29 with the library and with plain requests: 3.10.0 counts 2, 2.19.7 and Elasticsearch 9.5.7 count 5. Other
+  3.x releases were not run.
+- **Requirement:** PRD-C2.
 
 ### Amazon OpenSearch Service: the version it reports and its replicas
 

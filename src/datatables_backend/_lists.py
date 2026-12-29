@@ -10,10 +10,12 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from enum import Enum
 import html
 import logging
 from typing import TYPE_CHECKING
 from typing import TypeGuard
+from typing import cast
 
 from ._plan import Capabilities
 from ._plan import Filter
@@ -195,7 +197,7 @@ def kept_list(column: Column, found: Counted, max_options: int) -> KeptList:
     """A column's list from what was ``found``, in the answer's order: its values by ``_order``, then the empty entry.
     A column with more than ``max_options`` entries gets none, with one WARNING, logged here as the column is read."""
     values = sorted(found.values, key=lambda item: _order(_exact(item[0])))
-    entries = [(_value_text(_exact(value)), total) for value, total in values]
+    entries = [(value_text(value), total) for value, total in values]
     listed: list[tuple[str | None, int]] = [*entries, *([(None, found.empty)] if found.empty else [])]
     if found.over or len(listed) > max_options:
         log.warning('datatables_too_many_options', extra={'column': column.name, 'max_options': max_options})
@@ -260,13 +262,18 @@ def last_pane_apart[C](request: Plan, built: Sequence[tuple[Filter | Group, C]])
 
 def _exact(value: object) -> object:
     """A float, which a SQL ``Numeric(asdecimal=False)`` hands back, as the decimal its shortest text names, so it is
-    listed and ordered as a decimal is (``-2``, not ``-2.0``; ``Infinity``, not ``inf``); any other value as it is."""
-    return Decimal(repr(value)) if isinstance(value, float) else value
+    listed and ordered as a decimal is (``-2``, not ``-2.0``; ``Infinity``, not ``inf``); an enum's member as its value,
+    which a cell shows; any other value as it is."""
+    held = cast('object', value.value) if isinstance(value, Enum) else value
+    return Decimal(repr(held)) if isinstance(held, float) else held
 
 
-def _value_text(value: object) -> str:
+def value_text(value: object) -> str:
     """A listed value as the text a selection sends back and the column's declared type reads (PRD-F47)."""
+    value = _exact(value)
     match value:
+        case None:  # a member whose value is None, which a cell shows as no value
+            return ''
         case bool():
             return 'true' if value else 'false'
         case Decimal() if value.is_finite():

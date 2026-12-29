@@ -5,6 +5,32 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [2.8.4] - 2026-12-31
+
+A release of fixes: what a cell shows, what an option list holds and what a filter takes are one text now, on SQLAlchemy's `Enum` and on types of your own that show an enum or true and false.
+
+**Upgrade impact:** some lists show other entries and some filters find other rows, as the table says. No rows outside your `base_filter` or `scope` were or are shown.
+
+**Security:** none; this release fixes no known vulnerability.
+
+### What you will notice
+
+| Column | With 2.8.3 | Now | What to do |
+| --- | --- | --- | --- |
+| SQLAlchemy's `Enum` over a class, which stores the names, as `IN_PROGRESS = 'in progress'` | cells show `in progress`, the lists hold `IN_PROGRESS`; `= in progress`, a list and a search for it found no row, without an error, unless name and value differ only in case | the lists hold `in progress`, in the order of the values, and every filter compares the values. A name goes on being found where no value matches it, so saved filters and links work | nothing. Where one member's value is another's name, the value wins: look at saved filters there. Where your cells show the names, as by a `shape` hook, declare the column as text and take the hook out: [how](docs/databases.md#an-enum-is-shown-and-found-by-its-value-and-sorted-by-its-name) |
+| A type of your own (`TypeDecorator`) that stores `'Y' if value else 'N'` and shows true and false | a pick of `false`, `= false`, `!= false` and a list found the rows of the other value | the rows that show it | nothing; types that take the text themselves are given it as before |
+| A type of your own that gives members of a plain `enum.Enum`, with `options=True` | every request failed (`TypeError`) once two values were listed | the list holds the values | let `process_bind_param` take the value too, `Color(value).value`: one that takes only a member (`value.value`) still fails every filter |
+| The same with `class Status(str, Enum)` | the lists held `Status.RED`, and a pick was refused | the lists hold the value, and a pick finds its rows | the same |
+
+A page that was open during the upgrade shows the old entries until it is loaded again. A pick of a stored name still finds its rows, as said above; one of `Status.RED` is refused, as before.
+
+**If your page saves its state (`stateSave`)** and a user had picked an entry of such an `Enum`, the saved name still filters the rows after the upgrade, but the page's lists hold no entry of that name and show no pick: the table looks unfiltered and is not. Discard the saved states once, by a new version in the table's options, as `stateSaveParams: (settings, data) => { data.app = 2 }` with `stateLoadParams: (settings, data) => data.app === 2`.
+
+### Fixed
+
+- SQL: a member of an `Enum` whose value is the empty text counts as empty, as it is shown.
+- **The order of the rows** by an `Enum` that stores names goes on by the stored name. [What to do](docs/databases.md#an-enum-is-shown-and-found-by-its-value-and-sorted-by-its-name).
+
 ## [2.8.3] - 2026-12-28
 
 **A security release, of fixes alone.** It closes ways in which a limit of yours (`base_filter`, `scope`) could show rows that it is to hide: a value that `.params()` gives in one limit and SQLAlchemy 2.1 sends for another's, one name for two values that only look equal to Python, and limits that are always true. Some limits that ran with 2.8.2 are refused therefore. The list of them comes first, as an app pinned to 2.8 gets this release without asking for it.

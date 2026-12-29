@@ -84,6 +84,9 @@ from .functions import number_text
 from .functions import utc
 from .functions import utc_midnight
 from .sent import bound_by_the_app
+from .shown import shown_as_empty
+from .shown import shown_condition
+from .shown import values_for
 from .stored import Expr
 from .stored import integer_range
 from .stored import is_integer
@@ -132,6 +135,11 @@ def filter_condition(node: Filter, column: Expr, dialect: Dialect) -> ColumnElem
     Raises:
         InvalidFilterError: a number of the condition is one the column cannot be compared with (``_number``).
     """
+    return shown_condition(node, column, dialect, lambda other: _stored_condition(other, column, dialect))
+
+
+def _stored_condition(node: Filter, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
+    """One condition on what the column stores."""
     return by_kind(
         node,
         lambda wrapper: _wrapper_condition(wrapper, column, dialect),
@@ -500,6 +508,9 @@ def empty_condition(column: Expr, declared: ColumnType, dialect: Dialect) -> Col
 
     The empty string is compared with what is stored, not sent through a ``TypeDecorator``, whose conversion is
     written for the values of its column and may refuse ``''``."""
+    shown = shown_as_empty(column, dialect)
+    if shown is not None:
+        return shown
     stored = stored_on(column.type, dialect)
     # Oracle stores '' as no value, and `= ''` is never true there
     if not _holds_empty_text(stored, declared) or dialect.name == 'oracle':
@@ -796,6 +807,7 @@ def _sent(
     """What a string column's exact match compares (``_as_sent``), and the values it sends, as the column takes them
     (``_typed``): those of ``values`` that can match."""
     compared, labels = _as_sent(declared, column, dialect)
+    values = values if declared.search_value is not None else values_for(column.type, values, dialect)
     return compared, [
         _typed(declared, column, value, dialect, listed=listed) for value in values if labels is None or value in labels
     ]

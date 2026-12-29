@@ -68,7 +68,9 @@ engine.
   change to a schema or mapping to do more.
 - **An exact match can be sent plain.** It folds case by default, which a plain index on the column cannot serve:
   declare an indexed column with `fold_case=False`, and its exact matches are sent plain and follow the column's
-  collation or the field's mapping. A column with a `search_value` hook is compared that way too.
+  collation or the field's mapping. A column with a `search_value` hook is compared that way too. The shown value of an
+  `Enum` that stores names is then compared in its own letters on every database, and on a native `Enum` of PostgreSQL
+  as text, which a plain index cannot serve; a filter for the stored name can use it.
 - **Only a column the library can read as text is folded.** In SQL an exact match ignores case on a column whose
   SQLAlchemy type is a string type (`String`, `Text`, `Unicode`, `CHAR` and the like) or an `Enum`, which is searched
   and compared as text, and on a number, boolean, date, time or PostgreSQL `INTERVAL` column declared
@@ -78,8 +80,8 @@ engine.
   stores for them); an expression declared without a
   type is compared as sent. An exact match on a `Uuid` column takes a UUID in any case and spelling Python's
   `uuid.UUID` reads, and answers any other value with `invalid_filter`. On PostgreSQL a native
-  `Enum` compared as sent (`fold_case=False`, a SearchPanes selection) finds no row for a value that is none of its
-  labels, which PostgreSQL would refuse. To have an expression folded, give it a
+  `Enum` compared as sent (`fold_case=False`, a SearchPanes selection) finds no row for a text that is neither a
+  shown value nor one of its labels, which PostgreSQL would refuse. To have an expression folded, give it a
   string type: `func.upper(users.c.name, type_=String)` or `literal_column('upper(name)', String)`. A SQL function
   called through `func` has no type unless it is given one.
 - **Some columns take no part in the global search.** A boolean column never does, on any backend. A number or a date
