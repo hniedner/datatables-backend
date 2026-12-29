@@ -35,12 +35,7 @@ METADATA = HEADER + ''.join(f'Requires-Dist: {r}\n' for r in REQUIRES)
 
 
 # The artefacts of a clean build, with every file as the commit holds it.
-PACKAGE = (
-    git('ls-files', '-z', 'src/datatables_backend', ':!src/datatables_backend/_adapters')
-    .decode()
-    .rstrip('\0')
-    .split('\0')
-)
+PACKAGE = git('ls-files', '-z', 'src/datatables_backend').decode().rstrip('\0').split('\0')
 GOOD_SDIST: dict[str, bytes] = {
     f'{SDIST}/PKG-INFO': METADATA.encode(),
     f'{SDIST}/pyproject.toml': git('show', 'HEAD:pyproject.toml'),
@@ -111,11 +106,6 @@ def test_clean_artefacts_pass(tmp_path: Path, capsys: pytest.CaptureFixture[str]
         ('.claude/settings.json', '.claude/settings.json is private and must stay out'),
         ('CLAUDE.local.md', 'CLAUDE.local.md is private and must stay out'),
         ('src/local/x.py', 'src/local/x.py is private and must stay out'),
-        (
-            'src/datatables_backend/_adapters/table.py',
-            'src/datatables_backend/_adapters/table.py is unfinished and must stay out',
-        ),
-        ('tests/test_adapters.py', 'tests/test_adapters.py is unfinished and must stay out'),
         ('untracked-scratch.txt', 'untracked-scratch.txt is not tracked by git'),
     ],
 )
@@ -192,14 +182,6 @@ def test_wheel_member_that_differs_from_the_commit_fails(
     build(tmp_path, wheel={**GOOD_WHEEL, member: GOOD_WHEEL.get(member, b'') + b'# added by the build\n'})
     assert check_dist.main(['dist', str(tmp_path)]) == 1
     assert capsys.readouterr().err == f'wheel: {member} is not {source} as committed\n'
-
-
-def test_wheel_with_unfinished_code_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """The adapters as the commit holds them: a release has nothing that nobody tried to break."""
-    table = 'datatables_backend/_adapters/table.py'
-    build(tmp_path, wheel={**GOOD_WHEEL, table: git('show', f'HEAD:src/{table}')})
-    assert check_dist.main(['dist', str(tmp_path)]) == 1
-    assert capsys.readouterr().err == f'wheel: {table} is unfinished and must stay out\n'
 
 
 def test_wheel_without_a_file_of_the_package_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
