@@ -3,6 +3,8 @@ the SQL that is sent, so it holds for whatever wrote it: SQLAlchemy, Django, SQL
 
 import re
 
+type _PatternOn = dict[str, re.Pattern[str]]
+
 #: The words that may stand before a parenthesis: SQL's own, the types a cast names, and the functions known to answer
 #: everybody alike. Any other is a function of the database or the app and may read a setting of the session, whatever
 #: it is given: ``may_read(docs.tenant)`` as ``current_setting('app.tenant')``
@@ -12,7 +14,7 @@ FOR_ALL = frozenset(
             'select from where and or not in exists any some all as on using by over filter within having when',
             'then else case join lateral union intersect except values with distinct limit offset top fetch',
             'between like ilike glob regexp rlike similar escape is null collate interval partition order group',
-            'set rows return materialized recursive array row columns path ordinality json table char varchar',
+            'set rows return array row columns path ordinality json table char varchar',
             'nvarchar varchar2 nchar character varying text string clob binary varbinary raw bit decimal numeric',
             'number float double real precision int integer signed unsigned bigint time timestamp datetime',
             'datetime2 datetimeoffset timestamptz timetz vector halfvec date count sum min max avg',
@@ -64,18 +66,24 @@ _QUOTED = re.compile(_QUOTES)
 _BRACKETED = re.compile(_QUOTES + r'|\[(?:[^\]]|\]\])*\]')
 _QUOTED_ON = {'mssql': _BRACKETED, 'sqlite': _BRACKETED}
 _NAME = '"'
-#: The escape a LIKE names, and what may start or end a quoted text where ``_QUOTED`` does not see it: a backslash,
-#: a dollar quote, Oracle's ``q'[...]'`` and a comment, which may hold a single quote
-_ESCAPE = re.compile(r"escape\s+'\\+'", re.IGNORECASE)
-_UNREAD = re.compile(r'\\|\$\w*\$|\bn?q"|--|/\*|#(?!>)', re.IGNORECASE)
-#: Where every ``#`` starts a comment; elsewhere ``#>`` reads a part of a JSON value
-_UNREAD_ON: dict[str, re.Pattern[str]] = dict.fromkeys(
-    ('mysql', 'mariadb'), re.compile(_UNREAD.pattern + '|#', re.IGNORECASE)
-)
+#: The escape a LIKE names, a backslash that ends no quoted text: on MySQL, where one would take in the quote, two
+_ESCAPE = re.compile(r"\bescape\s+'\\'", re.IGNORECASE)
+_ESCAPE_ON: _PatternOn = dict.fromkeys(('mysql', 'mariadb'), re.compile(r"\bescape\s+'\\\\'", re.IGNORECASE))
+#: All that the library reads, each quoted text or name in it being a ``_NAME``: words, numbers, the places of values,
+#: the signs of operators, brackets, commas and points. A sign it does not know may start a comment or a text that ends
+#: elsewhere than it seems to, and so may a letter right before a quote, but for the ``N'...'`` of SQL Server
+_READ = r"""(?:
+    \s+ | [nN]?" | [^\W\d][\w$]*+(?!") | \d[\w.]*+(?![$"]) | \$\d+ | %\([^()]*\)s | [(),.\[\]]
+    | (?:(?!--|/\*)[-+*/<>=~!@%^&|?:])++{hash}
+    )*+"""
+_READ_ON: _PatternOn = dict.fromkeys(('mysql', 'mariadb'), re.compile(_READ.format(hash=''), re.VERBOSE))
+#: Elsewhere than on MySQL, where it starts a comment, ``#`` stands in operators, as in ``#>`` and ``<#>``
+_READ_ELSEWHERE = re.compile(_READ.format(hash=r' | \#>'), re.VERBOSE)
 #: The name before the columns of a table: an alias's, or the first of a ``WITH``, told by the ``AS`` after its columns.
 #: Anything else before a parenthesis is a call, as in Oracle's ``START WITH may_read(id) = 1``
 _TABLE = re.compile(
-    r'\b(?:as\s+(?!materialized\b)[\w$#"]+\s*(?=\([\w$#",\s]*\))'
+    r'\b(?:as\s+(?:not\s+)?materialized\s*(?=\()'
+    r'|as\s+(?!materialized\b)[\w$#"]+\s*(?=\([\w$#",\s]*\))'
     r'|with(?:\s+recursive)?\s+[\w$#"]+\s*(?=\([\w$#",\s]*\)\s*as\b))',
     re.IGNORECASE,
 )
@@ -138,10 +146,10 @@ def asks_the_session(sql: str, dialect: str) -> str | None:
     """What in ``sql`` may answer two users differently on ``dialect``, in words for the log: a function, an operator or
     a relation not known to answer everybody alike, a value of the session, or SQL that cannot be read. None for none.
     Two users' statements are the same then, and so would be their entry in a cache."""
-    listed = _LIST.sub(_as_list, _ESCAPE.sub('', sql))
+    listed = _LIST.sub(_as_list, _ESCAPE_ON.get(dialect, _ESCAPE).sub('', sql))
     said = _QUOTED_ON.get(dialect, _QUOTED).sub(_as_name, listed)
-    if _UNREAD_ON.get(dialect, _UNREAD).search(said) is not None:
-        return 'a comment, a backslash or a dollar quote, which the library does not read past'
+    if _READ_ON.get(dialect, _READ_ELSEWHERE).fullmatch(said) is None:
+        return 'a comment, a backslash, a dollar quote or another sign, which the library does not read past'
     return _relation(listed, dialect) or _named(said, dialect) or _unknown(said, dialect)
 
 

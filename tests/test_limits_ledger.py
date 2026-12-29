@@ -11,6 +11,7 @@ from collections.abc import Callable
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextlib import suppress
+from random import Random
 import re
 from typing import Any
 from typing import NamedTuple
@@ -27,6 +28,7 @@ from sqlalchemy import TypeDecorator
 from sqlalchemy import and_
 from sqlalchemy import bindparam
 from sqlalchemy import cast
+from sqlalchemy import column as sql_column
 from sqlalchemy import event
 from sqlalchemy import exists
 from sqlalchemy import func
@@ -39,6 +41,7 @@ from sqlalchemy import text
 from sqlalchemy import true
 from sqlalchemy import type_coerce
 from sqlalchemy.exc import DatabaseError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import aliased
 
 from datatables_backend import Column
@@ -370,6 +373,84 @@ def test_a_list_beside_a_value_of_a_column_named_after_it(
         connection.rollback()
         table.drop(connection, checkfirst=True)
         connection.commit()
+
+
+# -- a source in SQL text that asks who the user is ---
+
+#: How a session is told who asks, and how SQL text reads it. SQLite is given a function (``_become``)
+WHO = {
+    'sqlite': ('', 'dtb_who()'),
+    'postgresql': ("SELECT set_config('dtb.who', '{u}', false)", "CAST(current_setting('dtb.who') AS integer)"),
+    'mysql': ('SET @dtb_who = {u}', '@dtb_who'),
+    'mariadb': ('SET @dtb_who = {u}', '@dtb_who'),
+    'mssql': ("EXEC sp_set_session_context N'dtb_who', {u}", "CAST(SESSION_CONTEXT(N'dtb_who') AS integer)"),
+    'oracle': (
+        "BEGIN DBMS_SESSION.SET_IDENTIFIER('{u}'); END;",
+        "TO_NUMBER(SYS_CONTEXT('USERENV', 'CLIENT_IDENTIFIER'))",
+    ),
+    'duckdb': ('SET VARIABLE dtb_who = {u}', "getvariable('dtb_who')"),
+}
+#: What may hide a word from a reader of SQL: ``{0}`` is a few random signs
+HIDING = (
+    "'{0}' = '{0}'", '"{0}" = "{0}"', "N'{0}' = N'{0}'", "E'{0}' = E'{0}'", "q'[{0}]' = q'[{0}]'", '$${0}$$ = $${0}$$',
+    '$a${0}$a$ = $a${0}$a$', "U&'{0}' = U&'{0}'", '/* {0} */ 1 = 1', '1 = 1 /* {0} */', '1 = 1 -- {0}\n', '1 = 1 # {0}\n',
+    '1 = 1 #> {0}\n', "x.[it's] = 1", 'x."it\'s" = 1', "x.`it's` = 1", "'a' LIKE 'a' ESCAPE '{0}'", '1 = 1',
+)  # fmt: skip
+SIGNS = ("'", "''", '"', '\\', '#', '-', '/', '*', '[', ']', '$', 'q', ' ', '\n', 'a')
+
+
+def _become(connection: Connection, u: int) -> None:
+    said, _ = WHO[connection.dialect.name]
+    if said:
+        connection.exec_driver_sql(said.format(u=u))
+    else:
+        driver: Any = connection.connection.driver_connection
+        driver.create_function('dtb_who', 0, lambda: u)
+    connection.commit()  # a rollback would take the setting back
+
+
+def _hidden_question(chosen: Random, who: str) -> str:
+    """SQL text of the rows of the tenant who asks, between conditions that change nothing and may be misread."""
+
+    def beside() -> str:
+        return chosen.choice(HIDING).replace('{0}', ''.join(chosen.choices(SIGNS, k=chosen.randrange(5))))
+
+    called = who.replace('(', chosen.choice(['(', ' (', '\n(', '/**/(']), 1)
+    before, after = beside(), beside()
+    after = chosen.choice([before, after])
+    named = 'SELECT d.id, d.tenant, 1 AS "it\'s" FROM dtb_test_limits_docs d'
+    return f'SELECT x.id, x.tenant FROM ({named}) x WHERE {before} AND x.tenant = {called} AND {after}'  # noqa: S608
+
+
+@pytest.mark.parametrize('seed', range(3))
+def test_sql_text_that_asks_who_the_user_is_shares_nothing(ledger: Leg, seed: int):
+    """PRD-C15: random SQL text whose rows are those of the user the session names, with quotes, comments and signs
+    around it that the database reads in its own way. Catches a text that the library reads otherwise and takes for one
+    that asks nobody: one user's total and list are then shown to the other."""
+    chosen, asked = Random(seed), 0  # noqa: S311
+    with ledger.engine.connect() as connection:
+        who = WHO[connection.dialect.name][1]
+        for _ in range(250):
+            sql = _hidden_question(chosen, who).replace(':', '\\:')
+            counted = text(f'SELECT count(*) FROM ({sql}) y')  # noqa: S608
+            right: dict[int, Any] = {}
+            for u in (1, 2):
+                _become(connection, u)
+                with suppress(DBAPIError):  # not this database's SQL
+                    right[u] = connection.scalar(counted)
+                connection.rollback()
+            if len(set(right.values())) < 2:
+                continue
+            asked += 1
+            source = text(sql).columns(sql_column('id', Integer), sql_column('tenant', Integer)).subquery('s')
+            table = SQLTable(source, [Column('id'), Column('tenant', options=True)], unique_key='id',
+                             total_cache=TotalCache(60), options_cache=OptionsCache(60))  # fmt: skip
+            for u in (1, 2, 1):
+                _become(connection, u)
+                answer = table.fetch_sync(request('id', 'tenant'), connection, cache_namespace='one').to_dict()
+                listed = [entry['value'] for entry in answer['columnControl']['tenant']]
+                assert (answer['recordsTotal'], listed) == (right[u], [str(u)]), sql
+    assert asked > 20  # or the texts have come apart from this database
 
 
 # -- the library changes nothing of the app's ---

@@ -2133,7 +2133,7 @@ raises `TypeError`, an empty or blank one `ValueError`.
 On SQL a statement may ask the database who the user is, and is then the same for two users. A request reads and keeps
 nothing in a cache where a limit holds SQL text, a construct of the app's, or a function or an operator not known to
 answer everybody alike; and where the SQL, as it is sent, calls a function or an operator not known to answer everybody
-alike, names a value of the session or a relation of the database's own, or cannot be read (a comment, a backslash). A
+alike, names a value of the session or a relation of the database's own, or holds a sign the library does not know (a comment, a backslash). A
 `cache_namespace` changes nothing in that, as it names a data source and no user. The library logs the WARNING
 `datatables_cache_unused` once for each table and such part, and names both. A view, a temporary table and an Oracle function written
 without parentheses do not show in the SQL (`docs/usage.md`).
