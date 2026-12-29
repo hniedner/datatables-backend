@@ -115,7 +115,8 @@ How it knows: before it keeps the first total of a table, it asks the database's
 the SQL, and again after five minutes: a view that asks who the user is (its definition is read as SQL text
 of yours is), a row policy, a synonym for one of these, or a view over one. It keeps nothing either where
 the database does not show it the definition (MySQL and MariaDB to a user without the `SHOW VIEW` right, SQL Server an
-encrypted view), and logs the WARNING `datatables_cache_unused` with the name. It cannot see what a table in another
+encrypted view, and any table or view to a user without the `VIEW DEFINITION` right on the database, who cannot see either
+whether a table has a policy), and logs the WARNING `datatables_cache_unused` with the name. It cannot see what a table in another
 database behind a link does, a foreign table's own policies, or a role or a schema search path that changes from
 request to request: see "What you must not cache" below.
 

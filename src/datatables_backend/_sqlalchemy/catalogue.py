@@ -74,7 +74,11 @@ _STATEMENTS = {
         "JOIN sys.objects o ON o.object_id = p.target_object_id WHERE p.predicate_type_desc = 'FILTER' "
         'AND lower(o.name) IN :names '
         'UNION ALL SELECT SCHEMA_NAME(y.schema_id), DB_NAME(), IIF(y.schema_id IN (SCHEMA_ID(), 1), 1, 0), y.name, '
-        "'synonym', y.base_object_name FROM sys.synonyms y WHERE lower(y.name) IN :names"
+        "'synonym', y.base_object_name FROM sys.synonyms y WHERE lower(y.name) IN :names "
+        # a user without the right to see definitions sees no policy either, not even that there is one
+        'UNION ALL SELECT SCHEMA_NAME(t.schema_id), DB_NAME(), IIF(t.schema_id IN (SCHEMA_ID(), 1), 1, 0), t.name, '
+        "'table', NULL FROM sys.tables t WHERE HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') = 0 "
+        'AND lower(t.name) IN :names'
     ),
     'oracle': (
         "SELECT owner, NULL, DECODE(owner, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA'), 1, 0), view_name, "
@@ -86,6 +90,11 @@ _STATEMENTS = {
         "synonym_name, 'synonym', table_owner || '.' || table_name FROM all_synonyms "
         "WHERE lower(synonym_name) IN :names AND table_owner <> 'SYS'"
     ),
+}
+#: Why a name of a kind keeps nothing where the database holds no text of it, or shows none
+_WITHOUT_A_TEXT = {
+    'policy': 'a row policy decides who sees what',
+    'table': 'the database does not show this user whether a row policy decides who sees what (VIEW DEFINITION)',
 }
 _SQLITE = (
     "SELECT lower(name), type, sql FROM {}.sqlite_master WHERE type IN ('table', 'view') AND lower(name) IN :names"
@@ -201,10 +210,9 @@ def _rows(connection: Connection, statement: str, names: list[str] | None = None
 
 
 def _thing(dialect: str, schemas: tuple[str, ...], kind: str, held: object, *, is_default: bool) -> _Thing:
-    if kind == 'policy':
-        return _Thing(schemas, is_default, 'a row policy decides who sees what', frozenset())
     if not held:
-        return _Thing(schemas, is_default, 'a view whose definition the database does not show this user', frozenset())
+        why = _WITHOUT_A_TEXT.get(kind, 'a view whose definition the database does not show this user')
+        return _Thing(schemas, is_default, why, frozenset())
     select = defined(str(held))
     read = names_in(select, dialect)
     # a name without a schema is of the view's own, or of the default one
