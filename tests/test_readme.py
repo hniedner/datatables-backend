@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import Depends
 from fastapi.testclient import TestClient
+import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -41,6 +42,35 @@ def module(marker: str, **names: Any) -> dict[str, Any]:
     scope: dict[str, Any] = {'__name__': 'app', **names}
     exec(compile(block, 'README.md', 'exec'), scope)  # noqa: S102
     return scope
+
+
+ROOT = Path(__file__).parents[1]
+#: Each script of the README, the guide and the examples that declares a page's columns, by its file and its table
+PAGES = {
+    f'{path.relative_to(ROOT)} {table}': script
+    for path in [ROOT / 'README.md', *sorted((ROOT / 'docs').glob('*.md')), *sorted((ROOT / 'examples').glob('*.html'))]
+    for script in re.findall(r'(?:```js\n|<script[^>]*>)(.*?)(?:```|</script>)', path.read_text(), re.DOTALL)
+    for table in re.findall(r"new DataTable\('(#\w+)'", script)
+    if ' columns: [' in script
+}
+
+
+def test_the_pages_whose_columns_are_checked_are_these():
+    """Breaks when a page of the documents is no longer found, so that the next test says nothing of it."""
+    guide = ['README.md #users', *(f'docs/usage.md #{name}' for name in ('documents', 'users', 'tickets'))]
+    assert sorted(PAGES) == sorted(
+        [*guide, *(f'examples/{path.name} #items' for path in ROOT.glob('examples/dt*.html'))]
+    )
+
+
+@pytest.mark.parametrize('page', PAGES)
+def test_a_page_of_the_documents_shows_a_stored_text_as_text(page: str):
+    """DataTables writes a cell as HTML, and the library sends it as it is stored, so a page without a renderer runs a
+    script that a user has stored in the browser of every other. A column is left out by its name alone: a key."""
+    script = PAGES[page]
+    if "{ targets: '_all', render: DataTable.render.text() }" not in script:
+        columns = re.findall(r"\{ data: '(\w+)'([^}]*)\}", script)
+        assert [name for name, rest in columns if 'DataTable.render.text()' not in rest] == ['id']
 
 
 def test_the_readme_holds_the_three_examples_this_file_runs():

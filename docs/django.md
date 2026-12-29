@@ -180,7 +180,7 @@ mistake in its declaration, and when a request is answered for one in the QueryS
   - a field or annotation whose values Django converts in Python (a `JSONField`, a custom or encrypted field with
     `from_db_value`): the table's SQL does not run the converter, so annotate the field with a `Cast` to a plain type,
     or shape the value in `RowHooks`;
-  - a foreign key to a model whose own key has a `from_db_value` is not refused in 2.8. **It shows the key as it is
+  - a foreign key to a field with a `from_db_value` (a model's key, or the field that `to_field` names) is not refused in 2.8. **It shows the key as it is
     stored, not as your field makes it,** so an app that hides its ids shows them there, and the table logs the WARNING
     `datatables_stored_key` when it is built. [What to do](#a-foreign-key-to-a-key-that-django-converts). The next
     minor release refuses it;
@@ -206,13 +206,15 @@ column out, or shape it and close it to searches and sorts:
 orders = DjangoTable(
     Order,
     [Column('id'), Column('owner_key', searchable=False, orderable=False)],
-    annotations={'owner_key': Cast('owner', CharField())},
+    annotations={'owner_key': Cast('owner', BigIntegerField())},
     row_hooks=RowHooks(shape=lambda row: {**row, 'owner_key': hidden(row['owner_key'])}),
 )
 ```
 
-`hidden` stands for your field's own conversion. If the stored key may be seen, as a ULID kept as text, the `Cast`
-alone says so: `Column('owner_key')` beside the annotation shows it, filters and sorts by it, and logs nothing.
+Cast to the plain type that the key is stored as. `hidden` stands for your field's own conversion: it is given the
+stored value, and `None` where the foreign key is empty. A column of `nearest_child_columns` takes no annotation and
+no search or sort: shape it in `RowHooks`, or leave it out. If the stored key may be seen, as a ULID kept as text, the
+`Cast` alone says so: `Column('owner_key')` beside the annotation shows it, filters and sorts by it, and logs nothing.
 
 ## Limits
 

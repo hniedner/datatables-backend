@@ -500,7 +500,7 @@ people = MongoTable('people', [Column('name'), Column('tags', many=True)])
 - Only a string column of several values is in the global search; a number or a date one takes one value in a column
   search, matched by an element.
 - The row value is always a list, so DataTables can join it in the column's `render`, for example
-  `render: (tags) => tags.join(', ')`. Write the join in `render`, not in `data` (`data: 'tags[, ]'`): `data` is sent
+  `render: (tags) => DataTable.util.escapeHtml(tags.join(', '))`, as DataTables writes a cell as HTML. Write the join in `render`, not in `data` (`data: 'tags[, ]'`): `data` is sent
   as `columns[i][data]`, which the server reads as the column's name when `name` is empty (PRD-P15), and no column is
   declared `tags[, ]`; a `data` holding `[` or `]` is also refused as malformed in a SearchPanes request.
 - It is not sorted by (`orderable=True` raises `SchemaError`). Its option lists (`options=True`) have one entry per
@@ -1924,6 +1924,7 @@ const table = new DataTable('#documents', {
   order: [],
   ajax: { url: '/documents/table', type: 'POST', submitAs: 'json', data: (request) => Object.assign(request, picked) },
   columns: [{ data: 'id' }, { data: 'title' }],
+  columnDefs: [{ targets: '_all', render: DataTable.render.text() }], // DataTables writes a cell as HTML otherwise
 });
 
 async function post(url, body) {
@@ -2318,6 +2319,7 @@ const table = new DataTable('#users', {
   processing: true,
   ajax: { url: '/users/table', type: 'POST' },
   columns: [{ data: 'id' }, { data: 'email' }, { data: 'team' }],
+  columnDefs: [{ targets: '_all', render: DataTable.render.text() }], // DataTables writes a cell as HTML otherwise
 });
 
 table.on('xhr', (e, settings, json) => {
@@ -2720,7 +2722,10 @@ new DataTable('#tickets', {
   ajax: { url: '/tickets/table', type: 'POST' },
   layout: { top1: 'searchPanes' },
   columns: [{ data: 'id' }, { data: 'title' }, { data: 'status' }, { data: 'priority' }],
-  columnDefs: [{ searchPanes: { show: true }, targets: [2, 3] }],
+  columnDefs: [
+    { searchPanes: { show: true }, targets: [2, 3] },
+    { targets: '_all', render: DataTable.render.text() }, // DataTables writes a cell as HTML otherwise
+  ],
 });
 ```
 

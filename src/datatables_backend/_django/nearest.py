@@ -212,7 +212,7 @@ def _shown_field(related: type[Model], relation: str, column: Column) -> str:
             f'The nearest child column "{column.name}" reads {path!r}, a {kind}, whose values the table does not '
             f'read as Django does: {fix}'
         )
-    warn_of_a_stored_key(column, field)
+    warn_of_a_stored_key(column, field, advice='leave the column out, or shape it in RowHooks.')
     return field.name
 
 

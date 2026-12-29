@@ -196,22 +196,31 @@ def check_path(model: type[Model], column: Column, annotated: Mapping[str, Field
     warn_of_a_stored_key(column, field)
 
 
-def warn_of_a_stored_key(column: Column, field: Field[object, object]) -> None:
-    """Log the WARNING for a ``column`` over a relation to a key that Django converts: it shows the stored one."""
-    if hasattr(_key_beyond(field), 'from_db_value'):
+#: What to write in place of a column over a relation to a key that Django converts
+_BY_A_CAST = (
+    'leave the column out, or read it by a Cast annotation that you declare searchable=False and orderable=False and '
+    "shape in RowHooks. If it may be seen, a Cast to the key's plain type alone says so."
+)
+
+
+def warn_of_a_stored_key(column: Column, field: Field[object, object], *, advice: str = _BY_A_CAST) -> None:
+    """Log the WARNING for a ``column`` over a relation to a field that Django converts: it shows the stored value."""
+    if hasattr(_beyond_relations(field), 'from_db_value'):
         log.warning(
-            'datatables_stored_key: the column "%s" shows the stored value of a key, not the one that your field makes '
-            'of it (from_db_value). If your app hides the stored value, leave the column out, or read it by a Cast '
-            'annotation that you declare searchable=False and orderable=False and shape in RowHooks. If it may be '
-            'seen, a Cast to a plain type alone says so.',
+            'datatables_stored_key: the column "%s" shows the stored value of the row it refers to, not the one that '
+            'your field makes of it (from_db_value). If your app hides the stored value, %s',
             column.name,
+            advice,
             extra={'column': column.name, 'field': column.source},
         )
 
 
-def _key_beyond(field: Field[object, object]) -> Field[object, object]:
-    """The key whose values a relation holds: that of a multi-table child is a relation itself."""
-    while field.is_relation:
+def _beyond_relations(field: Field[object, object]) -> Field[object, object]:
+    """The field whose values a relation holds: the key of a multi-table child is a relation itself. One of a model to
+    itself that is its own key ends at itself, and Django refuses it."""
+    seen: set[int] = set()
+    while field.is_relation and id(field) not in seen:
+        seen.add(id(field))
         field = cast('ForeignObject', field).target_field
     return field
 

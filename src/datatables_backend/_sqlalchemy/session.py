@@ -69,6 +69,8 @@ _ESCAPE = re.compile(r"escape\s+'\\+'", re.IGNORECASE)
 _UNREAD = re.compile(r'\\|\$\w*\$|\bn?q"|--|/\*|#(?!>)', re.IGNORECASE)
 #: The name before the columns of a table: an alias's, or the first of a ``WITH``
 _TABLE = re.compile(r'\b(?:as|with(?:\s+recursive)?)\s+(?!materialized\b)[\w$#"]+\s*(?=\()', re.IGNORECASE)
+#: Oracle's ``START WITH``, which begins a condition
+_START = re.compile(r'\bstart\s+with\b', re.IGNORECASE)
 #: A name before a parenthesis, and whether a schema is named before it, whose functions are the app's
 _CALLED = re.compile(r'(?:\.\s*)?(?:[\w$#]+|["\]])\s*\(')
 #: What says who asks without a parenthesis: a value SQL has a word for
@@ -167,7 +169,7 @@ def _unknown(said: str, dialect: str) -> str | None:
 
 
 def _unknown_function(said: str, known: frozenset[str]) -> str | None:
-    called = (each[0].rstrip(' \t\n(') for each in _CALLED.finditer(_TABLE.sub('as ', said)))
+    called = (each[0].rstrip(' \t\n(') for each in _CALLED.finditer(_TABLE.sub('as ', _START.sub('where', said))))
     function = next((name for name in called if name.lower() not in known), None)
     return None if function is None else f'the function {function}'.replace(_NAME, 'with a quoted name')
 

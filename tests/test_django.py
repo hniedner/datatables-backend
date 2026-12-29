@@ -132,7 +132,7 @@ def recreate_tables(alias: str) -> None:
 
 #: The app's models in the order their tables can be created (each after those it refers to)
 RELATED_MODELS = (
-    'Author', 'Profile', 'Tag', 'Shelf', 'Book', 'Placement', 'Novel', 'Note', 'Coded', 'CodedChild', 'CodedLink',
+    'Author', 'Profile', 'Tag', 'Shelf', 'Book', 'Placement', 'Novel', 'Note', 'Coded', 'CodedChild', 'Slugged', 'CodedLink',
 )  # fmt: skip
 
 
@@ -1727,7 +1727,7 @@ def _warned(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [each.getMessage() for each in caplog.records if each.name == 'datatables_backend']
 
 
-@pytest.mark.parametrize('path', ['coded', 'coded_id', 'child', 'child__coded_ptr', 'a subquery'])
+@pytest.mark.parametrize('path', ['coded', 'coded_id', 'child', 'child__coded_ptr', 'slugged', 'a subquery'])
 def test_a_relation_to_a_key_that_django_converts_is_answered_as_stored_and_warned_of(
     books: None, caplog: pytest.LogCaptureFixture, path: str
 ):
@@ -1735,7 +1735,8 @@ def test_a_relation_to_a_key_that_django_converts_is_answered_as_stored_and_warn
     hides its ids shows them. Breaks when nothing says so, or when the warning names no column or no way out."""
     models = app()
     child = models.CodedChild.objects.create(code='abc')
-    models.CodedLink.objects.create(coded_id='abc', child=child)
+    slugged = models.Slugged.objects.create(slug='abc')  # its key is a plain number; `to_field` names the slug
+    models.CodedLink.objects.create(coded_id='abc', child=child, slugged=slugged)
     selected, column = (
         (_key_of_a_link(), Column('shown')) if path == 'a subquery' else ({}, Column('shown', field=path))
     )
@@ -1745,6 +1746,8 @@ def test_a_relation_to_a_key_that_django_converts_is_answered_as_stored_and_warn
         each in warning
         for each in ('"shown"', 'shows the stored value', 'leave the column out', 'Cast', 'searchable=False')
     ), warning
+    (record,) = (each.__dict__ for each in caplog.records if each.name == 'datatables_backend')
+    assert (record['column'], record['field']) == ('shown', column.source)
     answer = table.fetch_sync(every('id', 'shown'), models.CodedLink.objects.all())
     assert [row['shown'] for row in answer.data] == ['abc']
     assert len(_warned(caplog)) == 1
@@ -1769,7 +1772,15 @@ def test_a_nearest_chunks_relation_to_a_key_that_django_converts_is_warned_of(
     assert _warned(caplog) == []
     monkeypatch.setattr(document._meta.pk, 'from_db_value', lambda *_: None, raising=False)
     declared()
-    assert ['"owner"' in each for each in _warned(caplog)] == [True]
+    (warning,) = _warned(caplog)
+    assert ('"owner"' in warning, 'RowHooks' in warning, 'Cast' in warning) == (True, True, False), warning
+
+
+def test_a_key_that_is_a_relation_to_its_own_model_is_refused_by_django(django_configured: None):
+    """PRD-J1: such a key names no value, and Django says so. Breaks when it is followed from itself to itself without
+    an end, which stops the app's start without a word."""
+    with pytest.raises(ValueError, match='output_field'):
+        django_table(app().Ring, [Column('ring')])
 
 
 def test_a_relation_to_an_ordinary_key_is_not_warned_of(relations: None, caplog: pytest.LogCaptureFixture):

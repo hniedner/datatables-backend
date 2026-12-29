@@ -74,6 +74,8 @@
       serverSide: true,
       processing: true,
       ajax: { url: '/items/table', type: 'POST' },
+      // DataTables writes a cell as HTML: this shows a stored `<b>` as the text it is
+      columnDefs: [{ targets: '_all', render: DataTable.render.text() }],
       columns: [
         { data: 'id' },
         { data: 'label' },

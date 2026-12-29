@@ -55,7 +55,11 @@
       // A pane for colour and one for status, each listing the values and counts the answer carries; viewTotal shows
       // each value's rows under the current search beside its rows in the whole table
       searchPanes: { columns: [2, 5], viewTotal: true },
-      columnDefs: [{ searchPanes: { show: true }, targets: [2, 5] }],
+      columnDefs: [
+        { searchPanes: { show: true }, targets: [2, 5] },
+        // DataTables writes a cell as HTML: this shows a stored `<b>` as the text it is
+        { targets: '_all', render: DataTable.render.text() },
+      ],
       columns: [
         { data: 'id' },
         { data: 'label' },

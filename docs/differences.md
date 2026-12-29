@@ -249,8 +249,8 @@ past 9999).
   function: the join of such an order repeats rows before Django numbers them, so "the last two books of each author"
   are other books there than here. To limit the rows by such an order, filter by the keys that Django gives.
 - A value is read as the database holds it, since the table's SQL runs no Django converter: a field or an annotation
-  Django converts in Python (`from_db_value`, a `JSONField`) is refused, a foreign key to a model whose key has a
-  `from_db_value` shows the stored key and is warned of
+  Django converts in Python (`from_db_value`, a `JSONField`) is refused, a foreign key to a field with a
+  `from_db_value` shows the stored value and is warned of
   ([what to do](django.md#a-foreign-key-to-a-key-that-django-converts)), and on SQLite, MySQL and MariaDB a datetime
   comes back naive, in UTC, where the ORM gives it aware ([the limits](django.md#limits)).
 - A QuerySet the table cannot answer row by row is refused: one of another model, a sliced, combined or `values()`

@@ -92,9 +92,28 @@ class CodedChild(Coded):
         db_table = 'dtb_test_dj_coded_child'
 
 
+class Slugged(models.Model):
+    slug = UpperField(max_length=20, unique=True)
+
+    objects: ClassVar[models.Manager['Slugged']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_slugged'
+
+
+class Ring(models.Model):
+    """A key that is a relation to its own model, which holds no value; it has no table."""
+
+    ring = models.OneToOneField('self', models.CASCADE, primary_key=True)
+
+    class Meta:
+        managed = False
+
+
 class CodedLink(models.Model):
     coded = models.ForeignKey(Coded, models.CASCADE, related_name='links')
     child = models.ForeignKey(CodedChild, models.CASCADE, null=True, related_name='child_links')
+    slugged = models.ForeignKey(Slugged, models.CASCADE, to_field='slug', null=True)
 
     objects: ClassVar[models.Manager['CodedLink']] = models.Manager()
 

@@ -4021,6 +4021,45 @@ def test_a_filter_of_many_forms_keeps_its_total(db: Databases, limit: Any):
     assert store.puts == 1
 
 
+class OfOneTenant(Engine):
+    """An engine of an app's own, whose connection is that of the tenant who asks."""
+
+    tenant = 'a'
+    engines: ClassVar[dict[str, Engine]] = {}
+
+    def raw_connection(self) -> Any:
+        return self.engines[self.tenant].raw_connection()
+
+
+def test_an_engine_of_the_apps_own_class_shares_no_total(monkeypatch: pytest.MonkeyPatch):
+    """PRD-C15: its connections are SQLAlchemy's own, so only the engine tells. Catches one tenant's total and list
+    shown to the other; a copy with `execution_options()` of SQLAlchemy's own engine keeps its cache."""
+    table = Table('notes', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('name', String(10)))
+    for tenant, rows in (('a', 1), ('b', 3)):
+        engine = create_engine('sqlite://', poolclass=StaticPool)
+        table.metadata.create_all(engine)
+        with engine.begin() as connection:
+            connection.execute(table.insert(), [{'id': key, 'name': tenant} for key in range(rows)])
+        monkeypatch.setitem(OfOneTenant.engines, tenant, engine)
+    plain = OfOneTenant.engines['a']
+    own, store = OfOneTenant(plain.pool, plain.dialect, plain.url), Store()
+    listed = SQLTable(
+        table, [Column('id'), Column('name', options=True)], total_cache=store, options_cache=OptionsCache(60)
+    )
+
+    def asked(engine: Engine) -> tuple[int, list[object]]:
+        with engine.connect() as connection:
+            answer = listed.fetch_sync(request('id', 'name'), connection).to_dict()
+        return answer['recordsTotal'], [entry['value'] for entry in answer['columnControl']['name']]
+
+    assert asked(own) == (1, ['a'])
+    monkeypatch.setattr(own, 'tenant', 'b')
+    assert asked(own) == (3, ['b'])
+    assert store.puts == 0
+    assert asked(plain) == asked(plain.execution_options(isolation_level='SERIALIZABLE')) == (1, ['a'])
+    assert store.puts == 1
+
+
 def test_a_filter_that_a_callable_gives_is_told_to_have_no_cache(
     db: Databases, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ):
@@ -4214,6 +4253,9 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('sqlite', 'WITH RECURSIVE tree(id, parent) AS (SELECT id, parent FROM nodes) SELECT * FROM tree', False),
         ('postgresql', 'SELECT v.id FROM (VALUES ($1), ($2)) AS v (id)', False),
         ('postgresql', 'SELECT 1 WITH ORDINALITY WHERE may_read(id)', True),
+        ('oracle', 'START WITH may_read(id) = 1 CONNECT BY PRIOR id = parent', True),
+        ('oracle', 'START\n with (id = 1) CONNECT BY PRIOR id = parent', False),
+        ('oracle', 'START WITH upper(name) = ? CONNECT BY PRIOR id = parent', False),
         ('sqlite', "django_date_extract('month', made) = ?", False),
         ('postgresql', 'contains(tenant)', True),
         ('sqlite', 'total(tenant)', False),
