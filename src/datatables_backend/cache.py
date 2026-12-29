@@ -6,13 +6,16 @@ from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Collection
 from collections.abc import Coroutine
+from collections.abc import Iterable
 from dataclasses import dataclass
 import datetime
 from decimal import Decimal
 import enum
+from functools import partial
 import hashlib
 import inspect
 import json
+import logging
 import threading
 import time
 from typing import Protocol
@@ -348,6 +351,56 @@ def cache_identity(namespace: str | None, owner: object) -> str | None:
                 return None
             entry = _TOKENS[id(owner)] = held, uuid.uuid4().hex
     return f'process {entry[1]}'
+
+
+log = logging.getLogger('datatables_backend')
+
+#: What was told of which table, and how much at most: an app that writes a new text each time is told no more
+_uncached_logged: set[tuple[str, str]] = set()
+_MOST_TOLD = 100
+
+
+def note_uncached(table: str, asked: str) -> None:
+    """Log ``datatables_cache_unused`` the first time this process keeps nothing of ``table`` in a cache for what its
+    SQL may ask (PRD-C15), and which word of it ``asked``: the answers stay right, and only their number of statements
+    shows it. The SQL is not told, as a text of the app's may hold a value."""
+    if (key := (table, asked)) in _uncached_logged or len(_uncached_logged) >= _MOST_TOLD:
+        return
+    _uncached_logged.add(key)
+    log.warning(
+        'datatables_cache_unused: a total or an option list of %s is read on every request and kept in no cache, since '
+        'it may answer two users differently, by %s',
+        table,
+        asked,
+        extra={'table': table, 'asked': asked},
+    )
+
+
+#: Of which a class of a driver's may be made besides
+_PLAIN = frozenset(('builtins', 'typing', 'abc', 'collections'))
+
+
+def sends_as_written(handle: object, packages: frozenset[str]) -> bool:
+    """Whether ``handle``, through which a table sends its statements, is known to hand them on as they are: each class
+    it is made of is of ``packages`` (``'sqlalchemy'``), and none of its methods is replaced on the object itself. A
+    class of the app's may add each user's tenant to a statement after the key of a cache was made of it (PRD-C15). What
+    it does is not asked: whatever is not known is answered without a cache, which is slower and never wrong."""
+    made_of = {each.__module__.partition('.')[0] for each in type(handle).__mro__}
+    known = made_of <= packages | _PLAIN and not made_of.isdisjoint(packages)
+    return known and not has_a_method_replaced(handle)
+
+
+def has_a_method_replaced(handle: object) -> bool:
+    """Whether a method of ``handle``'s class was set on the object itself, as a patch does."""
+    return any(map(partial(_is_a_method, type(handle)), _own_names(handle)))
+
+
+def _own_names(handle: object) -> Iterable[str]:
+    return cast('Iterable[str]', getattr(handle, '__dict__', ()))
+
+
+def _is_a_method(kind: type, name: str) -> bool:
+    return callable(cast('object', getattr(kind, name, None)))
 
 
 def _forget(owner: int) -> None:

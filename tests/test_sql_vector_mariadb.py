@@ -667,13 +667,14 @@ IN_ANY_CASE = [
         ),
     ],
 )
+@pytest.mark.filterwarnings('error::sqlalchemy.exc.SADeprecationWarning')
 def test_the_check_compares_names_as_lower_case_table_names_says(
     folding: int, columns: Sequence[tuple[str, str, str]], name: str, schema: str | None, dimensions: int
 ):
     """PRD-D25 on MariaDB (#649): at `lower_case_table_names` 0 a table's and a database's name mean the one written
     in that case alone, and at 1 and 2 (macOS and Windows servers, which no leg runs: `catalogued`) the one of that name
     in any case. The check reads the type of that table's column, on a session that finds its engine by the table
-    (`binds`): True for its dimensions. Catches another table's or database's column read beside it or in its place, a
+    (`binds`): True for its dimensions, and nothing SQLAlchemy calls deprecated, which an app may turn into an error. Catches another table's or database's column read beside it or in its place, a
     name in another case not found where the server finds it, and a catalogue statement sent without the table's
     engine."""
     source = named_as(name, schema)

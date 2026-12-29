@@ -21,7 +21,6 @@ from bson.errors import InvalidDocument
 from bson.raw_bson import RawBSONDocument
 from bson.son import SON
 
-from ..cache import cache_identity
 from .query import INT64
 from .query import Query
 
@@ -61,13 +60,13 @@ def _exact(value: _Key) -> _Key:
 _PLAIN_DOCUMENTS = (dict, SON, OrderedDict, RawBSONDocument)
 
 
-def read_as(options: CodecOptions[Mapping[str, object]]) -> str:
-    """How ``options`` read a document's values, as a cache key holds it: PyMongo's own settings, and the registry
-    itself where it holds a decoder of the app's."""
+def read_as(options: CodecOptions[Mapping[str, object]]) -> str | None:
+    """How ``options`` read a document's values, as the cache key of a list holds it: PyMongo's own settings. None where
+    code of the app's reads them, a decoder or a ``document_class``, which may hide a value from some users."""
     registry = options.type_registry
-    decoders = _decoders(registry)
-    settings = [each for each in cast('tuple[object, ...]', options) if each is not registry]
-    return repr((settings, cache_identity(None, registry) if decoders else ''))
+    if _decoders(registry) or options.document_class not in _PLAIN_DOCUMENTS:
+        return None
+    return repr([each for each in cast('tuple[object, ...]', options) if each is not registry])
 
 
 def _decoders(registry: TypeRegistry) -> object:

@@ -83,6 +83,27 @@ async def test_none_adds_nothing(kind: str, entry: str):
     assert expected[1]
 
 
+#: MongoDB's operators that give a list, which is true, also an empty one
+GIVING_LISTS = [
+    '$concatArrays',
+    '$firstN',
+    '$lastN',
+    '$map',
+    '$maxN',
+    '$minN',
+    '$objectToArray',
+    '$range',
+    '$regexFindAll',
+    '$reverseArray',
+    '$setDifference',
+    '$setIntersection',
+    '$setUnion',
+    '$slice',
+    '$sortArray',
+    '$split',
+    '$zip',
+]
+
 #: What reads as a limit and is met by every document
 _ANY: dict[str, list[dict[str, Any]]] = {
     'mongodb': [
@@ -95,6 +116,29 @@ _ANY: dict[str, list[dict[str, Any]]] = {
         {'$expr': ''},
         {'$expr': {}},
         {'$expr': {'$and': []}},
+        {'$expr': {'owner': 7}},
+        # An object of two fields is no operator, even where its first name reads as one
+        {'$expr': {'$eq': ['$tenant', 1], 'owner': 7}},
+        {'$expr': {'$and': [{'owner': 7}]}},
+        {'$expr': {'$or': [{'$eq': ['$owner', 7]}, {'tenant': 1}]}},
+        {'$expr': {'$literal': True}},
+        {'$expr': {'$literal': '$owner'}},
+        {'$expr': '$$ROOT'},
+        {'$expr': '$$CURRENT'},
+        *({'$expr': {name: ['$teams', [1, 2]]}} for name in GIVING_LISTS),
+        {'$expr': {'$mergeObjects': []}},
+        {'$expr': {'$arrayToObject': [[]]}},
+        {'$expr': {'$allElementsTrue': [[]]}},
+        {'$expr': {'$allElementsTrue': [[True, {'$and': []}]]}},
+        {'$expr': {'$anyElementTrue': [[{'$eq': ['$tenant', 1]}, 1]]}},
+        {'$expr': {'$not': [False]}},
+        {'$expr': {'$not': None}},
+        {'$or': [{'tenant': 1}, {'$expr': {'$allElementsTrue': [[]]}}]},
+        {'$jsonSchema': {}},
+        {'$jsonSchema': {'title': 'docs', 'bsonType': 'object', 'properties': {}}},
+        {'$jsonSchema': {'description': 'any', 'type': 'object', 'patternProperties': {}, 'dependencies': {}}},
+        {'$expr': {'$and': [{'$filter': {'input': '$teams', 'cond': {'$eq': ['$$this', 1]}}}]}},
+        {'$expr': Decimal128('sNaN')},
         {'$expr': {'$or': [{'$eq': ['$tenant', 1]}, {'$and': [True]}]}},
         {'$or': [{'tenant': 1}, {}]},
         {'$and': [{}, {'$comment': 'x'}]},
@@ -121,6 +165,8 @@ _ANY: dict[str, list[dict[str, Any]]] = {
         {'pinned': {'ids': ['1'], 'organic': {'bool': {}}}},
         {'function_score': {'functions': []}},
         {'bool': {'should': [{'term': {'a': 1}}, {'bool': {'filter': []}}]}},
+        # As read from a settings file: its texts equal the library's own names without being the same objects
+        json.loads('{"function_score": {"boost": 2}}'),
     ],
 }
 
@@ -142,7 +188,18 @@ async def test_a_limit_that_asks_for_nothing_is_refused_before_anything_is_sent(
         table(kind, base_filter=limit)
 
 
-@pytest.mark.parametrize('limit', [{'$or': None}, {'$and': None}, {'$or': [{'$and': {'tenant': 1}}]}], ids=repr)
+@pytest.mark.parametrize(
+    'limit',
+    [
+        {'$or': None},
+        {'$or': []},
+        {'tenant': 1, '$or': []},
+        {'$and': None},
+        {'$or': [{'$and': {'tenant': 1}}]},
+        {'readers': {'$elemMatch': {'$or': None}}},
+    ],
+    ids=repr,
+)
 async def test_an_or_of_no_list_is_refused_with_the_argument_named(limit: dict[str, Any]):
     """PRD-F31: `{'$or': teams}` where the user's teams are None. Catches Python's own error, which names nothing."""
     refused, sent = await answer('mongodb', 'fetch', table('mongodb'), scope=limit)
@@ -156,6 +213,14 @@ async def test_an_or_of_no_list_is_refused_with_the_argument_named(limit: dict[s
         {'tenant': 1, '$or': [{'owner': 1}, {}]},
         {'$and': [{'tenant': 1}, {'$or': [{'owner': 1}, {'$comment': 'x'}]}]},
         {'$or': [{'tenant': 1, '$or': [{'owner': 1}, {}]}, {'owner': 2}]},
+        {'tenant': 1, '$expr': {'$or': [{'$eq': ['$owner', 2]}, {'$and': []}]}},
+        {'tenant': 1, '$expr': {'$and': [{'$eq': ['$owner', 2]}, {'$or': [{'$eq': ['$level', 2]}, True]}]}},
+        {'tenant': 1, '$expr': {'$or': True}},
+        {'readers': {'$elemMatch': {'level': 1, '$or': [{'user': 1}, {}]}}},
+        # A field whose name sorts before every operator's
+        {'tenant': 1, '#readers': {'$elemMatch': {'$or': [{'user': 1}, {}]}}},
+        {'readers': {'$all': [{'$elemMatch': {'user': 1}}, {'$elemMatch': {'level': 1, '$or': [{'user': 1}, {}]}}]}},
+        {'tenant': 1, 'readers': {'$elemMatch': {'parts': {'$elemMatch': {'level': 1, '$or': [{}, {'user': 1}]}}}}},
     ],
     ids=repr,
 )
@@ -172,12 +237,24 @@ async def test_an_or_with_a_part_that_asks_for_nothing_is_refused_beside_another
     [
         {'$comment': 'x', 'tenant': 1},
         {'$expr': {'$eq': ['$tenant', 1]}},
+        {'$expr': {'$ne': ['$tenant', 1]}},
+        {'tenant': 1, '$expr': {'$and': [True]}},
         {'$expr': '$visible'},
         {'readers': {'$elemMatch': {'user': 1}}},
         {'levels': {'$elemMatch': {'$gt': 1}}},
+        {'readers': {'$elemMatch': {'level': 1, '$or': [{'user': 1}, {'user': 2}]}}},
+        {'tenant': 1, '$expr': {'$or': [{'$eq': ['$owner', 1]}, {'$eq': ['$owner', 2]}, False]}},
+        {'tenant': 1, '$expr': {'$and': {'$or': [{'$eq': ['$owner', 1]}, 0]}}},
         {'readers': {'$elemMatch': {}, '$size': 2}},
         {'tenant': 1, '$and': [{}]},
         {'$expr': {'$or': []}},
+        {'$expr': {'$literal': False}},
+        {'$expr': {'$or': [{'$eq': ['staff', 'admin']}, {'$eq': ['$owner', 7]}]}},
+        {'$expr': {'$eq': [{'$getField': 'a.b'}, 1]}},
+        {'$expr': {'$gt': [{'$size': {'$setIntersection': ['$teams', [1, 2]]}}, 0]}},
+        {'$expr': {'$in': ['admin', '$$USER_ROLES.role']}},
+        {'$expr': {'$cond': [{'$eq': ['$tenant', 1]}, True, {'$literal': 0}]}},
+        {'levels': {'$all': [{'$elemMatch': {'$gt': 1}}, {'$elemMatch': {'$lt': 5}}]}},
         {'$expr': 0},
         {'$expr': Decimal128('0')},
         {'$expr': None},
@@ -185,7 +262,18 @@ async def test_an_or_with_a_part_that_asks_for_nothing_is_refused_beside_another
         {'$expr': False},
         {'$or': [{'tenant': 1}, {'$and': [{}, {'tenant': 2}]}]},
         {'$nor': [{}]},
-        {'$jsonSchema': {}},
+        {'$jsonSchema': {'properties': {'owner': {'enum': [1]}}}},
+        {'$jsonSchema': {'title': 'docs', 'required': ['owner']}},
+        {'$jsonSchema': {'not': {}}},
+        {'$expr': {'$allElementsTrue': [[{'$eq': ['$tenant', 1]}, True]]}},
+        {'$expr': {'$allElementsTrue': ['$approvals']}},
+        {'$expr': {'$anyElementTrue': ['$approvals']}},
+        {'$expr': {'$round': ['$score', 0]}},
+        {'$expr': {'$anyElementTrue': [[]]}},
+        {'$expr': {'$anyElementTrue': {'$literal': [False]}}},
+        {'$expr': {'$not': ['$hidden']}},
+        {'$expr': {'$not': [True]}},
+        {'$expr': {'$not': [[]]}},
         {'$alwaysFalse': 1},
         {'$and': ['no filter, which MongoDB refuses']},
     ],

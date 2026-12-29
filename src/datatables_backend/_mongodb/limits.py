@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Iterable
+from itertools import chain
 from typing import TYPE_CHECKING
 from typing import cast
 
@@ -20,17 +21,42 @@ if TYPE_CHECKING:
 _JOINING: dict[str, Callable[[Iterable[bool]], bool]] = {'$and': all, '$or': any}
 
 
+#: The operators of an expression that give a list or an object, which is true whatever is in it
+_GIVING_LISTS = frozenset({
+    '$arrayToObject', '$concatArrays', '$filter', '$firstN', '$lastN', '$map', '$maxN', '$mergeObjects', '$minN',
+    '$objectToArray', '$range', '$regexFindAll', '$reverseArray', '$setDifference', '$setIntersection', '$setUnion',
+    '$slice', '$sortArray', '$split', '$zip',
+})  # fmt: skip
+
+
+#: The operators that ask whether the values of one list are true, and how many of them must be
+_OF_A_LIST: dict[str, Callable[[Iterable[bool]], bool]] = {'$allElementsTrue': all, '$anyElementTrue': any}
+#: What a ``$jsonSchema`` says that limits no document: a note, and that a document is an object
+_NOTES = frozenset({'title', 'description'})
+_OF_EVERY_DOCUMENT: tuple[tuple[str, object], ...] = (
+    ('bsonType', 'object'),
+    ('type', 'object'),
+    ('properties', {}),
+    ('patternProperties', {}),
+    ('dependencies', {}),
+)
+
+
 def filter_limit(limit: object, argument: str) -> Query | None:
     """``limit`` as ``document_limit`` gives it.
 
     Raises:
         TypeError: as ``document_limit``.
-        SchemaError: ``limit`` is empty, or holds nothing but a ``$comment``, an ``$expr`` that asks for nothing, or an
-            ``$or`` one part of which does, itself or beside other conditions.
+        SchemaError: ``limit`` is empty, or holds nothing but a ``$comment``, an ``$expr`` or a ``$jsonSchema`` that
+            asks for nothing, or an ``$or`` one part of which does, itself or beside other conditions.
     """
     query = document_limit(limit, argument)
     if _joins_no_list(query):
-        raise SchemaError(f'{argument} holds an $and or an $or of something else than a list of filters.')
+        raise SchemaError(
+            f'{argument} holds an $and or an $or of something else than a list of filters, or an $or of an empty one, '
+            'as for a user of no team. MongoDB takes neither. For "one of" a list that may be empty write '
+            "{'team': {'$in': teams}}."
+        )
     if _admits_all(query):
         raise asks_for_nothing(argument)
     if _holds_an_open_or(query):
@@ -43,21 +69,44 @@ def filter_limit(limit: object, argument: str) -> Query | None:
 
 def _joins_no_list(query: object) -> bool:
     joined = cast('Query', query).items() if isinstance(query, dict) else ()
-    return any(_is_no_list(asked) for name, asked in joined if name in _JOINING)
+    return any(
+        _is_no_list(name, asked) if name in _JOINING else any(map(_joins_no_list, _parts_of(asked)))
+        for name, asked in joined
+    )
 
 
-def _is_no_list(asked: object) -> bool:
-    return not isinstance(asked, list) or any(map(_joins_no_list, cast('list[object]', asked)))
+def _is_no_list(operator: str, asked: object) -> bool:
+    if not isinstance(asked, list) or (operator == '$or' and not asked):
+        return True
+    return any(map(_joins_no_list, cast('list[object]', asked)))
 
 
 def _holds_an_open_or(query: object) -> bool:
     """Whether an ``$or`` in ``query``, beside other conditions too, has a part that every document meets."""
     joined = cast('Query', query).items() if isinstance(query, dict) else ()
-    return any(_is_an_open_or(name, asked) for name, asked in joined if name in _JOINING)
+    return any(_is_an_open_or(name, asked) for name, asked in joined)
 
 
 def _is_an_open_or(name: str, asked: object) -> bool:
+    if name not in _JOINING:
+        return _computes_an_open_or(asked) if name == '$expr' else any(map(_holds_an_open_or, _parts_of(asked)))
     return (name == '$or' and _holds_for_all(name, asked)) or any(map(_holds_an_open_or, cast('list[object]', asked)))
+
+
+def _computes_an_open_or(expression: object) -> bool:
+    """The same in the expression of an ``$expr``."""
+    joined = cast('Query', expression).items() if isinstance(expression, dict) else ()
+    return any(_is_an_open_or_of(name, asked) for name, asked in joined if name in _JOINING)
+
+
+def _is_an_open_or_of(operator: str, asked: object) -> bool:
+    return (operator == '$or' and _is_true_by(operator, asked)) or any(map(_computes_an_open_or, _each(asked)))
+
+
+def _parts_of(asked: object) -> list[object]:
+    """The filters that a field's ``$elemMatch`` has for a part of it, those in an ``$all`` too."""
+    held = cast('Query', asked) if isinstance(asked, dict) else {}
+    return [held.get('$elemMatch'), *chain.from_iterable(map(_parts_of, _each(held.get('$all', []))))]
 
 
 def _admits_all(query: object) -> bool:
@@ -68,7 +117,7 @@ def _admits_all(query: object) -> bool:
 def _holds_for_all(name: str, asked: object) -> bool:
     if name in _JOINING:
         return _JOINING[name](map(_admits_all, cast('list[object]', asked)))
-    return name == '$comment' or (_is_true(asked) if name == '$expr' else _is_of_any_part(asked))
+    return name == '$comment' or _ASKED.get(name, _is_of_any_part)(asked)
 
 
 def _is_of_any_part(asked: object) -> bool:
@@ -77,20 +126,61 @@ def _is_of_any_part(asked: object) -> bool:
     return held.keys() == {'$elemMatch'} and _admits_all(held['$elemMatch'])
 
 
+def _is_any_schema(schema: object) -> bool:
+    """Whether ``schema`` of a ``$jsonSchema`` is met by every document: empty, or of nothing but notes, empty rules (as
+    ``properties`` of none) and the type of an object, which each document has."""
+    rules = cast('Query', schema).items() if isinstance(schema, dict) else ((None, None),)
+    return all(name in _NOTES or (name, rule) in _OF_EVERY_DOCUMENT for name, rule in rules)
+
+
 def _is_true(expression: object) -> bool:
     """Whether ``expression`` is true for every document: one of nothing (``{}``, an ``$and`` of no conditions, as an
-    empty list gives), a value that is not false and no field (``$tenant``), and what these make of others."""
-    if isinstance(expression, list):
-        return True  # as MongoDB reads any, whatever is in it
+    empty list gives), a value that is not false and no field (``$tenant``), what these make of others, and a list,
+    also an empty one, as ``$setIntersection`` gives. What else an operator makes is not worked out here."""
     if isinstance(expression, dict):
-        return all(_is_true_by(name, asked) for name, asked in cast('Query', expression).items())
-    return not (_is_false(expression) or str(expression).startswith('$'))
+        return _is_object(cast('Query', expression)) or _is_true_by(*next(iter(cast('Query', expression).items())))
+    return _is_a_true_value(expression)  # a list too, whatever is in it
+
+
+def _is_a_true_value(value: object) -> bool:
+    return value in ('$$ROOT', '$$CURRENT') or not (_is_false(value) or str(value).startswith('$'))
+
+
+def _is_object(expression: Query) -> bool:
+    """Whether MongoDB reads ``expression`` as an object and not as an operator: ``{'owner': 7}``, a filter in the place
+    of an expression, is true."""
+    return len(expression) != 1 or not str(next(iter(expression))).startswith('$')
 
 
 def _is_false(value: object) -> bool:
-    return value is None or (value.to_decimal() if isinstance(value, Decimal128) else value) == 0
+    return value is None or (value.to_decimal().is_zero() if isinstance(value, Decimal128) else value == 0)
 
 
 def _is_true_by(operator: str, asked: object) -> bool:
-    parts = cast('list[object]', asked) if isinstance(asked, list) else [asked]
-    return operator in _JOINING and _JOINING[operator](map(_is_true, parts))
+    if operator in _JOINING:
+        return _JOINING[operator](map(_is_true, _each(asked)))
+    if operator in _OF_A_LIST:
+        return _is_true_of_a_list(operator, asked)
+    return operator in _GIVING_LISTS or _is_a_value(operator, asked)
+
+
+def _is_true_of_a_list(operator: str, asked: object) -> bool:
+    """The same of a list that is written out: that of a field is not known here."""
+    given = next(iter(_each(asked)), None)
+    return isinstance(given, list) and _OF_A_LIST[operator](map(_is_true, cast('list[object]', given)))
+
+
+def _is_a_value(operator: str, asked: object) -> bool:
+    """Whether it is true of a value written as it is, or not of one that is false."""
+    if operator == '$not':
+        return any(map(_is_false, _each(asked)))
+    return operator == '$literal' and not _is_false(asked)
+
+
+#: What a condition by its name asks for nothing by; any other is of a field
+_ASKED: dict[str, Callable[[object], bool]] = {'$expr': _is_true, '$jsonSchema': _is_any_schema}
+
+
+def _each(asked: object) -> list[object]:
+    """What an operator of an expression takes: MongoDB reads one thing as a list of one."""
+    return cast('list[object]', asked) if isinstance(asked, list) else [asked]

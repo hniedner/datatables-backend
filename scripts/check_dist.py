@@ -18,10 +18,11 @@ the ``.gitignore`` that ``uv build`` writes there) and:
   and ``CLAUDE.local.md`` are untracked, so the rule above covers them too and naming them gives a message that says
   what went wrong; ``.claude/settings.json`` is tracked, so here only this rule catches it, and the sdist ``include``
   list in ``pyproject.toml`` keeps it out of the build);
+- neither the sdist nor the wheel holds the adapters (``_adapters``) or their tests, which are unfinished;
 - every sdist member but ``PKG-INFO`` is, byte for byte, the file the commit (``HEAD``) holds;
 - every wheel member lies under ``datatables_backend/`` or ``datatables_backend-<version>.dist-info/``;
-- the wheel's ``datatables_backend/`` holds exactly the files git tracks under ``src/datatables_backend/``, each as
-  the commit holds it;
+- the wheel's ``datatables_backend/`` holds exactly the files git tracks under ``src/datatables_backend/`` but the
+  adapters, each as the commit holds it;
 - the wheel's dist-info holds nothing but ``METADATA``, ``WHEEL``, ``RECORD`` and ``licenses/LICENSE``, the last as
   the commit holds ``LICENSE``.
 
@@ -47,6 +48,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 NAME = 'datatables_backend'
+#: Code of the repository that is not finished, so no release holds it (#763)
+UNFINISHED = re.compile(r'datatables_backend/_adapters/|tests/[^/]*adapter')
 PRIVATE = ('local', '.claude', 'CLAUDE.local.md')
 GENERATED = ('METADATA', 'WHEEL', 'RECORD')  # the dist-info files the build writes itself
 TWICE = 'appears more than once'
@@ -164,6 +167,8 @@ def _misplaced(inner: str, tracked: set[str]) -> str | None:
     """Why the sdist member at ``inner`` must not be there: it is private, or git does not track it."""
     if set(PurePosixPath(inner).parts) & set(PRIVATE):
         return 'is private and must stay out'
+    if UNFINISHED.search(inner):
+        return 'is unfinished and must stay out'
     if inner not in tracked:
         return 'is not tracked by git'
     return None
@@ -185,8 +190,8 @@ def check_wheel(path: Path, version: str, tracked: set[str]) -> list[str]:
 
 
 def _missing(names: list[str], tracked: set[str]) -> list[str]:
-    """A finding for each file git tracks under ``src/datatables_backend/`` that the wheel lacks."""
-    package = {p.removeprefix('src/') for p in tracked if p.startswith(f'src/{NAME}/')}
+    """A finding for each file git tracks under ``src/datatables_backend/`` that the wheel lacks, but the unfinished."""
+    package = {p.removeprefix('src/') for p in tracked if p.startswith(f'src/{NAME}/') and not UNFINISHED.search(p)}
     return [f'wheel: {name} is missing' for name in sorted(package - set(names))]
 
 
@@ -205,6 +210,8 @@ def _wheel_member(archive: zipfile.ZipFile, name: str, info: str) -> list[str]:
 
 def _as_committed(archive: zipfile.ZipFile, name: str, source: str) -> list[str]:
     """The finding when the wheel member ``name`` is not the file ``source`` as the commit holds it."""
+    if UNFINISHED.search(name):
+        return [f'wheel: {name} is unfinished and must stay out']
     return [] if archive.read(name) == committed(source) else [f'wheel: {name} is not {source} as committed']
 
 

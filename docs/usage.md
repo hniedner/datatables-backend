@@ -58,6 +58,8 @@ def limit(connection, _record):
     connection.call_timeout = 5000  # ms
 ```
 
+This ends the query in the database too, for every usual search, order and join we tried; one that pairs a small table with itself a dozen times worked on after the app had its error, 10 seconds later. Let a source you give the table join on keys.
+
 SQLite:
 
 ```python
@@ -78,6 +80,25 @@ aiosqlite offer no such setting: use a sync engine and `fetch_sync` for such a r
 - **OpenSearch:** `OpenSearch(hosts, timeout=5)` ends the wait and not the search. Set `search.cancel_after_time_interval` to `5s` in the cluster's settings too, which ends the search.
 - **Elasticsearch:** `Elasticsearch(hosts, request_timeout=5)`. The cluster ends a search when its client closes the connection.
 - On both, `search.default_search_timeout` is not enough: it did not end a search that spent its time on the search texts themselves.
+
+**On PostgreSQL, MySQL and MariaDB these limits do not end the wait on a dead network,** as when a firewall drops the packets, or a server is gone without closing its connections. They work in the server, which your app then no longer hears: a request waited until the
+network was back, with SQLAlchemy and the driver alone too. Set a limit of the client's beside them, longer than the server's. SQL Server's async driver has none that holds:
+
+| Driver | What to add | The request ended after |
+| --- | --- | --- |
+| psycopg, psycopg2, sync and async | `connect_args={'options': '-c statement_timeout=5000', 'keepalives_idle': 5, 'keepalives_interval': 2, 'keepalives_count': 3, 'tcp_user_timeout': 10000, 'connect_timeout': 10}` | 10 to 12 s |
+| asyncpg | `connect_args={'server_settings': {'statement_timeout': '5000'}, 'command_timeout': 10, 'timeout': 10}`; it raises Python's `TimeoutError`, no `DBAPIError` | 12 s |
+| PyMySQL, mysqlclient | `'read_timeout': 10` in the `connect_args`, or in Django's `OPTIONS` | 10 s |
+| aiomysql, which has no such setting | `async with asyncio.timeout(10):` around `await table.fetch(...)` | 10 s |
+| aioodbc | nothing helped in the app: between two requests it waited longer than 150 s. Use pyodbc and `fetch_sync` | |
+| pyodbc, python-oracledb, PyMongo, the search clients | nothing: the limits above are the client's own | 5 to 15 s |
+
+**A new connection** to a server that takes it and then stays silent waits on its own: `connect_timeout` and asyncpg's `timeout` above end that after 10 s, and `read_timeout` does for PyMySQL and mysqlclient. python-oracledb waited longer than 45 s, also with its `tcp_connect_timeout`: put `asyncio.timeout(10)` around `fetch`; for `fetch_sync` we know no setting that ends it (tried on 2026-12-27).
+
+The app then gets an error for that request, and its next request on a network that is back is answered. `tcp_user_timeout` works on Linux alone. The line of psycopg does not end the wait for a database that hangs while its machine still answers; a limit on the request in your proxy does for the user. The lines were tried on 2026-12-26 on Linux through SQLAlchemy, with the packets dropped between two requests and in the middle of one; those of python-oracledb, PyMongo and the search clients with a network that held everything back.
+
+**Do not cancel a request on SQL Server's async driver, aioodbc,** by `asyncio.timeout`, `asyncio.wait_for` or `task.cancel()`: 2 of 36 cancelled requests ended the whole process with a crash inside the driver, and so did 2 of 30 of SQLAlchemy's own statements, without this library. Where requests are cancelled, use a sync engine
+and `fetch_sync`. A user who leaves the page cancels nothing with FastAPI on uvicorn.
 
 The tests run the blocks above on each server they run on; the other lines were tried on 2026-12-24. More about each is in [databases.md](databases.md#the-library-sets-no-timeout-each-engine-has-its-own).
 
@@ -111,20 +132,20 @@ users = SQLTable(users_table, columns, total_cache=cache)
   own included) and the count with every bound value, the request's scope included; on OpenSearch the index's name
   and the query; on MongoDB the database's and the collection's names and the query. A source the table recognises
   as neither a session nor a connection reads and keeps nothing in a cache.
-  On SQL and on Django the statement may ask the database who the user is: `current_user`, `current_setting('app.tenant')`, or a function of your own. Two users' statements are then the same. So where a limit holds SQL text, a construct of your own, or a function or an operator that the library does not know to answer everybody alike, and where the SQL it
-  sends calls a function or an operator it does not know to answer everybody alike, names a variable of the session or a table of the database's own, or holds a comment or a backslash, the total and the
-  option lists are read on every request, whatever the `cache_namespace`; so they are where a limit holds a `bindparam(callable_=...)`, and on a session with a `do_orm_execute` listener or an engine with a `before_execute` one, which may add a condition to each statement. The first time, it logs the WARNING `datatables_cache_unused` with the table and what decided it. (In a QuerySet, SQL text that calls no unknown function or operator keeps its cache.) The same goes for the option list of a column whose
-  type is a class of yours that changes a value as it is read (`process_result_value`), whatever the limit. To keep the cache, write the limit with the user's value, `docs.c.tenant == user.tenant`.
-  **It cannot see** a view that asks, a temporary table of each session, a function that is written as a column (Oracle's `app_ctx.tenant`, PostgreSQL's `docs.visible` for `visible(docs)`), or one of yours that has the name
-  of a standard one (`position`): give such a table no cache. Nor does it see the session's time zone, text search configuration or Oracle's `NLS_DATE_FORMAT`, which `created::date`, `to_tsvector(body)` and `to_char(day)` follow: where users' sessions differ in them, name them in a
-  `cache_namespace`.
-  Rows scoped by anything the key cannot see share a total, so give each such scope a cache of its own: a database
-  session's state (row-level security, a role, a schema search path, the current database), a condition that a
-  `before_cursor_execute` listener or an `execute()` of your own `Session` class adds, an option a listener sets
-  per copy of an engine (an event that reads an option of `execution_options()`;
-  the copies share one pool), one pool that reaches several databases (a `creator` that picks one per request;
-  `sqlite://`, one in-memory database per thread), or OpenSearch's document-level security under one client.
-  [databases.md](databases.md#a-shared-totalcache-cannot-tell-two-scopes-apart-that-the-session-sets) has the case.
+- **What is counted on each request, whatever the `cache_namespace`.** The library keeps nothing where two users' statements may be the same and their answers not, and logs the WARNING `datatables_cache_unused` once, with the table and what decided it:
+  - a session, a connection, an engine, a PyMongo database or a search client (or its transport) of any class of your own, around the driver's object or made from it, whatever it does. Pass the driver's own object to keep the cache. SQLAlchemy's sessions, also of a `sessionmaker()` or a `scoped_session()`, those of SQLModel and Flask-SQLAlchemy, and an engine that OpenTelemetry or Sentry traces keep it;
+  - a session with a `do_orm_execute` listener, an engine with a `before_execute` one, a Django connection with an `execute_wrapper` or a method replaced on it;
+  - in a limit: SQL text, a construct of your own, a `bindparam(callable_=...)`, a function or an operator that the library does not know to answer everybody alike. Write the limit with the user's value to keep the cache, `docs.c.tenant == user.tenant`;
+  - SQL that calls such a function or operator anywhere, names a variable of the session (`current_user`, `current_setting('app.tenant')`) or a table of the database's own, or holds a comment or a backslash. In a QuerySet, SQL text without these keeps its cache;
+  - a MongoDB limit that names `$$USER_ROLES`, under a `cache_namespace`;
+  - an option list alone: of a column whose type is a class of yours that changes a value as it is read (`process_result_value`), or of a MongoDB database with a `TypeDecoder` or a `document_class` of your own.
+- **What you must not cache,** as the library cannot see it. Give such a table no cache, or each such scope a cache of its own:
+  - what the database session decides: row-level security, a role, a schema search path, a temporary table, a view that asks who the user is, a function written as a column (Oracle's `app_ctx.tenant`, PostgreSQL's `docs.visible` for `visible(docs)`) or one of yours with the name of a standard one (`position`). [databases.md](databases.md#a-shared-totalcache-cannot-tell-two-scopes-apart-that-the-session-sets) has the case;
+  - settings of the session that change an answer: its time zone, text search configuration, `pg_trgm.similarity_threshold` (the `%` operator) or Oracle's `NLS_DATE_FORMAT`, which `created::date`, `to_tsvector(body)` and `to_char(day)` follow. Where they differ between users, name them in the `cache_namespace`;
+  - what is added below the statement: a `before_cursor_execute` or `do_execute` listener, an option that a listener sets for a copy of an engine, a dialect, a Django database backend or a search client's `connection_class`, `node_class` or serializer of your own, or a method replaced on a driver's class itself;
+  - one pool that reaches several databases: a `creator` that picks one for each request, or `sqlite://`, one in-memory database for each thread;
+  - OpenSearch's document-level security under one client or one `cache_namespace`.
+- **A `cache_namespace` names one data source.** On SQL the user, host, port and database of the engine's URL are in the key beside it, and on Django the alias, so two of them share nothing. No password or token is in a key. Only the URL is read: give two engines a namespace each that differ in their `connect_args`, their `creator`, an environment variable of the driver's or the directory of a relative SQLite path. **Processes share nothing**, and each engine keeps its own, where the URL names no database or one in memory, or adds more behind its `?` than plain settings as `sslmode`, `charset` or `driver`: with `options`, `odbc_connect`, `init_command` or a token. Write the database into the URL, `mssql+pyodbc://user:password@host/database?driver=...`, and settings into `connect_args`. On MongoDB and the search engines two clients under one namespace share: give each cluster a name of its own.
 - A bound value enters the key by an exact text: JSON, with a `Decimal`, a date or time, a `UUID`, bytes and an
   `Enum` member written with their type (MongoDB: the query's BSON). A value with no exact text (a set, a numpy array,
   any other object) keeps that request out of the cache: it is counted each time. A store is handed only a SHA-256
@@ -145,7 +166,14 @@ parameters may have any names. With coroutine methods it is an
 `put` is a coroutine function, at the first store call when a plain method returns an awaitable.
 
 ```python
-class RedisTotals:  # an AsyncTotalStore; `redis` is a redis.asyncio.Redis client
+from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
+
+redis = Redis(host='localhost', socket_timeout=1, socket_connect_timeout=1, retry=Retry(NoBackoff(), 1))
+
+
+class RedisTotals:  # an AsyncTotalStore
     async def get(self, key: str) -> int | None:
         value = await redis.get(f'dtb:{key}')  # bytes, or None; int(b'12') works
         return None if value is None else int(value)
@@ -157,7 +185,10 @@ class RedisTotals:  # an AsyncTotalStore; `redis` is a redis.asyncio.Redis clien
 users = SQLTable(users_table, columns, total_cache=RedisTotals())
 ```
 
-With the sync client (`redis.Redis`), the same methods without `async` and `await` make a `TotalStore` for `fetch_sync`.
+With the sync client (`redis.Redis`, and `Retry` from `redis.retry`), the same methods without `async` and `await` make a `TotalStore` for `fetch_sync`.
+
+**Keep the time limits of the client.** Without a `socket_timeout`, a request waits without end for a Redis that no longer answers. With `socket_timeout=1` alone it waits about 15 s for each call, as redis-py tries again ten times; with the `retry` above
+2 s (MEASURED 2026-12-26, redis-py 8.2.1, sync and async). A draw makes up to two calls.
 
 - The key is an opaque string, a SHA-256 digest; keep it as it is. It may change between releases of this library,
   which gives a miss and never a wrong total.
@@ -564,11 +595,15 @@ field `term` compares with single words, so a scope of `acme` also shows the row
 mapped by itself has the whole value in `owner.keyword`. `None` is the way to pass no limit. An empty mapping on OpenSearch and MongoDB, and
 `True` or an `and_()` of nothing on SQL, raise `SchemaError`: each is more often a mistake that shows every row. What says so outright passes: `true()`, `{'match_all': {}}`.
 
-**What the library cannot judge is what your own SQL means.** It puts each whole limit in parentheses beside the others and changes nothing inside it, so a limit means what it means to SQLAlchemy alone: `text('tenant = tenant')` limits nothing, and nobody
-is told. Prefer SQLAlchemy's expressions, and try each limit as two users with different rows. What it can see to go wrong, it refuses with `SchemaError`:
+**What is guaranteed.** The library puts each whole limit in parentheses beside the other limit, the user's search and the filters, and changes nothing inside it. No row, count, list, cached entry or value that it puts together gets past one of the two limits.
 
-- SQL text, an operator or a construct of your own with an `OR` beside another condition, as in `and_(text('a OR b'), c)`, which the database reads as `a OR (b AND c)`: write `text('(a OR b)')`. It refuses the cases it can see and does not find the others.
-- One name for two values, in the limits, the source, a child table or a full-text pair: SQLAlchemy sends the last value for both. Give each a name of its own, or write the value itself, `docs.c.owner == user.id`. So is one name compared with columns of two types that send its value in two ways, as a `Date` and a `DateTime`. A name without a value is refused too. Give no name that ends in `_1` or another number: SQLAlchemy makes such names. Before 2.0.56 and before 2.1.6 it also gives the values of a list of `team` the names of those of a column `team_1`: use a later one.
+**What is not: what you join yourself.** Inside your own `and_()`, `not_()` or `where()`, SQLAlchemy and your database decide what the pieces mean, and `text('tenant = tenant')` limits nothing, and nobody is told. So write one `text()` for each limit and pass it alone, or use SQLAlchemy's columns, and try each limit as two users with different rows.
+
+**Also refused, where the library can see it,** with `SchemaError`. It does not find every such mistake:
+
+- SQL text, an operator or a construct of your own with an `OR` beside another condition, as in `and_(text('a OR b'), c)`, which the database reads as `a OR (b AND c)`: write `text('(a OR b)')`. An `OR` in a `CASE` counts too, and any behind a quote or a comment that databases read in different ways (a backslash, `$$`, `#`). It does not find one in a construct that can only be written inside a statement, or one that a listener of your session adds.
+- In a `MongoTable`, an `$expr` that is always true: an object (`{'$expr': {'owner': 7}}`) or a list (`$setIntersection`, `$filter`), which MongoDB takes for true also when it is empty. It refuses an object (`$mergeObjects`, `$arrayToObject`), `$allElementsTrue` of a list written out whose every value is true, also an empty one, a `$not` of `False` and a `$jsonSchema` without a rule too. It cannot tell of a field: `{'$expr': '$teams'}` is true for every document that has the list, and `{'$allElementsTrue': ['$approvals']}` for one whose list is empty. Compare: `{'$gt': [{'$size': ...}, 0]}`.
+- One name for two values, in the limits, the source, a child table or a full-text pair: SQLAlchemy sends the last value for both. Give each a name of its own, or write the value itself, `docs.c.owner == user.id`. So is one name for two values that are equal to Python alone, as `1` and `True` or one moment in two time zones: both must be of one type and written alike, so a UUID that asyncpg read from the database is another than Python's `uuid.UUID` too. So is one name compared with columns of two types where the two send its value in two forms. That is not seen everywhere: through PostgreSQL's drivers one name beside a `Date` and a `DateTime`, or an `Integer` and a `Numeric`, passes, and the database reads the value as one of the two at both places, so rows that a limit hides may be shown. Give each a name of its own there too. A name without a value is refused too. Give no name that ends in `_1` or another number: SQLAlchemy makes such names. Before 2.0.56 and before 2.1.6 it also gives the values of a list of `team` the names of those of a column `team_1`: use a later one.
 - A value where a condition should be, as `scope=docs.c.tenant`.
 - SQL text that closes a parenthesis it does not open.
 - A subquery of one limit over a table that the other limit joins to the source: read an alias of the table there.
@@ -576,7 +611,14 @@ is told. Prefer SQLAlchemy's expressions, and try each limit as two users with d
 
 And to get it right:
 
+- **PostgreSQL through asyncpg: compare with 9999-01-01, not with 9999-12-31, the day many tables use for "no end".** asyncpg sends 9999-12-31, Python's `date.max`, as PostgreSQL's `infinity`, with SQLAlchemy alone too. Where the rows hold the plain day, as SQL, a migration, psycopg or
+  another program stores it, `docs.c.until < date.max`, `!=` and `not_in()` **show the open rows that the limit is to hide**, and `==`, `>=` and `in_()` show none, without an error. Write `docs.c.until < date(9999, 1, 1)` for what has ended,
+  `docs.c.until >= date(9999, 1, 1)` for what is open; a row without a day is in neither. That is right however the rows were stored, with every driver, and the tests run it. The library answers a limit by the last day as SQLAlchemy sends it, and the log says so once for each table and argument (`datatables_limit_by_the_last_day`). At the other end, `date.min`, compare with `date(2, 1, 1)`: `<` for no beginning, `>=` for a real one. On a `DateTime` column
+  the same holds for `datetime.max` and `datetime.min`: compare with `datetime(9999, 1, 1)` and `datetime(2, 1, 1)`, with `tzinfo=UTC` where the column has a time zone. [Which of your rows are hit, and what to write in place of a `coalesce()`](databases.md#asyncpg-sends-the-day-9999-12-31-as-infinity).
+- On SQL, give each named value a name that nothing else in your limits and your source uses, best a plain value, as in `docs.c.owner == user.id`, which SQLAlchemy names itself, `owner_1`: use no such name yourself. With SQLAlchemy 2.1 a value that `.params()` gives to a `select()` or a `text()` is sent for every value of that name in the statement; the library refuses the request with `SchemaError` where that would change another one, and where the name is one that SQLAlchemy made. A later SQLAlchemy may no longer tell the library of `.params()`: then it refuses each one that gives a value. It does not see a value that a listener of your session adds, as by `with_loader_criteria()`: name none there, and write the value itself.
+- **SQL, a limit by today's date: say whose day it is.** `func.current_date()` is the database's day, by the time zone of its session (on SQLite UTC). For some hours of each day that is not the day of your app or your user, and `docs.c.until >= func.current_date()` then shows the rows of one day too many or too few. Where that matters, give the day as a value in the `scope` of each request: `docs.c.until >= datetime.now(ZoneInfo('Europe/Berlin')).date()`. In a `base_filter` such a value would stay the day on which the table was built.
 - Give each request a mapping of its own on OpenSearch and MongoDB. A scope is copied when the request starts to run, and `asyncio.gather` starts later than the loop that filled one mapping for each user.
+- **SQLAlchemy drops a condition without a word** in `Doc.shares.and_(Share.user_id == me).any()`: the `and_()` is left out, and every shared document is shown. Write `Doc.shares.any(Share.user_id == me)`.
 - Build the scope on the server, from the authenticated user, never from the request's parameters: a scope taken from
   the request lets a client choose another user's rows. A DataTables fixed search (`search.fixed()`) is no scope
   either: the page sets it in the browser and the request carries it, so a user can change or drop it. The library
@@ -593,7 +635,7 @@ And to get it right:
   for none, and nothing refuses it.** A user with whom one row is shared then sees every row. It is so where the
   `exists()`
     - compares with the table inside the source (`docs.c.id` where the source is `rows`);
-    - is a relationship's `.any()` or `.has()` over such a source, as `Doc.shares.any(...)`, or an association proxy over one, as `aliased(Doc, rows).owner_name == 'ann'`: use `in_()` instead;
+    - is a relationship's `.any()` or `.has()` over such a source, as `Doc.shares.any(...)`, or an association proxy over one, as `aliased(Doc, rows).owner_name == 'ann'`, or over a plain `aliased(Doc)`: use `in_()` instead;
     - names the source in its `join()` or `select_from()`;
     - compares with the source only in another subquery inside it;
     - reads a `lateral()` and compares none of the lateral's columns with the source.
@@ -611,7 +653,7 @@ And to get it right:
   joined row in place of all and can hide too little: for a table over `docs.join(users)`, `u = users.alias()`, then
   `docs.c.id.not_in(select(shares.c.doc_id).where(shares.c.user_id == u.c.id, u.c.name == 'ann'))`. The chunks of `ChildVectors` and `ChildText` need none, but in a subquery that you
   tie to them yourself, by `correlate(...)` or `correlate_except(...)`: read an alias of the chunks there.
-- `Doc.__table__` holds every row: a tenant or soft-delete filter that your session adds to each `select(Doc)`, by `with_loader_criteria()` in a `do_orm_execute` listener, does not reach it. Build the table on `select(Doc).subquery()`, or write the filter as a `scope`. With such a listener a table keeps nothing in its cache; with a `scope` it does.
+- `Doc.__table__` holds every row: a tenant or soft-delete filter that your session adds to each `select(Doc)`, by `with_loader_criteria()` in a `do_orm_execute` listener, does not reach it. Build the table on `select(Doc).subquery()`, or write the filter as a `scope`. The option on the subquery itself, `select(Doc).options(with_loader_criteria(...)).subquery()`, does nothing: SQLAlchemy reads options of the outermost statement alone. A `before_execute` listener that changes only a statement's outer `WHERE` misses the counts and the lists, which read a subquery. With such a listener a table keeps nothing in its cache; with a `scope` it does.
 - A scope chooses rows of the table, not chunks. With `ChildVectors` or `ChildText`, a user who may see a document is
   shown its nearest chunk and finds it by the words of every chunk. Where chunks of one document have different readers, make the source and the chunk
   table subqueries over what every user of the table may read, or build a table for each group of readers.
@@ -1277,7 +1319,8 @@ documents = SQLTable(
 ```
 
 `SQLTable` calls the callable once, when the table is built, with a bind parameter in place of the text, so the text is
-always bound; a callable that raises or returns no such pair raises `TypeError` there. The route is the one above with
+always bound; a callable that raises or returns no such pair raises `TypeError` there. (`DjangoTable` calls it with the text of each
+request: an exception of yours that quotes the text is the cause of that `TypeError`, and a logged traceback prints it.) The route is the one above with
 two changes: a query text holds up to 1,000 characters, so it bounds the text by that before it embeds it, not by the
 search box's 255, and it passes the same text as `query_text` beside the vector, still clearing the search value:
 
@@ -2513,7 +2556,7 @@ table, set a limit where the query runs, as [above](#a-route-that-strangers-can-
 
 - **SQL:** a statement timeout on the database (PostgreSQL's `statement_timeout`, MySQL's `max_execution_time`,
   MariaDB's `max_statement_time`), or on the driver (pyodbc's `timeout` for SQL Server). On SQLite, a progress handler
-  can stop a query. When a timeout fires, `fetch` raises the driver's error wrapped in SQLAlchemy's `DBAPIError`.
+  can stop a query. When a timeout fires, `fetch` raises the driver's error, mostly wrapped in SQLAlchemy's `DBAPIError`; asyncpg's `command_timeout` and a connection lost under asyncpg or SQL Server's async driver raise Python's or another error, so catch `Exception`, as the route [above](#a-failure-that-is-not-the-users) does.
   That is a failure that is not the user's, answered as [above](#a-failure-that-is-not-the-users).
 - **OpenSearch:** the client's `timeout` (opensearch-py waits 10 seconds by default) raises `ConnectionTimeout`. A
   search timeout on the cluster (`search.default_search_timeout`) gives an answer with `timed_out` set, which holds
@@ -2632,7 +2675,7 @@ Source: PRD section 5 (DuckDB runs `fetch_sync` only); `docs/databases.md`.
 ## The library's log in structlog
 
 The library logs through the standard library's `logging`, under the logger `datatables_backend`: a user's mistake, a
-malformed request, a mapping check that could not run and an untested backend at WARNING, and an OpenSearch or
+malformed request, a mapping check that could not run, a limit by the last day there is (`datatables_limit_by_the_last_day`) and an untested backend at WARNING, and an OpenSearch or
 Elasticsearch answer that is partial or cannot be verified at ERROR (the `opensearch_answer_*` events, under those names
 for both). Each record's message starts with a fixed event name (such as
 `datatables_number_unreadable`) and its fields are record attributes (such as `error_code`, `column`, `parameter`,

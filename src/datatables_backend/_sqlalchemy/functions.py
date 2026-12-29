@@ -15,6 +15,7 @@ from sqlalchemy import DateTime
 from sqlalchemy import Float
 from sqlalchemy import Numeric
 from sqlalchemy import String
+from sqlalchemy import Time
 from sqlalchemy import Uuid
 from sqlalchemy import case
 from sqlalchemy import cast as sql_cast
@@ -148,10 +149,20 @@ def _day_text_mssql(element: day_text, compiler: SQLCompiler, **kw: object) -> s
     return f'CONVERT(VARCHAR(10), {compiler.process(element.clauses, **kw)}, 23)'
 
 
-@compiles(day_text, 'postgresql')
 @compiles(day_text, 'oracle')
-def _day_text_postgresql(element: day_text, compiler: SQLCompiler, **kw: object) -> str:
+def _day_text_oracle(element: day_text, compiler: SQLCompiler, **kw: object) -> str:
     return f"to_char({compiler.process(element.clauses, **kw)}, 'YYYY-MM-DD')"
+
+
+@compiles(day_text, 'postgresql')
+def _day_text_postgresql(element: day_text, compiler: SQLCompiler, **kw: object) -> str:
+    """A day after the last one Python holds, or before the first, as that one (PRD-F24): ``to_char`` writes nothing for
+    ``infinity`` and ``-infinity``, which asyncpg stores for those two days and reads as them."""
+    day = compiler.process(element.clauses, **kw)
+    return (
+        f"CASE WHEN {day} > '9999-12-31' THEN '9999-12-31' WHEN {day} < '0001-01-01' THEN '0001-01-01' "
+        f"ELSE to_char({day}, 'YYYY-MM-DD') END"
+    )
 
 
 @compiles(day_text, 'duckdb')
@@ -187,7 +198,8 @@ def _number_text_default(element: number_text, compiler: SQLCompiler, **kw: obje
 
 class cast_text(FunctionElement[str]):  # noqa: N801
     """A column that holds no text and no float, as text: the database's own ``CAST``, except on Oracle
-    (``_oracle_text``) and for a ``Uuid`` that may be stored as 32 hexadecimal digits (``_uuid_text``)."""
+    (``_oracle_text``), for a ``Uuid`` that may be stored as 32 hexadecimal digits (``_uuid_text``) and for a time of
+    day on SQLite (``_cast_text_sqlite``)."""
 
     type: TypeEngine[str] = String()
     inherit_cache: bool | None = True
@@ -201,13 +213,28 @@ def _cast_text_default(element: cast_text, compiler: SQLCompiler, **kw: object) 
     return compiler.process(sql_cast(column, String), **kw)
 
 
+@compiles(cast_text, 'sqlite')
+def _cast_text_sqlite(element: cast_text, compiler: SQLCompiler, **kw: object) -> str:
+    """SQLAlchemy stores a ``Time`` on SQLite as text that always has six digits after the second
+    (``12:30:00.000000``); a cell shows a whole second without them, so they are taken off its text."""
+    text = _cast_text_default(element, compiler, **kw)
+    if isinstance(stored_type(element.clauses.clauses[0]), Time):
+        return f"replace({text}, '.000000', '')"
+    return text
+
+
 def _maybe_digits(column: ColumnElement[object], dialect: Dialect) -> bool:
     """Whether ``column`` is a ``Uuid``, also under a ``TypeDecorator``, that its database may store as 32 hexadecimal
     digits: any but one of a database's own UUID type. Only a database that always has the type is taken to use it, as
     SQLAlchemy's ``supports_native_uuid`` says no for SQL Server through pyodbc, whose column is a
     ``UNIQUEIDENTIFIER``, and for MariaDB up to SQLAlchemy 2.0, where Django creates its own ``UUID``."""
     kind = stored_type(column)
-    return isinstance(kind, Uuid) and not (kind.native_uuid and dialect.name in _WITH_UUIDS)
+    return not has_uuids(kind, dialect) and isinstance(kind, Uuid)
+
+
+def has_uuids(kind: TypeEngine[object], dialect: Dialect) -> bool:
+    """Whether the column of a ``Uuid`` is surely of the database's own UUID type."""
+    return isinstance(kind, Uuid) and kind.native_uuid and dialect.name in _WITH_UUIDS
 
 
 #: The databases whose own UUID type a ``Uuid`` is, unless declared ``native_uuid=False``

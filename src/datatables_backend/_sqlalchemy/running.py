@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import logging
+import re
 from typing import TYPE_CHECKING
 from typing import cast
 from weakref import WeakSet
@@ -20,6 +21,8 @@ from ..cache import AsyncWaits
 from ..cache import SyncWaits
 from ..cache import cache_identity
 from ..cache import cache_key
+from ..cache import note_uncached
+from ..cache import sends_as_written
 from .compiled import COMPILED
 from .compiled import asks_a_function
 from .inside import called
@@ -30,6 +33,7 @@ from .shared_names import refuse_shared_names
 from .stored import defines
 
 if TYPE_CHECKING:
+    from sqlalchemy.engine import URL
     from sqlalchemy.engine import Result
     from sqlalchemy.ext.asyncio import AsyncConnection
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -182,6 +186,36 @@ def pool_of(bind: Engine | Connection | AsyncConnection) -> object:
     return synced_bind(bind).engine.pool
 
 
+#: What a URL may add behind its ``?`` that is neither a secret nor a text of several settings, in which one may stand
+_PLAIN = frozenset({
+    'host', 'hostaddr', 'port', 'user', 'dbname', 'service_name', 'sid', 'schema', 'role', 'warehouse', 'unix_socket',
+    'driver', 'sslmode', 'ssl_mode', 'encrypt', 'trustservercertificate', 'trusted_connection', 'charset', 'collation',
+    'client_encoding', 'use_unicode', 'application_name', 'connect_timeout', 'timeout', 'target_session_attrs', 'uri',
+    'mode', 'cache', 'check_same_thread',
+})  # fmt: skip
+#: Under which a URL may name its database behind the ``?``
+_DATABASES = ('dbname', 'service_name', 'sid')
+
+
+def _address(bind: Engine | Connection | AsyncConnection) -> str | None:
+    """Which database ``bind`` reaches and as whom, as its URL names them: two binds of one session are two databases
+    also under one ``cache_namespace``, which stands for the same database in several processes. Where the URL names
+    none (a ``creator``), or holds what may be a secret or tell two databases apart (``options``, ``odbc_connect``, a
+    token), the engine's pool stands for it, which no other process shares: no part of a URL is taken out of a key."""
+    engine = synced_bind(bind).engine
+    url = engine.url
+    if not _names_a_database(url) or {name.lower() for name in url.query} - _PLAIN:
+        return cache_identity(None, engine.pool)
+    return repr((url.username, url.host, url.port, url.database, sorted(url.query.items())))
+
+
+def _names_a_database(url: URL) -> bool:
+    """Whether ``url`` names one that another engine of it reaches too, and nothing beside it: each engine has a
+    ``:memory:`` of its own, and DuckDB's may hold a token, ``md:db?motherduck_token=...``."""
+    named = ' '.join(str(name) for name in (url.database, *map(url.query.get, _DATABASES)) if name)
+    return bool(named) and not re.search('[?=;]|:memory:', named) and url.query.get('mode') != 'memory'
+
+
 def translated_schema(schema: str | None, running: Engine | Connection | AsyncConnection | None) -> str | None:
     """A table's schema as the connection's ``schema_translate_map`` gives it, as the requests read it; as declared
     where ``running`` is None."""
@@ -236,21 +270,34 @@ async def connected(waits: Waits) -> Dialect:
     return dialect
 
 
-def _is_listened_to(source: object) -> bool:
-    """Whether a session of the app's hands its statements to a listener, as one that adds the user's tenant to each."""
+#: SQLAlchemy's classes, and the sessions of SQLModel and Flask-SQLAlchemy, which send each statement as it is
+_PACKAGES = frozenset(('sqlalchemy', 'sqlmodel', 'flask_sqlalchemy'))
+#: The execution option by which a table over this one says why nothing may be kept (``DjangoTable``)
+UNKEPT = 'datatables_unkept'
+
+
+def _session_changes(source: object) -> str | None:
+    """What of the app's may change a statement on its way through the session, as one that adds the user's tenant to
+    each, in words for the log; None for nothing. Each object from ``source`` to the session it stands for is asked."""
+    if not sends_as_written(source, _PACKAGES):
+        return f'the class {type(source).__name__} of your own'
     scoped = getattr(source, 'registry', None)
-    session = scoped() if callable(scoped) else source
-    dispatch = getattr(getattr(session, 'sync_session', session), 'dispatch', None)
-    return bool(getattr(dispatch, 'do_orm_execute', False))
+    held = cast('object', scoped() if callable(scoped) else getattr(source, 'sync_session', source))
+    if held is not source:
+        return _session_changes(held)
+    listens = getattr(getattr(source, 'dispatch', None), 'do_orm_execute', False)
+    return 'a do_orm_execute listener of the session' if listens else None
 
 
-def _is_changed_by(running: Engine | Connection | AsyncConnection, table: str) -> bool:
-    """Whether a ``before_execute`` listener of the engine may do the same. One of ``before_cursor_execute``, by which
-    every tool that traces statements works, is not asked."""
-    listens = bool(getattr(synced_bind(running).dispatch, 'before_execute', False))
-    if listens:
-        note_uncached(table, 'a before_execute listener of the engine')
-    return listens
+def _engine_changes(running: Engine | Connection | AsyncConnection) -> str | None:
+    """The same of the engine or the connection. A listener of ``before_cursor_execute``, by which every tool that
+    traces statements works, is not asked for, nor what a dialect does."""
+    synced = synced_bind(running)
+    if getattr(synced.dispatch, 'before_execute', False):
+        return 'a before_execute listener of the engine'
+    own = next((each for each in (running, synced) if not sends_as_written(each, _PACKAGES)), None)
+    told = synced.get_execution_options().get(UNKEPT)
+    return cast('str | None', told) if own is None else f'the class {type(own).__name__} of your own'
 
 
 async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, facts: str = '') -> str | None:
@@ -260,13 +307,12 @@ async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, f
     share a total, nor a list (PRD-C15, PRD-C19). None for a source whose connection the table does not recognise or a
     bound value that has no exact text, and for a statement that may read the session's state (``asks_the_session``),
     whatever the ``cache_namespace``, which says whose data it is: the request reads and keeps nothing in a cache."""
-    # what a limit holds may ask who the user is (``unknown_part``), and so may what a listener adds after this key
-    unknown = 'a do_orm_execute listener of the session' if _is_listened_to(waits.source) else waits.unknown
-    if unknown is not None:
-        note_uncached(called(waits.table), unknown)
-        return None
+    # what a limit holds may ask who the user is (``unknown_part``), and so may what is added after this key
     running = await waits.running(statement)
-    if running is None or _is_changed_by(running, called(waits.table)):
+    if running is None:
+        return None
+    if unknown := _session_changes(waits.source) or waits.unknown or _engine_changes(running):
+        note_uncached(called(waits.table), unknown)
         return None
     return _statements_key(waits, running, (statement, *others), facts)
 
@@ -277,9 +323,18 @@ def _statements_key(
     dialect = synced_bind(running).dialect
     written = [_key_text(each, dialect, called(waits.table)) for each in statements]
     identity = cache_identity(waits.namespace, pool_of(running))
-    if identity is None or None in written:
+    address = _address(running)
+    if identity is None or address is None or None in written:
         return None
-    return cache_key('sql', identity, dialect.name, schema_map(running, waits.source), facts, *filter(None, written))
+    return cache_key(
+        'sql',
+        identity,
+        address,
+        dialect.name,
+        schema_map(running, waits.source),
+        facts,
+        *filter(None, written),
+    )
 
 
 def bound_by(statement: ClauseElement) -> dict[str, object]:
@@ -311,27 +366,6 @@ def is_shown_alike(column: Expr) -> bool:
     """Whether every user reads the same from ``column``'s values, so that a cache may keep its option list: not where a
     type of the app's, at any depth, changes them in Python, which may read who asks (a mask)."""
     return not defines(column.type, _READERS)
-
-
-#: What was told of which table, and how much at most: an app that writes a new text each time is told no more
-_uncached_logged: set[tuple[str, str]] = set()
-_MOST_TOLD = 100
-
-
-def note_uncached(table: str, asked: str) -> None:
-    """Log ``datatables_cache_unused`` the first time this process keeps nothing of ``table`` in a cache for what its
-    SQL may ask (PRD-C15), and which word of it ``asked``: the answers stay right, and only their number of statements
-    shows it. The SQL is not told, as a text of the app's may hold a value."""
-    if (key := (table, asked)) in _uncached_logged or len(_uncached_logged) >= _MOST_TOLD:
-        return
-    _uncached_logged.add(key)
-    log.warning(
-        'datatables_cache_unused: a total or an option list of %s is read on every request and kept in no cache, since '
-        'its SQL may answer two users differently, by %s',
-        table,
-        asked,
-        extra={'table': table, 'asked': asked},
-    )
 
 
 def note_untested(dialect: Dialect) -> None:

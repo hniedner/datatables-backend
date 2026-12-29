@@ -45,6 +45,58 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `tests/test_sql.py` (`test_a_condition_that_reaches_the_last_day_has_no_upper_bound`) pins; not run with such a row.
 - **Requirement:** PRD-F24.
 
+### asyncpg sends the day 9999-12-31 as `infinity`
+
+- **What you see:** a wrong answer without an error. asyncpg writes Python's `date.max`, 9999-12-31, as PostgreSQL's
+  `infinity`, and `date.min`, 0001-01-01, as `-infinity`, whoever calls it; so it does with `datetime.max` and
+  `datetime.min` (with a time zone, those of UTC). `infinity` is after every day, so in a `base_filter` or a `scope` of
+  yours, or in the select that is your source, `until < date.max` shows rows of the plain day that it is to hide, and
+  `until == date.max` misses them.
+- **Who is hit:** an app on `postgresql+asyncpg` with rows that something else stored with the plain day: SQL, a
+  migration, psycopg, another program. Rows that asyncpg stored hold `infinity`, and a comparison
+  with `date.max` itself is right for them, or `datetime.max` in a `DateTime` column; the day in SQL text
+  (`text("until <> '9999-12-31'")`) or another moment of it is not, and shows them. psycopg cannot read those rows
+  (`DataError`). asyncpg reads both as the same day, so a cell does not tell them
+  apart. Count both, with your table and column:
+
+  ```sql
+  SELECT count(*) FILTER (WHERE until = '9999-12-31') AS plain_day,
+         count(*) FILTER (WHERE until = 'infinity') AS infinity
+  FROM docs;
+  ```
+
+  For a `DateTime` column write `'9999-12-31 23:59:59.999999'` for the plain day, and `+00` after it where the column
+  has a time zone. For the other end count `'0001-01-01'`, or `'0001-01-01 00:00:00'`, and `'-infinity'`. With 0 under
+  `plain_day` a comparison with `date.max` as a value is right at this end.
+- **What to do:** compare the column alone with 9999-01-01 by `<` and `>=`, which is right for both kinds of rows. A row
+  whose own day lies in the last year counts as one without an end then, and one in the first year as one without a
+  beginning.
+
+  | In place of | Write |
+  | --- | --- |
+  | `until < date.max`, `until != date.max` | `until < date(9999, 1, 1)` |
+  | `until == date.max`, `until >= date.max` | `until >= date(9999, 1, 1)` |
+  | `func.coalesce(until, date.max) >= day` | `or_(until.is_(None), until >= day)` |
+  | `since > date.min`, `since != date.min` | `since >= date(2, 1, 1)` |
+  | `since == date.min` | `since < date(2, 1, 1)` |
+
+  Never write 9999-01-01 in a `coalesce()`, nor after `==`, `!=`, `<=` or `in_()`: a row without an end holds a later
+  day, so such a limit can show rows that it is to hide.
+- **What the library does:** it changes and refuses no limit by such a day, as what your own expression means under its
+  driver is yours to say. Where the values of a `base_filter` or a `scope` hold one, the log says so once for each table
+  and argument, by the WARNING `datatables_limit_by_the_last_day`, also where the limit is right. **No WARNING proves
+  nothing:** the day in SQL text, in your source, in the condition of a `full_text_search`, in a `tuple_()` or a range, given by `.params()` or a function (`callable_`), or made by a type of
+  yours or the database is not looked for.
+- **A user's filter** for 9999-12-31 finds the rows of both kinds. An order by the column puts the rows of `infinity`
+  after those of the plain day, though their cells look the same.
+- **Example:** 13 rows, 4 of which hold the day: the scope `until < date(9999, 12, 31)` shows 13 rows through asyncpg
+  and 9 through psycopg; `until < date(9999, 1, 1)` shows 9 through both.
+- **How it is known:** RUN 2026-12-27 (asyncpg 0.32.0, SQLAlchemy 2.1.10, PostgreSQL 18), the query above too.
+  `tests/test_limits_sql.py` runs the lines to write on rows stored both ways
+  (`test_what_the_guide_says_to_write_is_right_for_every_stored_form`), the driver's own result
+  (`test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity`) and the WARNING.
+- **Requirement:** PRD-F24, PRD-F31.
+
 ### A `real` of a million or more is searched by its binary value
 
 - **What you see:** PostgreSQL writes a `real` of a million or more with an exponent (`1.234567e+06`), so the library
@@ -420,6 +472,13 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   is `b1f106c80cb` (https://github.com/postgres/postgres/commit/b1f106c80cbeb18d3a0219994d98a51a6eca8ede). Not run.
 - **Requirement:** none.
 
+### A `JSON` column cannot be ordered
+
+- **What you see:** a click on the header of a column of SQLAlchemy's `JSON` raises PostgreSQL's "could not identify an
+  ordering operator for type json". A `JSONB` column (`sqlalchemy.dialects.postgresql`) is ordered.
+- **What to do:** declare it `orderable=False`, or store `JSONB`.
+- **How it is known:** RUN 2026-12-27 on PostgreSQL 18 through psycopg.
+
 ## MySQL
 
 ### An exact match ignores trailing spaces under a PAD SPACE collation
@@ -465,6 +524,16 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 - **Requirement:** PRD-F23.
 
 ## MariaDB
+
+### Two lists of keys over a source that groups can lose rows
+
+- **What you see:** a `SQLTable` whose source is a subquery with a `GROUP BY`, under two conditions
+  `rows.c.id.in_(select(...))`, showed 1 row while both counts said 7, and option lists lacked values. No other row is
+  shown. SQLAlchemy alone gives the same 1 row for the ordered statement. `SET optimizer_switch='split_materialized=off'`
+  on the connection gave all 7.
+- **How it is known:** MEASURED 2026-12-25 on MariaDB 12.3.3, in 2 of 6,864 random requests; MySQL 8.4 and Oracle 23
+  gave none.
+- **Requirement:** PRD-F31.
 
 ### The default collation ignores trailing spaces and accents
 
@@ -590,6 +659,16 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 - **Requirement:** PRD-D25.
 
 ## SQL Server
+
+### SQL text typed as a Boolean is an error
+
+- **What you see:** `literal_column('tenant = 1 OR public = 1', Boolean)`, or a construct of your own of that type, as a limit
+  raises "Incorrect syntax near '='". SQL Server has no boolean, so SQLAlchemy writes ` = 1` behind it, with this library or without.
+  SQLAlchemy 2.0 does the same on Oracle (ORA-03048); SQLAlchemy 2.1 does not.
+- **What to do:** use `text('tenant = 1 OR public = 1')`, which has no type.
+- **How it is known:** MEASURED 2026-12-25 on SQL Server 2022 and 2025 with SQLAlchemy 2.1.10, and on Oracle 23.26 with 2.0.31; `tests/test_limits_ledger.py` holds it in
+  CI's `sqlserver` job.
+- **Requirement:** PRD-F31.
 
 ### An exact match ignores trailing spaces
 
@@ -904,6 +983,24 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   error text (`docs/decisions/005-the-largest-request-the-bounds-allow.md`).
 - **Requirement:** PRD-C17.
 
+### An order by a column of the rows around a subquery fails on SQLite 3.46.1
+
+- **What you see:** `no such column: ...` where a subquery's own `ORDER BY` names a column of the statement around it.
+  In a `DjangoTable` that is a `Subquery()` over a QuerySet ordered by what it holds of an `OuterRef()`, as
+  `tags.alias(owner=OuterRef('owner__name')).order_by(Case(When(name=F('owner'), then=1), default=2), 'id')`, or by SQL text
+  that names a table of the QuerySet around it. No row is shown. Django alone, and the statement below alone, fail in the same way. SQLite 3.46.1 is what Python has on Debian 13, on Ubuntu 26.04 and in the
+  image `python:3.14`; 3.53.1 answers. The versions between them were not tried.
+- **Example:** `SELECT (SELECT t.name FROM tags AS t ORDER BY t.name = docs.title LIMIT 1) FROM docs`.
+- **What to do:** compare with the outer column in a `filter()` instead of the order. For the first name of the example,
+  the tag named like the owner, else the first tag:
+  `Coalesce(Subquery(tags.filter(name=OuterRef('owner__name')).values('name')[:1]),
+  Subquery(tags.order_by('id').values('name')[:1]))`. Or use a Python with a newer SQLite, such as uv's own.
+  `sqlite3.sqlite_version` tells the version.
+- **How it is known:** RUN 2026-12-27 (UTC) on SQLite 3.46.1 and 3.53.1, with this library, 2.8.1 and Django alone, the
+  way round on 3.46.1; pinned by
+  `test_sql_text_of_a_subquery_reads_the_joins_of_the_queryset_around_it` on both.
+- **Requirement:** PRD-J1.
+
 ### A stored value that is no vector fails a search by meaning with sqlite-vec's own error
 
 - **What you see:** a search by meaning on SQLite fails as an `OperationalError` (which SQLAlchemy wraps) whenever the
@@ -1129,6 +1226,17 @@ unless an entry says otherwise.
   limit or a condition of your own write `CASE WHEN (t = 2 OR o = 1) THEN 1 ELSE 0 END = 0`, which holds for false too.
 - **How it is known:** MEASURED 2026-12-24 on Oracle AI Database 26ai Free 23.26.4, in plain SQL without the library.
 
+### `a = NOT b AND c` is `a = NOT (b AND c)` on Oracle
+
+- **What you see:** Oracle 23 takes all that an `AND` joins into a `NOT` that stands behind a comparison, so
+  `visible = NOT hidden AND tenant = 1` shows rows of other tenants. SQLAlchemy 2.1 writes that for
+  `and_(docs.c.visible == not_(docs.c.hidden), docs.c.tenant == 1)`; an `OR` behind it is taken in too. The library refuses
+  it in a limit where it can see it.
+- **What to do:** compare with `!=`, `docs.c.visible != docs.c.hidden`, or put the `NOT` in parentheses.
+- **How it is known:** MEASURED 2026-12-25 on Oracle AI Database 26ai Free 23.26.4, with SQLAlchemy 2.1.10 alone too; `tests/test_limits_sql.py`
+  holds it in CI's `oracle` job.
+- **Requirement:** PRD-F31.
+
 ### A number an Oracle `NUMBER` cannot hold is refused
 
 - **What you see:** a `NUMBER`, which Oracle's `FLOAT` is too, holds no size of 1e126 or more, none nearer to zero than
@@ -1165,14 +1273,32 @@ unless an entry says otherwise.
   the refusal is pinned by the walk of `tests/test_sql_ranked.py`, which refuses a bare `Numeric` on every database.
 - **Requirement:** PRD-F48.
 
-### A `BLOB` column takes no exact match and no search
+### A `BLOB` column takes no exact match and no order
 
-- **What you see:** Oracle compares no `BLOB` with `=` and casts none to text (`ORA-00932`), so an exact match on a
-  `LargeBinary` column, and a search over it, fail the query and raise. Other databases compare a binary column with
-  the UTF-8 bytes of the value (PRD-F9).
-- **What to do:** declare such a column `searchable=False`.
-- **How it is known:** INFERRED from the SQL the library writes for Oracle (`col = :p`, and `CAST(col AS VARCHAR2(...))`
-  for a search); not run on a server.
+- **What you see:** Oracle neither compares a `BLOB` with `=` nor sorts by one, so an exact match on a `LargeBinary`
+  column and a click on its header fail the query and raise (`ORA-22848`, `ORA-22849`). Other databases compare a
+  binary column with the UTF-8 bytes of the value (PRD-F9).
+- **What to do:** declare such a column `searchable=False, orderable=False`.
+- **How it is known:** RUN 2026-12-27 on Oracle 23, where a search over the column's text is answered; an older one may
+  refuse that too (`ORA-00932`, not run).
+- **Requirement:** PRD-F9.
+
+### A long text (`CLOB`) takes no exact match, no order and no list
+
+- **What you see:** SQLAlchemy creates a `Text` or `UnicodeText` column as a `CLOB`, which Oracle neither compares with
+  `=` nor sorts nor groups by. So `=`, `!=`, a list, a pane, `options=True` and a click on the header fail the query and
+  raise (`ORA-22848`, `ORA-22849`). The search box, `contains`, `starts`, `ends`, their opposites and "empty" work.
+- **What to do:** store a text of up to 4,000 bytes in a `String(n)` column. For a longer one declare
+  `orderable=False`, give it no `options=True`, and offer only the search box and `contains`; or declare an expression
+  over it, which can do all of it on its first 1,000 characters (an emoji counts as two):
+
+  ```python
+  start = func.dbms_lob.substr(docs.c.body, 1000, type_=String)
+  rows = select(docs.c.id, start.label('body')).subquery()
+  table = SQLTable(rows, [Column('id'), Column('body', options=True)])
+  ```
+
+- **How it is known:** RUN 2026-12-27 on Oracle 23.
 - **Requirement:** PRD-F9.
 
 ### An aware value is written without its offset
@@ -1183,7 +1309,7 @@ unless an entry says otherwise.
   `TIMESTAMP WITH TIME ZONE` (SQLAlchemy's `oracle.TIMESTAMP(timezone=True)`) stores an offset, but the one Oracle
   gives the written wall time is the session's: 23:59 UTC written from a session at -10:00 is stored as 23:59 -10:00.
   Such a column is matched by its UTC day (`SYS_EXTRACT_UTC`), as on PostgreSQL, so the app writes UTC under a UTC
-  session, or writes the offset in SQL (`FROM_TZ`). The library's own day bounds are given UTC with `FROM_TZ`, so a
+  session (`ALTER SESSION SET time_zone = '+00:00'`; python-oracledb refuses the name `'UTC'`, `DPY-3022`), or writes the offset in SQL (`FROM_TZ`). The library's own day bounds are given UTC with `FROM_TZ`, so a
   filter compares the instant the column stores. Rows come back as naive datetimes.
 - **Example:** `Column('seen', DateTime(timezone=True).with_variant(oracle.TIMESTAMP(timezone=True), 'oracle'))`
   keeps an offset on Oracle and the generic type elsewhere; the tests write their UTC times and then set the offset
@@ -1382,6 +1508,15 @@ documents = SQLTable(documents_table, [Column('id'), Column('title')], full_text
 
 ## Every SQL database
 
+### A list of pairs as a limit fails beside pane counts on an old SQLAlchemy 2.0
+
+- **What you see:** with `base_filter` or `scope` a `tuple_(a, b).in_([(1, 1), (2, 0)])`, a request with SearchPanes'
+  `cascade` or `viewTotal` raises SQLAlchemy's `StatementError`: a statement that holds such a list twice fails there,
+  also without this library. No row is shown. Update SQLAlchemy, or write
+  `or_(and_(a == 1, b == 1), and_(a == 2, b == 0))`.
+- **How it is known:** MEASURED 2026-12-25 on SQLite: 2.0.45 fails, 2.0.59 and 2.1.10 answer.
+- **Requirement:** PRD-F31.
+
 ### What a database folds beyond ASCII letters and accents
 
 - **What you see:** the library asks the database to ignore case and adds no folding or collation of its own, so what
@@ -1470,37 +1605,127 @@ This is a limit of the databases, not of the library: the library sends the numb
   (<https://dev.mysql.com/doc/refman/8.4/en/numeric-type-syntax.html>, fetched 2026-11-24).
 - **Requirement:** PRD-F25.
 
+### MariaDB reads a standard deviation or a variance as missing where it is not
+
+This is a fault of the database, with plain SQL too.
+
+- **What you see:** on a source that groups a join and shows `STDDEV`, `STDDEV_SAMP` or `VARIANCE` of the joined rows (a
+  `DjangoTable` with an annotation of `StdDev` or `Variance`), a filter for empty or not empty finds wrong rows: MariaDB
+  answers `IS NULL` for the bare function wrongly. The cells are right, and so are averages, sums, the least and the
+  greatest.
+- **What to do:** add 0 to the function in your source (`STDDEV(l.q) + 0`), for which MariaDB counts rightly.
+- **Example:** 400 orders, of which 165 have no line: `SELECT count(*) FROM (... STDDEV_POP(l.q) s ... GROUP BY o.id) t
+  WHERE s IS NULL` gives 0 on MariaDB 12.3.3 and `HAVING STDDEV_POP(l.q) IS NULL` all 400; with `+ 0` it is 165.
+- **How it is known:** MEASURED 2026-12-27 with PyMySQL alone. MySQL 8.4 was right in a run through Django.
+- **Requirement:** PRD-F26.
+
 ### An interval is searched by each engine's own text of it
 
 - **What you see:** an interval column (SQLAlchemy's `Interval`, PostgreSQL's `INTERVAL`) is a string (PRD-D8), and a
   search matches the text the database casts it to. PostgreSQL stores an interval and writes it as `1 day 02:00:00`;
   the other databases have no interval type, so SQLAlchemy stores the date-time that far after 1970-01-01, and its
-  text is matched: `1970` finds every row there. On PostgreSQL, an exact match (`=`) with a text that is not an
-  interval is sent to the database, which may refuse it. Declare the column `searchable=False` if a
+  text is matched: `1970` finds every row there. An exact match (`=`, `!=`, a list entry, a pane selection) compares
+  the same text, so on PostgreSQL `1 day` finds the rows shown as that there, and a text that is no interval none.
+  Declare the column `searchable=False` if a
   search on it would mislead, or declare an expression that yields a number from it, such as its seconds, as `number`.
 - **Example:** an `Interval` column holding 1 day 2 hours is matched as `1970-01-02 02:00:00.000000` on SQLite, so
   the global search `1970` finds it, and as `1 day 02:00:00` on PostgreSQL, where it does not.
 - **How it is known:** RUN 2026-11-30 on SQLite 3.53.1 (`1970` finds every row); that every database answers a global
   search and `contains` without failing is pinned by `tests/test_sql.py`
   (`test_an_interval_column_declared_a_string_or_a_boolean_or_undeclared_answers_as_a_string`), which every SQL job of
-  CI runs. The texts on PostgreSQL, MySQL and SQL Server, and the refusal of `=`, are INFERRED.
+  CI runs. The exact matches on PostgreSQL are RUN 2026-12-26, through psycopg and asyncpg. The texts on MySQL and SQL
+  Server are INFERRED.
 - **Requirement:** PRD-D8, PRD-D22.
 
-### A fraction on a `TypeDecorator` over an integer is compared as a float
+### A number on a type of your own over a `Numeric` may be rounded on its way
 
-This is a limit of the library: such a type converts what it is given, and a number with a fraction has no whole
-number to give it.
+- **What you see:** on a column whose SQLAlchemy type is a `TypeDecorator` over a `Numeric`, a filter's number goes
+  through your type and, through asyncpg, to the places of the column, as SQLAlchemy sends it. So on two places
+  `= 1.255` finds 1.26 and `> 1.255` misses it, with asyncpg or with a type that rounds. A number of no more places than
+  the column holds is right, and so is every number on a plain `Numeric` column.
+- **What to do:** nothing where users write amounts as the table shows them. Else build the table on a source that reads
+  the column as a plain one; its cells are then the stored decimals, without your type:
 
-- **What you see:** a number with a fraction (`> 7.5`) on a column whose SQLAlchemy type is a `TypeDecorator` over an
-  integer is compared as a float, without the decorator's conversion. Bound as the decorator's type, psycopg 3 and
-  asyncpg would cast it to the impl's `INTEGER`, which rounds it (`> 7.5` would miss 8).
-- **Example:** a decorator over `Integer` holding 8: `> 7.5` finds it, `= 7.5` finds nothing. A number too small for a
-  float is compared as 0 there (PRD-F25's nearest float): on a row holding 0, `< 1e-400` finds nothing, though 0 is
-  smaller, and `< 1e-300` finds it (RUN 2026-11-30 on SQLite 3.53.1).
-- **How it is known:** MEASURED 2026-11-24 as a compile (SQLAlchemy 2.1.9, psycopg 3.3.9 and asyncpg 0.32.0, the
-  versions locked at the time): psycopg 3 renders `col > %(p)s::INTEGER` and asyncpg `col > $1::INTEGER` for the
-  decorator's own bind, and no cast for a float bound as `Float`; the rounding of PostgreSQL's cast is INFERRED, and
-  CI's psycopg 3 leg shows it (`tests/test_sql.py`,
+  ```python
+  price = type_coerce(items.c.price, Numeric(12, 2)).label('price')
+  rows = select(items.c.id, price).subquery()
+  table = SQLTable(rows, [Column('id'), Column('price')])
+  ```
+
+- **How it is known:** `tests/test_types_of_the_app.py` runs this source on every database
+  (`test_a_decimal_read_as_a_plain_one_is_compared_with_every_place`). The rounding is RUN 2026-12-27 on PostgreSQL 18
+  through asyncpg.
+- **Requirement:** PRD-F25.
+
+### A type of your own that shows another value than it takes
+
+- **What you see:** on a column whose SQLAlchemy type is a `TypeDecorator`, the library gives the type the text that a
+  user picks or writes, which is the one that the table shows. A yes/no type over a text that stores `'Y' if value else
+  'N'` takes the text `false` for true, so a pick of `false` in a pane, `= false` and `!= false` find the wrong rows, without an
+  error. A type that gives members of a plain `enum.Enum` fails every request with `options=True` once two values are listed
+  (`TypeError`, as members have no order), and every filter, as it is given a text. An integer that the type shows as a
+  word is listed as that word, and a pick of it is answered `invalid_number`.
+- **What to do:** let `process_bind_param` take the text that the table shows:
+
+  ```python
+  class YesNo(TypeDecorator):
+      impl = String(1)
+      cache_ok = True
+
+      def process_bind_param(self, value, dialect):
+          return None if value is None else 'Y' if value in (True, 'true') else 'N'
+
+      def process_result_value(self, value, dialect):
+          return None if value is None else value == 'Y'
+  ```
+
+  For an enum use members that are texts (`enum.StrEnum`) and give `Color(value).value`, or SQLAlchemy's own type,
+  `Enum(Color, native_enum=False, values_callable=lambda kind: [member.value for member in kind])`. For an integer shown as a
+  word leave `options=True` out.
+- **How it is known:** `tests/test_types_of_the_app.py` runs both ways on every database, and holds the wrong answer as
+  today's result.
+- **Requirement:** PRD-R8.
+
+### A day on a type of your own over a `DateTime`
+
+- **What you see:** on a column whose SQLAlchemy type is a `TypeDecorator` over a `DateTime` without a time zone, as one
+  that takes moments with a zone and stores UTC, the type is given the day's midnight without a zone and says which
+  moment that is: one that takes it for Berlin's time gives Berlin's day. For a type that raises for a moment without a
+  zone, as `TZDateTime` of SQLAlchemy's guide, a day begins at the midnight that is stored: with a type that stores UTC
+  it is the UTC day, also where the table shows the moment in another zone.
+- **What the library cannot tell:** a type that calls `astimezone()` on a moment without a zone reads it in the zone of
+  the process, so on a server whose zone is not UTC the day is moved by it. Let such a type raise for a moment without
+  a zone, or take it for UTC (`value.replace(tzinfo=UTC)`), or run the process in UTC.
+  And a type that leaves the zone on the value it gives to a column without one: PostgreSQL compares that in the zone of
+  the session. Take it off (`.replace(tzinfo=None)`).
+  The search box and a column search read the stored text, so there a day is always the one stored.
+- **How it is known:** `tests/test_types_of_the_app.py`, on every database.
+- **Requirement:** PRD-F21.
+
+### A fraction on a type of your own over an integer
+
+- **What you see:** on a column whose SQLAlchemy type is a `TypeDecorator` over an integer that converts what it is
+  given (`process_bind_param`), as an amount kept as whole cents, a filter for a number means what the table shows:
+  `= 1.25` finds the row of 125 cents, `> 1.255` begins at 126, and `= 1.255` finds nothing, whether your type rounds or
+  cuts it. The library asks the type what it stores for the number, or for the float next to it where the type takes no
+  `Decimal`, and reads that back with `process_result_value`. The type must keep the order: the greater number stored
+  for the greater one. A number that it does not take is answered `invalid_filter`, one whose stored number the column
+  cannot hold `invalid_number`.
+- **What the library cannot tell:** where the type has no `process_result_value`, or makes a text of the number, as
+  `$1.25`, what it stores is taken as it is. So `= 1.255` finds the cent it is rounded to, and with a type that keeps
+  every number within 0 and 100 `= 150` finds 100. Give such a type a `process_result_value`. Where the type shows several stored numbers as one, as seconds in whole minutes,
+  `= 1` finds the one that it stores for 1, not all that show 1: filter by an expression in SQL instead.
+  And where another program stored a number that your type would not write, as 110 cents beside a type that writes whole
+  units only, a filter for a number near it (`< 1.15`) may leave that row out.
+  Where the type writes SQL of its own (`bind_expression`), a fraction is compared with the stored number as a float,
+  which is right only if that SQL keeps the number.
+- **Example:** a decorator over `Integer` that converts nothing and holds 8: `> 7.5` finds it, `= 7.5` finds nothing. A
+  number too small for a float is compared as 0 there (PRD-F25's nearest float): on a row holding 0, `< 1e-400` finds
+  nothing, though 0 is smaller, and `< 1e-300` finds it (RUN 2026-11-30 on SQLite 3.53.1).
+- **How it is known:** `tests/test_types_of_the_app.py` runs the cents on every database. MEASURED 2026-11-24 as a
+  compile (SQLAlchemy 2.1.9, psycopg 3.3.9 and asyncpg 0.32.0, the versions locked at the time): psycopg 3 renders
+  `col > %(p)s::INTEGER` and asyncpg `col > $1::INTEGER` for the decorator's own bind, which rounds 7.5 to 8, and no
+  cast for a float bound as `Float` (`tests/test_sql.py`,
   `test_a_fraction_on_a_converting_integer_type_is_compared_as_a_float`).
 - **Requirement:** PRD-F25.
 
@@ -1638,11 +1863,29 @@ values, and it sees nothing else.
   by `test_the_cluster_reads_a_bool_of_an_empty_should_as_every_document` (`tests/test_opensearch_live.py`).
 - **Requirement:** PRD-F31.
 
+### OpenSearch sorts a `scaled_float` field wrongly, and the library asks for the scores too
+
+- **What you see:** nothing: the rows are right. A search of your own that sorts by a `scaled_float`, as a price, can
+  answer the wrong documents without an error, mostly from the greatest down
+  ([OpenSearch issue 17833](https://github.com/opensearch-project/OpenSearch/issues/17833)). With
+  `"track_scores": true` the server leaves out the shortcut that goes wrong. The library sends it for a page sorted
+  first by a column declared `number='scaled_float'`, and by a number column that declares no kind, as its field may be
+  one. Up to 2.8.2 it did not. On a million documents it cost some 3 ms; declare `number=` as the field is mapped, and
+  no other kind pays it.
+- **Example:** 600 documents with prices from 0 to 1000, sorted by the price from the greatest down.
+- **How it is known:** MEASURED 2026-12-28 on OpenSearch 3.10.0 and 2.19.7, without the library too: of 200 sets of
+  documents 177 and 186 were wrong in first place, none in second place and none with the scores; Elasticsearch 9.5.7
+  and 8.19.26 answer right. Run by `test_a_page_sorted_by_a_scaled_float_field_holds_the_rows_of_that_order`
+  (`tests/test_opensearch_live.py`).
+- **Requirement:** PRD-O3.
+
 ### A page sorted by a `date_nanos` field is ordered to the millisecond
 
 - **What you see:** two documents within one millisecond come in the order of the `unique_key`. The library asks for every date column in milliseconds, since OpenSearch never answers a page sorted by a `date_nanos` field
   that ends on a document without a value: the client's timeout ends it.
-- A filter on a day before 1970 or after 2262, which a `date_nanos` field cannot hold, raises the engine's 400.
+- A filter on a day before 1970 or after 2262, which a `date_nanos` field cannot hold, is answered `invalid_date`. Over
+  a pattern or an alias of which one index maps the field as `date` and another as `date_nanos`, it raises
+  `PartialResultError`: map the field alike.
 - **Example:** six documents, one with a date, `length` 3, sorted by the date.
 - **How it is known:** MEASURED 2026-12-24 on OpenSearch 3.10.0; Elasticsearch 9.5.7 answers either way. Run by
   `test_a_page_sorted_by_a_date_nanos_field_ends_on_a_document_without_one` (`tests/test_opensearch_live.py`).
@@ -1884,6 +2127,16 @@ values, and it sees nothing else.
   (`test_a_key_an_index_does_not_map_fails_every_search`, and the order on the other fields in
   `test_an_order_on_a_field_an_index_does_not_map_puts_its_documents_with_those_without_a_value`).
 - **Requirement:** PRD-O2, PRD-O3.
+
+### The lowest number of a `long` or an `unsigned_long` field sorts among the missing values
+
+- **What you see:** on a column declared `number='unsigned_long'` the rows with 0 stand among the rows without a value,
+  and on a `long` field those with -9223372036854775808. Both engines sort a missing value as the lowest number of the
+  field's type. An `integer` field is asked for as a `long`, whose lowest number it cannot hold, so it is not hit.
+- **What to do:** where 0 is a value that matters, map the field as a `long` if its numbers fit.
+- **How it is known:** RUN 2026-12-27 on OpenSearch 3.10.0 and Elasticsearch 9.5.7 with an `unsigned_long` field of 0, 1,
+  2^63 and 2^64 - 1 beside documents without one.
+- **Requirement:** PRD-O2.
 
 ### A field of several values sorts by another value in each direction
 
@@ -2565,6 +2818,15 @@ declared. CI's `mongodb` job runs `tests/test_mongodb_live.py` and `tests/test_r
 and 8.0.40; the measurements below are of those releases, MEASURED 2026-12-17 (on dtb-vm with PyMongo 4.20.3, then
 in CI) unless an entry says otherwise.
 
+### An order by 32 columns or more is refused
+
+- **What you see:** MongoDB sorts by at most 32 fields, and the unique key is one of them. A request that orders by 32
+  columns or more of a table is answered with `request_too_large`, where MongoDB raises "too many compound keys".
+  DataTables sends so many only where a user adds each column to the order; set `orderable=False` on
+  columns nobody sorts by.
+- **How it is known:** MEASURED 2026-12-25 on 8.0.40: 31 columns are answered, 32 are not.
+- **Requirement:** PRD-C17.
+
 ### A search folds letters by simple case folding
 
 - **What you see:** a substring search and an exact match ignore case through the regular expression's `i` option,
@@ -2841,7 +3103,8 @@ in CI) unless an entry says otherwise.
 
 - **What you see:** the library's own limit: a slow query runs until the engine answers, unless the engine or the
   driver is set to stop it. When it is stopped, `fetch` raises (it is not a user error). How a page answers that is in
-  [usage.md](usage.md#slow-queries-and-timeouts).
+  [usage.md](usage.md#slow-queries-and-timeouts). A setting of the server's does not end the wait on a network that is
+  dead: [what to add for each driver](usage.md#a-route-that-strangers-can-reach).
 
   | Engine | Setting | Unit | When it fires |
   |---|---|---|---|
@@ -2888,6 +3151,8 @@ in CI) unless an entry says otherwise.
   | 320 words of a letter or two over 3 columns | 11 s | 38 s | 53 s | 0.3 s | 0.6 s |
   | the same, each negated | 31 s | over 50 s | 71 s | refused | over 50 s |
   | 192 values of 255 characters | 0.3 s | 1.4 s | 0.8 s | 36 s | 49 s |
+
+  With option lists it needs far fewer rows, as each list is counted by a query of its own: 16 words over 59 columns with `cascade` and 50 lists, a request of 7 KB, took MongoDB 48 s on 20,000 documents and SQLite 7 s on 2,000 rows.
 
 - **What to do:** where people you do not trust reach the table, set the engine's time limit (the table above) and limit the requests of one user in your proxy or app. A time limit for a statement stops each of a request's statements, of which
   an answer with option lists has a few for each listed column.

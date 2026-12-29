@@ -59,6 +59,10 @@ def request_data(request: HttpRequest) -> dict[str, Any] | QueryDict:
     return data if isinstance(data, dict) else request.POST
 ```
 
+A form that is posted as `multipart/form-data` fails in this view with Django's `RawPostDataException` where the CSRF
+middleware has read it before. DataTables posts `application/x-www-form-urlencoded`, which works; keep that for a request
+of your own.
+
 Install the extra (`pip install 'datatables-backend[django]'`, Django 5.2 or later), route the view in `urls.py` as any other, for
 example `path('users/table', users_table_view)`, and point a DataTable at it as the
 [README's quickstart](../README.md#quickstart) does.
@@ -76,7 +80,7 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   QuerySet's own `filter()` and its manager's included: above 10,000 matching rows a filtered request then takes the filter's rows
   among the 1,000 nearest of the model's table, or every matching one, and a page is not filled with wrong rows
   ([the entry](databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows)). Under a forward path, an
-  annotation, a `distinct()` or grouped QuerySet, a `nearest_child_filter`, or without an index over the whole table, every matching row is
+  annotation, a `distinct()` QuerySet, an aggregate in the table's `annotations`, a `nearest_child_filter`, or without an index over the whole table, every matching row is
   measured, up to 500,000. A QuerySet whose SQL joins another table by an inner join (a column across a foreign key that is not
   null, a multi-table subclass) and one whose vector is across a relation count as filtered without a `filter()` too; `max_exact_rows=10_000`
   has the index answer every request above it.
@@ -129,12 +133,13 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   `.distinct()`, or filter by the keys: `filter(pk__in=Tag.objects.filter(name='x').values('book'))`, whose `values()` names the field that leads to this model
   (without it the tags' own keys are compared). An `Exists()` does the same only where it compares with
   the outer row, `Exists(Tag.objects.filter(book=OuterRef('pk'), name='x'))`; without `OuterRef` it holds for every row or for none, and nothing refuses it. A QuerySet grouped by an aggregate
-  (`annotate(n=Count('tags')).filter(n__gt=0)`) gives each row once and is answered as it is. The QuerySet only selects
+  (`annotate(n=Count('tags')).filter(n__gt=0)`) gives each row once and is answered as it is, also where an annotation of
+  its own makes the groups smaller (`annotate(tag=F('tags__name'), n=Count('tags'))` counts within each tag, as in Django). Its keys are read first, in a subquery. A filter on a window function joined by `|` to another fails in Django (`NotImplementedError`) where the table's `annotations` aggregate. The QuerySet only selects
   the rows: an aggregate in the table's `annotations` counts each row's own related values, whatever relation the
   QuerySet filters across, and a `distinct('author')` QuerySet (PostgreSQL's `DISTINCT ON`) answers the row its
   `order_by` picks. A window function in `annotations` beside a filter on another one numbers the rows before that filter, as Django does, so its numbers can have gaps. A model
   with a `CompositePrimaryKey` is refused: the table needs a key of one column. In both cases, and for `.distinct()` on such a join beside a window function, in a filter or in the
-  table's `annotations`, the table reads the model's rows whose keys the QuerySet selects (`pk__in`): a window function in the table's `annotations` counts those rows alone, and an annotation there cannot refer to one the
+  table's `annotations`, the table reads the model's rows whose keys the QuerySet selects (`pk__in`): there, other than beside a filter on a window function alone, a window function in the table's `annotations` counts the selected rows alone, without gaps, and an annotation there cannot refer to one the
   model's manager adds: write that one out in `annotations` too. SQL text in `annotations`
   (`RawSQL`) may name the columns of the model's own table alone: which relation another table's name means there depends on the joins of each request's QuerySet.
 - **The connection.** Every statement runs through Django's own cursor on the QuerySet's database (`using()`
@@ -183,6 +188,8 @@ mistake in its declaration, and when a request is answered for one in the QueryS
 - When a request is answered:
   - an argument that is no QuerySet (`TypeError`), or a QuerySet of another model;
   - a sliced, combined or `values()` QuerySet, and one that joins over a many-valued relation without `.distinct()`;
+  - on MariaDB, a QuerySet that filters on an aggregate and has a window function too: MariaDB 12.3 can leave that filter out, in Django alone too. Filter by the keys, `pk__in=[row.pk for row in counted]`;
+  - a QuerySet with SQL text or an aggregate whose own `annotate()` or `extra(select=...)` names a column `col1`, `col2` and so on, as Django does itself: give it another name;
   - a database other than SQLite, PostgreSQL, MySQL and MariaDB: answer the table from SQLAlchemy as below.
 
 ## Limits
@@ -193,11 +200,12 @@ mistake in its declaration, and when a request is answered for one in the QueryS
 - **Values as the database holds them.** Rows skip Django's converters (`from_db_value`), which is why such fields are
   refused. On SQLite, MySQL and MariaDB a datetime comes back naive, in UTC, as `SQLTable` gives it, where the ORM
   gives it aware; on PostgreSQL it is aware when `USE_TZ` is true.
+- **A QuerySet with an `order_by()` over a many-valued relation** is refused, as one that repeats rows, once Django has run it or written its SQL (`list(rows)`, `str(rows.query)`): pass `rows.order_by()`, as the request orders the rows.
 - **The primary key breaks ties.** Every order ends on the model's primary key, or on `unique_key`. A model whose
   primary key is not unique in its rows (an unmanaged model over a view) is not supported: declare a `unique_key`
   whose values are.
-- **The caches.** A shared `TotalCache` or `OptionsCache` tells two databases apart by the alias's settings (its
-  engine, host, port, name, user and options). Where the same settings see other rows from one request to the next (a
+- **The caches.** A `cache_namespace` names one database for each alias, so two aliases share nothing. While an `execute_wrapper` is on the connection nothing is kept in a cache, as it may add a condition to each statement. A shared `TotalCache` or `OptionsCache` tells two databases apart by the alias's settings (its
+  engine, host, port, name, user and options; never its password). Processes share under a `cache_namespace` while its `OPTIONS` hold plain settings, as `sslmode`, `charset` or `isolation_level`; with another, as an `init_command`, which may hold a secret, and with a database in memory each process keeps its own. Where the same settings see other rows from one request to the next (a
   schema search path or row-level-security variables set per request), give each such scope a cache of its own, as
   [the usage guide](usage.md) says for `SQLTable`.
 

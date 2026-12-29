@@ -19,13 +19,20 @@ from contextlib import AbstractContextManager
 from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import replace
+from datetime import UTC
+from datetime import date
+from datetime import datetime
 from functools import partial
+from importlib import import_module
 from itertools import product
+import json
 import os
+from platform import python_version_tuple
 import sqlite3
 from typing import Any
 from typing import Literal
 from typing import NamedTuple
+from typing import override
 
 from hypothesis import assume
 from hypothesis import example
@@ -39,6 +46,7 @@ from sqlalchemy import Column as SQLColumn
 from sqlalchemy import ColumnElement
 from sqlalchemy import Connection
 from sqlalchemy import Date
+from sqlalchemy import DateTime
 from sqlalchemy import Engine
 from sqlalchemy import Integer
 from sqlalchemy import LargeBinary
@@ -49,6 +57,7 @@ from sqlalchemy import TextClause
 from sqlalchemy import and_
 from sqlalchemy import bindparam
 from sqlalchemy import case
+from sqlalchemy import cast
 from sqlalchemy import create_engine
 from sqlalchemy import event as sql_event
 from sqlalchemy import exists
@@ -63,14 +72,20 @@ from sqlalchemy import text
 from sqlalchemy import true
 from sqlalchemy import tuple_
 from sqlalchemy import type_coerce
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import Session
 from sqlalchemy.orm import aliased
 from sqlalchemy.orm import foreign
 from sqlalchemy.orm import registry
 from sqlalchemy.orm import relationship
+from sqlalchemy.orm import with_loader_criteria
+from sqlalchemy.sql.elements import Grouping
 from sqlalchemy.sql.functions import FunctionElement
 
 from datatables_backend import Column
+from datatables_backend import DTResponse
 from datatables_backend import FullTextSearch
 from datatables_backend import OptionsCache
 from datatables_backend import SchemaError
@@ -546,8 +561,19 @@ NAMED: dict[str, Any] = {
 }  # fmt: skip
 
 
+def left_alone(limit: Limit | None) -> Limit | None:
+    """What SQLAlchemy makes of ``limit``: one condition without parentheses where only it stays beside `true()` in an
+    `and_()`, or beside `false()` in an `or_()`."""
+    if limit is None or isinstance(limit, str):
+        return limit
+    parts: Any = [left_alone(each) for each in limit[1:]]
+    stay = [each for each in parts if each != {'and': 'true', 'or': 'false'}.get(limit[0])]
+    return stay[0] if limit[0] != 'not' and len(stay) == 1 else (limit[0], *parts)
+
+
 def opens(limit: Limit | None) -> bool:
-    """Whether ``limit`` holds an OR in text beside another condition, or in a `not_()`."""
+    """Whether ``limit``, as SQLAlchemy writes it, holds an OR in text beside another condition, or in a `not_()`."""
+    limit = left_alone(limit)
     if limit is None or isinstance(limit, str):
         return limit in OPEN_INSIDE
     wide = OPEN | ({'a type'} if limit[0] == 'not' else set[str]())  # which an `and_()` puts in parentheses itself
@@ -575,10 +601,19 @@ ON_SQLITE = not SQL_URLS[0]
 #: SQLAlchemy 2.0 raises an AssertionError for a list of pairs that a statement holds twice, as that of the counted
 #: lists holds each limit; tests/test_limits_alone.py has the kind there too, where a list is not counted
 _TWICE_ONLY_ON_2_1 = {'a pair in a list'} if sqlalchemy.__version__.startswith('2.0.') else set[str]()
+#: SQL text and constructs of the app's typed as a Boolean: SQL Server has none, nor has Oracle for SQLAlchemy 2.0, which
+#: then writes `= 1` behind them,
+#: `(a OR b = 1)`, which is an error there with this library or without (docs/databases.md)
+_OF_A_BOOLEAN = (
+    {'a literal column', 'a literal column with a label', 'a literal column with a type', 'an own construct'}
+    if SQL_URLS[0].startswith('mssql')
+    or (SQL_URLS[0].startswith('oracle') and sqlalchemy.__version__.startswith('2.0.'))
+    else set[str]()
+)
 KINDS: Kinds = {
     name: kind
     for name, kind in ({**PORTABLE, **OF_SQLITE} if ON_SQLITE else PORTABLE).items()
-    if name not in _TWICE_ONLY_ON_2_1
+    if name not in _TWICE_ONLY_ON_2_1 | _OF_A_BOOLEAN
 }
 
 
@@ -986,10 +1021,15 @@ FAULTS = {
     'text inside a limit': Case(
         UNFILTERED, SEEDS, 'table', None, (('and', 'text with an or', 'a boolean'), ('not', 'a literal column'))
     ),
+    'a condition left alone in an or': Case(
+        UNFILTERED, SEEDS, 'table', None, ('tenant 1', ('not', ('or', 'false', 'a type')))
+    ),
     'one name in two limits': Case(
         UNFILTERED, SEEDS, 'subquery', 'a named value', ('the same name in text', 'a value by params')
     ),
 }
+for _name in [name for name, one in FAULTS.items() if any(repr(kind) in repr(one.scopes) for kind in _OF_A_BOOLEAN)]:
+    del FAULTS[_name]
 if ON_SQLITE:
     FAULTS['who asks'] = Case(SEARCHED, SEEDS, 'table', None, ('who asks', 'who asks'))
     FAULTS['who asks, in text'] = Case(SEARCHED, SEEDS, 'table', None, ('who asks, in text', 'who asks, in text'))
@@ -1096,6 +1136,203 @@ def test_a_wrapped_condition_with_an_or_ends_no_condition_around_it(leg: Leg, na
     refused_for_text(lambda: shown(leg, WRAPPED[name].write(lambda column: docs.c[column])))
 
 
+#: What an app may write around an `OR` or beside one, each a condition of the documents or a piece between two of them
+CONDITIONS = [
+    'tenant = 1', 'id > 5', 'owner = :case', 'owner = :end', 'id BETWEEN 4 AND 9', "s <> ')'", "s <> '('",
+    "s <> 'x OR y'", "s <> 'it''s'", "(s <> ')' AND id > 4)", "s NOT IN ('(', ')', '--', '/*', '*/')",
+]  # fmt: skip
+JOINING = [
+    ' OR ',
+    ' AND ',
+    '\nor\n',
+    ' /* ( */ OR ',
+    ' OR /* ) */ ',
+    ' -- (\n OR ',
+    " OR -- it's )\n ",
+    '\tOr ',
+    ' /*OR*/ AND ',
+]
+AROUND = ['{}', '{}', '({})', 'NOT ({})', 'CASE WHEN {} THEN 1 ELSE 0 END = 1', '(CASE WHEN {} THEN 1 ELSE 0 END) = 1']
+#: The same as one database alone reads it
+_BACKSLASHES = [r"s <> 'it\'s'", r"s <> 'a\'('", r"s <> 'a\')'", "id > 6 # it's (\n", 'id > 6 # )\n']
+OF_ONE = {
+    'mysql': _BACKSLASHES,
+    'mariadb': _BACKSLASHES,
+    'postgresql': [
+        "s <> $$it's ($$",
+        's <> $a$)$a$',
+        r"s <> E'it\'s ('",
+        'id > 6 /* /* */ ( */',
+        'id > 6 /* /* */ ) */',
+    ],
+    'duckdb': ["s <> $$it's ($$", 's <> $$)$$'],
+    'oracle': ["s <> q'[it's (]'", "s <> q'!)!'"],
+    'sqlite': ['"s" <> \'(\'', "`s` <> ')'", "[s] <> ')'"],
+    'mssql': ["[s] <> 'it''s'", '"s" <> \')\''],
+}
+
+
+@st.composite
+def _written_by_an_app(draw: st.DrawFn, conditions: list[str], depth: int = 2) -> str:
+    pieces = [
+        draw(_written_by_an_app(conditions, depth - 1))
+        if depth and draw(st.booleans())
+        else draw(st.sampled_from(conditions))
+        for _ in range(draw(st.integers(1, 3)))
+    ]
+    joined = pieces[0] + ''.join(draw(st.sampled_from(JOINING)) + piece for piece in pieces[1:])
+    return draw(st.sampled_from(AROUND)).format(joined)
+
+
+def test_an_or_in_sql_text_ends_no_condition_around_it(leg: Leg):
+    """PRD-F31: SQL text at random beside a condition, with quotes, comments, parentheses, `CASE` and names that some
+    database reads in another way. Catches rows that the condition leaves out, which a reader of the text let through four
+    times; the judge is the database, which reads the same text in parentheses. And catches text in one pair of
+    parentheses, as the message advises, answered wrongly."""
+    rows = store_of(UNFILTERED.rows, SEEDS)
+    with leg.engine.begin() as connection:
+        filled(connection, rows)
+    seen = {'answered': 0, 'answered with an or': 0, 'refused': 0}
+
+    @server_examples(300)
+    @given(_written_by_an_app(CONDITIONS + OF_ONE[leg.engine.dialect.name]))
+    def holds(sql: str) -> None:
+        values = {name: value for name, value in (('case', 1), ('end', 2)) if f':{name}' in sql}
+        beside = docs.c.id > 3
+        with leg.engine.connect() as connection:
+            alone = select(docs.c.id).where(text(f'({sql}\n)').bindparams(**values))
+            kept = sorted(key for key in connection.scalars(alone) if key > 3)
+        try:
+            answer = sorted(shown(leg, and_(text(sql).bindparams(**values), beside))[0])
+        except SchemaError as refused:
+            assert 'scope holds SQL text' in str(refused)
+            seen['refused'] += 1
+            return
+        assert answer == kept
+        seen['answered with an or' if ' or ' in ' '.join(sql.lower().split()) else 'answered'] += 1
+
+    holds()
+    assert min(seen.values()) >= 20, seen
+
+
+def _in_its_own_way(name: str) -> list[Any]:
+    """Conditions beside `tenant = 1` that a database reads as wider than the two, or SQLAlchemy writes so for it."""
+    crowded: Any = text('owner = 1 OR owner = 2')
+    reader: Any = Reader
+    added = with_loader_criteria(Reader, users.c.user_id == docs.c.owner)
+    kinds: list[Any] = [
+        docs.c.id.in_(select(docs.c.id).where(lambda: crowded, docs.c.owner > 0)),
+        select(docs.c.id).where(text('1 = 1 -- mine'), docs.c.owner > 0).limit(1).exists(),
+        docs.c.id.between(1, literal_column('5 OR tenant = 2')),
+        docs.c.id.op('= 1) OR (1 =')(1),
+        select(reader.realm).where(text('realm = 1 OR realm = 2')).options(added).exists(),
+        literal_column('owner = 1 AND tenant = 2', Boolean) == docs.c.b,
+    ]
+    if hasattr(sqlalchemy, 'tstring') and int(python_version_tuple()[1]) >= 14:  # which has `t'...'`
+        template = import_module('string.templatelib').Template('owner = 1 OR owner = 2')
+        kinds.append(sqlalchemy.tstring(template))
+    if name in ('mysql', 'mariadb'):
+        kinds.append(cast(crowded, Boolean))
+    if name == 'oracle':
+        kinds += [
+            text('tenant = 1dor owner = 1'),
+            text('tenant = (1\uff09 OR owner = 1'),
+            text('tenant = \uff081) OR owner = 1'),
+            text('b = NOT b'),
+            or_(docs.c.b == not_(docs.c.b), docs.c.owner == 1),
+            docs.c.b == type_coerce(not_(docs.c.b), Boolean),
+            docs.c.b == not_(docs.c.b),
+        ]
+    return kinds
+
+
+def test_what_ends_a_condition_in_another_way_is_refused(leg: Leg):
+    """PRD-F31: a lambda, a `tstring()`, a `cast()` that MySQL has not, a comment that takes in the next condition, and
+    what Oracle alone reads so. Catches each answered beside another condition, which showed another tenant's rows."""
+    for limit in _in_its_own_way(leg.engine.dialect.name):
+        with pytest.raises(SchemaError, match=r'^scope holds (SQL text|a lambda|a NOT)'):
+            shown(leg, and_(limit, docs.c.tenant == 1))
+
+
+def test_a_comment_at_the_end_is_told_from_one_in_a_quote(leg: Leg):
+    """PRD-F31: catches a limit refused for a `--` in a quoted value, and one answered whose comment, behind a sign that
+    databases read in different ways or without a blank, takes in what stands behind the limit."""
+    with leg.engine.begin() as connection:
+        filled(connection, store_of(UNFILTERED.rows, SEEDS))
+    assert shown(leg, text("s <> ' -- '")) == shown(leg, text("s <> 'nobody'"))
+    unsure = SQLTable(docs, [Column('id')], base_filter=text('id > 1 --2'))  # MySQL reads a sum, so it is built
+    if leg.engine.dialect.name in ('mysql', 'mariadb'):
+        assert shown(leg, text('id > 1 --2')) == shown(leg, text('id > 3'))
+        with pytest.raises(SchemaError, match='ends in a comment'):
+            shown(leg, text('id > 1 # mine'))
+    else:
+        with leg.engine.connect() as connection, pytest.raises(SchemaError, match='ends in a comment'):
+            unsure.fetch_sync(request('id'), connection)
+    for limit in (r"s <> 'a\' -- mine", "s <> 'a$' AND id > $1 -- mine"):
+        with pytest.raises(SchemaError, match='ends in a comment'):
+            shown(leg, text(limit))
+
+
+def test_a_not_behind_a_comparison_is_refused_on_oracle_alone(leg: Leg):
+    """PRD-F31: SQLite reads `b = NOT (...)` as it stands. Catches a right limit refused there."""
+    if leg.engine.dialect.name != 'sqlite':
+        pytest.skip('MySQL has no such form, and Oracle reads another')
+    with leg.engine.begin() as connection:
+        filled(connection, store_of(UNFILTERED.rows, SEEDS))
+    plain, inner = shown(leg, text('b = NOT (tenant = 2)'), text('b = (NOT (tenant = 2))'))
+    assert plain == inner != []
+
+
+def test_a_construct_that_a_later_sqlalchemy_brings_is_read_by_the_sql_it_gives(leg: Leg):
+    """PRD-F31: a class of SQLAlchemy's that the library does not know may hold SQL text of the app's, as `tstring()`
+    did when it came. Catches it taken for one that writes none, and shown beside another condition."""
+
+    class Later(ColumnElement[bool]):
+        __module__ = 'sqlalchemy.sql.later'
+        inherit_cache = True
+
+    @compiles(Later)
+    def _later(_element: Later, _compiler: Any, **_kw: Any) -> str:  # pyright: ignore[reportUnusedFunction]
+        return 'owner = 1 OR owner = 2'
+
+    with pytest.raises(SchemaError, match=r'^scope holds SQL text'):
+        shown(leg, and_(Later(), docs.c.tenant == 1))
+
+
+#: SQL texts whose `OR` stands outside every parenthesis, as some database reads them
+OUTSIDE = {
+    'behind a quote that a backslash may end': r"s <> '\') OR (1 = 1",
+    'an xor, which MySQL has': 'tenant = 1 XOR owner = 1',
+    'behind a pair': '(tenant = 1) OR owner = 1',
+    'behind a pair of full width, which Oracle reads': '\uff08tenant = 1\uff09 OR owner = 1',
+    'behind a parenthesis closed in full width': 'tenant = (1\uff09 OR owner = 1',
+}
+#: SQL texts that end no condition around them
+INSIDE = {
+    'an or in a pair of full width': '\uff08tenant = 1 OR owner = 1\uff09',
+    'a pair closed in full width': "(tenant = 1\uff09 AND s = 'a'",
+    'a pair around a quote with a backslash': r"(s <> 'a\b')",
+    'a comment ended by a line break': 'id > 1 -- mine\n',
+    'a comment over two lines': 'id > 1 /* this or\n that */',
+    'a name that ends in or behind a letter beyond ASCII': 'se\u00f1or = 1',
+    'such a name behind a quote with a backslash': "s <> 'a\\b' AND se\u00f1or = 1",
+}
+
+
+@pytest.mark.parametrize('sql', OUTSIDE.values(), ids=OUTSIDE)
+def test_an_or_outside_every_parenthesis_is_refused_when_the_table_is_built(sql: str):
+    """PRD-F31: catches the `OR` taken for one inside parentheses, a quote or a comment, and the rows that the other
+    conditions leave out shown."""
+    with pytest.raises(SchemaError, match='holds SQL text with an OR beside another condition'):
+        SQLTable(docs, [Column('id')], base_filter=and_(text(sql), docs.c.id > 0))
+
+
+@pytest.mark.parametrize('sql', INSIDE.values(), ids=INSIDE)
+def test_sql_text_that_ends_no_condition_is_taken(sql: str):
+    """PRD-F31: catches a right limit refused, so that the app cannot be built."""
+    SQLTable(docs, [Column('id')], base_filter=and_(text(sql), docs.c.id > 0))
+
+
 def test_a_value_given_by_a_callable_is_read_after_a_plain_one(leg: Leg):
     """PRD-F31: `bindparam('id', callable_=...)` limits as the value it gives, also where the same condition with a plain
     value was sent before. Catches SQLAlchemy's kept statement used for it: NULL is sent, and `is_distinct_from` shows
@@ -1108,3 +1345,206 @@ def test_a_value_given_by_a_callable_is_read_after_a_plain_one(leg: Leg):
         plain = docs.c.tenant.is_distinct_from(bindparam(name, 1))
         called = docs.c.tenant.is_distinct_from(bindparam(name, callable_=lambda: 1, type_=Integer))
         assert shown(leg, plain, called, plain) == [kept, kept, kept]
+    least = bindparam(None, callable_=lambda: 0, type_=Integer)  # one statement, the callable first here, then there
+    one = bindparam(None, callable_=lambda: 1, type_=Integer)
+    first = and_(docs.c.tenant.is_distinct_from(one), docs.c.id > 0)
+    second = and_(docs.c.tenant.is_distinct_from(1), docs.c.id > least)
+    assert shown(leg, first, second) == [kept, kept]
+
+
+#: The rows of `_open_ended`: the ended ones, and the open ones, which hold the last day
+PAST, LASTING = [1, 2], [3, 4]
+
+
+def _open_ended(session: Session, last: str) -> Table:
+    """A table whose open rows hold ``last`` as their last day: the plain day, as SQL, a migration or psycopg stores it, or
+    PostgreSQL's `infinity`, which asyncpg stores for Python's `date.max`."""
+    stamps = Table(
+        'dtb_test_stamps',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('until', Date),
+    )
+    stamps.create(session.connection())
+    session.execute(stamps.insert(), [{'id': key, 'until': date(2024, 3, key)} for key in (*PAST, *LASTING)])
+    if session.get_bind().dialect.name == 'postgresql':
+        written = text('UPDATE dtb_test_stamps SET until = CAST(CAST(:last AS VARCHAR) AS DATE) WHERE id > 2')
+        session.execute(written, {'last': last})  # as text: asyncpg would send the day itself as infinity
+    elif last == 'infinity':
+        pytest.skip('only PostgreSQL has the date infinity')
+    else:
+        session.execute(stamps.update().where(stamps.c.id > 2).values(until=date.max))
+    return stamps
+
+
+def _ids(response: DTResponse) -> list[Any]:
+    return [row['id'] for row in response.data]
+
+
+@pytest.mark.parametrize('last', ['9999-12-31', 'infinity'])
+@pytest.mark.parametrize('mode', ['sync', 'async'])
+async def test_a_limit_by_the_first_day_of_the_last_year_tells_open_rows_from_ended_ones(
+    session: Session, async_session: AsyncSession, last: str, mode: str
+):
+    """PRD-F31, as docs/usage.md advises: a limit that compares with 9999-01-01 hides the open rows, or the ended ones,
+    whichever way the last day is stored and through every driver, asyncpg among them, which sends 9999-12-31 itself as
+    `infinity`. Catches the guide's way around showing a row that the limit is to hide."""
+    if mode == 'sync':
+        stamps = _open_ended(session, last)
+    else:
+        stamps = await async_session.run_sync(partial(_open_ended, last=last))
+    shown, year = SQLTable(stamps, [Column('id')], unique_key='id'), date(9999, 1, 1)
+    for scope, expected in ((stamps.c.until < year, PAST), (stamps.c.until >= year, LASTING)):
+        if mode == 'sync':
+            response = shown.fetch_sync(request('id'), session, scope=scope)
+        else:
+            response = await shown.fetch(request('id'), async_session, scope=scope)
+        assert (_ids(response), response.recordsTotal) == (expected, 2)
+
+
+async def test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity(async_session: AsyncSession):
+    """PRD-F31, today's result of the driver, which docs/usage.md warns of: asyncpg sends Python's `date.max` as
+    `infinity`, so a limit `until < 9999-12-31` shows the open rows that hold the plain day, with SQLAlchemy alone as
+    through the table. A failure here says that the driver or the library sends the day itself: correct the warning."""
+    if async_session.get_bind().dialect.driver != 'asyncpg':
+        pytest.skip('only asyncpg sends the last day as infinity')
+    stamps = await async_session.run_sync(partial(_open_ended, last='9999-12-31'))
+    ended = stamps.c.until < date.max
+    response = await SQLTable(stamps, [Column('id')]).fetch(request('id'), async_session, scope=ended)
+    alone = (await async_session.scalars(select(stamps.c.id).where(ended).order_by(stamps.c.id))).all()
+    assert _ids(response) == list(alone) == [*PAST, *LASTING]
+
+
+class OwnDay(date):
+    """A day of the app's, which Python cannot hash."""
+
+    @override
+    def __eq__(self, other: object) -> bool:
+        return super().__eq__(other)
+
+    __hash__ = None  # pyright: ignore[reportAssignmentType]
+
+
+#: Limits that hold the last or the first day, of any type and at any place, by the table that they limit
+WARNED: dict[str, Callable[[Any], Any]] = {
+    'the last day': lambda c: c.until < date.max,
+    'the first day': lambda c: c.until > date.min,
+    'the last moment': lambda c: c.until < datetime.max,
+    'the last moment of UTC': lambda c: cast(c.until, DateTime(timezone=True)) < datetime.max.replace(tzinfo=UTC),
+    'midnight of the last day': lambda c: c.until != datetime(9999, 12, 31),
+    'a day of the apps own class': lambda c: c.until < OwnDay(9999, 12, 31),
+    'in a list': lambda c: c.until.not_in([date(2024, 3, 1), date.max]),
+    'in a subquery': lambda c: c.id.in_(select(c.id).where(func.coalesce(c.until, date.max) >= date(2024, 3, 2))),
+}
+SILENT: dict[str, Callable[[Any], Any]] = {
+    'the first day of the last year': lambda c: c.until < date(9999, 1, 1),
+    'a day before the last': lambda c: c.until < date(9999, 12, 30),
+    'a usual day of the apps own class': lambda c: c.until < OwnDay(2024, 3, 3),
+    'a list of numbers': lambda c: c.id.in_([1, 2]),
+}
+
+
+@pytest.mark.parametrize('argument', ['scope', 'base_filter'])
+@pytest.mark.parametrize('form', WARNED | SILENT)
+async def test_a_limit_that_holds_the_last_day_is_answered_with_one_warning_through_asyncpg(
+    async_session: AsyncSession, caplog: pytest.LogCaptureFixture, argument: str, form: str
+):
+    """PRD-F31: the log names the table, the argument and what to write, once for each table and argument. Catches the
+    app not told, told at each request, told of another day or through another driver, or its limit refused."""
+    stamps = await async_session.run_sync(partial(_open_ended, last='9999-12-31'))
+    limit = (WARNED | SILENT)[form](stamps.c)
+    table = SQLTable(stamps, [Column('id')], base_filter=limit if argument == 'base_filter' else None)
+    given = limit if argument == 'scope' else None
+    alone = await async_session.run_sync(lambda session: session.scalars(select(stamps.c.id).where(limit)).all())
+    for _ in range(2):
+        assert _ids(await table.fetch(request('id'), async_session, scope=given)) == sorted(alone)
+    told: list[Any] = [each for each in caplog.records if 'limit_by_the_last_day' in each.getMessage()]
+    warned = form in WARNED and async_session.get_bind().dialect.driver == 'asyncpg'
+    assert [(each.levelname, each.table, each.argument) for each in told] == [
+        ('WARNING', stamps.name, argument)
+    ] * warned
+    assert all('Write until < date(9999, 1, 1)' in each.getMessage() for each in told)
+
+
+#: A row for each way to store a day: missing, the first and the last one, plain and as asyncpg sends them, and two usual
+STORED = [
+    None,
+    '0001-01-01 00:00',
+    '-infinity',
+    '2024-03-01',
+    '2024-03-05',
+    '9999-12-31 00:00',
+    '9999-12-31 23:59:59.999999',
+    'infinity',
+]
+#: What the guide says to write, with `on` for a day of the column's type, and the rows of `STORED` that it means
+ADVISED: dict[str, tuple[Callable[[Any, Any], Any], list[int]]] = {
+    'what has ended': (lambda c, on: c < on(9999, 1, 1), [2, 3, 4, 5]),
+    'what has no end': (lambda c, on: c >= on(9999, 1, 1), [6, 7, 8]),
+    'what has not ended by a day': (lambda c, on: or_(c.is_(None), c >= on(2024, 3, 2)), [1, 5, 6, 7, 8]),
+    'what has a beginning': (lambda c, on: c >= on(2, 1, 1), [4, 5, 6, 7, 8]),
+    'what has no beginning': (lambda c, on: c < on(2, 1, 1), [2, 3]),
+}
+
+
+@pytest.mark.parametrize(
+    ('kind', 'on'),
+    [(Date(), date), (DateTime(), datetime), (DateTime(timezone=True), partial(datetime, tzinfo=UTC))],
+    ids=['days', 'moments', 'moments-with-a-zone'],
+)
+async def test_what_the_guide_says_to_write_is_right_for_every_stored_form(
+    async_session: AsyncSession, kind: Any, on: Any
+):
+    """PRD-F31: rows of both forms side by side. Catches a line of the guide or the advisory that shows a row that the
+    limit is to hide, or loses one."""
+    if async_session.get_bind().dialect.name != 'postgresql':
+        pytest.skip('only PostgreSQL has the date infinity')
+    ends = Table('dtb_test_stamps', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('day', kind))
+    await async_session.run_sync(lambda session: ends.create(session.connection()))
+    zone = '+00' if kind.python_type is datetime and kind.timezone else ''
+    for key, each in enumerate(STORED, start=1):
+        written = None if each is None else literal_column(f"'{each}{'' if 'infinity' in each else zone}'")
+        await async_session.execute(ends.insert().values(id=key, day=written))
+    table = SQLTable(ends, [Column('id')])
+    for line, kept in ADVISED.values():
+        assert _ids(await table.fetch(request('id'), async_session, scope=line(ends.c.day, on))) == kept
+
+
+@pytest.mark.parametrize('listed', [False, True], ids=['a-value', 'a-list'])
+def test_what_the_engines_json_serializer_makes_of_a_value_is_in_the_cache_key(session: Session, listed: bool):
+    """PRD-C15 on psycopg 3, whose driver writes the JSON itself with the engine's `json_serializer`, after the value
+    has left SQLAlchemy: one that reads who asks sends two users two limits by the same value. Catches one user's total
+    shown to the next. A value that nobody changes keeps its entry."""
+    if session.get_bind().dialect.driver != 'psycopg':
+        pytest.skip('only psycopg writes the JSON after SQLAlchemy has sent the value')
+    asking = {'most': 1}
+    engine = create_engine(session.get_bind().engine.url, json_serializer=lambda value: json.dumps(value | asking))
+    rows = Table('dtb_test_limits_json', MetaData(), SQLColumn('id', Integer, primary_key=True, autoincrement=False))
+    store = TotalCache(600)
+    table = SQLTable(rows, [Column('id')], total_cache=store)
+    kind = postgresql.JSONB()
+    given: Any = Grouping(literal([{'most': 0}], postgresql.ARRAY(kind)))[1] if listed else literal({'most': 0}, kind)
+    limit = rows.c.id <= cast(given['most'].astext, Integer)
+    with Session(engine) as asked:
+        rows.create(asked.connection())
+        asked.execute(rows.insert(), [{'id': 1}, {'id': 2}, {'id': 3}])
+        totals = []
+        for asking['most'] in (1, 2, 1):
+            totals.append(table.fetch_sync(request('id'), asked, scope=limit).recordsTotal)
+        asked.execute(rows.delete())
+        totals.append(table.fetch_sync(request('id'), asked, scope=limit).recordsTotal)
+    engine.dispose()
+    assert totals == [1, 2, 1, 1]
+
+
+def test_a_json_value_keeps_its_total_on_an_engine_without_a_serializer_of_its_own(session: Session):
+    """PRD-C15 on psycopg 3, whose driver writes the JSON itself: with no `json_serializer` of the engine's there is
+    nothing to ask for what it writes. Catches the missing one called, which raises."""
+    if session.get_bind().dialect.driver != 'psycopg':
+        pytest.skip('only psycopg is handed the JSON as an object of its own')
+    rows = Table('dtb_test_limits_json', MetaData(), SQLColumn('id', Integer, primary_key=True, autoincrement=False))
+    rows.create(session.connection())
+    session.execute(rows.insert(), [{'id': 1}, {'id': 2}])
+    table = SQLTable(rows, [Column('id')], total_cache=TotalCache(600))
+    limit = rows.c.id <= cast(literal({'most': 1}, postgresql.JSONB())['most'].astext, Integer)
+    assert [table.fetch_sync(request('id'), session, scope=limit).recordsTotal for _ in range(2)] == [1, 1]

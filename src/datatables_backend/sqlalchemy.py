@@ -105,6 +105,7 @@ from ._sqlalchemy.inside import seen_inside
 from ._sqlalchemy.joined_limits import grouped
 from ._sqlalchemy.joined_limits import set_apart
 from ._sqlalchemy.known import unknown_part
+from ._sqlalchemy.last_day import warn_of_the_last_day
 from ._sqlalchemy.limits import check_limit
 from ._sqlalchemy.limits import joined_by
 from ._sqlalchemy.limits import own_tables
@@ -133,7 +134,6 @@ from ._sqlalchemy.running import Waits
 from ._sqlalchemy.running import connected
 from ._sqlalchemy.running import dialect_of
 from ._sqlalchemy.running import is_shown_alike
-from ._sqlalchemy.running import note_uncached
 from ._sqlalchemy.running import note_untested
 from ._sqlalchemy.running import statements_key
 from ._sqlalchemy.shared_names import NEAREST_KEYS
@@ -177,6 +177,7 @@ from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import drive
 from .cache import lists_of
+from .cache import note_uncached
 from .cache import require_sync_store
 from .cache import stored_total
 from .columns import Column  # noqa: TC001  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
@@ -492,6 +493,8 @@ class SQLTable:
         _check_text_limits(self._joined, self._child_text, self._full_text)
         #: The row fields of a search by meaning, the distance and the nearest child's columns (#602), None for none
         self._shown: Shown | None = _shown_of(self._columns, self._vector_search, self._child)
+        #: The arguments whose limit had its WARNING (``warn_of_the_last_day``)
+        self._told: set[str] = set()
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
@@ -1211,9 +1214,12 @@ class SQLTable:
         given = {'base_filter': self._base_filter, 'scope': scope}
         own = own_tables(self._source)
         limits = [_beside_others(limit, name, own, dialect) for name, limit in given.items() if limit is not None]
-        refuse_a_table_tied(given, self._source, dialect)
         children = [exists(select(literal(1)).select_from(each).correlate(None)) for each in self._child_sources]
         _ = refuse_shared_names(select(literal(1)).select_from(self._source).where(*limits, *children), dialect)
+        refuse_a_table_tied(
+            given, self._source, dialect
+        )  # for which SQLAlchemy writes the subqueries, so the names first
+        warn_of_the_last_day(given, called(self._source), dialect, self._told)
         return limits
 
     def _of_refused(self, columns: Sequence[Column], scope: Limit | None, dialect: Dialect) -> dict[str, Listed]:

@@ -34,6 +34,7 @@ from ._django.child_text import ChildTexts
 from ._django.child_text import child_texts
 from ._django.child_text import matched_rows
 from ._django.connection import django_engine
+from ._django.connection import without_a_server
 from ._django.declaration import REFUSED_TEXT
 from ._django.declaration import annotated_fields
 from ._django.declaration import annotations_group
@@ -68,7 +69,9 @@ from ._meaning import query_vector as checked_query_vector
 from ._meaning import read_query_text
 from ._meaning import refused_query_text
 from ._meaning import text_top_k
+from ._sqlalchemy.running import UNKEPT
 from .cache import check_cache_namespace
+from .cache import has_a_method_replaced
 from .columns import Column
 from .columns import FullTextSearch
 from .columns import VectorSearch
@@ -89,6 +92,15 @@ if TYPE_CHECKING:
     from .cache import TotalStore
 
 __all__ = ['DjangoTable']
+
+
+def _unkept(alias: str) -> dict[str, str]:
+    """The execution option that keeps this request out of the caches, where something of the app's may add the user's
+    tenant to each statement of Django's connection (PRD-C15)."""
+    connection = connections[alias]
+    if connection.execute_wrappers:
+        return {UNKEPT: 'an execute_wrapper of the connection, as a tracing tool may set too'}
+    return {UNKEPT: "a method replaced on Django's connection"} if has_a_method_replaced(connection) else {}
 
 
 class DjangoTable:
@@ -212,7 +224,8 @@ class DjangoTable:
             max_filtered_count=max_filtered_count,
         )
         # the declarations are checked once, as SQLTable checks them: the full-text query with a text of its own
-        _ = self._table(model._default_manager.all(), vector=True, text='' if self._full_text is None else 'text')
+        with without_a_server():
+            _ = self._table(model._default_manager.all(), vector=True, text='' if self._full_text is None else 'text')
 
     def fetch_sync(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
@@ -256,9 +269,14 @@ class DjangoTable:
             # (PRD-D25); a unique key of several columns is SQLTable's to refuse, after the database's refusal here
             _ = checked_query_vector(query_vector, self._vector_search, ranked=ranked is not None)
             _check_vector_database(queryset.db)
-        with django_engine(queryset.db).connect() as connection:
+        with django_engine(queryset.db).connect() as opened:
             return table.fetch_sync(
-                params, connection, cache_namespace=namespace, ranked=ranked, query_vector=query_vector, query_text=text
+                params,
+                opened.execution_options(**_unkept(queryset.db)),
+                cache_namespace=namespace and f'{namespace} of {queryset.db}',  # two aliases may be two databases
+                ranked=ranked,
+                query_vector=query_vector,
+                query_text=text,
             )
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default

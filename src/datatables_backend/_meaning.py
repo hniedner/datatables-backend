@@ -55,16 +55,18 @@ def ranked_keys(ranked: object, key_of: Callable[[int, object], object]) -> tupl
 
     Raises:
         TypeError: the list is no sequence or is text or bytes, or a key is None or is refused.
-        ValueError: a key is refused, or more than ``MAX_LIST_VALUES`` keys are left once duplicates are removed.
+        ValueError: a key is refused, or more than ``MAX_LIST_VALUES`` keys are left once duplicates are removed: no
+            key after the first too many is read, as keys that share one hash cost more the more of them are held.
     """
-    keys = _ranked_sequence(ranked)
-    unique = tuple(dict.fromkeys(_ranked_key(place, key, key_of) for place, key in enumerate(keys)))
-    if len(unique) > MAX_LIST_VALUES:
-        raise ValueError(
-            f'ranked holds {len(unique)} different keys, and a list holds at most {MAX_LIST_VALUES}: pass the best '
-            f'{MAX_LIST_VALUES}.'
-        )
-    return unique
+    unique = dict[object, None]()
+    for place, key in enumerate(_ranked_sequence(ranked)):
+        unique[_ranked_key(place, key, key_of)] = None
+        if len(unique) > MAX_LIST_VALUES:
+            raise ValueError(
+                f'ranked holds more than {MAX_LIST_VALUES} different keys, the most a list holds: pass the best '
+                f'{MAX_LIST_VALUES}.'
+            )
+    return tuple(unique)
 
 
 def _ranked_sequence(ranked: object) -> Sequence[object]:

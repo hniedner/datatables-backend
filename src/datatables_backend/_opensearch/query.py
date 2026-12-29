@@ -445,6 +445,14 @@ def _entries(request: Plan, key: tuple[Column, ...]) -> list[tuple[Column, bool]
     return entries + [(column, request.key_descending) for column in key if id(column) not in named]
 
 
+def needs_scores(request: Plan, key: tuple[Column, ...]) -> bool:
+    """Whether the search must ask for the scores too (``track_scores``): sorted first by a ``scaled_float``, OpenSearch
+    skips documents that belong on the page and answers others, silently (OpenSearch issue 17833, MEASURED on 2.19.7 and
+    3.10.0), and with the scores it skips none. A number column without a declared kind may be one."""
+    first = _entries(request, key)[0][0]
+    return type_of(first) == 'number' and getattr(first, 'number', None) in {None, 'scaled_float'}
+
+
 #: How one entry sorts, by its direction and whether the page is flipped: a missing value always the lowest, and a
 #: flipped entry the ``mode`` of the direction it flips
 _PLACED: dict[tuple[bool, bool], Query] = {
@@ -456,15 +464,26 @@ _PLACED: dict[tuple[bool, bool], Query] = {
 
 
 def _placed(column: Column, key: tuple[Column, ...], descending: bool, flip: bool) -> Query:
-    """One entry's sort: its direction and its missing values (``_PLACED``), and the type an unmapped field takes. A
-    date is compared in milliseconds, as a ``date`` field is: in nanoseconds OpenSearch never answers a page sorted by
-    a ``date_nanos`` field that ends on a document without one."""
+    """One entry's sort: its direction and its missing values (``_PLACED``), the type it is compared as
+    (``_compared_as``), and the type an unmapped field takes."""
     placed = dict(_PLACED[descending, flip])
-    if type_of(column) == 'date':
-        placed['numeric_type'] = 'date'
+    if (compared := _compared_as(column, key)) is not None:
+        placed['numeric_type'] = compared
     if (unmapped := _unmapped_type(column, key)) is not None:
         placed['unmapped_type'] = unmapped
     return placed
+
+
+def _compared_as(column: Column, key: tuple[Column, ...]) -> str | None:
+    """The type a sort compares a field's values as, None for the field's own. A date is compared in milliseconds, as a
+    ``date`` field is: in nanoseconds OpenSearch never answers a page sorted by a ``date_nanos`` field that ends on a
+    document without one. An ``integer`` is compared as a ``long``: as itself both engines take a missing value for
+    -2147483648 and mix the two (MEASURED, OpenSearch 2.19 and 3.10, Elasticsearch 8.19 and 9.5). The key is never
+    missing."""
+    if type_of(column) == 'date':
+        return 'date'
+    kind = column.number if isinstance(column, IndexColumn) else None
+    return 'long' if kind == 'integer' and column not in key else None
 
 
 #: The field type a sort assumes for an unmapped field of each column type but a number (``_unmapped_type``)

@@ -52,6 +52,7 @@ from datatables_backend import OptionsCache
 from datatables_backend import RowHooks
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
+from datatables_backend import cache
 from datatables_backend import parse_request
 from datatables_backend.mongodb import MongoTable
 
@@ -342,6 +343,38 @@ async def test_a_field_is_sorted_once_by_its_first_entry(mode: str):
 
 
 @MODES
+async def test_an_order_by_more_fields_than_mongodb_sorts_by_is_refused_before_any_call(mode: str):
+    """PRD-C17: MongoDB sorts by at most 32 fields, the unique key among them. An order by 31 columns, or by 32 of which
+    one is the key, is sent; one more is the user's mistake, where the server's own error failed the request, and the message says how
+    many columns to sort by at most."""
+    names = [f'c{place}' for place in range(32)]
+    mongo = MongoTable('people', [Column('id', field='_id'), *map(Column, names)])
+
+    async def ordered(*by: str) -> tuple[object, int]:
+        db = database(mode)
+        order = [{'column': ['id', *names].index(name), 'dir': 'asc'} for name in by]
+        response = await fetch(mongo, request('id', *names, order=order), db)
+        if response.error:
+            assert 'at most 31. Sort' in response.error
+        return response.errorCode, len(db.finds[-1]['sort']) if db.calls else 0
+
+    assert await ordered(*names[:31]) == (None, 32)
+    assert await ordered('id', *names[:31]) == (None, 32)
+    assert await ordered(*names) == ('request_too_large', 0)
+    assert await ordered('id', *names) == ('request_too_large', 0)
+
+
+def test_the_refusal_of_a_long_order_counts_each_field_of_the_unique_key():
+    """PRD-C17: catches an order by 31 columns refused with "at most 31", as a key of two fields takes two places."""
+    names = [f'c{place}' for place in range(31)]
+    mongo = MongoTable('people', [Column('a'), Column('b'), *map(Column, names)], unique_key=('a', 'b'))
+    order = [{'column': place, 'dir': 'asc'} for place in range(2, 33)]
+    db: Any = database('sync')
+    response = mongo.fetch_sync(request('a', 'b', *names, order=order), db)
+    assert response.error is not None and 'at most 30. Sort' in response.error
+
+
+@MODES
 async def test_all_rows_beyond_the_maximum_are_refused_with_the_counts_and_no_find(mode: str):
     """SPEC-M1.8: more rows than the request's maximum are refused with `page_out_of_range` and the real counts, before
     any `find`. Catches all rows read without a bound."""
@@ -432,6 +465,11 @@ class Client:
     """A stand-in for the client PyMongo's databases name (`Database.client`)."""
 
 
+# whose classes alone a cache serves (`sends_as_written`)
+for stands_in in (Calls, Database, AsyncDatabase, Client):
+    stands_in.__module__ = 'pymongo.stand_in'
+
+
 @MODES
 async def test_two_handles_of_one_client_share_a_total(mode: str):
     """SPEC-M1.2, PRD-C15: PyMongo gives a new database object each time an app names one (`client['dtb']`), so a view that
@@ -444,6 +482,69 @@ async def test_two_handles_of_one_client_share_a_total(mode: str):
         db.client = client  # type: ignore[attr-defined]
         await fetch(cached, request(*NAMES, column_search={'name': {'value': 'ann'}}), db)
     assert [len(db.limits_counts()) for db in handles] == [1, 0]
+
+
+@MODES
+@pytest.mark.parametrize('around', ['a subclass', 'a wrapper'])
+async def test_a_database_inside_a_class_of_the_apps_shares_no_cache_entry(
+    mode: str, around: str, caplog: pytest.LogCaptureFixture
+):
+    """PRD-C15: a class of the app's around the database adds the user's tenant to each query, after the key was made.
+    Catches one user's total shown to the next, under one client and under a namespace, and the cache unused in silence."""
+    cached = MongoTable(f'of_{mode}_{around}', COLUMNS, total_cache=TotalCache(60))  # told once for each
+    client = Client()
+    for namespace in (None, 'people-db'):
+        totals = []
+        for rows in (1, 3):
+            db = database(mode, counter=lambda _query, rows=rows: rows)
+            db.client = client  # type: ignore[attr-defined]
+            given: Any = Around(db)
+            if around == 'a subclass':
+                given = type('OfTenant', (type(db),), {'__getitem__': type(db).__getitem__})(counter=db.counter)
+                given.client = client
+            params = request(*NAMES, column_search={'name': {'value': 'ann'}})
+            if mode == 'async':
+                answer = await cached.fetch(params, given, cache_namespace=namespace)
+            else:
+                answer = cached.fetch_sync(params, given, cache_namespace=namespace)
+            totals.append(answer.recordsTotal)
+        assert totals == [1, 3]
+    assert 'datatables_cache_unused' in caplog.text
+
+
+@MODES
+async def test_a_limit_by_the_roles_of_the_clients_user_shares_no_total_under_a_namespace(
+    mode: str, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    """PRD-C15: `$$USER_ROLES` is another for each client's user, and a `cache_namespace` stands for several clients.
+    Catches one user's total shown to the next, and a log that names no variable of MongoDB's; without a namespace each
+    client has its own, whose total is kept."""
+    monkeypatch.setattr(cache, '_uncached_logged', set[tuple[str, str]]())  # which other tests may have filled
+    cached = MongoTable('by_role', COLUMNS, total_cache=TotalCache(60))
+    mine = {'$expr': {'$in': ['$tenant', '$$USER_ROLES.role']}}
+    searched = request(*NAMES, column_search={'name': {'value': 'ann'}})
+    totals = []
+    for rows in (1, 3):
+        db = database(mode, counter=lambda _query, rows=rows: rows)
+        totals.append((await fetch(cached, searched, db, mine, cache_namespace='people-db')).recordsTotal)
+    assert totals == [1, 3]
+    assert [record.__dict__['asked'] for record in caplog.records if 'asked' in record.__dict__] == ['$$USER_ROLES']
+    held = iter((5, 7))
+    own = database(mode, counter=lambda query: 1 if '$regex' in repr(query) else next(held))
+    assert [(await fetch(cached, searched, own, mine)).recordsTotal for _ in range(2)] == [5, 5]
+
+
+class Around:
+    """A class of the app's that hands on what it lacks."""
+
+    def __init__(self, database: Database) -> None:
+        self._database = database
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._database, name)
+
+    def __getitem__(self, name: str) -> Any:
+        return self._database[name]
 
 
 @MODES
@@ -517,14 +618,16 @@ def bounded(count: int) -> MongoTable:
 
 @MODES
 @pytest.mark.parametrize(
-    ('bound', 'answer'), [(2, (40, 2, True)), (3, (40, 3, False))], ids=['more-than-the-bound', 'exactly-the-bound']
+    ('bound', 'answer'),
+    [(2, (40, 2, True)), (3, (40, 3, False)), (4, (40, 3, False))],
+    ids=['more-than-the-bound', 'exactly-the-bound', 'fewer-than-the-bound'],
 )
 async def test_a_bounded_search_counts_at_most_one_more_than_the_bound(
     mode: str, bound: int, answer: tuple[int, int, bool]
 ):
     """SPEC-C20.1, SPEC-C20.2: the filtered count of a search is sent `limit` one more than the bound, so it reads no
     more matches than it needs; the total's count is sent none. 3 matches, bounded at 2, answer `recordsFiltered` 2 and
-    the key true; bounded at 3 the exact count and false. Catches a full count, a bounded total, a limit at the bound
+    the key true; bounded at 3 or 4 the exact count and false. Catches a full count, a bounded total, a limit at the bound
     itself, which could not tell N matches from more, and an off-by-one that calls exactly N bounded."""
     db = database(mode)
     response = (await fetch(bounded(bound), request(*NAMES, **SEARCH), db)).to_dict()
@@ -550,8 +653,8 @@ async def test_a_request_that_filters_nothing_beyond_the_scope_counts_once_witho
 @MODES
 @pytest.mark.parametrize(
     ('bound', 'start', 'length', 'limit'),
-    [(2, 1, 10, 1), (2, 0, 1, 1), (3, 1, 1, 1)],
-    ids=['cut-at-the-bound', 'shorter-than-the-bound', 'a-middle-page'],
+    [(2, 1, 10, 1), (2, 0, 1, 1), (3, 1, 1, 1), (5, 1, 10, 4)],
+    ids=['cut-at-the-bound', 'shorter-than-the-bound', 'a-middle-page', 'all-left-before-the-bound'],
 )
 async def test_the_find_of_a_search_ends_at_the_bound(mode: str, bound: int, start: int, length: int, limit: int):
     """SPEC-C20.4: a search's page is cut at the bound: bounded at 2, from `start` 1 it reads 1 document; a page shorter
@@ -1507,6 +1610,47 @@ async def test_a_cached_list_is_shared_only_by_databases_that_read_values_alike(
         assert len(db.aggregates) == (wanted != 'Ann')
 
 
+@MODES
+@pytest.mark.parametrize('through', ['decoder', 'document class'])
+async def test_a_list_that_a_decoder_of_the_apps_reads_is_not_kept(mode: str, through: str):
+    """PRD-C19: a `TypeDecoder` or a `document_class` hides a value by who asks, under one client and one registry. Catches the first user's
+    values shown to the second."""
+    shown = ['Ann']
+
+    class ByWhoAsks(Hidden):
+        def transform_bson(self, value: Any) -> Any:
+            return shown[0]
+
+    class DocumentByWhoAsks(dict[str, Any]):
+        pass
+
+    options = CodecOptions(type_registry=TypeRegistry([ByWhoAsks()]))
+    if through == 'document class':
+        options = CodecOptions(document_class=DocumentByWhoAsks)
+    cached = MongoTable('people', [Column('name', options=True)], options_cache=OptionsCache(60))
+    client = Client()
+    for shown[0] in ('Ann', '***'):
+        db = database(mode, codec_options=options, groups=answering({'name': [group(shown[0], 1)]}))
+        db.client = client  # type: ignore[attr-defined]
+        assert pane_options(await fetch(cached, request('name', **PANES), db), 'name') == {shown[0]: (1, 1)}
+
+
+@MODES
+async def test_two_processes_share_a_list_and_a_total_under_one_namespace(mode: str, monkeypatch: pytest.MonkeyPatch):
+    """PRD-C15: a key under a `cache_namespace` holds nothing of the process that made it. Catches a token of an object
+    in it, by which a store that several processes share would answer none but the first."""
+    cached = MongoTable(
+        'people', [Column('name', options=True)], options_cache=OptionsCache(60), total_cache=TotalCache(60)
+    )
+    asked = []
+    for _ in range(2):
+        monkeypatch.setattr(cache, '_TOKENS', {})  # as in another process
+        db = database(mode, groups=answering({'name': [group('Ann', 1)]}))
+        await fetch(cached, request('name', search={'value': 'an'}, **PANES), db, cache_namespace='people-db')
+        asked.append((len(db.aggregates), len(db.limits_counts())))
+    assert asked == [(1, 1), (0, 0)]
+
+
 async def test_a_word_that_a_request_repeats_is_sent_once():
     """PRD-F46, PRD-C17: 64 fixed searches of one text, or one word 16 times, ask what one asks. Catches each sent to
     the database, which reads every document's text again for each: 10 s instead of 0.2 s for 30,000 documents. The
@@ -1519,6 +1663,11 @@ async def test_a_word_that_a_request_repeats_is_sent_once():
         await fetch(MongoTable('people', plain), params, db)
         found.append(db.finds[0]['filter'])
     assert found[0] == found[1] == found[2]
+    for text in ('an', 'an an'):
+        db = database('sync')
+        await fetch(MongoTable('people', plain), request(*(each.name for each in plain), search={'value': text}), db)
+        found.append(db.finds[0]['filter'])
+    assert found[3] == found[4]
     hooked = [Column('name', search_value=lambda text: text)]
     db = database('sync')
     await fetch(MongoTable('people', hooked), request('name', search={'value': 'an', 'fixed': [{'term': 'an'}]}), db)
@@ -1719,7 +1868,8 @@ async def test_a_type_read_from_a_setting_is_the_type_of_that_name():
 
 
 def test_a_nan_or_an_infinity_is_listed_by_its_text():
-    """SPEC-M1.11, PRD-R8: a double NaN and a Decimal128 NaN are one entry `NaN`, listed last of the numbers, and an
+    """SPEC-M1.11, PRD-R8: a double NaN and a Decimal128 NaN are one entry `NaN`, listed last of the numbers, before a
+    text the field also holds, and an
     infinity is `Infinity` or `-Infinity`. Catches a number column holding one of them failing the whole request."""
     table_ = MongoTable('people', [Column('age', type='number', options=True)])
     groups = {
@@ -1729,12 +1879,15 @@ def test_a_nan_or_an_infinity_is_listed_by_its_text():
             group(float('inf'), 3),
             group(Decimal128('-Infinity'), 4),
             group(5, 5),
+            group('unknown', 6),
         ]
     }
     response = table_.fetch_sync(request('age', **PANES), Database(groups=answering(groups)))  # type: ignore[arg-type]
-    assert pane_options(response, 'age') == {'-Infinity': (4, 4), '5': (5, 5), 'Infinity': (3, 3), 'NaN': (3, 3)}
+    told = {'-Infinity': (4, 4), '5': (5, 5), 'Infinity': (3, 3), 'NaN': (3, 3), 'unknown': (6, 6)}
+    assert pane_options(response, 'age') == told
     assert response.searchPanes is not None
-    assert [entry.value for entry in response.searchPanes.options['age']] == ['-Infinity', '5', 'Infinity', 'NaN']
+    listed = [entry.value for entry in response.searchPanes.options['age']]
+    assert listed == ['-Infinity', '5', 'Infinity', 'NaN', 'unknown']
 
 
 def test_numbers_merged_into_max_options_entries_keep_their_list():

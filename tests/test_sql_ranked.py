@@ -3,6 +3,7 @@
 It runs on SQLite, or on the database DTB_SQL_URL names, as tests/test_sql.py does, whose table and helpers it uses.
 """
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -139,7 +140,9 @@ KINDS = ('whole number', 'text', 'UUID')
 def wrong_kind(sql_type: TypeEngine[Any], key: object, *named: str) -> RankedMistake:
     """A list of one ``key`` for a key column of ``sql_type`` that stores no key kind (never created: it is refused
     before any statement), refused with a `TypeError` naming the kinds and ``named``."""
-    return RankedMistake([key], labels_table(sql_type), ('label',), TypeError, (*KINDS, *named))
+    return RankedMistake(
+        [key], labels_table(sql_type), ('label',), TypeError, ('ranked needs a key column', *KINDS, *named)
+    )
 
 
 class Uppercased(String):
@@ -181,11 +184,13 @@ RANKED_MISTAKES = [
     pytest.param(RankedMistake(bytearray(b'12'), table, ALL, TypeError, ('bytearray',)), id='a bytearray'),
     pytest.param(RankedMistake(memoryview(b'12'), table, ALL, TypeError, ('memoryview',)), id='a memoryview'),
     pytest.param(
-        RankedMistake([1], labels_table(String(10)), ('label',), TypeError, ('int', 'text')),
+        RankedMistake([1], labels_table(String(10)), ('label',), TypeError, ('int', 'stores text:', 'as a str.')),
         id='an int key of a text key column',
     ),
     pytest.param(
-        RankedMistake([1], labels_table(Uuid()), ('label',), TypeError, ('int', 'UUID')),
+        RankedMistake(
+            [1], labels_table(Uuid()), ('label',), TypeError, ('int', 'stores UUIDs:', 'as a uuid.UUID or its text.')
+        ),
         id='an int key of a UUID key column',
     ),
     pytest.param(
@@ -266,7 +271,7 @@ RANKED_MISTAKES = [
             table,
             ALL,
             ValueError,
-            ('ranked[1]', '-2147483648', '2147483647', 'BigInteger'),
+            ('ranked[1]', '-2147483648', '2147483647', 'declare the column a BigInteger where'),
             ('no row holds',),
         ),
         id='a key outside the integer range',
@@ -276,7 +281,8 @@ RANKED_MISTAKES = [
         RankedMistake([1, [2]], table, ALL, TypeError, ('ranked[1]', 'list', 'whole number')), id='a list as a key'
     ),
     pytest.param(
-        RankedMistake([1, '2'], table, ALL, TypeError, ('str', 'whole number')), id='a str key of an integer key column'
+        RankedMistake([1, '2'], table, ALL, TypeError, ('str', 'stores whole numbers:', 'as an int.')),
+        id='a str key of an integer key column',
     ),
     pytest.param(
         RankedMistake([1, True], table, ALL, TypeError, ('bool', 'whole number')),
@@ -303,7 +309,10 @@ RANKED_MISTAKES = [
         id='a Decimal infinity for an integer key column',
     ),
     pytest.param(RankedMistake(list(range(1, 258)), table, ALL, ValueError, ('256',)), id='257 keys'),
-    pytest.param(RankedMistake([1], pair_table, ('a', 'b'), ValueError, ('unique_key=',)), id='a key of two columns'),
+    pytest.param(
+        RankedMistake([1], pair_table, ('a', 'b'), ValueError, ('ranked needs', 'unique_key=')),
+        id='a key of two columns',
+    ),
 ]
 
 
@@ -333,6 +342,26 @@ async def test_an_apps_mistake_in_a_ranked_list_raises_before_any_statement_and_
         assert 'ranked' in message, message
         assert [name for name in mistake.named if name not in message] == [], message
         assert [word for word in mistake.unsaid if word in message] == [], message
+
+
+class ReadKeys(list[int]):
+    """A list that counts the keys read from it."""
+
+    read = 0
+
+    def __iter__(self) -> Iterator[int]:
+        for key in super().__iter__():
+            self.read += 1
+            yield key
+
+
+def test_a_ranked_list_far_too_long_is_refused_at_its_257th_key(session: Session):
+    """PRD-C17, PRD-F48: whole numbers that share one hash make each further key slower to tell apart: 10,000 of them
+    took 0.67 s before the refusal. Catches the whole list read before it is counted."""
+    keys = ReadKeys(range(1, 10_001))
+    with pytest.raises(ValueError, match='more than 256 different keys'):
+        table.fetch_sync(request(*ALL), session, **ranking(keys))
+    assert keys.read == 257
 
 
 def test_a_ranked_list_of_256_keys_and_their_duplicates_is_answered(session: Session):
@@ -966,6 +995,8 @@ def test_whole_numbers_of_64_bits_rank_their_rows_on_a_wide_decimal_key(session:
     wide = loaded(Numeric(38, 0), {Decimal(key): label for key, label in WIDE.items()}, session)
     answer = ranked_labels(wide, [2**63 - 1, 2**55 + 1, 1], session)
     assert answer == WIDE_ANSWERS.get(session.get_bind().dialect.name, ['max', 'k55', 'one'])
+    smallest_first = ranked_labels(wide, [1, 2**55 + 1, 2**63 - 1], session)
+    assert smallest_first == WIDE_ANSWERS.get(session.get_bind().dialect.name, ['one', 'k55', 'max'])
 
 
 #: A key of SQLite's own `NUMERIC(18, 0)`, which SQLite holds as an integer (no table of the leg: an in-memory database)
@@ -1590,3 +1621,44 @@ async def test_a_query_text_alone_reads_its_1000_kept_rows_back_in_its_order_and
     response = capped.fetch_sync(request(*LABELLED), session, query_text='kiwi')
     assert (ids(response), response.recordsFiltered) == (kept[:10], 100)
     assert 'datatables_nearest_rows_lost' not in caplog.text
+
+
+def test_a_page_of_a_ranked_list_from_its_second_row_holds_that_many_rows(session: Session):
+    """PRD-F48, PRD-C3: `start` and `length` cut the page from the ranked rows. Catches a page that ends at another
+    place than `start` plus `length`."""
+    listing = loaded(Integer(), {1: 'one', 2: 'two', 3: 'three'}, session)
+    response = listing.fetch_sync(request('label', start=1, length=1), session, **ranking([3, 1, 2]))
+    assert [row['label'] for row in response.data] == ['one']
+
+
+class ReadCounted(list[object]):
+    """A list that fails once it has been read 10,000 times."""
+
+    reads = 0
+
+    def __iter__(self) -> Any:
+        ReadCounted.reads += 1
+        assert ReadCounted.reads < 10_000, 'the types inside a type are read without end'
+        return super().__iter__()
+
+
+class Selfish(TypeDecorator[str]):
+    """Text whose type holds itself in an attribute."""
+
+    impl = String
+    cache_ok = True
+
+
+def test_a_column_of_a_type_that_holds_itself_gets_its_option_list(session: Session):
+    """PRD-C19, PRD-R8: before it caches a column's list the library looks into every type the column's type holds, each
+    once. Catches a type that holds itself looked into without end."""
+    selfish = Selfish(10)
+    selfish.itself = ReadCounted([selfish])  # pyright: ignore[reportAttributeAccessIssue]  # an app's own attribute
+    declared = Table(
+        'dtb_test_tags', MetaData(), SQLColumn('k', Integer, primary_key=True), SQLColumn('label', selfish)
+    )
+    declared.create(session.connection())
+    session.execute(declared.insert(), [{'k': 1, 'label': 'a'}])
+    listing = SQLTable(declared, [Column('label', options=True)], options_cache=OptionsCache(ttl=60))
+    response = listing.fetch_sync(request('label', searchPanes_options=PANE_OPTIONS), session)
+    assert [entry['value'] for entry in listed(response)['label']] == ['a']

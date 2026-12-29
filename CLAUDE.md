@@ -42,7 +42,7 @@ requirements and milestones. Notes about the application this was derived from l
   does daily; its header in `.github/workflows/audit.yml` says how a finding is dealt with.
 - Container tests (CI runs them; locally they need the servers): `uv sync --group containers`, then
   `uv run pytest tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_sql_vector.py
-  tests/test_limits_sql.py tests/test_limits_ledger.py
+  tests/test_limits_sql.py tests/test_limits_ledger.py tests/test_types_of_the_app.py
   tests/test_reference_properties.py`
   with `DTB_SQL_URL` and `DTB_SQL_ASYNC_URL` naming a database called `dtb`, `dtb_test` or `dtb_test_...` (e.g. `postgresql+psycopg://...` and
   `postgresql+psycopg_async://...`) and `DTB_SQL_DIALECT` its dialect, and `TZ` naming a zone far from UTC on every
@@ -69,7 +69,7 @@ requirements and milestones. Notes about the application this was derived from l
   DuckDB
   needs no server: `uv sync --group duckdb`, `DTB_SQL_URL=duckdb:///<dir>/dtb_test.duckdb` alone (it has no async
   driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; `tests/test_limits_sql.py` and `tests/test_limits_ledger.py` own on every database the tables `dtb_test_limits_words`, `dtb_test_limits_docs`,
-  `dtb_test_limits_users`, `dtb_test_limits_shares`, `dtb_test_limits_profiles`, `dtb_test_limits_chunks` and `dtb_test_limits_models`; the pgvector search-by-meaning tests that need a database run on PostgreSQL only,
+  `dtb_test_limits_users`, `dtb_test_limits_shares`, `dtb_test_limits_profiles`, `dtb_test_limits_chunks`, `dtb_test_limits_models` and `dtb_test_limits_json`; the pgvector search-by-meaning tests that need a database run on PostgreSQL only,
   on a server with pgvector (CI uses `pgvector/pgvector:1.0.0-pg18`, and `0.8.7-pg18` for the vector tests alone) and `CREATE EXTENSION vector` run in the
   database; or
   `uv run pytest tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py
@@ -87,7 +87,7 @@ requirements and milestones. Notes about the application this was derived from l
   named `dtb_test_dj_...` and Django's `django_content_type` (on PostgreSQL also in the database
   `dtb_test_django_other`, which it creates when it is missing), and the live OpenSearch tests own the indices
   `dtb-test-docs`, `dtb-test-docs-phrases`, `dtb-test-docs-lines`, `dtb-test-docs-panes`, `dtb-test-docs-oracle`,
-  `dtb-test-docs-ranked`, `dtb-test-docs-graph`, `dtb-test-docs-sveltedt`, `dtb-test-docs-vector`, `dtb-test-docs-vector-twin`, `dtb-test-docs-vector-edge`, `dtb-test-docs-vector-far`, `dtb-test-docs-vector-quantized`, `dtb-test-docs-nested`, `dtb-test-docs-nested-plain`, `dtb-test-docs-nanos`, `dtb-test-docs-should`, `dtb-test-docs-limits`, `dtb-test-docs-limits-one` and `dtb-test-docs-limits-two`: each run drops them first. MongoDB: `uv run pytest tests/test_mongodb_live.py
+  `dtb-test-docs-ranked`, `dtb-test-docs-graph`, `dtb-test-docs-sveltedt`, `dtb-test-docs-vector`, `dtb-test-docs-vector-twin`, `dtb-test-docs-vector-edge`, `dtb-test-docs-vector-far`, `dtb-test-docs-vector-quantized`, `dtb-test-docs-nested`, `dtb-test-docs-nested-plain`, `dtb-test-docs-nanos`, `dtb-test-docs-prices`, `dtb-test-docs-should`, `dtb-test-docs-limits`, `dtb-test-docs-limits-one` and `dtb-test-docs-limits-two`: each run drops them first. MongoDB: `uv run pytest tests/test_mongodb_live.py
   tests/test_reference_mongodb.py tests/test_limits_documents_live.py` with `DTB_MONGODB_URL` naming a server (e.g. `mongodb://localhost:27017`; the tests use its database `dtb_test`;
   CI runs 9.0.9 and 8.0.40 and also sets `DTB_MONGODB_VERSION`, which a test compares with the server's); the tests own the collections `dtb_test_live`, `dtb_test_live_folded`,
   `dtb_test_oracle`, `dtb_test_limits`, `dtb_test_limits_one` and `dtb_test_limits_two`, each dropped first.

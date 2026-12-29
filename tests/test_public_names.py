@@ -1,6 +1,7 @@
 """The names a module offers: ``from module import *`` gives an adopter exactly the approved list, and no helper."""
 
 import importlib
+from importlib.metadata import version
 
 import pytest
 
@@ -120,7 +121,7 @@ def test_the_elasticsearch_module_offers_the_opensearch_modules_own_objects():
 
 def test_the_version_is_reachable_but_not_offered():
     package = importlib.import_module('datatables_backend')
-    assert isinstance(package.__version__, str)
+    assert package.__version__ == version('datatables-backend')
     assert '__version__' not in package.__all__
 
 

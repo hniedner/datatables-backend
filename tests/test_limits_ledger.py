@@ -38,6 +38,7 @@ from sqlalchemy import select
 from sqlalchemy import text
 from sqlalchemy import true
 from sqlalchemy import type_coerce
+from sqlalchemy.exc import DatabaseError
 from sqlalchemy.orm import aliased
 
 from datatables_backend import Column
@@ -225,6 +226,26 @@ def alone(connection: Connection, limit: Any) -> set[int]:
     return set(connection.scalars(select(docs.c.id).where(limit), execution_options={'compiled_cache': None}))
 
 
+#: What SQLAlchemy writes `= 1` behind on SQL Server, which has no boolean, and SQLAlchemy 2.0 on Oracle: an error there
+OF_A_BOOLEAN = {
+    'S1: a literal column',
+    'S1: an own construct',
+    'reader: a construct that shows nothing of its subquery',
+}
+
+
+def is_an_error_alone(connection: Connection, name: str) -> bool:
+    """Whether the find's scope is no SQL of the database's, with this library or without."""
+    if connection.dialect.name not in ('mssql', 'oracle') or connection.dialect.supports_native_boolean:
+        return False
+    if name not in OF_A_BOOLEAN or (connection.dialect.name == 'oracle' and name.startswith('reader')):
+        return False  # Oracle compares a NOT EXISTS with 1
+    with pytest.raises(DatabaseError):
+        alone(connection, FOUND[name].scope(1))
+    connection.rollback()
+    return True
+
+
 def table_of(base: Any, *, texts: bool, **caches: Any) -> SQLTable:
     """A table over the documents, which ranks them by their chunks' texts where ``texts``, so that it joins these."""
     ranked: dict[str, Any] = {
@@ -257,6 +278,8 @@ def test_no_find_shows_a_row_again(ledger: Leg, name: str, turned: bool):
     base, scope = (found.scope, found.base) if turned else (found.base, found.scope)
     caches: dict[str, Any] = {'total_cache': TotalCache(600), 'options_cache': OptionsCache(600)}
     with ledger.engine.connect() as connection:
+        if is_an_error_alone(connection, name):
+            return
         red = set(connection.scalars(select(chunks.c.doc_id).where(chunks.c.body.contains('red'))))
         for u in (1, 2, 1, 2):
             if found.refused:
@@ -300,23 +323,42 @@ def test_an_or_that_only_mysql_reads_is_refused_there(ledger: Leg, sql: str):
     `OR`. Catches it taken for a comment, as on other databases, and the pinned rows of everybody shown."""
     if ledger.engine.dialect.name not in {'mysql', 'mariadb'}:
         return  # another database's own SQL
-    limit = and_(text(sql), docs.c.tenant == 1)
-    with ledger.engine.connect() as connection, pytest.raises(SchemaError, match='with an OR beside another'):
-        table_of(None, texts=False).fetch_sync(WHOLE, connection, scope=limit)
+    limits = [
+        and_(text(sql), docs.c.tenant == 1),
+        not_(literal_column('tenant = 1 && pinned', Boolean)),
+    ]  # `&&` is an `AND` there
+    with ledger.engine.connect() as connection:
+        for limit in limits:
+            with pytest.raises(SchemaError, match='with an OR beside another'):
+                table_of(None, texts=False).fetch_sync(WHOLE, connection, scope=limit)
+
+
+#: A list of `team` and what `team_1` is compared with, which SQLAlchemy before 2.0.56 and 2.1.6 may name alike
+NUMBERED: dict[str, Callable[[Any], tuple[Any, Any]]] = {
+    'a list and a value': lambda c: (c.team.in_([1, 2]), c.team_1 == 2),
+    'a list of one and a value': lambda c: (c.team.in_([1]), c.team_1 == 2),
+    'a list of three and a value': lambda c: (c.team.in_([2, 1, 0]), c.team_1 == 2),
+    'two lists': lambda c: (c.team.in_([1, 2]), c.team_1.in_([2, 3])),
+    'a list of one and a list': lambda c: (c.team.in_([1]), c.team_1.in_([2])),
+}
 
 
 @pytest.mark.parametrize('turned', [False, True], ids=['as-found', 'turned'])
-def test_a_list_beside_a_value_of_a_column_named_after_it(ledger: Leg, turned: bool):
-    """PRD-F31: SQLAlchemy before 2.0.56 and 2.1.6 names two values of `team` and `team_1` alike. Catches the wrong
-    rows there, and with a newer one the limit refused where the page's own numbers are written into the SQL (Oracle)."""
+@pytest.mark.parametrize('limits', NUMBERED.values(), ids=NUMBERED)
+def test_a_list_beside_a_value_of_a_column_named_after_it(
+    ledger: Leg, limits: Callable[[Any], tuple[Any, Any]], turned: bool
+):
+    """PRD-F31: catches one value sent for two, and the wrong rows shown for it; and with a newer SQLAlchemy the limit
+    refused where the page's own numbers are written into the SQL (Oracle)."""
     table = Table('dtb_test_limits_numbered', MetaData(), SQLColumn('id', Integer, primary_key=True, autoincrement=False),
                   SQLColumn('team', Integer), SQLColumn('team_1', Integer))  # fmt: skip
-    limits = table.c.team.in_([1, 2]), table.c.team_1 == 2
-    base, scope = reversed(limits) if turned else limits
+    rows = [{'id': n, 'team': n % 3, 'team_1': n % 4} for n in range(1, 13)]
+    base, scope = reversed(limits(table.c)) if turned else limits(table.c)
     with ledger.engine.connect() as connection:
         table.drop(connection, checkfirst=True)
         table.create(connection)
-        connection.execute(table.insert(), [{'id': n, 'team': n % 3, 'team_1': n % 4} for n in range(1, 13)])
+        connection.execute(table.insert(), rows)
+        kept = set.intersection(*(set(connection.scalars(select(table.c.id).where(each))) for each in (base, scope)))
         try:
             answer = SQLTable(table, [Column('id')], base_filter=base).fetch_sync(
                 request('id'), connection, scope=scope
@@ -324,7 +366,7 @@ def test_a_list_beside_a_value_of_a_column_named_after_it(ledger: Leg, turned: b
         except SchemaError:
             assert OLD_NAMES
         else:
-            assert shown(answer) == ({2, 10}, 2, 2)
+            assert shown(answer) == (kept, len(kept), len(kept))
         connection.rollback()
         table.drop(connection, checkfirst=True)
         connection.commit()
@@ -376,6 +418,8 @@ def test_a_limit_is_sent_as_sqlalchemy_writes_it_and_stays_as_it_was(ledger: Leg
     limit = FOUND[name].scope(1)
     caches: dict[str, Any] = {'total_cache': TotalCache(600), 'options_cache': OptionsCache(600)}
     with ledger.engine.connect() as connection:
+        if is_an_error_alone(connection, name):
+            return
         before = sql, values = written(connection, limit)
         for texts in (False, True):
             words: dict[str, Any] = {'query_text': 'red'} if texts else {}
@@ -392,6 +436,8 @@ def test_a_cache_key_holds_the_sql_and_the_values_that_the_driver_gets(ledger: L
     """PRD-C15: catches a key made of anything but what is sent: a value left out, or read as another. Not through the
     public API, which shows no key."""
     with ledger.engine.connect() as connection:
+        if is_an_error_alone(connection, name):
+            return
         keys = []
         for u in (1, 2):
             asked = select(docs.c.id).where(FOUND[name].scope(u))

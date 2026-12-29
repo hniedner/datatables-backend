@@ -153,6 +153,21 @@ def test_a_cache_follows_a_session_that_chooses_the_database_by_what_it_is_asked
     assert totals == [5, 1, 5, 1]
 
 
+def test_a_session_that_chooses_the_database_by_the_mapper_is_asked_with_it(database: tuple[Path, Engine]):
+    """PRD-C15: a session of the app's finds a mapped class's database by its mapper alone. Catches a connection of a
+    cache key asked for without it, so that a request reaches for a database none of its statements runs on."""
+    path, engine = database
+    down = create_engine(f'sqlite:///{path / "gone" / "main.db"}')
+
+    class ByMapper(Session):
+        def get_bind(self, mapper: Any = None, **_kw: Any) -> Any:
+            return down if mapper is None else engine
+
+    cached = SQLTable(select(Person).subquery(), [Column('id')], total_cache=TotalCache(ttl=60))
+    with ByMapper() as session:
+        assert cached.fetch_sync(request('id'), session).recordsTotal == 5
+
+
 def _filled(path: Path, held: int) -> Any:
     """An async engine of a SQLite file that holds the first ``held`` people."""
     engine = create_engine(f'sqlite:///{path}')

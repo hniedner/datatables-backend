@@ -155,6 +155,8 @@ class Store:
     joins: dict[str, Callable[..., Any]]
     #: The kinds that limit nothing though they read as a limit, which are refused
     refused: frozenset[str] = frozenset()
+    #: A search by meaning may find fewer documents than there are, as on OpenSearch before 3.5 (docs/databases.md)
+    loses_neighbours: bool = False
 
     def load(self, rows: list[Row], views: list[list[Row]]) -> None:
         """Fills the store with all documents, and each user's twin with the documents they may see."""
@@ -188,7 +190,11 @@ def check(store: Store, given: Case, reached: Reached) -> None:
     assert not refusable, f'{refusable} was taken for a limit'
     for user, answer in answers:
         expected = sent(store.answer, store.table(given, user, {}), given)
-        assert answer == expected, f'base filter {given.base}, scope {given.scopes[user]}'
+        if given.search and store.loses_neighbours:
+            assert {row['id'] for row in answer['data']} <= {row['id'] for row in views[user]}
+            assert answer['recordsFiltered'] <= len(views[user])
+        else:
+            assert answer == expected, f'base filter {given.base}, scope {given.scopes[user]}'
         if len(views[user]) < len(rows) and expected.get('error') is None:
             reached.see('answered with rows left out', *changed_by(given, user, views[user], expected))
 
@@ -574,7 +580,9 @@ def search() -> Iterator[Store]:
     client = search_client()
     with asyncio.Runner() as runner:
         async_client = runner.run(opened())
+        version = tuple(map(int, client.info()['version']['number'].split('.')[:2]))
         store = SearchStore(client, async_client, runner, {**SEARCH, **NO_LIMIT}, SEARCH_JOINS, frozenset(NO_LIMIT))
+        store.loses_neighbours = not ELASTIC and version < (3, 5)
         store.dropped()
         store.created()
         yield store

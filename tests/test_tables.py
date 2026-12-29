@@ -7,6 +7,7 @@ retypes a parameter fails here before an application that serves either backend 
 from collections.abc import Mapping
 import inspect
 from inspect import Parameter
+import json
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -217,7 +218,7 @@ def test_a_max_filtered_count_that_is_no_positive_whole_number_fails_when_the_ta
     something other than the bound the integrator meant; found at start-up, not on a user's request. A bound of 1
     builds, so the errors are the option's own, not Python's for a keyword the table does not take."""
     built(table, max_filtered_count=1)
-    with pytest.raises(error, match='max_filtered_count'):
+    with pytest.raises(error, match='max_filtered_count must'):
         built(table, max_filtered_count=count)
 
 
@@ -238,3 +239,11 @@ def test_a_table_is_built_from_two_positional_arguments(table: type):
     """SPEC-A12.2: the source (or index) and the columns come first, by position, on every table."""
     positional = [p for p in inspect.signature(table).parameters.values() if p.kind is not Parameter.KEYWORD_ONLY]
     assert len(positional) == 2
+
+
+def test_a_type_that_is_none_of_the_four_is_a_schema_error_that_names_the_field_and_the_accepted_ones():
+    """A `Literal` checks nothing at run time. Catches a message that names a field the column does not have, which
+    sends the integrator looking for it."""
+    said = r'"name" declares type=\'text\', which is not a type\. Declare one of string, number, date, boolean\.'
+    with pytest.raises(SchemaError, match=said):
+        SQLTable(people, [Column('id'), Column('name', type=json.loads('"text"'))])

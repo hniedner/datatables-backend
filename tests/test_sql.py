@@ -1601,7 +1601,7 @@ def test_a_declared_type_that_can_never_match_the_sql_type_fails_at_construction
     message = str(raised.value)
     assert f'"amount" is declared {declared}' in message
     assert f'its SQL type is {named}' in message
-    assert f'declare it {fits}' in message
+    assert re.search(rf'declare it {fits}\b', message)
     assert escape in message
 
 
@@ -1672,6 +1672,7 @@ NO_TEXT_COLUMNS: dict[str, tuple[TypeEngine[Any], object, object]] = {
     'flag': (Boolean(), True, False),
     'day': (Date(), date(2024, 3, 5), date(2024, 3, 6)),
     'stamp': (DateTime(), datetime(2024, 3, 5, 10, 0), datetime(2024, 3, 6, 10, 0)),
+    'lapse': (Interval(), timedelta(days=1, hours=2), timedelta(minutes=5)),
     'clock': (Time(), day_time(10, 30), day_time(11, 30)),  # not `at`: DuckDB reads `at TIME` as `AT TIME ZONE`
 }
 
@@ -1712,6 +1713,8 @@ def stored_as_other_types(session: Session) -> tuple[SQLTable, dict[str, str]]:
     )
     if oracle_session:  # its CAST writes a date as the session's NLS_DATE_FORMAT says
         texts |= {'day': '2024-03-05', 'stamp': '2024-03-05 10:00:00'}
+    if session.get_bind().dialect.name == 'sqlite':
+        texts['clock'] = '10:30:00'  # as the cell shows it
     table = SQLTable(
         tags,
         [
@@ -1742,6 +1745,7 @@ def test_an_exact_match_on_a_column_declared_string_compares_the_text_the_databa
         (criterion(name, '!=', 'abc'), [1, 2, 3]),
         ({'column_search': {name: {'multi_values': [text, 'abc']}}}, [1]),
         ({'flags': columncontrol_list(name, [text, 'abc'])}, [1]),
+        ({'searchPanes': {name: [text, 'abc']}}, [1]),
     ]:
         assert ids(table.fetch_sync(request('id', name, **body), session)) == expected, (body, text)
 
@@ -1783,10 +1787,10 @@ def test_an_interval_column_declared_a_number_or_a_date_fails_at_construction_wi
         SQLTable(source, [Column('id'), Column('span', type=declared)])
     message = str(raised.value)
     assert '"span"' in message
-    assert 'INTERVAL' in message
+    assert 'its SQL type is INTERVAL,' in message
     assert 'DATETIME' not in message
     assert 'searchable=False' in message
-    assert 'leave the type unset' in message
+    assert 'declare it string (or leave the type unset)' in message
     assert 'yields a number' in message
 
 
@@ -3215,6 +3219,7 @@ def test_an_empty_name_is_a_schema_error_that_says_what_to_give_on_a_sql_table_t
         ('searchable', 'no', 'True or False'),
         ('orderable', 0, 'True, False or None'),
         ('fold_case', None, 'True or False'),
+        ('options', 'no', 'True or False'),
     ],
 )
 def test_a_flag_that_is_not_a_bool_is_a_schema_error_on_a_sql_table_too(flag: str, value: Any, accepted: str):
@@ -3222,7 +3227,7 @@ def test_a_flag_that_is_not_a_bool_is_a_schema_error_on_a_sql_table_too(flag: st
     with pytest.raises(SchemaError) as raised:
         SQLTable(people, [Column('id'), Column('name', **{flag: value})])
     assert f'"name" declares {flag}={value!r}, which is not a bool' in str(raised.value)
-    assert accepted in str(raised.value)
+    assert f'Declare {accepted}.' in str(raised.value)
 
 
 def test_a_search_value_on_an_unsearchable_column_is_a_schema_error_on_a_sql_table_too():
@@ -4641,6 +4646,8 @@ class Compiling:
         ('1' * 39, None),
         ('0.' + '1' * 38 + '0' * 5 + '1', None),
         ('0.' + '0' * 38 + '1', None),  # the zeros after the point are digits
+        ('11e38', None),  # 40 digits, written with an exponent
+        ('1' * 20 + '.' + '1' * 19, None),  # 39, on both sides of the point
     ],
 )
 def test_the_38_digits_of_sql_server_are_counted_as_it_counts_them(value: str, sent: Decimal | None):
@@ -4728,8 +4735,8 @@ def test_no_null_placement_is_written_for_a_database_without_the_clause(dialect:
 def test_a_database_the_library_does_not_know_gets_the_generic_form(name: str):
     """PRD-A14: a dialect the library writes no SQL for, whatever its name, is sent the generic form: a day as a cast, a
     number of 39 digits as a decimal, `[` escaped (a character class where the database has them), an `Enum` compared
-    with any text. Catches a statement that cannot be compiled for it, and a rule of DuckDB's, Oracle's or PostgreSQL's
-    own applied to it."""
+    with any text, a UUID's digits cast to `VARCHAR` and taken apart by `substr`. Catches a statement that cannot be
+    compiled for it, and a rule of DuckDB's, Oracle's or PostgreSQL's own applied to it."""
     dialect = sqlite.dialect()
     dialect.name = name
     source: Any = Compiling(dialect)
@@ -4741,22 +4748,25 @@ def test_a_database_the_library_does_not_know_gets_the_generic_form(name: str):
         SQLColumn('n', Numeric(20, 2)),
         SQLColumn('kind', String(20)),
         SQLColumn('size', Enum('Small', 'LARGE')),
+        SQLColumn('ref', Uuid(native_uuid=False)),
     )
-    table = SQLTable(
-        values, [Column('id'), Column('day'), Column('n'), Column('kind'), Column('size', fold_case=False)]
-    )
-    names = ('id', 'day', 'n', 'kind', 'size')
+    columns = [Column('id'), Column('day'), Column('n'), Column('kind'), Column('size', fold_case=False), Column('ref')]
+    table = SQLTable(values, columns)
+    names = ('id', 'day', 'n', 'kind', 'size', 'ref')
     for body in (
         {'column_search': {'day': {'value': '2024'}}},
         criterion('n', '=', '1' * 39),
         criterion('kind', 'contains', 'a[b'),
         criterion('size', '=', 'small'),
+        {'column_search': {'ref': {'value': 'ab'}}},
     ):
         assert table.fetch_sync(request(*names, **body), source).error is None, body
     assert [statement for statement in source.statements if 'CAST(dtb_test_tags.day AS VARCHAR(10))' in statement]
     assert Decimal('1' * 39) in source.decimals
     assert '%a\\[b%' in source.values
     assert 'small' in source.values
+    digits = 'substr(replace(CAST(dtb_test_tags.ref AS VARCHAR)'
+    assert [statement for statement in source.statements if digits in statement]
 
 
 class CaselessText(UserDefinedType[str]):
@@ -4818,6 +4828,41 @@ def test_a_postgresql_address_column_is_sent_only_an_address_it_can_hold(
     assert table.fetch_sync(request('id', 'address', **criterion('address', '=', value)), source).error is None
     assert (value in source.values) is sent
     assert not [statement for statement in source.statements if 'CAST(' in statement]
+
+
+def test_an_enum_behind_a_type_of_the_apps_is_sent_what_its_binder_is_to_convert():
+    """PRD-D15: a type of the app's over a native PostgreSQL enum may write a label from what the client sends, so the
+    value goes to it, whether or not it is a label itself. Catches it taken for the enum, and the value left out."""
+
+    class Upper(TypeDecorator[str]):
+        impl = Enum('SMALL', 'LARGE', name='size')
+        cache_ok = True
+
+        def process_bind_param(self, value: str | None, dialect: Dialect) -> str | None:
+            return None if value is None else value.upper()
+
+    sizes = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', Upper()))
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(sizes, [Column('id'), Column('n', fold_case=False)])
+    assert table.fetch_sync(request('id', 'n', **criterion('n', '=', 'small')), source).error is None
+    assert 'small' in source.values
+
+
+@pytest.mark.parametrize('aware', [True, False], ids=['with-a-zone', 'without'])
+def test_the_midnight_of_a_day_is_given_its_zone_on_oracle_for_a_column_that_has_one(aware: bool):
+    """PRD-F21: python-oracledb sends an aware datetime without its offset, so the midnight that bounds a day is given
+    UTC back for a `TIMESTAMP WITH TIME ZONE`, and only for one. Catches the day of a column with a zone read in the
+    session's zone, which the Oracle leg alone shows."""
+    stamps = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        SQLColumn('at', oracle.TIMESTAMP(timezone=aware)),
+    )
+    table = SQLTable(stamps, [Column('id'), Column('at', type='date')])
+    source: Any = Compiling(oracle.dialect())
+    assert table.fetch_sync(request('id', 'at', **criterion('at', '=', '2024-03-05')), source).error is None
+    assert any('FROM_TZ' in statement for statement in source.statements) is aware
 
 
 def test_an_enum_stored_as_text_is_compared_with_any_text(tmp_path: Path):
@@ -7518,7 +7563,7 @@ def test_a_numeric_column_holding_infinity_or_nan_lists_them_as_text_and_refuses
 def test_max_options_that_is_no_positive_whole_number_fails_when_the_table_is_built(max_options: Any, error: type):
     """SPEC-R8.7: 0 would leave out every list with a warning per request, and `'5'` or `True` would compare as
     something other than the bound the integrator meant; found at start-up, not on a user's request."""
-    with pytest.raises(error):
+    with pytest.raises(error, match=r'^max_options must be'):
         SQLTable(people, [Column('id'), Column('team', options=True)], max_options=max_options)
 
 
@@ -9052,8 +9097,19 @@ def test_each_duckdb_integer_type_takes_the_numbers_duckdb_documents_for_it(name
         (Numeric(38, 38), '=', '0'),
         (Numeric(10), '<', '1' * 38),  # no scale: DuckDB's DECIMAL(10, 0)
         (Numeric(10), '>', '0.' + '1' * 28),
+        (Numeric(10, 2), '=', '1.5'),  # far fewer than 38, a digit on each side of the point
     ],
-    ids=['38-whole', 'exponent', 'tenths', 'hundredths', 'one-digit', 'zero', 'no-scale-whole', 'no-scale-fraction'],
+    ids=[
+        '38-whole',
+        'exponent',
+        'tenths',
+        'hundredths',
+        'one-digit',
+        'zero',
+        'no-scale-whole',
+        'no-scale-fraction',
+        'few-digits',
+    ],
 )
 def test_a_number_that_fits_beside_a_duckdb_decimal_in_38_digits_is_answered(sql_type: Any, condition: str, value: str):
     """SPEC-F25.17 on DuckDB in memory: a number whose digits and the column's take exactly 38 is compared, whichever side
@@ -9076,6 +9132,44 @@ def test_a_number_that_fits_beside_a_duckdb_decimal_in_38_digits_is_answered(sql
         response = table.fetch_sync(request('id', 'n', **criterion('n', condition, value)), database_session)
     engine.dispose()
     assert (response.error, ids(response)) == (None, [1])
+
+
+@pytest.mark.parametrize(
+    ('sql_type', 'value', 'answered'),
+    [
+        (Numeric(38, 0), '0.5', False),  # 39 digits with the column's
+        (Numeric(38, 0), '0.05', False),  # 40
+        (Numeric(), '1' * 35, True),  # no precision: DuckDB's DECIMAL(18, 3), 15 digits before the point and 3 after
+        (Numeric(), '1' * 36, False),
+        (Numeric(), '0.' + '1' * 23, True),
+        (Numeric(), '0.' + '1' * 24, False),
+    ],
+    ids=['tenths', 'hundredths', 'plain-whole-38', 'plain-whole-39', 'plain-fraction-38', 'plain-fraction-39'],
+)
+def test_a_number_that_needs_more_than_38_digits_beside_a_duckdb_decimal_is_refused(
+    sql_type: Any, value: str, answered: bool
+):
+    """SPEC-F25.17 on DuckDB in memory: a number whose digits and the column's take more than 38 is the user's mistake,
+    and one that takes 38 is compared. Catches the number sent, which fails the query, and a `NUMERIC` without a
+    precision counted as another type than DuckDB makes of it."""
+    pytest.importorskip('duckdb_engine')
+    engine = create_engine('duckdb:///:memory:')
+    decimals = Table(
+        'dtb_test_numbers',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('n', sql_type),
+    )
+    with Session(engine) as database_session:
+        decimals.create(database_session.connection())
+        database_session.execute(decimals.insert().values(id=1, n=0))
+        table = SQLTable(decimals, [Column('id'), Column('n')])
+        response = table.fetch_sync(request('id', 'n', **criterion('n', '!=', value)), database_session)
+    engine.dispose()
+    if answered:
+        assert (response.error, ids(response)) == (None, [1])
+    else:
+        assert 'at most 38 digits' in refused(response, 'invalid_number')
 
 
 @pytest.mark.parametrize(
@@ -9169,8 +9263,10 @@ def test_an_integer_variant_takes_the_wider_range(tmp_path: Path, sql_type: Any)
         (mysql.INTEGER(unsigned=True).with_variant(mysql.BIGINT(unsigned=True), 'sqlite'), '5000000000', None),
         # the variant holds no negative number, so the declared range stands
         (SmallInteger().with_variant(mysql.INTEGER(unsigned=True), 'sqlite'), '-5', None),
+        # a signed variant of an unsigned type misses the high half, so the declared range stands
+        (mysql.INTEGER(unsigned=True).with_variant(Integer(), 'sqlite'), '3000000000', None),
     ],
-    ids=['numeric-to-integer', 'integer-to-numeric', 'wider-unsigned', 'signed-to-unsigned'],
+    ids=['numeric-to-integer', 'integer-to-numeric', 'wider-unsigned', 'signed-to-unsigned', 'unsigned-to-signed'],
 )
 def test_a_variants_range_counts_unless_it_leaves_out_a_number_the_integer_declares(
     sql_type: Any, value: str, code: str | None
@@ -9533,11 +9629,11 @@ LIMITED_BY = {
 
 
 def _endless() -> SQLTable:
-    """A table over every pairing of the people twelve times over, which no server counts in a minute."""
-    twins = [people.alias(f'p{number}') for number in range(12)]
+    """A table over every pairing of the people eighteen times over, which no server counts in a minute."""
+    twins = [people.alias(f'p{number}') for number in range(18)]
     paired: Any = twins[0]
-    for twin in twins[1:]:
-        paired = paired.join(twin, twin.c.id + twins[0].c.id > 0)
+    for at in range(1, 18):
+        paired = paired.join(twins[at], twins[at].c.id + twins[at - 1].c.id > 0)
     source = select(twins[0].c.id.label('id'), (twins[1].c.id + twins[2].c.id).label('n')).select_from(paired)
     return SQLTable(source.subquery('endless'), [Column('id'), Column('n')], unique_key='id')
 

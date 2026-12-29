@@ -408,11 +408,12 @@ def test_a_key_that_is_no_text_is_refused():
         parse_request([('draw', '1'), (1, 'x')])  # pyright: ignore[reportArgumentType]  # what the test sends
 
 
-def test_an_item_of_three_is_no_pair_and_is_refused():
-    """PRD-P6: a list of key-value pairs holds pairs only. Catches an item of more than two read as a pair, which fails
-    to unpack instead of being refused."""
+@pytest.mark.parametrize('item', [('draw', '1', 'x'), ('draw',), ()], ids=['three', 'one', 'none'])
+def test_an_item_of_other_than_two_is_no_pair_and_is_refused(item: tuple[str, ...]):
+    """PRD-P6: a list of key-value pairs holds pairs only. Catches another item read as a pair, which fails to unpack
+    instead of being refused."""
     with pytest.raises(MalformedRequestError):
-        parse_request([('draw', '1', 'x')])  # pyright: ignore[reportArgumentType]  # what the test sends
+        parse_request([item])  # pyright: ignore[reportArgumentType]  # what the test sends
 
 
 def test_a_tuple_value_is_the_wrong_type_and_not_a_list_of_values():
@@ -1167,6 +1168,7 @@ ACTIVE_COLUMNCONTROL = {
     'empty': {'search': {**_CLIENT_SEARCH, 'logic': 'empty'}},
     'notEmpty': {'search': {**_CLIENT_SEARCH, 'logic': 'notEmpty'}},
     'greater': {'search': {'value': '5', 'logic': 'greater', 'type': 'num'}},
+    'lessOrEqual': {'search': {'value': '5', 'logic': 'lessOrEqual', 'type': 'num'}},
     'date': {'search': {'value': '2024-03-05', 'logic': 'greater', 'type': 'date', 'mask': 'YYYY-MM-DD'}},
     'list': {'list': {'0': 'a', '1': 'b'}},
 }
@@ -1948,6 +1950,18 @@ def test_a_value_left_to_count_when_the_count_is_at_the_bound_is_counted(values:
         parse_request(body)
 
 
+@pytest.mark.parametrize(('values', 'read'), [(32_764, True), (32_765, False)], ids=['32768', '32769'])
+def test_what_a_list_that_brings_the_count_to_the_bound_holds_is_counted(values: int, read: bool):
+    """SPEC-P22.2: `columns`, its column, that column's list and its values, the first of them a list of one value. The
+    outer list brings the count to 32,767 or 32,768, with the inner value still to count."""
+    body: dict[str, Any] = {'columns': [{'app': [['x'], *['x'] * (values - 1)]}]}
+    if read:
+        assert len(parse_request(body).columns) == 1
+        return
+    with pytest.raises(MalformedRequestError, match='too large'):
+        parse_request(body)
+
+
 def test_an_order_list_over_the_values_is_refused_before_its_entries_are_read():
     """SPEC-P22.2: 12,000 order entries name a column the request does not hold; each refused entry kept an exception,
     and the request was refused only after all were read. Now the count refuses it first, as too large."""
@@ -2378,3 +2392,11 @@ def deep_tree(levels: int, criteria: list[Any]) -> dict[str, Any]:
     for _ in range(levels):
         tree = {'criteria': [tree]}
     return tree
+
+
+def test_an_error_of_an_answer_the_app_builds_holds_no_value_of_it():
+    """PRD-E8: an app that builds a `DTResponse` itself and errs in it. Catches a row's value in the error, which its
+    log keeps."""
+    with pytest.raises(ValidationError) as refused:
+        DTResponse.model_validate({'draw': 1, 'recordsTotal': 1, 'recordsFiltered': 1, 'data': ['kiwi']})
+    assert 'kiwi' not in str(refused.value)

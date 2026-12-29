@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from dataclasses import replace
 import logging
 from typing import TYPE_CHECKING
+from typing import NotRequired
 from typing import Protocol
 from typing import SupportsFloat
 from typing import TypedDict
@@ -58,6 +59,7 @@ from ._opensearch.clients import answer_body
 from ._opensearch.clients import ask_field_caps
 from ._opensearch.clients import ask_info
 from ._opensearch.clients import ask_info_async
+from ._opensearch.clients import day_not_held
 from ._opensearch.clients import forbidden
 from ._opensearch.clients import hit_id
 from ._opensearch.clients import is_elastic
@@ -107,6 +109,7 @@ from ._opensearch.mapping import not_checked
 from ._opensearch.query import Query
 from ._opensearch.query import all_of
 from ._opensearch.query import compile_node
+from ._opensearch.query import needs_scores
 from ._opensearch.query import sort_entries
 from ._opensearch.query_vector import Vector
 from ._opensearch.ranked import first_place
@@ -131,6 +134,7 @@ from ._opensearch.vector_check import scripts_answered
 from ._opensearch.vector_check import scripts_answered_async
 from ._opensearch.vector_check import vector_fits
 from ._opensearch.vector_check import vector_not_checked
+from ._plan import DAY_NOT_HELD
 from ._plan import TOO_LARGE_FOR_THE_CLUSTER
 from ._plan import Filter
 from ._plan import Group
@@ -159,7 +163,9 @@ from .cache import check_total_cache
 from .cache import drive
 from .cache import exact_json
 from .cache import lists_of
+from .cache import note_uncached
 from .cache import require_sync_store
+from .cache import sends_as_written
 from .cache import stored_total
 from .protocol import ALL_ROWS
 from .protocol import DTParams
@@ -244,6 +250,10 @@ class AsyncVectorMappingClient(Protocol):
     def indices(self) -> AsyncPlainMappings | AsyncDefaultsMappings: ...
 
 
+#: The clients' own classes
+_PACKAGES = frozenset(('opensearchpy', 'elasticsearch', 'elastic_transport'))
+
+
 class _SyncOS(SyncWaits):
     """``fetch_sync``'s client in the one flow: each call answers at once."""
 
@@ -307,7 +317,15 @@ type _Beside = tuple[tuple[object, ...] | None, Vector | None, str | None]
 #: The body of a search (``from`` is a keyword, hence the functional form)
 _SearchBody = TypedDict(
     '_SearchBody',
-    {'query': Query, 'from': int, 'size': int, 'track_total_hits': bool, '_source': list[str], 'sort': list[Query]},
+    {
+        'query': Query,
+        'from': int,
+        'size': int,
+        'track_total_hits': bool,
+        'track_scores': NotRequired[bool],
+        '_source': list[str],
+        'sort': list[Query],
+    },
 )
 
 
@@ -329,6 +347,8 @@ class _Request:
     key: str | None
     #: Every list the answer carries (PRD-R8)
     listing: Listing
+    #: The request's own filters and their clauses, without the app's limits
+    asked: list[tuple[Filter | Group, Query]]
     #: The query every list is read under: the base filter and the scope
     list_query: Query
     #: The counts of PRD-R8 are asked for and can differ from the totals
@@ -372,6 +392,17 @@ def _built(request: Plan, mistakes: Mistakes, text: str | None) -> list[tuple[Fi
         check_query_text(text)
     mistakes.raise_first()
     return clauses
+
+
+def _users_mistake(error: Exception, request: _Request) -> InvalidFilterError | None:
+    """The user's mistake that the engine alone could find, as it knows its own bounds; None for any other error, as of
+    a day that stands in the app's limits alone."""
+    if too_many_clauses(error):
+        return mistake('datatables_request_too_large', TOO_LARGE_FOR_THE_CLUSTER)
+    day = day_not_held(error)
+    if day is not None and f"'{day}'" in repr(request.asked):
+        return mistake('datatables_date_out_of_range', DAY_NOT_HELD)
+    return None
 
 
 def _paging(params: DTParams, request: Plan, drawn: bool, window: int) -> tuple[bool, int, int]:
@@ -620,10 +651,10 @@ class SearchTable:
         try:
             return await self._answered(params, request, waits)
         except Exception as error:
-            if not too_many_clauses(error):
+            found = _users_mistake(error, request)
+            if found is None:
                 raise
-            too_large = mistake('datatables_request_too_large', TOO_LARGE_FOR_THE_CLUSTER)
-            return await self._refused(params, too_large, (lists, scope), waits)
+            return await self._refused(params, found, (lists, scope), waits)
 
     async def _refused(
         self,
@@ -989,6 +1020,7 @@ class SearchTable:
             search=self._search_body(request, all_of(must), start, size),
             **self._counting(params, request, limits, filters=filters, counted=counted),
             listing=lists,
+            asked=clauses,
             last_pane=last_pane,
             ranked=request.ranked,
             by_rank=request.by_rank,
@@ -1003,7 +1035,7 @@ class SearchTable:
     def _search_body(self, request: Plan, query: Query, start: int, size: int) -> _SearchBody:
         """The page's search: the documents ``query`` matches from ``start``, ``size`` of them (all rows:
         ``_counted_page`` sets it from the filtered count), in the plan's order."""
-        return {
+        body: _SearchBody = {
             'query': query,
             'from': start,
             'size': size,
@@ -1012,6 +1044,9 @@ class SearchTable:
             '_source': [column.source for column in self._columns if column.source != DOCUMENT_ID],
             'sort': sort_entries(request, self._unique_key),
         }
+        if needs_scores(request, self._unique_key):
+            body['track_scores'] = True
+        return body
 
     def _counting(
         self, params: DTParams, request: Plan, limits: Sequence[Query], *, filters: bool, counted: bool
@@ -1086,8 +1121,13 @@ class SearchTable:
     def _key(self, waits: _Waits, sent: str | None, facts: str = '') -> str | None:
         """The cache key of what is ``sent`` (its exact JSON), whose documents (``waits.identity``) and from which
         index, with ``facts`` that shape the answer; None where it has no exact text, which is then not cached."""
+        if sent is None:
+            return None
+        for sending in (waits.client, getattr(waits.client, 'transport', waits.client)):
+            if not sends_as_written(sending, _PACKAGES):
+                return note_uncached(self._index, f'the class {type(sending).__name__} of your own')
         identity = waits.identity
-        return None if sent is None or identity is None else cache_key('opensearch', identity, self._index, facts, sent)
+        return None if identity is None else cache_key('search', identity, self._index, facts, sent)
 
     def _count(self, answer: Mapping[str, object]) -> int:
         if partial_answer(answer, index=self._index):

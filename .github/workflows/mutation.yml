@@ -101,7 +101,7 @@ jobs:
             port: '5432:5432'
             options: -e POSTGRES_PASSWORD=dtb-test-only -e POSTGRES_DB=dtb
             modules: '(^|/)(sqlalchemy|vector|pgvector|inside|declaration|nearest)[.]py'
-            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector.py tests/test_django.py
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_types_of_the_app.py tests/test_reference_properties.py tests/test_sql_vector.py tests/test_django.py
             environment: |
               DTB_SQL_URL=postgresql+psycopg://postgres:dtb-test-only@127.0.0.1:5432/dtb
               DTB_SQL_ASYNC_URL=postgresql+psycopg_async://postgres:dtb-test-only@127.0.0.1:5432/dtb
@@ -117,7 +117,7 @@ jobs:
             port: '5432:5432'
             options: -e POSTGRES_PASSWORD=dtb-test-only -e POSTGRES_DB=dtb
             modules: '_sqlalchemy/vector_check'
-            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector.py tests/test_django.py
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_types_of_the_app.py tests/test_reference_properties.py tests/test_sql_vector.py tests/test_django.py
             environment: |
               DTB_SQL_URL=postgresql+psycopg://postgres:dtb-test-only@127.0.0.1:5432/dtb
               DTB_SQL_ASYNC_URL=postgresql+psycopg_async://postgres:dtb-test-only@127.0.0.1:5432/dtb
@@ -133,7 +133,7 @@ jobs:
             port: '5432:5432'
             options: -e POSTGRES_PASSWORD=dtb-test-only -e POSTGRES_DB=dtb
             modules: '_sqlalchemy/(conditions|functions|exact)'
-            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector.py tests/test_django.py
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_types_of_the_app.py tests/test_reference_properties.py tests/test_sql_vector.py tests/test_django.py
             environment: |
               DTB_SQL_URL=postgresql+psycopg://postgres:dtb-test-only@127.0.0.1:5432/dtb
               DTB_SQL_ASYNC_URL=postgresql+psycopg_async://postgres:dtb-test-only@127.0.0.1:5432/dtb
@@ -149,7 +149,7 @@ jobs:
             port: '5432:5432'
             options: -e POSTGRES_PASSWORD=dtb-test-only -e POSTGRES_DB=dtb
             modules: '_sqlalchemy/(lists|stored|ranked|running)|(^|/)django[.]py|_django/(child_text|connection|source)'
-            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector.py tests/test_django.py
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_types_of_the_app.py tests/test_reference_properties.py tests/test_sql_vector.py tests/test_django.py
             environment: |
               DTB_SQL_URL=postgresql+psycopg://postgres:dtb-test-only@127.0.0.1:5432/dtb
               DTB_SQL_ASYNC_URL=postgresql+psycopg_async://postgres:dtb-test-only@127.0.0.1:5432/dtb
@@ -165,7 +165,7 @@ jobs:
             port: '3306:3306'
             options: -e MYSQL_ROOT_PASSWORD=dtb-test-only -e MYSQL_DATABASE=dtb
             modules: 'conditions|functions|exact|lists|stored'
-            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_types_of_the_app.py tests/test_reference_properties.py
             environment: |
               DTB_SQL_URL=mysql+pymysql://root:dtb-test-only@127.0.0.1:3306/dtb
               DTB_SQL_ASYNC_URL=mysql+aiomysql://root:dtb-test-only@127.0.0.1:3306/dtb
@@ -179,7 +179,7 @@ jobs:
             port: '3306:3306'
             options: -e MARIADB_ROOT_PASSWORD=dtb-test-only -e MARIADB_DATABASE=dtb
             modules: 'mariadb|conditions|functions|exact|lists|stored'
-            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector_mariadb.py
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_types_of_the_app.py tests/test_reference_properties.py tests/test_sql_vector_mariadb.py
             environment: |
               DTB_SQL_URL=mariadb+pymysql://root:dtb-test-only@127.0.0.1:3306/dtb
               DTB_SQL_ASYNC_URL=mariadb+aiomysql://root:dtb-test-only@127.0.0.1:3306/dtb
@@ -193,7 +193,7 @@ jobs:
             port: '1521:1521'
             options: -e ORACLE_PASSWORD=Dtb-test-only-1 -e APP_USER=dtb_test -e APP_USER_PASSWORD=Dtb-test-only-1
             modules: 'oracle|conditions|functions|exact|lists|stored|_sqlalchemy/vector|(^|/)sqlalchemy[.]py' # an index draw of its own
-            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector_oracle.py
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_types_of_the_app.py tests/test_reference_properties.py tests/test_sql_vector_oracle.py
             environment: |
               DTB_SQL_URL=oracle+oracledb://dtb_test:Dtb-test-only-1@127.0.0.1:1521/?service_name=FREEPDB1
               DTB_SQL_ASYNC_URL=oracle+oracledb_async://dtb_test:Dtb-test-only-1@127.0.0.1:1521/?service_name=FREEPDB1
@@ -240,7 +240,7 @@ jobs:
             port: '1433:1433'
             options: -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=Dtb-test-only-1
             modules: 'mssql|conditions|functions|exact|lists|stored'
-            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_sql_vector_sqlserver.py
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_types_of_the_app.py tests/test_reference_properties.py tests/test_sql_vector_sqlserver.py
             environment: |
               DTB_SQL_URL=mssql+pyodbc://sa:Dtb-test-only-1@localhost:1433/dtb?driver=ODBC+Driver+18+for+SQL+Server&TrustServerCertificate=yes
               DTB_SQL_ASYNC_URL=mssql+aioodbc://sa:Dtb-test-only-1@localhost:1433/dtb?driver=ODBC+Driver+18+for+SQL+Server&TrustServerCertificate=yes
@@ -255,7 +255,7 @@ jobs:
             image: ''
             port: '9999:9999'
             modules: 'duckdb|conditions|functions|exact|lists|stored'
-            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
+            files: tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_types_of_the_app.py tests/test_reference_properties.py
             environment: |
               DTB_SQL_URL=duckdb:///dtb_test.duckdb
               DTB_SQL_DIALECT=duckdb

@@ -15,8 +15,11 @@ from typing import final
 from typing import override
 
 from django.conf import settings
+from django.core.exceptions import EmptyResultSet
 from django.core.exceptions import FieldError
+from django.core.exceptions import SynchronousOnlyOperation
 from django.core.exceptions import ValidationError
+from django.db import connections
 from django.db.models import F
 from django.db.models import Func
 from django.db.models.expressions import Col
@@ -41,8 +44,10 @@ from sqlalchemy.types import NullType
 
 from .._sqlalchemy.inside import Origin
 from ..protocol import SchemaError
+from .connection import is_building
 
 if TYPE_CHECKING:
+    from django.db.backends.base.base import BaseDatabaseWrapper
     from django.db.models import Field
     from django.db.models import Model
     from django.db.models import QuerySet
@@ -72,9 +77,10 @@ type StoredVector = tuple[str, KeyedColumnElement[object], KeyedColumnElement[ob
 
 
 class _Where(Sized, Protocol):
-    """A query's conditions, and whether one reads a window function."""
+    """A query's conditions, and whether one reads a window function or an aggregate."""
 
     contains_over_clause: bool
+    contains_aggregate: bool
 
 
 class DjangoQuery(Protocol):
@@ -91,12 +97,15 @@ class DjangoQuery(Protocol):
     alias_map: Mapping[str, object]
     alias_refcount: Mapping[str, int]
     annotations: Mapping[str, object]
+    annotation_select: Mapping[str, object]
     group_by: Sequence[object] | bool | None
 
     def chain(self) -> DjangoQuery: ...
     def is_empty(self) -> bool: ...
     def bump_prefix(self, _other: DjangoQuery, /) -> None: ...
-    def get_compiler(self, using: str, *, elide_empty: bool = ...) -> _Compiler: ...
+    def get_compiler(
+        self, using: str | None = ..., connection: BaseDatabaseWrapper | None = ..., *, elide_empty: bool = ...
+    ) -> _Compiler: ...
 
 
 #: What Django raises for an expression of an unknown field, or with a value its field or lookup refuses
@@ -108,6 +117,28 @@ class _Compiler(Protocol):
     select: Sequence[tuple[object, object, str]]
 
     def as_sql(self, **_how: bool) -> tuple[str, Sequence[object]]: ...
+
+
+class _AsksTheServerError(Exception):
+    """Django cannot write this SQL without asking the server."""
+
+
+def written(query: DjangoQuery, alias: str) -> tuple[str, Sequence[object]]:
+    """Django's SQL of ``query`` for the database ``alias``, and its parameters. While a table is built, none for a
+    query about which Django asks the server (its settings for an aggregate on MySQL, its version for some functions),
+    or which it finds to be empty: the first request writes it."""
+    if not is_building():
+        return query.get_compiler(using=alias, elide_empty=False).as_sql()
+    apart = connections.create_connection(alias)
+    apart.connect = _refuse_to_connect
+    try:
+        return query.get_compiler(connection=apart, elide_empty=False).as_sql()
+    except (_AsksTheServerError, SynchronousOnlyOperation, EmptyResultSet):
+        return '', ()
+
+
+def _refuse_to_connect() -> None:
+    raise _AsksTheServerError
 
 
 class _Apart(Func):
@@ -150,7 +181,7 @@ def selectable(
     ``stored`` is what a probe of the nearest rows reads (``Origin.stored``), and ``_leaves_out`` says whether the SQL
     leaves rows out (PRD-C21)."""
     query = cast('DjangoQuery', cast('object', values.query))
-    sql, params = query.get_compiler(using=values.db, elide_empty=False).as_sql()
+    sql, params = written(query, values.db)
     bound = [bindparam(f'{binds}{index}', value, type_=NullType()) for index, value in enumerate(params)]
     typed = [_typed(alias, query.annotations[alias], vector) for alias in query.annotations if alias.startswith('dtb_')]
     origin = Origin(_leaves_out(query), stored, query.model._meta.db_table)
@@ -228,6 +259,7 @@ class Selected(Protocol):
     contains_over_clause: bool
 
     def get_source_expressions(self) -> Sequence[object | None]: ...
+    def get_external_cols(self) -> Sequence[object]: ...  # of a subquery alone
     def flatten(self) -> Iterator[object]: ...
 
 

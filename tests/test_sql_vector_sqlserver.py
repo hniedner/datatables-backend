@@ -644,6 +644,7 @@ def test_only_a_sql_server_before_2025_is_refused_and_a_server_is_asked_what_it_
     for outcome in outcomes:
         assert isinstance(outcome, DBAPIError if drawn else SchemaError), repr(outcome)
         assert ('VECTOR_DISTANCE' if drawn else 'SQL Server 2025') in str(outcome), str(outcome)
+        assert drawn or 'query_vector cannot be answered' in str(outcome), str(outcome)
     assert [each for each in sent if 'VECTOR_DISTANCE' in each] == ([sent[-1]] * 2 if drawn else [])
     assert len([each for each in sent if 'serverproperty' in each]) == 1, sent
 
@@ -853,6 +854,16 @@ def test_the_check_names_the_type_of_a_column_that_is_no_vector(kind: str):
     assert named_in(str(outcome), kind) == [], str(outcome)
 
 
+@pytest.mark.parametrize('base', ['float16', 'int8'])
+def test_the_check_refuses_a_vector_column_of_any_base_type_but_float32(base: str):
+    """PRD-D25 on SQL Server (#647): the query vector is float32, so a `VECTOR` column of another base type raises
+    `SchemaError` that names it, one a later release adds too. Catches only the base types that sort before or after
+    `float32` refused."""
+    outcome = checked_by_table(searching(), vectors, catalogued([('dtb', 50, 'vector', 3, base)]))
+    assert isinstance(outcome, SchemaError), repr(outcome)
+    assert named_in(str(outcome), base) == [], str(outcome)
+
+
 def test_the_check_says_of_a_linked_servers_table_on_the_librarys_logger_that_it_is_not_checked(
     caplog: pytest.LogCaptureFixture,
 ):
@@ -864,6 +875,7 @@ def test_the_check_says_of_a_linked_servers_table_on_the_librarys_logger_that_it
     assert checked_by_table(table, source, engine) is False
     warned = [each for each in caplog.records if each.name == 'datatables_backend' and 'linked server' in each.msg]
     assert len(warned) == 1, caplog.records
+    assert vars(warned[0])['vector_field'] == 'embedding'
 
 
 def test_the_check_tells_a_service_without_vectors_from_a_catalogue_that_fails_otherwise():

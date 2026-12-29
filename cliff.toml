@@ -19,6 +19,9 @@ trim = true
 conventional_commits = true
 protect_breaking_commits = true
 commit_parsers = [
+    # The unfinished adapters, which no build holds (pyproject.toml, [tool.hatch.build]): they release nothing
+    { sha = "95db3a615873a9b1afb1b7ee291c6874178f9c23", skip = true },
+    { sha = "45719ce1e2085fcd134b031443655ce5592d2936", skip = true },
     { message = "^feat", group = "Added" },
     { message = "^fix", group = "Fixed" },
     { message = "^docs", group = "Documentation" },

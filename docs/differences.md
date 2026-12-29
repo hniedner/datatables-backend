@@ -243,7 +243,9 @@ past 9999).
 - The request orders the rows, not the QuerySet's `order_by` or `Meta.ordering`; with no order they come in the
   primary key's order, which breaks every tie ([the limits](django.md#limits)). An aggregate counts without that order
   too: Django groups by an `order_by` over a many-valued relation, so `annotate(n=Count('tags')).filter(n__gt=1)`
-  ordered by `tags__name` finds nothing there, and here the rows with more than one tag.
+  ordered by `tags__name` finds nothing there, and here the rows with more than one tag. So does a filter on a window
+  function: the join of such an order repeats rows before Django numbers them, so "the last two books of each author"
+  are other books there than here. To limit the rows by such an order, filter by the keys that Django gives.
 - A value is read as the database holds it, since the table's SQL runs no Django converter: a field or an annotation
   Django converts in Python (`from_db_value`, a `JSONField`) is refused, and on SQLite, MySQL and MariaDB a datetime
   comes back naive, in UTC, where the ORM gives it aware ([the limits](django.md#limits)).
