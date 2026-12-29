@@ -35,13 +35,16 @@ jobs:
           python-version: '3.14'
       - run: uv sync --locked --group mutation --group recipes --group duckdb
       - run: uv run --no-sync python scripts/mutation.py plan mutants.jsonl
-      - run: uv run --no-sync pytest tests --cov=datatables_backend --cov-context=test --cov-report=
+      - run: >-
+          uv run --no-sync pytest tests --cov=datatables_backend --cov-context=test --cov-report=
+          --durations=0 --durations-min=1 | tee slow.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mutation-plan
           path: |
             mutants.jsonl
             .coverage
+            slow.txt
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
@@ -52,6 +55,7 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
+      max-parallel: 12 # leaves runners to the other workflows
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     env:
@@ -72,7 +76,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: >-
           uv run --no-sync python scripts/mutation.py run plan/mutants.jsonl plan/.coverage "results-$SHARD.jsonl"
-          --shard "$SHARD" --shards 16 --workers 4 --minutes 160
+          --shard "$SHARD" --shards 16 --workers 4 --minutes 160 --slow plan/slow.txt
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -91,7 +95,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 14 # leaves runners to the other workflows
+      max-parallel: 12 # leaves runners to the other workflows
       matrix:
         leg: [postgresql, postgresql-checks, postgresql-shared, postgresql-django, mysql, mariadb, oracle, sqlserver, duckdb, opensearch, elasticsearch, elasticsearch-8, mongodb]
         shard: [0, 1, 2, 3]
@@ -362,9 +366,11 @@ jobs:
           while read -r line; do export "${line?}"; done <<< "$(grep . <<< "$ENVIRONMENT")"
           bash -c "$SETUP"
           read -ra files <<< "$FILES"
-          COVERAGE_CORE=ctrace uv run --no-sync pytest "${files[@]}" --cov=datatables_backend --cov-context=test --cov-report=
+          COVERAGE_CORE=ctrace uv run --no-sync pytest "${files[@]}" --cov=datatables_backend --cov-context=test --cov-report= \
+            --durations=0 --durations-min=1 | tee slow.txt
           uv run --no-sync python scripts/mutation.py run plan/mutants.jsonl .coverage "results-$LEG-$SHARD.jsonl" \
-            --only offline/*.jsonl --modules "$MODULES" --leg "$LEG" --shard "$SHARD" --shards 4 --reset "$RESET" --limit 600
+            --only offline/*.jsonl --modules "$MODULES" --leg "$LEG" --shard "$SHARD" --shards 4 --reset "$RESET" --limit 600 \
+            --slow slow.txt
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

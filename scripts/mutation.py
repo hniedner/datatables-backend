@@ -314,10 +314,19 @@ def pytest_configure() -> None:
 
 def pytest_collection_modifyitems(items: list[Any]) -> None:
     """This file is a pytest plugin in the runs of ``run``: only the tests and the whole files ``$MUTATION_TESTS``
-    lists."""
+    lists, those of ``$MUTATION_SLOW`` last."""
     if listed := os.environ.get('MUTATION_TESTS'):
         wanted = set(Path(listed).read_text().splitlines())
+        slow = seconds(os.environ.get('MUTATION_SLOW', ''))
         items[:] = [item for item in items if wanted & {item.nodeid, item.nodeid.split('::')[0]}]
+        items.sort(key=lambda item: slow.get(item.nodeid, 0.0))
+
+
+def seconds(printed: str) -> dict[str, float]:
+    """The seconds of each test that pytest printed with ``--durations``: with ``-x`` a quick test that kills a mutant
+    spares it the slow ones."""
+    rows = re.findall(r'^([\d.]+)s \w+ +(.+)$', Path(printed).read_text(), re.MULTILINE) if printed else []
+    return {test: float(took) for took, test in rows}
 
 
 # -- the run ---
@@ -337,6 +346,7 @@ class Runner:
         self.home = Path(args.work) / f'w{number}'
         self.limit = args.limit
         self.reset = args.reset
+        self.slow = str(Path(args.slow).resolve()) if args.slow else ''
         shutil.rmtree(self.home, ignore_errors=True)
         ignored = shutil.ignore_patterns('.venv', '.git', '__pycache__', '.*_cache', 'local')
         shutil.copytree(ROOT, self.home, ignore=ignored)
@@ -353,7 +363,7 @@ class Runner:
 
     def env(self) -> dict[str, str]:
         paths = f'{self.home / "src"}{os.pathsep}{self.home / "scripts"}'
-        return {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': paths}
+        return {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': paths, 'MUTATION_SLOW': self.slow}
 
     def result(self, mutant: Mutant, tests: list[str]) -> Mutant:
         started = time.monotonic()
@@ -474,11 +484,12 @@ def read(paths: Iterable[str]) -> list[Mutant]:
 
 
 #: The first of these a mutant has on any leg is its result
-ORDER = ['killed', 'timeout', 'no change', 'survived', 'not run', 'uncovered']
+ORDER = ['killed', 'no change', 'timeout', 'survived', 'not run', 'uncovered']
 
 
-#: No later leg needs to run a mutant with one of these
-DONE = {'killed', 'timeout', 'no change'}
+#: No later leg needs to run a mutant with one of these. A timeout is none: slow tests run out of time too, so it is
+#: told and listed until a person has judged it.
+DONE = {'killed', 'no change'}
 #: A run on which every mutant has one of these did what it was asked
 JUDGED = {*DONE, 'survived', 'uncovered'}
 
@@ -536,6 +547,7 @@ def main() -> None:
     running.add_argument('--leg', default='offline')
     running.add_argument('--limit', type=int, default=300, help='seconds for the tests of one mutant')
     running.add_argument('--minutes', type=int, default=300, help='start no mutant after this many')
+    running.add_argument('--slow', default='', help='what pytest printed with --durations: these tests run last')
     running.add_argument('--reset', default='', help='a shell command that empties the server before each mutant')
     running.add_argument('--work', default=os.environ.get('RUNNER_TEMP', '/tmp') + '/mutation')  # noqa: S108
     running.set_defaults(call=run, plan='')
