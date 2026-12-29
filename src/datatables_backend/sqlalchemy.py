@@ -140,6 +140,7 @@ from ._sqlalchemy.shared_names import NEAREST_KEYS
 from ._sqlalchemy.shared_names import QUERY_TEXT
 from ._sqlalchemy.shared_names import named_apart
 from ._sqlalchemy.shared_names import refuse_shared_names
+from ._sqlalchemy.shown import as_shown
 from ._sqlalchemy.stored import Expr
 from ._sqlalchemy.stored import RowsSelect
 from ._sqlalchemy.stored import as_stored
@@ -1239,7 +1240,7 @@ class SQLTable:
         selection uses keeps the two equal also where a PAD SPACE collation finds ``' '`` equal to ``''``."""
         expr = as_variant(self._sql(column), dialect)
         empty = named_apart(empty_condition(expr, self._type_of(column), dialect))
-        value = as_stored(expr)
+        value = _listed_as(column, expr, dialect)
         counted = select(func.count()).select_from(self._source).where(*limits, empty)
         grouped = (
             select(value, func.count())
@@ -1268,7 +1269,7 @@ class SQLTable:
             return counted.add_columns(func.count()), grouped.add_columns(func.count())
         expr = as_variant(self._sql(column), dialect)
         empty = named_apart(empty_condition(expr, self._type_of(column), dialect))
-        value = as_stored(expr)
+        value = _listed_as(column, expr, dialect)
         source = self._source
         totals = select(value.label('value'), func.count().label('row_count')).select_from(source)
         totals = totals.where(*limits, not_(empty)).group_by(value).subquery()
@@ -1453,7 +1454,8 @@ class SQLTable:
             return '', None
         column = listed[0]  # how the list's values are read shapes them (PRD-R8)
         shown = self._sql(column)
-        facts = repr((column.type, column.fold_case, column.many, self._max_options, shown.type))
+        texts = getattr(next(iter(listed[2].selected_columns)).type, 'shown', None)  # an enum's, which no repr() tells
+        facts = repr((column.type, column.fold_case, column.many, self._max_options, shown.type, texts))
         if not is_shown_alike(shown):
             note_uncached(called(self._source), f'the type {type(shown.type).__name__} of the column {column.name}')
             return '', None
@@ -1607,6 +1609,13 @@ async def _short(waits: Waits, nearest: Nearest, found: int, drawn: int | None) 
 
 
 # -- SQL helpers ---
+
+
+def _listed_as(column: Column, expr: Expr, dialect: Dialect) -> Expr:
+    """The column as its option list reads it: what a cell shows, or what is stored where a hook transforms what is
+    searched for."""
+    shown = as_shown(expr, dialect) if column.search_value is None else None
+    return as_stored(expr) if shown is None else shown
 
 
 def _beside_others(limit: Limit, argument: str, own: frozenset[FromClause], dialect: Dialect) -> Limit:

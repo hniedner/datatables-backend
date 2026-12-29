@@ -1065,6 +1065,13 @@ dashes would decide the match). So is a value of any filter, a number or a day t
 compared as its text, folded as a string column is (SPEC-D22.4), and on PostgreSQL a native `Enum` compared as sent
 finds no row for a value that is none of its labels (SPEC-D21.4).
 
+A SQLAlchemy `Enum` over a class of the app's stores the names of the members, and a cell shows their values. Every condition on
+such a column is compared with the values; a text that matches none is compared with the names, so `= A` finds the
+member whose value is `A` before the one whose name is `A`. A member whose value is `''` is empty (PRD-F26). Two members that show one
+text, a value that is no text and no number, and a search-value hook leave the names in place. A `TypeDecorator` is given
+the boolean for `true` and `false` where a cell shows them and it does not take the text for them. No text of a client's is given to its
+`process_result_value`, which may trust what it reads.
+
 - **Reason:** Case-insensitivity is portable, and `docs/databases.md` records each database's means; SQLite's LIKE
   folds ASCII only (MEASURED: `'ÄPFEL' LIKE '%äpfel%'` is false). On a `term` and a `wildcard` query OpenSearch's
   `case_insensitive` folds ASCII letters only, on every version measured; on a `regexp` query it folds letters
@@ -2626,8 +2633,8 @@ a `data` naming its column as PRD-F47 says: the first request column of that `da
 `options=True` does not list it. A declared column has its list under at most four keys, the first ones of the request,
 in each of the three kinds of list below.
 An entry is `{label, value, total, count}`: `value` is the value's text (a number in plain notation without trailing
-zeros, a NaN or an infinity `NaN`, `Infinity` or `-Infinity`, a boolean `true` or `false`, an `Enum`'s stored text,
-not a member's name); `label` is that text HTML-escaped (`&`, `<`, `>`, `"`, `'`); `total` is the rows
+zeros, a NaN or an infinity `NaN`, `Infinity` or `-Infinity`, a boolean `true` or `false`, an enum's member its value,
+as a cell shows it (PRD-F9)); `label` is that text HTML-escaped (`&`, `<`, `>`, `"`, `'`); `total` is the rows
 that hold the value under the base filter and the scope. `count` equals `total` unless `searchPanes_options` sets
 `cascade` or `viewTotal` (PRD-F47); then it is the rows that hold the value under the whole request, every filter
 included, except that in the list of the pane `searchPanesLast` names that pane's own selection is left out. When the

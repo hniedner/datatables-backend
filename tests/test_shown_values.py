@@ -1,0 +1,589 @@
+"""A column whose value the app sees as an enum member or as true/false: the text of its cell, the entries of its option
+lists and what a filter takes are one text, whatever the database stores for it (PRD-R8, PRD-F9)."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from enum import Enum
+from enum import IntEnum
+from enum import StrEnum
+from typing import TYPE_CHECKING
+from typing import Any
+from typing import ClassVar
+
+import pytest
+from sqlalchemy import Column as SQLColumn
+from sqlalchemy import Enum as SQLEnum
+from sqlalchemy import Integer
+from sqlalchemy import MetaData
+from sqlalchemy import String
+from sqlalchemy import Table
+from sqlalchemy import Unicode
+from sqlalchemy import event
+from sqlalchemy.types import TypeDecorator
+
+from datatables_backend import Column
+from datatables_backend import OptionsCache
+from datatables_backend.sqlalchemy import SQLTable
+
+from .conftest import columncontrol
+from .conftest import columncontrol_list
+from .conftest import criterion
+from .conftest import request
+from .test_sql import ids
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Dialect
+    from sqlalchemy.orm import Session
+
+PANES = {'cascade': False, 'viewCount': True, 'viewTotal': False}
+CASCADE = {'cascade': True, 'viewCount': True, 'viewTotal': False}
+
+
+def _source(kind: Any) -> Table:
+    return Table('dtb_test_shown', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', kind))
+
+
+def _held(
+    session: Session, kind: Any, rows: Sequence[object], *, stored: Any = None, max_options: int = 1000, **column: Any
+) -> SQLTable:
+    """The rows 1, 2, ... hold ``rows``, written as the type ``kind`` writes them, or past it as a ``stored``."""
+    written = _source(kind if stored is None else stored)
+    # A database that commits a CREATE TABLE at once still has the table of the test before
+    written.drop(session.connection(), checkfirst=True)
+    written.create(session.connection())
+    session.execute(written.insert(), [{'id': key, 'n': held} for key, held in enumerate(rows, 1)])
+    declared = {'options': True, **column}
+    return SQLTable(
+        _source(kind), [Column('id'), Column('n', **declared)], max_options=max_options, searchbuilder_options=True
+    )
+
+
+def _found(session: Session, table: SQLTable, **asked: Any) -> list[int]:
+    return sorted(ids(table.fetch_sync(request('id', 'n', **asked), session)))
+
+
+def _text(cell: object) -> str | None:
+    """A cell of the JSON answer as a list writes it: true and false in small letters, a number as its digits."""
+    if cell is None:
+        return None
+    return str(cell).lower() if isinstance(cell, bool) else str(cell)
+
+
+def _pick(value: object) -> dict[str, Any]:
+    """What the client sends for a ticked entry of a pane."""
+    return {'searchPanes': {'n': {'0': value}}}
+
+
+def _listed(*values: str) -> dict[str, Any]:
+    return {'column_search': {'n': {'multi_values': list(values)}}}
+
+
+def _totals(session: Session, table: SQLTable) -> list[tuple[str | None, int]]:
+    """The entries of the pane with their totals, in order. Asserts what every column here must hold: ColumnControl and
+    SearchBuilder list the same values, and each entry, picked in the pane, ticked in ColumnControl or chosen in
+    SearchBuilder, finds the rows whose cell shows it, as many as its total."""
+    answer = table.fetch_sync(request('id', 'n', searchPanes_options=PANES), session).to_dict()
+    assert 'error' not in answer, answer['error']
+    shown = {row['id']: _text(row['n']) for row in answer['data']}
+    entries = [(entry['value'], entry['total']) for entry in answer['searchPanes']['options']['n']]
+    values = [value for value, _ in entries]
+    assert [entry['value'] or None for entry in answer['columnControl']['n']] == values
+    assert [entry['value'] for entry in answer['searchBuilder']['options']['n']] == [each for each in values if each]
+    for value, total in entries:
+        right = [key for key, cell in shown.items() if (cell or None) == value]
+        picked = _found(session, table, **_pick('' if value is None else value))
+        assert (value, total, picked) == (value, len(right), right)
+        if value is None:
+            continue
+        folded = [key for key, cell in shown.items() if cell is not None and cell.lower() == value.lower()]
+        assert (value, _found(session, table, flags=columncontrol_list('n', [value]))) == (value, folded)
+        assert (value, _found(session, table, **criterion('n', '=', value))) == (value, folded)
+    return entries
+
+
+# -- SQLAlchemy's own Enum, which stores the names ---
+
+
+class Color(Enum):
+    RED = 'light red'
+    GREEN = 'Dark green'
+    BLUE = 'azure'
+
+
+class TextColor(str, Enum):  # noqa: UP042  # its str() is `TextColor.RED`, where a StrEnum's is the value
+    RED = 'light red'
+    GREEN = 'Dark green'
+    BLUE = 'azure'
+
+
+class StrColor(StrEnum):
+    RED = 'light red'
+    GREEN = 'Dark green'
+    BLUE = 'azure'
+
+
+COLORS = (Color, TextColor, StrColor)
+#: The rows 1 to 5, by the members' names
+NAMES = ('RED', 'RED', 'GREEN', 'BLUE', None)
+#: By code point, where the names' own order is azure, Dark green, light red
+OF_COLORS = [('Dark green', 1), ('azure', 1), ('light red', 2), (None, 1)]
+
+
+def _named(kind: Any, **options: Any) -> SQLEnum:
+    return SQLEnum(kind, name='dtb_test_shown_kind', **options)
+
+
+def _members(kind: Any, names: Sequence[str | None]) -> list[object]:
+    return [None if name is None else kind[name] for name in names]
+
+
+@pytest.mark.parametrize('native', [True, False], ids=['native', 'not-native'])
+@pytest.mark.parametrize('kind', COLORS)
+def test_every_list_of_an_enum_holds_the_values_that_the_cells_show(session: Session, kind: Any, native: bool):
+    """PRD-R8: catches a list of the stored names (`RED`) beside cells that show the values (`light red`), one ordered by
+    the names, and an entry whose pick finds other rows than its total counts."""
+    table = _held(session, _named(kind, native_enum=native), _members(kind, NAMES))
+    assert _totals(session, table) == OF_COLORS
+
+
+@pytest.mark.parametrize(
+    ('asked', 'found'),
+    [
+        pytest.param(criterion('n', '=', 'light red'), [1, 2], id='='),
+        pytest.param(criterion('n', '=', 'LIGHT Red'), [1, 2], id='= in other letters'),
+        pytest.param(criterion('n', '!=', 'Light red'), [3, 4, 5], id='!='),
+        pytest.param(criterion('n', 'contains', 'L'), [1, 2], id='contains, and BLUE does'),
+        pytest.param(criterion('n', '!contains', 'dark'), [1, 2, 4, 5], id='!contains'),
+        pytest.param(criterion('n', 'starts', 'LIGHT'), [1, 2], id='starts'),
+        pytest.param(criterion('n', '!starts', 'a'), [1, 2, 3, 5], id='!starts'),
+        pytest.param(criterion('n', 'ends', 'URE'), [4], id='ends'),
+        pytest.param(criterion('n', '!ends', 'ure'), [1, 2, 3, 5], id='!ends'),
+        pytest.param(_listed('azure', 'LIGHT RED'), [1, 2, 4], id='a list'),
+        pytest.param({'column_search': {'n': {'value': 'light'}}}, [1, 2], id='the search of the column'),
+        pytest.param({'search': {'value': 'dark', 'regex': False}}, [3], id='the search box'),
+        pytest.param({'flags': columncontrol('n', 'notContains', 'dark')}, [1, 2, 4, 5], id='ColumnControl'),
+    ],
+)
+def test_a_filter_on_an_enum_compares_what_the_table_shows(session: Session, asked: dict[str, Any], found: list[int]):
+    """PRD-F9: catches a text that the user reads in the table compared with the stored name, where `= light red` finds no
+    row; one compared in its own case alone; and a row without a value lost to a negative condition."""
+    table = _held(session, _named(Color), _members(Color, NAMES))
+    assert _found(session, table, **asked) == found
+
+
+def test_a_percent_sign_on_an_enum_is_a_text(session: Session):
+    """PRD-F9, PRD-F11: holds today; catches the wildcard let through where the shown values are searched in SQL."""
+    table = _held(session, _named(Color), _members(Color, NAMES))
+    assert _found(session, table, **criterion('n', 'contains', '%')) == []
+
+
+@pytest.mark.parametrize(
+    ('asked', 'found'),
+    [
+        pytest.param(criterion('n', '=', 'light red'), [1, 2], id='='),
+        pytest.param(criterion('n', '=', 'Light red'), [], id='= in other letters'),
+        pytest.param(criterion('n', '!=', 'light red'), [3, 4, 5], id='!='),
+        pytest.param(criterion('n', '!=', 'Light red'), [1, 2, 3, 4, 5], id='!= in other letters'),
+        pytest.param(_listed('azure', 'Light red'), [4], id='a list'),
+        pytest.param(criterion('n', '=', 'RED'), [1, 2], id='the stored name'),
+    ],
+)
+def test_an_enum_declared_without_folding_is_compared_in_its_own_letters(
+    session: Session, asked: dict[str, Any], found: list[int]
+):
+    """PRD-F9: catches `fold_case=False` lost on the way from the shown value to the stored name."""
+    if session.get_bind().dialect.name in {'mysql', 'mariadb', 'mssql'}:
+        pytest.skip('the collation of the column decides there, and ignores case')
+    table = _held(session, _named(Color), _members(Color, NAMES), fold_case=False)
+    assert _found(session, table, **asked) == found
+
+
+@pytest.mark.parametrize(
+    ('asked', 'found'),
+    [
+        pytest.param(criterion('n', '=', 'RED'), [1, 2], id='='),
+        pytest.param(criterion('n', '=', 'red'), [1, 2], id='= in other letters'),
+        pytest.param(criterion('n', '!=', 'RED'), [3, 4, 5], id='!='),
+        pytest.param(_pick('RED'), [1, 2], id='a pick'),
+        pytest.param(_listed('RED', 'BLUE'), [1, 2, 4], id='a list'),
+    ],
+)
+def test_the_stored_name_of_an_enum_is_still_found(session: Session, asked: dict[str, Any], found: list[int]):
+    """PRD-F9: holds today; catches a saved filter or a link that names the stored text finding no row any more."""
+    table = _held(session, _named(Color), _members(Color, NAMES))
+    assert _found(session, table, **asked) == found
+
+
+def test_a_list_may_name_one_member_as_shown_and_another_as_stored(session: Session):
+    """PRD-F9: catches the names tried only where no value of the whole list is shown."""
+    table = _held(session, _named(Color), _members(Color, NAMES))
+    assert _found(session, table, **_listed('azure', 'RED')) == [1, 2, 4]
+
+
+class Swapped(Enum):
+    A = 'B'
+    B = 'A'
+
+
+@pytest.mark.parametrize(
+    ('asked', 'found'),
+    [
+        pytest.param(criterion('n', '=', 'A'), [2, 3], id='='),
+        pytest.param(criterion('n', '=', 'a'), [2, 3], id='= in other letters'),
+        pytest.param(criterion('n', '!=', 'A'), [1], id='!='),
+        pytest.param(criterion('n', 'contains', 'A'), [2, 3], id='contains'),
+        pytest.param(_pick('A'), [2, 3], id='a pick'),
+        pytest.param(_listed('A'), [2, 3], id='a list'),
+    ],
+)
+def test_the_shown_value_wins_over_a_name_of_the_same_text(session: Session, asked: dict[str, Any], found: list[int]):
+    """PRD-F9: the rows 2 and 3 show `A` and store `B`. Catches the name compared too, or first, which finds the row that
+    shows `B`."""
+    table = _held(session, _named(Swapped), [Swapped.A, Swapped.B, Swapped.B])
+    assert _found(session, table, **asked) == found
+
+
+class Perhaps(Enum):
+    NONE = ''
+    SOME = 'some'
+
+
+@pytest.mark.parametrize(
+    ('asked', 'found'),
+    [
+        pytest.param(criterion('n', 'null'), [1, 3], id='empty'),
+        pytest.param(criterion('n', '!null'), [2], id='not empty'),
+        pytest.param(criterion('n', '!=', 'some'), [1, 3], id='!='),
+        pytest.param(_pick(''), [1, 3], id='a pick of the empty entry'),
+    ],
+)
+def test_a_member_whose_value_is_the_empty_text_is_empty(session: Session, asked: dict[str, Any], found: list[int]):
+    """PRD-F9: the first row stores `NONE` and shows nothing. Catches a cell that shows nothing found by "not empty"."""
+    table = _held(session, _named(Perhaps), [Perhaps.NONE, Perhaps.SOME, None])
+    assert _found(session, table, **asked) == found
+
+
+def test_a_member_whose_value_is_the_empty_text_is_counted_with_the_empty_entry(session: Session):
+    """PRD-R8: catches an entry `NONE`, or an entry of an empty text beside the empty one."""
+    table = _held(session, _named(Perhaps), [Perhaps.NONE, Perhaps.SOME, None])
+    assert _totals(session, table) == [('some', 1), (None, 2)]
+
+
+class Cased(Enum):
+    LOWER = 'red'
+    UPPER = 'RED'
+
+
+def test_two_values_that_differ_in_case_are_two_entries_and_one_folded_match(session: Session):
+    """PRD-R8, PRD-F9: catches the two entries counted as one, a pick of one that finds the other's rows, and `= red` that
+    stops at the first member it fits."""
+    table = _held(session, _named(Cased), [Cased.LOWER, Cased.UPPER, Cased.UPPER])
+    assert _totals(session, table) == [('RED', 2), ('red', 1)]
+    assert _found(session, table, **criterion('n', '=', 'Red')) == [1, 2, 3]
+
+
+class Level(Enum):
+    LOW = 1
+    MID = 2
+    TOP = 3
+
+
+class IntLevel(IntEnum):
+    LOW = 1
+    MID = 2
+    TOP = 3
+
+
+@pytest.mark.parametrize('kind', [Level, IntLevel])
+def test_an_enum_of_whole_numbers_is_listed_and_found_by_its_digits(session: Session, kind: Any):
+    """PRD-R8, PRD-F9: catches the number of the member compared with a text, which finds no row or raises, and the names
+    in the list."""
+    table = _held(session, _named(kind), _members(kind, ('TOP', 'LOW', 'TOP', 'MID', None)))
+    cells = table.fetch_sync(request('id', 'n'), session).to_dict()['data']
+    assert [row['n'] for row in cells] == [3, 1, 3, 2, None]
+    assert _totals(session, table) == [('1', 1), ('2', 1), ('3', 2), (None, 1)]
+    assert _found(session, table, **criterion('n', '!=', '3')) == [2, 4, 5]
+    assert _found(session, table, **criterion('n', 'starts', '3')) == [1, 3]
+
+
+class Aliased(Enum):
+    RED = 'red'
+    CRIMSON = 'red'  # an alias, which SQLAlchemy reads where omit_aliases=False
+    BLUE = 'blue'
+
+
+def test_an_enum_whose_two_names_show_one_value_is_as_before(session: Session):
+    """PRD-R8: with `omit_aliases=False` rows hold either name of `red`. Catches a list with two entries `red`,
+    which nobody could tell apart: the names go on being listed."""
+    kind = _named(Aliased, native_enum=False, length=10, omit_aliases=False)
+    table = _held(session, kind, ['RED', 'CRIMSON', 'BLUE'], stored=String(10))
+    answer = table.fetch_sync(request('id', 'n', searchPanes_options=PANES), session)
+    assert answer.searchPanes is not None
+    entries = answer.searchPanes.options['n']
+    assert [(entry.value, entry.total) for entry in entries] == [('BLUE', 1), ('CRIMSON', 1), ('RED', 1)]
+
+
+def _values(kind: Any) -> list[str]:
+    return [each.value for each in kind]
+
+
+@pytest.mark.parametrize(
+    ('kind', 'rows'),
+    [
+        pytest.param(_named(Color, values_callable=_values), _members(Color, NAMES), id='values_callable'),
+        pytest.param(
+            SQLEnum('light red', 'Dark green', 'azure', name='dtb_test_shown_kind'),
+            ['light red', 'light red', 'Dark green', 'azure', None],
+            id='plain texts',
+        ),
+    ],
+)
+def test_an_enum_that_stores_what_it_shows_is_as_before(session: Session, kind: Any, rows: list[object]):
+    """PRD-R8, PRD-F9: holds today; catches a name of the class taken where the column does not store it, and an enum
+    without a class that raises."""
+    table = _held(session, kind, rows)
+    assert _totals(session, table) == OF_COLORS
+    assert _found(session, table, **criterion('n', '=', 'LIGHT red')) == [1, 2]
+    assert _found(session, table, **criterion('n', 'contains', 'dark')) == [3]
+    assert _found(session, table, **criterion('n', '=', 'RED')) == []
+
+
+@pytest.mark.parametrize(
+    'asked',
+    [
+        pytest.param(criterion('n', '=', 'first'), id='='),
+        pytest.param({'column_search': {'n': {'value': 'first'}}}, id='the search of the column'),
+    ],
+)
+def test_a_search_value_hook_on_an_enum_still_gives_the_stored_name(session: Session, asked: dict[str, Any]):
+    """PRD-F9: holds today. The hook gives `A`, which row 1 stores and the others show. Catches the result of a hook,
+    which is what the column stores, read as a shown value."""
+    rows = [Swapped.A, Swapped.B, Swapped.B]
+    table = _held(session, _named(Swapped), rows, options=False, search_value=lambda _: 'A')
+    assert _found(session, table, **asked) == [1]
+
+
+# -- a type of the app's that gives enum members ---
+
+
+class _OfColor(TypeDecorator[Any]):
+    """Stores the value of a member; takes a member or its value."""
+
+    impl = String(20)
+    cache_ok = True
+    kind: Any = Color
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> str | None:
+        return None if value is None else self.kind(value).value
+
+    def process_result_value(self, value: str | None, dialect: Dialect) -> Any:
+        return None if value is None else self.kind(value)
+
+
+class OfTextColor(_OfColor):
+    cache_ok = True
+    kind = TextColor
+
+
+class OfStrColor(_OfColor):
+    cache_ok = True
+    kind = StrColor
+
+
+#: What the rows 1 to 5 store
+STORED = ('light red', 'light red', 'Dark green', 'azure', None)
+
+
+@pytest.mark.parametrize('kind', [_OfColor, OfTextColor, OfStrColor])
+def test_a_type_of_the_apps_that_gives_members_is_listed_and_found_by_their_values(session: Session, kind: Any):
+    """PRD-R8, PRD-F9: catches every request failing because members have no order, and an entry `Color.RED`."""
+    table = _held(session, kind, STORED, stored=String(20))
+    assert _totals(session, table) == OF_COLORS
+    assert _found(session, table, **criterion('n', '!=', 'light red')) == [3, 4, 5]
+    assert _found(session, table, **_listed('azure', 'light red')) == [1, 2, 4]
+
+
+class Trusting(TypeDecorator[Any]):
+    """Reads what is stored as an app may read its own data, by code that must never get a stranger's."""
+
+    impl = String(40)
+    cache_ok = True
+    read: ClassVar[list[str]] = []
+
+    def process_result_value(self, value: str | None, dialect: Dialect) -> str | None:
+        self.read.append(str(value))
+        return value
+
+
+@pytest.mark.parametrize('sent', ['__import__', 'true1', 'light red'])
+def test_a_text_of_the_client_is_never_read_as_a_stored_value(session: Session, sent: str):
+    """PRD-F9: catches a filter's text given to `process_result_value`, which may unpickle or run what it reads."""
+    table = _held(session, Trusting(), ['a', 'b'], stored=String(40))
+    Trusting.read.clear()
+    assert _found(session, table, **criterion('n', '=', sent)) == []
+    assert _found(session, table, **_pick(sent)) == []
+    assert _found(session, table, **_listed(sent)) == []
+    assert sent not in Trusting.read
+
+
+def test_two_enums_of_one_name_share_no_list(session: Session):
+    """PRD-C19: two classes with the same names and other values, over one table and one options cache. Catches the
+    second table's list filled with the values of the first."""
+    colors, others = Enum('Color', {'RED': 'light red'}), Enum('Color', {'RED': 'rouge'})
+    kept = OptionsCache(ttl=60)
+    _ = _held(session, _named(colors, native_enum=False), [colors['RED']])
+    for kind, shown in ((colors, 'light red'), (others, 'rouge')):
+        source = _source(_named(kind, native_enum=False))
+        table = SQLTable(source, [Column('id'), Column('n', options=True)], options_cache=kept)
+        answer = table.fetch_sync(request('id', 'n'), session).to_dict()
+        assert [entry['value'] for entry in answer['columnControl']['n']] == [shown]
+
+
+def test_a_search_over_a_long_enum_stays_within_every_databases_parameters(session: Session):
+    """PRD-F38: 300 members and the nine words of one search. Catches a parameter for each member and word, more than
+    SQL Server's 2,100."""
+    long: Any = Enum('Land', {f'L{number}': f'Republic of {number}' for number in range(300)})
+    table = _held(session, _named(long, native_enum=False, length=10), [long['L7'], long['L70'], long['L8']])
+    sent: list[int] = []
+
+    def count(_c: Any, _cursor: Any, _sql: Any, parameters: Any, *_: Any) -> None:
+        sent.append(len(parameters))
+
+    engine = session.get_bind()
+    event.listen(engine, 'before_cursor_execute', count)
+    try:
+        assert _found(session, table, search={'value': 'r e p u b l i c 7'}) == [1, 2]
+    finally:
+        event.remove(engine, 'before_cursor_execute', count)
+    assert max(sent) < 40
+
+
+def test_a_name_of_any_signs_is_written_as_it_is(session: Session):
+    """PRD-F9: the names go into the SQL as texts of its own. Catches a sign that a driver or the database reads there: a
+    quote, a backslash, a percent sign, a parameter's name, or a letter outside the database's code page."""
+    names = ["O'Neil", 'a\\', "a\\'b", '50%', '%s', '%(id_1)s', ':id_1', '?', '$1', 'ŁÓDŹ', 'x']
+    signs: Any = Enum('Signs', {name: f'value {number}' for number, name in enumerate(names)})
+    kind = SQLEnum(signs, name='dtb_test_shown_signs', native_enum=False, length=20)
+    written = String(20) if session.get_bind().dialect.name != 'mssql' else Unicode(20)
+    table = _held(session, kind, names, stored=written)
+    for number in range(len(names)):
+        beside = criterion('n', '=', f'value {number}')
+        assert _found(session, table, **beside, search={'value': 'value'}) == [number + 1]
+
+
+# -- a type of the app's that gives true and false ---
+
+
+class YesNo(TypeDecorator[bool]):
+    """A flag kept as a letter, which takes any text for true."""
+
+    impl = String(10)
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> str | None:
+        return None if value is None else 'Y' if value else 'N'
+
+    def process_result_value(self, value: str | None, dialect: Dialect) -> Any:
+        return None if value is None else value == 'Y'
+
+
+class YesNoOfEither(YesNo):
+    """The guide's, which takes the flag and the text that the table shows."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> str | None:
+        return None if value is None else 'Y' if value in (True, 'true') else 'N'
+
+
+class YesNoOfText(YesNo):
+    """One that takes the text alone."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> str | None:
+        return None if value is None else {'true': 'Y', 'false': 'N'}[value]
+
+
+class YesNoOfFlag(YesNo):
+    """One that takes the flag alone."""
+
+    cache_ok = True
+    raised: type[Exception] = ValueError
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> str | None:
+        if not isinstance(value, bool | None):
+            raise self.raised('a flag is needed')
+        return super().process_bind_param(value, dialect)
+
+
+class YesNoOfFlagByTypeError(YesNoOfFlag):
+    cache_ok = True
+    raised = TypeError
+
+
+@pytest.mark.parametrize(
+    'kind',
+    [
+        pytest.param(YesNo, id='that takes any text for true'),
+        pytest.param(YesNoOfEither, id='that takes the flag and the text'),
+        pytest.param(YesNoOfText, id='that takes the text alone'),
+        pytest.param(YesNoOfFlag, id='that raises a ValueError for a text'),
+        pytest.param(YesNoOfFlagByTypeError, id='that raises a TypeError for a text'),
+    ],
+)
+def test_a_flag_of_the_apps_is_found_by_the_true_and_false_that_the_table_shows(session: Session, kind: Any):
+    """PRD-R8, PRD-F9: catches the text `false` taken for true, which finds the rows of true without an error; and the
+    flag handed to a type that takes the text alone."""
+    table = _held(session, kind, ['Y', 'N', 'N', None], stored=String(10))
+    assert _totals(session, table) == [('false', 2), ('true', 1), (None, 1)]
+    assert _found(session, table, **criterion('n', '!=', 'false')) == [1, 4]
+    assert _found(session, table, **criterion('n', '!=', 'true')) == [2, 3, 4]
+    assert _found(session, table, **_listed('false')) == [2, 3]
+    assert _found(session, table, **_listed('true', 'false')) == [1, 2, 3]
+
+
+class Answer(TypeDecorator[Any]):
+    """Yes, no, or a word: true and false are two answers of several. It takes what the table shows."""
+
+    impl = String(10)
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> Any:
+        return {'true': 'Y', 'false': 'N'}.get(value, value)
+
+    def process_result_value(self, value: str | None, dialect: Dialect) -> Any:
+        return {'Y': True, 'N': False}.get(value or '', value)
+
+
+class Passed(TypeDecorator[str]):
+    """A text of the app's, of which the type makes nothing else."""
+
+    impl = String(10)
+    cache_ok = True
+
+
+@pytest.mark.parametrize(
+    ('kind', 'stored'),
+    [
+        pytest.param(Answer, ['Y', 'N', 'N', 'maybe', None], id='a flag or a word'),
+        pytest.param(Passed, ['true', 'false', 'false', 'maybe', None], id='texts that read true and false'),
+    ],
+)
+def test_true_and_false_beside_other_answers_are_as_before(session: Session, kind: Any, stored: list[object]):
+    """PRD-R8, PRD-F9: holds today; catches the type taken for a flag because one of its answers is one, or because a
+    text of the column reads `true`."""
+    table = _held(session, kind, stored, stored=String(10))
+    entries = _totals(session, table)
+    assert dict(entries) == {'true': 1, 'false': 2, 'maybe': 1, None: 1}
+    assert _found(session, table, **criterion('n', '!=', 'false')) == [1, 4, 5]
+    assert _found(session, table, **_listed('maybe', 'true')) == [1, 4]
+
+
+def test_a_search_value_hook_on_a_flag_of_the_apps_still_gives_the_flag(session: Session):
+    """PRD-F9: holds today; catches the result of a hook turned into another value on its way to the type."""
+    rows = ['Y', 'N', 'N', None]
+    table = _held(session, YesNo, rows, stored=String(10), options=False, search_value=lambda text: text == 'yes')
+    assert _found(session, table, **criterion('n', '=', 'yes')) == [1]
+    assert _found(session, table, **criterion('n', '=', 'no')) == [2, 3]

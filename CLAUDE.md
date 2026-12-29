@@ -42,7 +42,7 @@ requirements and milestones. Notes about the application this was derived from l
   does daily; its header in `.github/workflows/audit.yml` says how a finding is dealt with.
 - Container tests (CI runs them; locally they need the servers): `uv sync --group containers`, then
   `uv run pytest tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_sql_vector.py
-  tests/test_limits_sql.py tests/test_limits_ledger.py tests/test_types_of_the_app.py
+  tests/test_limits_sql.py tests/test_limits_ledger.py tests/test_types_of_the_app.py tests/test_shown_values.py
   tests/test_reference_properties.py`
   with `DTB_SQL_URL` and `DTB_SQL_ASYNC_URL` naming a database called `dtb`, `dtb_test` or `dtb_test_...` (e.g. `postgresql+psycopg://...` and
   `postgresql+psycopg_async://...`) and `DTB_SQL_DIALECT` its dialect, and `TZ` naming a zone far from UTC on every
@@ -77,7 +77,7 @@ requirements and milestones. Notes about the application this was derived from l
   `DTB_OPENSEARCH_URL` naming an OpenSearch or an Elasticsearch cluster (the tests pick the client from its answer; an
   8.x Elasticsearch needs `uv pip install 'elasticsearch[async]<9'` and `uv run --no-sync`). SQL Server also needs
   Microsoft's ODBC Driver 18. The SQL tests own the tables `dtb_test_people`, `dtb_test_tags`, `dtb_test_stamps`,
-  `dtb_test_panes` (with its PostgreSQL enum type `dtb_test_pane_level`), `dtb_test_vec_items` (one test makes it a
+  `dtb_test_panes` (with its PostgreSQL enum type `dtb_test_pane_level`), `dtb_test_shown` (with `dtb_test_shown_kind`), `dtb_test_vec_items` (one test makes it a
   partitioned table with the partition `dtb_test_vec_items_part`), `dtb_test_vec_keys`, `dtb_test_vec_tags` and `dtb_test_vec_chunks` (and on
   a pgvector server the database `dtb_test_vec_ext`, which `tests/test_sql_vector.py` creates when it is missing, with
   pgvector in its schema `Ext-Vec`, so the user must be allowed to create both, and its `dtb_test_vec_items` in

@@ -1073,10 +1073,3 @@ def test_a_pick_finds_the_rows_that_its_list_counts_on_a_type_of_the_apps(
     }
     for value, found in shown.items():
         assert ids(table.fetch_sync(request('id', 'n', searchPanes={'n': [value]}), session)) == found
-
-
-def test_a_flag_whose_type_takes_the_text_false_for_true_finds_the_rows_of_true(session: Session):
-    """PRD-R8: today's result, a known limit that docs/databases.md names with its remedy. Fails once the library asks
-    such a type for the flag itself: then the entry there and in the changelog's known limits goes."""
-    table = _held(session, YesNo, String(10), ['Y', 'N', 'N'], options=True)
-    assert ids(table.fetch_sync(request('id', 'n', searchPanes={'n': ['false']}), session)) == [1]
