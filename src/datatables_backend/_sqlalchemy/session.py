@@ -60,13 +60,18 @@ _KNOWN_ON['mariadb'] = _KNOWN_ON['mysql']
 #: A quoted text or name, which is no word of the statement. Before a parenthesis it is a function's name
 _QUOTES = r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`"""
 _QUOTED = re.compile(_QUOTES)
-#: The same on SQL Server, where brackets quote a name; elsewhere they hold an array, whose items may ask
+#: The same on SQL Server and SQLite, where brackets quote a name; elsewhere they hold an array, whose items may ask
 _BRACKETED = re.compile(_QUOTES + r'|\[(?:[^\]]|\]\])*\]')
+_QUOTED_ON = {'mssql': _BRACKETED, 'sqlite': _BRACKETED}
 _NAME = '"'
 #: The escape a LIKE names, and what may start or end a quoted text where ``_QUOTED`` does not see it: a backslash,
 #: a dollar quote, Oracle's ``q'[...]'`` and a comment, which may hold a single quote
 _ESCAPE = re.compile(r"escape\s+'\\+'", re.IGNORECASE)
 _UNREAD = re.compile(r'\\|\$\w*\$|\bn?q"|--|/\*|#(?!>)', re.IGNORECASE)
+#: Where every ``#`` starts a comment; elsewhere ``#>`` reads a part of a JSON value
+_UNREAD_ON: dict[str, re.Pattern[str]] = dict.fromkeys(
+    ('mysql', 'mariadb'), re.compile(_UNREAD.pattern + '|#', re.IGNORECASE)
+)
 #: The name before the columns of a table: an alias's, or the first of a ``WITH``, told by the ``AS`` after its columns.
 #: Anything else before a parenthesis is a call, as in Oracle's ``START WITH may_read(id) = 1``
 _TABLE = re.compile(
@@ -104,8 +109,6 @@ _SQL_SERVER = re.compile(
     |opentapes|perfinfo|permissions|processes|protects|references|remotelogins|servers|types|users)(?![\w$#])""",
     re.IGNORECASE | re.VERBOSE,
 )
-_TEXT = re.compile(r"'(?:[^']|'')*'")
-_QUOTED_NAME = re.compile(r'"((?:[^"]|"")*)"|`((?:[^`]|``)*)`|\[((?:[^\]]|\]\])*)\]')
 #: A name given to a value, which asks nothing
 _CALLED_SO = re.compile(r'\bas\s+[\w$#]+', re.IGNORECASE)
 #: The words for the user that other databases take for a plain name, as of a table
@@ -136,15 +139,15 @@ def asks_the_session(sql: str, dialect: str) -> str | None:
     a relation not known to answer everybody alike, a value of the session, or SQL that cannot be read. None for none.
     Two users' statements are the same then, and so would be their entry in a cache."""
     listed = _LIST.sub(_as_list, _ESCAPE.sub('', sql))
-    said = (_BRACKETED if dialect == 'mssql' else _QUOTED).sub(_as_name, listed)
-    if _UNREAD.search(said) is not None:
+    said = _QUOTED_ON.get(dialect, _QUOTED).sub(_as_name, listed)
+    if _UNREAD_ON.get(dialect, _UNREAD).search(said) is not None:
         return 'a comment, a backslash or a dollar quote, which the library does not read past'
     return _relation(listed, dialect) or _named(said, dialect) or _unknown(said, dialect)
 
 
 def _relation(listed: str, dialect: str) -> str | None:
     """The first relation of the database's own, in quotes too, as Django writes every table."""
-    bare = _QUOTED_NAME.sub(lambda name: next(filter(None, name.groups()), ''), _TEXT.sub("''", listed))
+    bare = _QUOTED_ON.get(dialect, _QUOTED).sub(_unquoted, listed)
     found = next(filter(None, (each.search(bare) for each in _RELATIONS.get(dialect, (_RELATION,)))), None)
     return None if found is None else f'the relation {found[0]}'
 
@@ -155,6 +158,11 @@ def _as_list(marked: re.Match[str]) -> str:
 
 def _as_name(quoted: re.Match[str]) -> str:
     return '\\' if '\\' in quoted[0] else _NAME
+
+
+def _unquoted(quoted: re.Match[str]) -> str:
+    """The name in ``quoted``, and nothing of a text."""
+    return "''" if quoted[0].startswith("'") else quoted[0][1:-1]
 
 
 def _named(said: str, dialect: str) -> str | None:

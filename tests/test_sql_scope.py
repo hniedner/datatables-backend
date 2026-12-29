@@ -4032,6 +4032,18 @@ class OfOneTenant(Engine):
         return TENANTS[ASKS['now']].raw_connection()
 
 
+class PoolByTenant(Engine):
+    """The same by its pool, which a copy of it with options reads."""
+
+    @property
+    def pool(self) -> Any:  # pyright: ignore[reportIncompatibleVariableOverride]
+        return TENANTS[ASKS['now']].pool
+
+    @pool.setter
+    def pool(self, _pool: object) -> None:  # pyright: ignore[reportIncompatibleVariableOverride]
+        pass
+
+
 class PoolOfTenants(StaticPool):
     """The same as a pool."""
 
@@ -4049,10 +4061,12 @@ def _patched(engine: Engine) -> Engine:
     'own',
     [
         lambda plain: OfOneTenant(plain.pool, plain.dialect, plain.url),
+        lambda plain: PoolByTenant(plain.pool, plain.dialect, plain.url).execution_options(of='a copy'),
+        lambda plain: PoolByTenant(plain.pool, plain.dialect, plain.url).execution_options(a=1).execution_options(b=2),
         lambda _: create_engine('sqlite://', poolclass=PoolOfTenants),
         lambda _: _patched(create_engine('sqlite://', poolclass=StaticPool)),
     ],
-    ids=['an-engine-class', 'a-pool-class', 'a-method-replaced'],
+    ids=['an-engine-class', 'a-copy-of-one', 'a-copy-of-its-copy', 'a-pool-class', 'a-method-replaced'],
 )
 def test_an_engine_that_picks_the_tenant_shares_no_total(
     monkeypatch: pytest.MonkeyPatch, own: Callable[[Engine], Engine]
@@ -4260,6 +4274,14 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('mysql', 'tenant = @`tenant`', True),
         ('mysql', 'tenant = @@session.tenant', True),
         ('mysql', "name = '' # '\n or name = current_user() # '", True),
+        ('mysql', "name = '' #> '\n or may_read(id) #> '", True),
+        ('mariadb', "name = '' #> '\n or may_read(id) #> '", True),
+        ('postgresql', "doc #> '{a}' = ? AND doc #>> '{b}' = ?", False),
+        ('sqlite', "[it's] = 1 AND may_read(id) AND [it's] = 1", True),
+        ('sqlite', "[it's] = 1 AND id IN (SELECT id FROM temp.mine) AND [it's] = 1", True),
+        ('sqlite', "[it's] = 1 AND lower(name) = ? AND [it's] = 1", False),
+        ('postgresql', """"it's" = 1 AND id IN (SELECT id FROM pg_settings) AND "it's" = 1""", True),
+        ('mssql', "[it's] = 1 AND id IN (SELECT id FROM sysobjects) AND [it's] = 1", True),
         ('mssql', "tenant = SESSION_CONTEXT(N'tenant')", True),
         ('mssql', 'owner = SUSER_SNAME()', True),
         ('mssql', 'id IN (SELECT id FROM sysobjects)', True),

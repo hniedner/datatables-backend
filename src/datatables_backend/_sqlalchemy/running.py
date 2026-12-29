@@ -3,6 +3,7 @@ statements, and what a cache key reads of the connection (PRD-C15, PRD-C17, PRD-
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from collections.abc import Mapping
 import logging
 import re
@@ -296,10 +297,18 @@ def _engine_changes(running: Engine | Connection | AsyncConnection) -> str | Non
     if getattr(synced.dispatch, 'before_execute', False):
         return 'a before_execute listener of the engine'
     # the engine and its pool too: either may pick the tenant's connection, which is SQLAlchemy's own
-    asked = (running, synced, synced.engine, synced.engine.pool)
+    asked = (running, synced, *_with_its_originals(synced.engine), synced.engine.pool)
     own = next((each for each in asked if not sends_as_written(each, _PACKAGES)), None)
     told = synced.get_execution_options().get(UNKEPT)
     return cast('str | None', told) if own is None else f'the class {type(own).__name__} of your own'
+
+
+def _with_its_originals(engine: Engine) -> Iterator[Engine]:
+    """``engine`` and the one it is a copy of with ``execution_options()``, whose pool the copy takes."""
+    asked: Engine | None = engine
+    while asked is not None:
+        yield asked
+        asked = getattr(asked, '_proxied', None)
 
 
 async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, facts: str = '') -> str | None:
