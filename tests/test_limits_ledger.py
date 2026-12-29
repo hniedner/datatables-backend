@@ -453,6 +453,44 @@ def test_sql_text_that_asks_who_the_user_is_shares_nothing(ledger: Leg, seed: in
     assert asked > 20  # or the texts have come apart from this database
 
 
+#: A table of two tenants, whose rows a view or a row policy chooses by a setting of the session; a superuser, as CI's
+#: user is, reads past a policy, so another role asks
+BY_SETTING = (
+    'CREATE TABLE dtb_test_limits_tenants (id integer PRIMARY KEY, tenant text)',
+    "INSERT INTO dtb_test_limits_tenants VALUES (1, 'a'), (2, 'b'), (3, 'b')",
+    'CREATE VIEW dtb_test_limits_mine AS SELECT * FROM dtb_test_limits_tenants '
+    "WHERE tenant = current_setting('app.tenant')",
+    'ALTER TABLE dtb_test_limits_tenants ENABLE ROW LEVEL SECURITY',
+    "CREATE POLICY mine ON dtb_test_limits_tenants USING (tenant = current_setting('app.tenant'))",
+    'CREATE ROLE dtb_test_app',
+    'GRANT SELECT ON dtb_test_limits_tenants, dtb_test_limits_mine TO dtb_test_app',
+    'SET LOCAL ROLE dtb_test_app',
+)
+
+
+@pytest.mark.parametrize('name', ['dtb_test_limits_mine', 'dtb_test_limits_tenants'], ids=['a view', 'a row policy'])
+def test_tenants_told_apart_by_the_database_share_nothing_under_a_namespace_each(leg: Leg, name: str):
+    """PRD-C15: the remedy that docs/usage.md gives at the start of its cache chapter. Catches one tenant's total and
+    list given to the other in spite of it. Without it they are shared, pinned as today's result."""
+    if leg.engine.dialect.name != 'postgresql':
+        return  # the statements are PostgreSQL's
+    source = Table(name, MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('tenant', String))
+    with leg.engine.connect() as connection:  # never committed: nothing of this stays, the role neither
+        for each in BY_SETTING:
+            connection.exec_driver_sql(each)
+
+        def told(tenant: str, namespace: str | None) -> tuple[int, list[object]]:
+            connection.execute(select(func.set_config('app.tenant', tenant, True)))
+            answer = table.fetch_sync(request('id', 'tenant'), connection, cache_namespace=namespace).to_dict()
+            return answer['recordsTotal'], [entry['value'] for entry in answer['columnControl']['tenant']]
+
+        columns = [Column('id'), Column('tenant', options=True)]
+        table = SQLTable(source, columns, total_cache=TotalCache(60), options_cache=OptionsCache(60))
+        assert [told(tenant, f'app:{tenant}') for tenant in 'abab'] == [(1, ['a']), (2, ['b'])] * 2
+        assert [told(tenant, None) for tenant in 'ab'] == [(1, ['a'])] * 2
+        connection.rollback()
+
+
 # -- the library changes nothing of the app's ---
 
 type Sent = list[tuple[str, tuple[Any, ...]]]

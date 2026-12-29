@@ -104,6 +104,12 @@ The tests run the blocks above on each server they run on; the other lines were 
 
 ## A shared total cache
 
+**If your database decides who sees what,** by row-level security or by a view with the current user or tenant in it, give
+`fetch` a `cache_namespace` with the tenant in it, as `cache_namespace=f'app:{tenant}'`. Without it, one tenant can get
+another's total and list values: both tenants' statements are the same, and the library does not yet ask the database
+what stands behind a table's name. The rows are always right. A `scope` or a `base_filter` with the tenant's value needs
+nothing of this.
+
 `recordsTotal` is a count of every row, the slowest part of a draw on a large table. A `TotalCache` keeps it for `ttl`
 seconds (300 by default) and is passed to a table as `total_cache=`:
 

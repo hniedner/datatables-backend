@@ -82,7 +82,7 @@ requirements and milestones. Notes about the application this was derived from l
   a pgvector server the database `dtb_test_vec_ext`, which `tests/test_sql_vector.py` creates when it is missing, with
   pgvector in its schema `Ext-Vec`, so the user must be allowed to create both, and its `dtb_test_vec_items` in
   `public` and in `Ext-Vec`; a few tests drop pgvector, give it another version in the
-  catalogue beside the contrib extension `xml2`, or create the role `dtb"test`, each inside its own transaction, which
+  catalogue beside the contrib extension `xml2`, or create the role `dtb"test` or, with a table and a view, `dtb_test_app`, each inside its own transaction, which
   is rolled back, so the user must be a superuser, as CI's is), `tests/test_django.py` owns the tables
   named `dtb_test_dj_...` and Django's `django_content_type` (on PostgreSQL also in the database
   `dtb_test_django_other`, which it creates when it is missing), and the live OpenSearch tests own the indices

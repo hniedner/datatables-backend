@@ -1799,13 +1799,14 @@ values, and it sees nothing else.
   `recordsTotal`, so one scope can be shown the total of another. That state is row-level security or `SET ROLE`
   on PostgreSQL, a tenant per schema through `search_path`, and `USE` of
   another database on MySQL or SQL Server. A scope written into the source, the base filter or the `scope` of `fetch`
-  is told apart, and one that asks the session in the SQL itself is not cached (`current_setting('app.tenant')`, `current_user`, a function of yours). Give each such scope a `TotalCache` of its own. An `OptionsCache` keeps its lists the same way
+  is told apart, and one that asks the session in the SQL itself is not cached (`current_setting('app.tenant')`, `current_user`, a function of yours). Give
+  `fetch` a `cache_namespace` with the tenant in it, `cache_namespace=f'app:{tenant}'`, or each such scope a `TotalCache` of its own. An `OptionsCache` keeps its lists the same way
   (PRD-C19), so it shares them across such scopes too, which shows one scope the values of another: give each such
   scope an `OptionsCache` of its own as well.
 - **Example:** one engine, one `SQLTable` with a cache, and `SET ROLE` per request with a row-level security
   policy: the second role is answered the first role's total until the TTL ends.
-- **How it is known:** read in the code (the key is built from the pool or namespace, the schema map and the compiled
-  count); not run on a server.
+- **How it is known:** MEASURED 2026-12-29 on PostgreSQL 18, through a view and through a row policy; pinned, with the
+  remedy, by `tests/test_limits_ledger.py`.
 - **Requirement:** PRD-C15.
 
 ### A date stored as a number is read by the engine's own function
