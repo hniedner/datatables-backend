@@ -11,7 +11,7 @@ A release of fixes: what a cell shows, what an option list holds and what a filt
 
 **Upgrade impact:** some lists show other entries and some filters find other rows, as the table says. No rows outside your `base_filter` or `scope` were or are shown.
 
-**Security:** none; this release fixes no known vulnerability.
+**Security (medium), for `DjangoTable` alone:** a column over a foreign key to a model whose key field has a `from_db_value` shows the key as it is stored, not as your field makes it, in every release since 1.4.0. An app that hides its ids that way shows them, and a client can filter by them. This release logs the WARNING `datatables_stored_key` with the column's name when such a table is built; the next minor release refuses it. **Your app is not concerned if none of its key fields has a `from_db_value`.** [What to do, in this release and in earlier ones](docs/django.md#a-foreign-key-to-a-key-that-django-converts).
 
 ### What you will notice
 

@@ -131,7 +131,9 @@ def recreate_tables(alias: str) -> None:
 
 
 #: The app's models in the order their tables can be created (each after those it refers to)
-RELATED_MODELS = ('Author', 'Profile', 'Tag', 'Shelf', 'Book', 'Placement', 'Novel', 'Note')
+RELATED_MODELS = (
+    'Author', 'Profile', 'Tag', 'Shelf', 'Book', 'Placement', 'Novel', 'Note', 'Coded', 'CodedChild', 'CodedLink',
+)  # fmt: skip
 
 
 @pytest.fixture
@@ -1711,6 +1713,107 @@ def test_a_field_with_a_converter_of_its_own_is_refused_naming_the_cast_or_rowho
     assert answered(answer) == list(book.objects.order_by('pk').values_list('pk', flat=True))
     expected = list(book.objects.annotate(**cast).order_by('pk').values_list('converted', flat=True))
     assert [row['converted'] for row in answer.data] == expected
+
+
+def _key_of_a_link() -> dict[str, Any]:
+    from django.db.models import OuterRef
+    from django.db.models import Subquery
+
+    links = app().CodedLink.objects.filter(pk=OuterRef('pk'))
+    return {'shown': Subquery(links.values('coded')[:1])}
+
+
+def _warned(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [each.getMessage() for each in caplog.records if each.name == 'datatables_backend']
+
+
+@pytest.mark.parametrize('path', ['coded', 'coded_id', 'child', 'child__coded_ptr', 'a subquery'])
+def test_a_relation_to_a_key_that_django_converts_is_answered_as_stored_and_warned_of(
+    books: None, caplog: pytest.LogCaptureFixture, path: str
+):
+    """PRD-J1: the column holds the key of the other row as it is stored (`abc`), where Django gives `ABC`: an app that
+    hides its ids shows them. Breaks when nothing says so, or when the warning names no column or no way out."""
+    models = app()
+    child = models.CodedChild.objects.create(code='abc')
+    models.CodedLink.objects.create(coded_id='abc', child=child)
+    selected, column = (
+        (_key_of_a_link(), Column('shown')) if path == 'a subquery' else ({}, Column('shown', field=path))
+    )
+    table = django_table(models.CodedLink, [Column('id'), column], annotations=selected)
+    (warning,) = _warned(caplog)
+    assert all(
+        each in warning
+        for each in ('"shown"', 'shows the stored value', 'leave the column out', 'Cast', 'searchable=False')
+    ), warning
+    answer = table.fetch_sync(every('id', 'shown'), models.CodedLink.objects.all())
+    assert [row['shown'] for row in answer.data] == ['abc']
+    assert len(_warned(caplog)) == 1
+
+
+def test_a_nearest_chunks_relation_to_a_key_that_django_converts_is_warned_of(
+    django_configured: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """PRD-J1, PRD-D26: a column of the nearest chunk reads the stored key too. Breaks when only the table's own columns
+    are looked at."""
+    document = app().VecDocument
+
+    def declared() -> None:
+        django_table(
+            document,
+            [Column('label')],
+            vector_search=VectorSearch('chunks__meaning', 3),
+            nearest_child_columns=[Column('owner', field='chunks__document')],
+        )
+
+    declared()
+    assert _warned(caplog) == []
+    monkeypatch.setattr(document._meta.pk, 'from_db_value', lambda *_: None, raising=False)
+    declared()
+    assert ['"owner"' in each for each in _warned(caplog)] == [True]
+
+
+def test_a_relation_to_an_ordinary_key_is_not_warned_of(relations: None, caplog: pytest.LogCaptureFixture):
+    """PRD-J1: a foreign key, one to one, and one to a multi-table child, whose key is itself a relation. Breaks when
+    every relation is warned of."""
+    models = app()
+    django_table(models.Book, [Column('id'), Column('author'), Column('author_id')])
+    django_table(models.Profile, [Column('author')])
+    django_table(models.Novel, [Column('id'), Column('book_ptr')])
+    assert _warned(caplog) == []
+
+
+def test_the_ways_out_of_a_key_that_django_converts(books: None, caplog: pytest.LogCaptureFixture):
+    """PRD-J1: what the warning advises. A `Cast` shows, filters and orders the stored key on purpose; closed to searches
+    and orders and shaped by a hook, it gives the client nothing of the stored key: not the value, not whether one
+    exists. Neither is warned of."""
+    from django.db.models import CharField
+    from django.db.models.functions import Cast
+
+    models = app()
+    for code in ('abc', 'xyz'):
+        models.CodedLink.objects.create(coded=models.Coded.objects.create(code=code))
+    links, key = models.CodedLink.objects.all(), {'key': Cast('coded', CharField(max_length=20))}
+    shown = django_table(models.CodedLink, [Column('id'), Column('key')], annotations=key)
+    hidden = django_table(
+        models.CodedLink,
+        [Column('id'), Column('key', searchable=False, orderable=False)],
+        annotations=key,
+        row_hooks=RowHooks(shape=lambda row: {**row, 'key': row['key'].upper()}),
+    )
+    assert _warned(caplog) == []
+
+    def asked(table: Any, **what: Any) -> Any:
+        answer = table.fetch_sync(every('id', 'key', **what), links)
+        return answer.errorCode or [row['key'] for row in answer.data]
+
+    down = {'order': [{'column': 1, 'dir': 'desc'}]}
+    assert asked(shown, **down) == ['xyz', 'abc']
+    assert asked(shown, **criterion('key', '=', 'xyz')) == ['xyz']
+    assert asked(hidden) == ['ABC', 'XYZ']
+    asks = [down, criterion('key', '=', 'xyz'), criterion('key', '!null'), {'searchPanes': {'key': {'0': 'xyz'}}}]
+    asks += [{'column_search': {'key': {'value': 'xyz'}}}, {'column_search': {'key': {'multi_values': ['xyz']}}}]
+    assert [asked(hidden, **each) for each in asks] == ['invalid_filter'] * len(asks)
+    assert asked(hidden, search={'value': 'xyz'}) == []
 
 
 @pytest.mark.parametrize(

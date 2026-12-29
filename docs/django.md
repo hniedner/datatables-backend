@@ -180,6 +180,10 @@ mistake in its declaration, and when a request is answered for one in the QueryS
   - a field or annotation whose values Django converts in Python (a `JSONField`, a custom or encrypted field with
     `from_db_value`): the table's SQL does not run the converter, so annotate the field with a `Cast` to a plain type,
     or shape the value in `RowHooks`;
+  - a foreign key to a model whose own key has a `from_db_value` is not refused in 2.8. **It shows the key as it is
+    stored, not as your field makes it,** so an app that hides its ids shows them there, and the table logs the WARNING
+    `datatables_stored_key` when it is built. [What to do](#a-foreign-key-to-a-key-that-django-converts). The next
+    minor release refuses it;
   - a field type the table has no SQL type for (`DurationField`, `BinaryField`): annotate it with a `Cast`;
   - an annotation across a many-valued relation that does not aggregate it (`F('tags__name')`, also inside an
     expression or beside an aggregate), which repeats rows even with `.distinct()`: aggregate it (`Count`, `ArrayAgg`,
@@ -191,6 +195,24 @@ mistake in its declaration, and when a request is answered for one in the QueryS
   - on MariaDB, a QuerySet that filters on an aggregate and has a window function too: MariaDB 12.3 can leave that filter out, in Django alone too. Filter by the keys, `pk__in=[row.pk for row in counted]`;
   - a QuerySet with SQL text or an aggregate whose own `annotate()` or `extra(select=...)` names a column `col1`, `col2` and so on, as Django does itself: give it another name;
   - a database other than SQLite, PostgreSQL, MySQL and MariaDB: answer the table from SQLAlchemy as below.
+
+### A foreign key to a key that Django converts
+
+A model may keep `7` as its key and show `h7919`, by a key field with a `from_db_value`. `Column('owner')` over a
+foreign key to it shows the 7, and a client can filter and sort by it. If your app hides the stored key, leave the
+column out, or shape it and close it to searches and sorts:
+
+```python
+orders = DjangoTable(
+    Order,
+    [Column('id'), Column('owner_key', searchable=False, orderable=False)],
+    annotations={'owner_key': Cast('owner', CharField())},
+    row_hooks=RowHooks(shape=lambda row: {**row, 'owner_key': hidden(row['owner_key'])}),
+)
+```
+
+`hidden` stands for your field's own conversion. If the stored key may be seen, as a ULID kept as text, the `Cast`
+alone says so: `Column('owner_key')` beside the annotation shows it, filters and sorts by it, and logs nothing.
 
 ## Limits
 

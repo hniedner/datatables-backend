@@ -3431,7 +3431,8 @@ decides. Each difference is stated here; every other answer is the same.
   - **Between:** `DjangoTable` and the Django ORM
   - **Requirement:** PRD-J1, PRD-O3
 - `DjangoTable` reads a value as the database holds it: a field or an annotation whose values Django converts in
-  Python (`from_db_value`, a `JSONField`) is refused, and on SQLite, MySQL and MariaDB a datetime comes back naive, in
+  Python (`from_db_value`, a `JSONField`) is refused, a relation to a key of such a field shows the stored key and is
+  logged as the WARNING `datatables_stored_key` when the table is built, and on SQLite, MySQL and MariaDB a datetime comes back naive, in
   UTC, as `SQLTable` gives it, where the ORM gives it aware.
   - **Between:** `DjangoTable` and the Django ORM
   - **Requirement:** PRD-J1, PRD-R7

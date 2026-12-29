@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
 import inspect
+import logging
 from typing import TYPE_CHECKING
 from typing import cast
 
@@ -56,6 +57,8 @@ if TYPE_CHECKING:
     from django.db.models import OneToOneField
     from sqlalchemy import ColumnElement
     from sqlalchemy import FromClause
+
+log = logging.getLogger('datatables_backend')
 
 _REPEATS = (
     'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter by '
@@ -181,7 +184,8 @@ def _check_annotations_repeat(query: DjangoQuery, annotations: Mapping[str, Expr
 
 def check_path(model: type[Model], column: Column, annotated: Mapping[str, Field[object, object]]) -> None:
     """Raise ``SchemaError`` for a column whose ``field`` is no path of single-valued fields from ``model`` nor an
-    annotation, or that reads a field converting its values in Python, which the SQL the library runs does not."""
+    annotation, or that reads a field converting its values in Python, which the SQL the library runs does not. A
+    relation to a key of such a field is warned of alone: a patch does not stop an app whose key hides nothing."""
     path = column.source
     field = _path_field(model, f'The column "{column.name}"', path, annotated)
     if hasattr(field, 'from_db_value'):  # Django's Field has none: a field class that defines or inherits one converts
@@ -189,6 +193,27 @@ def check_path(model: type[Model], column: Column, annotated: Mapping[str, Field
             f'The column "{column.name}" reads {path!r}, whose values Django converts in Python (from_db_value), '
             'which the table does not run: annotate it with a Cast to a plain type, or shape the value in RowHooks.'
         )
+    warn_of_a_stored_key(column, field)
+
+
+def warn_of_a_stored_key(column: Column, field: Field[object, object]) -> None:
+    """Log the WARNING for a ``column`` over a relation to a key that Django converts: it shows the stored one."""
+    if hasattr(_key_beyond(field), 'from_db_value'):
+        log.warning(
+            'datatables_stored_key: the column "%s" shows the stored value of a key, not the one that your field makes '
+            'of it (from_db_value). If your app hides the stored value, leave the column out, or read it by a Cast '
+            'annotation that you declare searchable=False and orderable=False and shape in RowHooks. If it may be '
+            'seen, a Cast to a plain type alone says so.',
+            column.name,
+            extra={'column': column.name, 'field': column.source},
+        )
+
+
+def _key_beyond(field: Field[object, object]) -> Field[object, object]:
+    """The key whose values a relation holds: that of a multi-table child is a relation itself."""
+    while field.is_relation:
+        field = cast('ForeignObject', field).target_field
+    return field
 
 
 #: The shape of a path to child vectors, which each refusal of another shape names (PRD-D26)
