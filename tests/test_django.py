@@ -1776,6 +1776,27 @@ def test_a_nearest_chunks_relation_to_a_key_that_django_converts_is_warned_of(
     assert ('"owner"' in warning, 'RowHooks' in warning, 'Cast' in warning) == (True, True, False), warning
 
 
+def test_the_guides_table_over_such_a_key_hides_it(books: None):
+    """The block of docs/django.md as it is printed, but for the names of the model, its field and the key's type. Breaks
+    when a name in it is wrong, or when it shows the stored key."""
+    from django.db.models import CharField
+    from django.db.models.functions import Cast
+
+    from datatables_backend.django import DjangoTable
+
+    page = (Path(__file__).parents[1] / 'docs/django.md').read_text()
+    (block,) = (each for each in re.findall(r'```python\n(.*?)```', page, re.DOTALL) if 'hidden(' in each)
+    models = app()
+    models.CodedLink.objects.create(coded=models.Coded.objects.create(code='abc'))
+    names: dict[str, Any] = {
+        'DjangoTable': DjangoTable, 'Order': models.CodedLink, 'Column': Column, 'RowHooks': RowHooks, 'Cast': Cast,
+        'BigIntegerField': lambda: CharField(max_length=20), 'hidden': lambda stored: f'h{len(stored)}',
+    }  # fmt: skip
+    exec(block.replace("Cast('owner'", "Cast('coded'"), names)  # noqa: S102  # our own page
+    answer = names['orders'].fetch_sync(every('id', 'owner_key'), models.CodedLink.objects.all())
+    assert [row['owner_key'] for row in answer.data] == ['h3']
+
+
 def test_a_key_that_is_a_relation_to_its_own_model_is_refused_by_django(django_configured: None):
     """PRD-J1: such a key names no value, and Django says so. Breaks when it is followed from itself to itself without
     an end, which stops the app's start without a word."""
