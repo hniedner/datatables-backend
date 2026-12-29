@@ -1068,8 +1068,8 @@ finds no row for a text that is neither a shown value nor one of its labels (SPE
 A SQLAlchemy `Enum` over a class of the app's stores the names of the members, and a cell shows their values. Every condition on
 such a column is compared with the values; a text that matches none is compared with the names, so `= A` finds the
 member whose value is `A` before the one whose name is `A`. A member whose value is `''` is empty (PRD-F26). Two members that show one
-text, a value that is no text and no number, and a search-value hook leave the names in place. A `TypeDecorator` over a
-type other than `Enum` and `Boolean` is given the boolean for `true` and `false` in any letters where a cell shows them and it does
+text, a value that is no text and no number, and a search-value hook leave the names in place. On a column that is compared as text, a
+`TypeDecorator` over a type other than `Enum` and `Boolean` is given the boolean for `true` and `false` in any letters where a cell shows them and it does
 not take the text for them. No other text of a client's is given to its `process_result_value`, which may trust what it reads.
 
 - **Reason:** Case-insensitivity is portable, and `docs/databases.md` records each database's means; SQLite's LIKE

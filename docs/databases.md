@@ -1670,7 +1670,7 @@ This is a fault of the database, with plain SQL too.
   under a `TypeDecorator` of yours around the `Enum`. **If your cells show the names,** as by a `shape` hook that gives
   `member.name`, the library cannot see it, and the lists and filters use the values all the same: declare the column as text,
   `type_coerce(items.c.color, String)` (on a native enum of PostgreSQL `cast(items.c.color, String)`), and cells, lists and
-  filters speak of the names.
+  filters speak of the names. Take the `.name` out of the hook then, as it is given the name itself.
 - **Since 2.8.4.** Before, the lists held the names, and a filter for a value found nothing where it differed from the
   name by more than its case.
 - **How it is known:** `tests/test_shown_values.py`.
@@ -1690,7 +1690,8 @@ This is a fault of the database, with plain SQL too.
   - a type that stores an enum's **name:** a pick of the shown value is refused or fails. Use SQLAlchemy's `Enum` itself;
   - a type that gives a member whose value is `None` for a stored text: the lists get a second empty entry, and a pick of
     it finds the rows without a value;
-  - a type around an `Enum` or a `Boolean` that shows true and false: it is given the text, not the boolean;
+  - a type around an `Enum` that shows true and false: it is given the text, not the boolean. So is one around a `Boolean`
+    that you declare `type='string'`, if it passes its value on; leave the `type` out;
   - an integer that the type shows as a word is listed as that word, and a pick of it is answered `invalid_number`.
 
   The search box, and a filter for a part of the text, as "contains", read what is stored: on a yes/no type over `Y` and `N`
