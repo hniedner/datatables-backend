@@ -1038,15 +1038,19 @@ class SQLTable:
     ) -> tuple[RowsSelect, Expr, Expr | None] | None:
         """The probe's rows (``nearest_unfiltered``) that every filter leaves, their keys ``k`` and distances ``d``,
         the stored vector column they are ordered by and the stored key, None for child rows, which are grouped by it:
-        found by their key among ``rows``, so that a filter means what it means in every other statement. None where
-        no stored table can be probed (``seen_inside``), for a ``top_k`` too large (``probes``), or where a limit
-        joins the child table itself: the key finds a row again by any of its child rows, also one that the limit
-        leaves out."""
-        if probed is None or not probes(vector[0].top_k) or self._joins_the_child(rows):
+        found by their key among ``rows``, so that a filter means what it means in every other statement; a limit that
+        joins the child table itself has one child row in each of ``rows``, and that one must be the probe's, not
+        another of the same key. None where no stored table can be probed (``seen_inside``), or for a ``top_k`` too
+        large (``probes``)."""
+        if probed is None or not probes(vector[0].top_k):
             return None
         found_by, key, vectors = probed
         nearest = nearest_unfiltered((key, distance(vector, vectors, dialect)[0]), vectors, fresh_condition())
-        return self._passing(rows, nearest, found_by, dialect), vectors, None if self._child else key
+        passing = self._passing(rows, nearest, found_by, dialect)
+        if self._joins_the_child(rows):
+            joined = distance(vector, self._vectors.columns[vector[0].field], dialect)[0]
+            passing = passing.where(joined == nearest.c.dtb_d)
+        return passing, vectors, None if self._child else key
 
     def _joins_the_child(self, rows: RowsSelect) -> bool:
         joined = joined_by(rows._where_criteria, self._source)  # pyright: ignore[reportPrivateUsage]

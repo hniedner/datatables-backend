@@ -295,7 +295,8 @@ def _engine_changes(running: Engine | Connection | AsyncConnection) -> str | Non
     synced = synced_bind(running)
     if getattr(synced.dispatch, 'before_execute', False):
         return 'a before_execute listener of the engine'
-    asked = (running, synced, synced.engine)  # whose connect() may pick the tenant
+    # the engine and its pool too: either may pick the tenant's connection, which is SQLAlchemy's own
+    asked = (running, synced, synced.engine, synced.engine.pool)
     own = next((each for each in asked if not sends_as_written(each, _PACKAGES)), None)
     told = synced.get_execution_options().get(UNKEPT)
     return cast('str | None', told) if own is None else f'the class {type(own).__name__} of your own'

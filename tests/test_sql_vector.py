@@ -7570,7 +7570,8 @@ async def test_a_limit_that_joins_the_chunks_ranks_a_row_by_its_joined_chunk_alo
 ):
     """PRD-C21, PRD-F31: each parent has a chunk of two readers, and the limit joins that of the reader `ann`. Ann's
     chunks rank the parents 1 to 9, bob's the other way round and nearer to the query. Catches a probe of the nearest
-    chunks of all readers, found again by the parent's key, whose order tells ann what bob's chunks are near to."""
+    chunks of all readers, found again by the parent's key alone, whose order tells ann what bob's chunks are near to,
+    and one given up for such a limit, which then computes every distance."""
     lowered(monkeypatch, bound=5, probe_rows=20, ceiling=500)
     keys = range(1, 10)
     ann = [_read_by('ann', key, key, 100 + key) for key in keys]
@@ -7587,11 +7588,15 @@ async def test_a_limit_that_joins_the_chunks_ranks_a_row_by_its_joined_chunk_alo
     params = request(*ITEM_NAMES)
     asked = {'query_vector': ORIGIN_QUERY, 'scope': limit if place == 'scope' else None}
     set_locally(session, SORTED)
+    sent = recorded(session.get_bind())
     answers = [table.fetch_sync(params, session, **asked)]
+    taken = steps(session, sent, probe_rows=20, index='dtb_test_vec_chunks_embedding')
     async with async_session as awaited:
         answers.append(await table.fetch(params, awaited, **asked))
     for answer in answers:
         assert [(row['id'], row['chunk_text']) for row in answer.data] == [(1, 'ann'), (2, 'ann'), (3, 'ann')]
+    # no second count and no draw of every distance (the last statement reads the chunks shown)
+    assert taken == ['count 6', 'indexes', 'probe', 'exact']
 
 
 @ON_PGVECTOR

@@ -4021,41 +4021,66 @@ def test_a_filter_of_many_forms_keeps_its_total(db: Databases, limit: Any):
     assert store.puts == 1
 
 
+ASKS = {'now': 'a'}
+TENANTS: dict[str, Engine] = {}
+
+
 class OfOneTenant(Engine):
     """An engine of an app's own, whose connection is that of the tenant who asks."""
 
-    tenant = 'a'
-    engines: ClassVar[dict[str, Engine]] = {}
-
     def raw_connection(self) -> Any:
-        return self.engines[self.tenant].raw_connection()
+        return TENANTS[ASKS['now']].raw_connection()
 
 
-def test_an_engine_of_the_apps_own_class_shares_no_total(monkeypatch: pytest.MonkeyPatch):
-    """PRD-C15: its connections are SQLAlchemy's own, so only the engine tells. Catches one tenant's total and list
-    shown to the other; a copy with `execution_options()` of SQLAlchemy's own engine keeps its cache."""
+class PoolOfTenants(StaticPool):
+    """The same as a pool."""
+
+    def connect(self) -> Any:
+        return TENANTS[ASKS['now']].pool.connect()
+
+
+def _patched(engine: Engine) -> Engine:
+    """SQLAlchemy's own engine, a method of which the app replaced."""
+    engine.raw_connection = lambda _own=None: TENANTS[ASKS['now']].raw_connection()  # pyright: ignore[reportAttributeAccessIssue]
+    return engine
+
+
+@pytest.mark.parametrize(
+    'own',
+    [
+        lambda plain: OfOneTenant(plain.pool, plain.dialect, plain.url),
+        lambda _: create_engine('sqlite://', poolclass=PoolOfTenants),
+        lambda _: _patched(create_engine('sqlite://', poolclass=StaticPool)),
+    ],
+    ids=['an-engine-class', 'a-pool-class', 'a-method-replaced'],
+)
+def test_an_engine_that_picks_the_tenant_shares_no_total(
+    monkeypatch: pytest.MonkeyPatch, own: Callable[[Engine], Engine]
+):
+    """PRD-C15: its connections are SQLAlchemy's own, so only the engine and its pool tell. Catches one tenant's total
+    and list shown to the other; a copy with `execution_options()` of SQLAlchemy's own engine keeps its cache."""
     table = Table('notes', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('name', String(10)))
     for tenant, rows in (('a', 1), ('b', 3)):
         engine = create_engine('sqlite://', poolclass=StaticPool)
         table.metadata.create_all(engine)
         with engine.begin() as connection:
             connection.execute(table.insert(), [{'id': key, 'name': tenant} for key in range(rows)])
-        monkeypatch.setitem(OfOneTenant.engines, tenant, engine)
-    plain = OfOneTenant.engines['a']
-    own, store = OfOneTenant(plain.pool, plain.dialect, plain.url), Store()
-    listed = SQLTable(
-        table, [Column('id'), Column('name', options=True)], total_cache=store, options_cache=OptionsCache(60)
-    )
+        monkeypatch.setitem(TENANTS, tenant, engine)
+    store = Store()
+    columns = [Column('id'), Column('name', options=True)]
+    listed = SQLTable(table, columns, total_cache=store, options_cache=OptionsCache(60))
 
     def asked(engine: Engine) -> tuple[int, list[object]]:
         with engine.connect() as connection:
             answer = listed.fetch_sync(request('id', 'name'), connection).to_dict()
         return answer['recordsTotal'], [entry['value'] for entry in answer['columnControl']['name']]
 
-    assert asked(own) == (1, ['a'])
-    monkeypatch.setattr(own, 'tenant', 'b')
-    assert asked(own) == (3, ['b'])
+    picking = own(TENANTS['a'])
+    assert asked(picking) == (1, ['a'])
+    monkeypatch.setitem(ASKS, 'now', 'b')
+    assert asked(picking) == (3, ['b'])
     assert store.puts == 0
+    plain = TENANTS['a']
     assert asked(plain) == asked(plain.execution_options(isolation_level='SERIALIZABLE')) == (1, ['a'])
     assert store.puts == 1
 
@@ -4254,6 +4279,15 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('postgresql', 'SELECT v.id FROM (VALUES ($1), ($2)) AS v (id)', False),
         ('postgresql', 'SELECT 1 WITH ORDINALITY WHERE may_read(id)', True),
         ('oracle', 'START WITH may_read(id) = 1 CONNECT BY PRIOR id = parent', True),
+        ('oracle', 'START WITH may_read(id, ?) = 1 CONNECT BY PRIOR id = parent', True),
+        (
+            'oracle',
+            'WITH tree(id, "Parent") AS (SELECT id, parent FROM nodes WHERE may_read(id) = 1) SELECT * FROM tree',
+            True,
+        ),
+        ('oracle', 'WITH tree(id, "Parent") AS (SELECT id, parent FROM nodes) SELECT * FROM tree', False),
+        ('postgresql', 'SELECT 1 WITH CHECK may_read(id)', True),
+        ('postgresql', 'tenant = CAST(name AS app_text(may_read(id)))', True),
         ('oracle', 'START\n with (id = 1) CONNECT BY PRIOR id = parent', False),
         ('oracle', 'START WITH upper(name) = ? CONNECT BY PRIOR id = parent', False),
         ('sqlite', "django_date_extract('month', made) = ?", False),
