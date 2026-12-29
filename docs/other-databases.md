@@ -7,8 +7,9 @@ two routes today:
 - [It has none](#it-has-none): answer the request from your own queries, with this library reading the request and
   writing the answer. You write most of the rest.
 
-There is no adapter interface for a database of your own. One is being discussed in
-[issue #737](https://github.com/hniedner/datatables-backend/issues/737); nothing is built and nothing is promised.
+**Missing your database?** Tell us in [issue #737](https://github.com/hniedner/datatables-backend/issues/737) which one it
+is and what you would use it for. We add a database when somebody needs it, not before. There is no interface for an
+adapter of your own yet, for the same reason.
 
 ## It has a SQLAlchemy dialect
 

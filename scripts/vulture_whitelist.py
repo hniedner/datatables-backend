@@ -59,7 +59,6 @@ statement_compiler  # _django.connection._DjangoPsycopg: SQLAlchemy writes its s
 rounding  # _mongodb.query: decimal's Context rounds by it
 
 # Read outside the package
-fold  # _adapters.nodes.InList: an adapter reads it
 note  # _backends.Entry: scripts/backends_table.py writes it into the README's backend table
 
 # A TypeDecorator's stored type, which SQLAlchemy reads as a class attribute
