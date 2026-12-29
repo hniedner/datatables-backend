@@ -9,7 +9,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 A release of fixes: what a cell shows, what an option list holds and what a filter takes are one text now, on SQLAlchemy's `Enum` and on types of your own that show an enum or true and false.
 
-**If your database decides who sees what** (row-level security, or a view with the current user or tenant in it) **and you set a shared cache, give `fetch` a `cache_namespace` with the tenant in it, as `cache_namespace=f'app:{tenant}'`.** Without it, one tenant can get another's total and list values, in every release and in this one. The rows are right. The next minor release keeps nothing there by itself. Nothing to do without a `total_cache` and an `options_cache`, or where the tenant stands in your `scope` or `base_filter` ([more](docs/usage.md#a-shared-total-cache)).
+**If your database decides who sees what** (row-level security, or a view with the current user or tenant in it) **and you set a shared cache, give `fetch` a `cache_namespace` with what the database asks for in it: the tenant, as `cache_namespace=f'app:{tenant}'`, or the user where a policy or a view reads the user.** Without it, one tenant can get another's total and list values, in every release and in this one. The rows are right. The next minor release keeps nothing there by itself. Nothing to do without a `total_cache` and an `options_cache`, or where the tenant stands in your `scope` or `base_filter` ([more](docs/usage.md#a-shared-total-cache)).
 
 **Upgrade impact:** some lists show other entries and some filters find other rows, as the table says. No rows outside your `base_filter` or `scope` were or are shown.
 

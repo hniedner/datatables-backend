@@ -1800,7 +1800,7 @@ values, and it sees nothing else.
   on PostgreSQL, a tenant per schema through `search_path`, and `USE` of
   another database on MySQL or SQL Server. A scope written into the source, the base filter or the `scope` of `fetch`
   is told apart, and one that asks the session in the SQL itself is not cached (`current_setting('app.tenant')`, `current_user`, a function of yours). Give
-  `fetch` a `cache_namespace` with the tenant in it, `cache_namespace=f'app:{tenant}'`, or each such scope a `TotalCache` of its own. An `OptionsCache` keeps its lists the same way
+  `fetch` a `cache_namespace` with what the database asks for in it, the tenant or the user (`cache_namespace=f'app:{tenant}'`), or each such scope a `TotalCache` of its own. An `OptionsCache` keeps its lists the same way
   (PRD-C19), so it shares them across such scopes too, which shows one scope the values of another: give each such
   scope an `OptionsCache` of its own as well.
 - **Example:** one engine, one `SQLTable` with a cache, and `SET ROLE` per request with a row-level security

@@ -154,6 +154,8 @@ OPERATORS = frozenset(
 )
 _TAKES_A_SIGN = re.compile(r'[~!@#%^&|?]')
 _JOINS_A_SIGN = frozenset(('postgresql', 'duckdb'))
+#: What PostgreSQL has no operator of its own for, so that one is the app's
+_NOT_ON = {'postgresql': frozenset(('==', '//', '**'))}
 #: Where ``@`` starts a variable of the session or of the server
 _AT_IS_A_VARIABLE = frozenset(('mysql', 'mariadb', 'mssql'))
 
@@ -229,4 +231,5 @@ def _is_known(mark: str, dialect: str) -> bool:
     """Whether ``mark`` is an operator known, also with a sign after it (``=-1``), which PostgreSQL takes for a part of
     one that holds any of some other signs (``@@-``)."""
     joined = dialect in _JOINS_A_SIGN and _TAKES_A_SIGN.search(mark) is not None
-    return mark in OPERATORS or (mark.rstrip('-+') in OPERATORS and not joined)
+    known = OPERATORS - _NOT_ON.get(dialect, frozenset())
+    return mark in known or (mark.rstrip('-+') in known and not joined)

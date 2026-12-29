@@ -84,9 +84,9 @@ class TotalCache:
     A total is kept under whose data it is (the ``cache_namespace`` of ``fetch``, else the engine's pool or the client)
     and what the table sends, exactly: on SQL the count with every bound value (the request's ``scope`` included), on
     OpenSearch the index's name and the query, on MongoDB the collection and the query. Rows scoped by anything else
-    share a total, so give ``fetch`` a ``cache_namespace`` with the tenant in it, or each such scope a cache of its own:
-    a database session's state (row-level security, a view that reads the current user or tenant, a role, a schema
-    search path, the current database) or OpenSearch's document-level security under one client.
+    share a total, so give ``fetch`` a ``cache_namespace`` with the tenant or user in it, or each such scope a cache of
+    its own: a database session's state (row-level security, a view that reads the current user or tenant, a role, a
+    schema search path, the current database) or OpenSearch's document-level security under one client.
 
     A request with a bound value that has no exact text (a set, a numpy array) reads and keeps nothing. It keeps a key
     as given: the backends hand it the key's digest, so
