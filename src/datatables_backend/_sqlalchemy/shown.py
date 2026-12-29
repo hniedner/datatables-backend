@@ -58,7 +58,7 @@ def shown_labels(kind: TypeEngine[object], dialect: Dialect) -> Shown | None:
     label itself, as with ``values_callable``; where two labels show one text, as those of an alias do, so that a list
     could not tell them apart; where a value is no plain one; and for any other type."""
     here = variant_on(kind, dialect)
-    values = _values_of(here, dialect) if isinstance(here, Enum) and here.enum_class is not None else {}
+    values = _values_of(here, dialect) if isinstance(here, Enum) else {}
     return _told_apart(values) if all(isinstance(value, _PLAIN) for value in values.values()) else None
 
 

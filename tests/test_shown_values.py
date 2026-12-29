@@ -237,6 +237,7 @@ class Swapped(Enum):
         pytest.param(criterion('n', 'contains', 'A'), [2, 3], id='contains'),
         pytest.param(_pick('A'), [2, 3], id='a pick'),
         pytest.param(_listed('A'), [2, 3], id='a list'),
+        pytest.param(_listed('A', 'azure'), [2, 3], id='a list with a text of no member'),
     ],
 )
 def test_the_shown_value_wins_over_a_name_of_the_same_text(session: Session, asked: dict[str, Any], found: list[int]):
@@ -269,6 +270,17 @@ def test_a_member_whose_value_is_the_empty_text_is_empty(session: Session, asked
 def test_a_member_whose_value_is_the_empty_text_is_counted_with_the_empty_entry(session: Session):
     """PRD-R8: catches an entry `NONE`, or an entry of an empty text beside the empty one."""
     table = _held(session, _named(Perhaps), [Perhaps.NONE, Perhaps.SOME, None])
+    assert _totals(session, table) == [('some', 1), (None, 2)]
+
+
+class Unknown(Enum):
+    NONE = None
+    SOME = 'some'
+
+
+def test_a_member_whose_value_is_none_is_counted_with_the_empty_entry(session: Session):
+    """PRD-R8: the cell of such a member is `null`. Catches an entry `None` that the table shows nowhere."""
+    table = _held(session, _named(Unknown), [Unknown.NONE, Unknown.SOME, None])
     assert _totals(session, table) == [('some', 1), (None, 2)]
 
 
@@ -659,6 +671,32 @@ def test_true_and_false_beside_other_answers_are_as_before(session: Session, kin
     assert dict(entries) == {'true': 1, 'false': 2, 'maybe': 1, None: 1}
     assert _found(session, table, **criterion('n', '!=', 'false')) == [1, 4, 5]
     assert _found(session, table, **_listed('maybe', 'true')) == [1, 4]
+
+
+class Marked(TypeDecorator[Any]):
+    """Shows its text between two signs."""
+
+    impl = String(10)
+    cache_ok = True
+
+    def __init__(self, sign: str) -> None:
+        super().__init__()
+        self.sign: str = sign
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> str | None:
+        return None if value is None else str(value)
+
+    def process_result_value(self, value: str | None, dialect: Dialect) -> str | None:
+        return None if value is None else f'{self.sign}{value}{self.sign}'
+
+
+@pytest.mark.parametrize('sign', ['"', '~'])
+def test_the_word_true_stays_a_text_for_a_type_that_shows_more_than_it(session: Session, sign: str):
+    """PRD-F9: holds in 2.8.3 too. Catches the boolean given to a type that shows neither as `true`: it stores `True`
+    for it, and the row is not found."""
+    table = _held(session, Marked(sign), ['true', 'false', 'other'], stored=String(10))
+    assert _found(session, table, **criterion('n', '=', 'true')) == [1]
+    assert _found(session, table, **_listed('false', 'other')) == [2, 3]
 
 
 def test_a_search_value_hook_on_a_flag_of_the_apps_still_gives_the_flag(session: Session):
