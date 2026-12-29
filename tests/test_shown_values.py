@@ -705,3 +705,31 @@ def test_a_search_value_hook_on_a_flag_of_the_apps_still_gives_the_flag(session:
     table = _held(session, YesNo, rows, stored=String(10), options=False, search_value=lambda text: text == 'yes')
     assert _found(session, table, **criterion('n', '=', 'yes')) == [1]
     assert _found(session, table, **criterion('n', '=', 'no')) == [2, 3]
+
+
+@pytest.mark.parametrize(
+    ('kind', 'rows', 'shown', 'cached'),
+    [
+        pytest.param(
+            _named(Color, native_enum=False), [Color.RED, Color.GREEN], ['Dark green', 'light red'], True, id='enum'
+        ),
+        pytest.param(_OfColor(), [Color.RED, Color.GREEN], ['Dark green', 'light red'], False, id='members'),
+        pytest.param(YesNo(), [True, False], ['false', 'true'], False, id='yes and no'),
+    ],
+)
+def test_a_list_beside_a_cache_holds_what_one_without_does(
+    session: Session, kind: Any, rows: list[Any], shown: list[str], cached: bool
+):
+    """PRD-C19: catches a cached list of the stored texts. The rows are gone before the last request, so an enum's list
+    comes from the cache; that of a type of the app's is kept in none, as its code may answer two users differently."""
+    fresh = _held(session, kind, rows)
+    source = _source(kind)
+    kept = SQLTable(source, [Column('id'), Column('n', options=True)], options_cache=OptionsCache(ttl=60))
+
+    def listed(table: SQLTable) -> list[str]:
+        answer = table.fetch_sync(request('id', 'n'), session).to_dict()
+        return [entry['value'] for entry in answer['columnControl']['n']]
+
+    assert listed(fresh) == listed(kept) == listed(kept) == shown
+    session.execute(source.delete())
+    assert listed(kept) == (shown if cached else [])
