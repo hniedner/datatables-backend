@@ -1702,8 +1702,10 @@ This is a fault of the database, with plain SQL too.
     that you declare `type='string'`, if it passes its value on; leave the `type` out;
   - an integer that the type shows as a word, or as true and false, is listed as that word, and a pick of it is answered
     `invalid_number`. For true and false declare the column `type='boolean'`, without `options=True`, and the filters work;
-  - a type that shows several stored values as one text, as `Y` and `J` as true, or a missing value as false: the list
-    holds the text once for each stored value, and a pick finds the rows of one of them.
+  - a type that shows several stored values as one text, as `Y` and `J` as true: the list holds the text once for each
+    stored value, and a pick finds the rows of one of them;
+  - a type that shows a missing value as a text, as false: the list holds an empty entry for it, and a pick of `false`
+    does not find these rows.
 
   The search box, and a filter for a part of the text, as "contains", read what is stored: on a yes/no type over `Y` and `N`
   they find `Y`, not `true`.
