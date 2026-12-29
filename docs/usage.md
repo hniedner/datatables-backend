@@ -112,13 +112,20 @@ library does not ask the database,** so one name for all tenants shares one tena
 next.
 
 How it knows: before it keeps the first total of a table, it asks the database's catalogue what stands behind each name in
-the SQL, and again after five minutes: a view that asks who the user is (its definition is read as SQL text
-of yours is), a row policy, a synonym for one of these, or a view over one. It keeps nothing either where
-the database does not show it the definition (MySQL and MariaDB to a user without the `SHOW VIEW` right, SQL Server an
-encrypted view, and any table or view to a user without the `VIEW DEFINITION` right on the database, who cannot see either
-whether a table has a policy), and logs the WARNING `datatables_cache_unused` with the name. It cannot see what a table in another
-database behind a link does, a foreign table's own policies, or a role or a schema search path that changes from
-request to request: see "What you must not cache" below.
+the SQL: a view that asks who the user is (its definition is read as SQL text of yours is), a row policy, a synonym for
+one of these, or a view over one. It asks again after five minutes, the time in which it may not yet notice a new policy.
+Where the database does not show the app's user the answer, it keeps nothing. In each of these cases it logs the WARNING
+`datatables_cache_unused` once, with the name and the way back to a cache.
+
+| Database | The usual user of an app, who may read and write its tables |
+|---|---|
+| PostgreSQL, SQLite, DuckDB | keeps the cache |
+| Oracle | keeps the cache |
+| MySQL, MariaDB | keeps the cache of tables; that of views too with the `SHOW VIEW` right, which `GRANT ALL ON app.*` holds |
+| SQL Server | **has no cache:** it is not shown whether a table has a row policy. Give `fetch` a `cache_namespace` as above, or, where no table has one, run `GRANT VIEW DEFINITION TO your_app_user;` in the database |
+
+It cannot see what a table in another database behind a link does, a foreign table's own policies, or a role or a schema
+search path that changes from request to request: see "What you must not cache" below.
 
 `recordsTotal` is a count of every row, the slowest part of a draw on a large table. A `TotalCache` keeps it for `ttl`
 seconds (300 by default) and is passed to a table as `total_cache=`:

@@ -94,7 +94,7 @@ _STATEMENTS = {
 #: Why a name of a kind keeps nothing where the database holds no text of it, or shows none
 _WITHOUT_A_TEXT = {
     'policy': 'a row policy decides who sees what',
-    'table': 'the database does not show this user whether a row policy decides who sees what (VIEW DEFINITION)',
+    'table': 'SQL Server does not show the user of the database whether a row policy decides who sees what',
 }
 _SQLITE = (
     "SELECT lower(name), type, sql FROM {}.sqlite_master WHERE type IN ('table', 'view') AND lower(name) IN :names"
@@ -123,8 +123,20 @@ def asks_behind(connection: Connection, statements: list[str], schemas: Mapping[
         _learn(connection, known, named)
     except SQLAlchemyError:
         read = frozenset(chain.from_iterable(map(tables_in, statements)))
-        return f'{", ".join(sorted(read))}: the database could not be asked what it is'
-    return _first_why(known, named)
+        why = f'{", ".join(sorted(read))}: the database could not be asked what it is'
+    else:
+        why = _first_why(known, named)
+    return None if why is None else f'{why}. {_way_back(connection.dialect.name)}'
+
+
+def _way_back(dialect: str) -> str:
+    """How the app has its cache again, for the line in the log."""
+    given = (
+        'To keep a cache here, give fetch() a cache_namespace with what the database asks for in it, the tenant or the '
+        "user: cache_namespace=f'app:{tenant}'"
+    )
+    right = '; or, where the table has no row policy, run GRANT VIEW DEFINITION TO the user of the database'
+    return given + right if dialect == 'mssql' else given
 
 
 def _known_of(connection: Connection) -> _Known:

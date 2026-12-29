@@ -373,7 +373,7 @@ async def test_a_definition_not_to_be_read_keeps_nothing(db: Database, way: str,
 @pytest.mark.skipif(not _ON_MSSQL, reason='elsewhere a user who reads a table sees whether it has a policy')
 async def test_a_policy_not_to_be_seen_keeps_nothing(db: Database, caplog: pytest.LogCaptureFixture):
     """PRD-C15: SQL Server shows a user who may read a table neither its policy nor that it has one. Catches such a user's
-    table taken for one without, and the cache kept from one who may see it."""
+    table taken for one without, a line in the log without the way back, and the cache kept from one who may see it."""
     await db.run(*rows(HELD), *POLICY, f'CREATE USER {READER} WITHOUT LOGIN')
     await db.run(f'GRANT SELECT ON {HELD} TO {READER}', f'GRANT SELECT ON {ROWS} TO {READER}')
     await db.run(f"EXECUTE AS USER = '{READER}'")
@@ -383,6 +383,8 @@ async def test_a_policy_not_to_be_seen_keeps_nothing(db: Database, caplog: pytes
         answers.append((await db.ask(policed), await db.ask(plain)))
     assert answers == [(RIGHT[1], ALL), (RIGHT[2], ALL)]
     assert [name in each for name, each in zip((HELD, ROWS), told(caplog), strict=True)] == [True, True], told(caplog)
+    assert all("cache_namespace=f'app:{tenant}'; or" in each for each in told(caplog)), told(caplog)
+    assert all('GRANT VIEW DEFINITION TO' in each for each in told(caplog)), told(caplog)
     await db.run('REVERT', f'GRANT VIEW DEFINITION TO {READER}', f"EXECUTE AS USER = '{READER}'")
     async with opened_as('fetch' if isinstance(db.connection, AsyncConnection) else 'fetch_sync') as again:
         await done(db.connection.commit())
@@ -390,6 +392,11 @@ async def test_a_policy_not_to_be_seen_keeps_nothing(db: Database, caplog: pytes
         table = table_of(named(ROWS))
         assert [await again.ask(table), await again.ask(table)] == [ALL, ALL]
         assert len(again.sent) == 1, again.sent  # the page
+        policed, answers = table_of(named(HELD)), []
+        for u in (1, 2):
+            await again.become(u)
+            answers.append(await again.ask(policed))
+        assert answers == [RIGHT[1], RIGHT[2]]
         await again.run('REVERT')
     await db.run('REVERT')
 
