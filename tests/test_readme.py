@@ -49,7 +49,9 @@ ROOT = Path(__file__).parents[1]
 PAGES = {
     f'{path.relative_to(ROOT)} {table}': script
     for path in [ROOT / 'README.md', *sorted((ROOT / 'docs').glob('*.md')), *sorted((ROOT / 'examples').glob('*.html'))]
-    for script in re.findall(r'(?:```js\n|<script[^>]*>)(.*?)(?:```|</script>)', path.read_text(), re.DOTALL)
+    for script in re.findall(
+        r'(?:```js\n|<script[^>]*>)(.*?)(?:```|</script[^>]*>)', path.read_text(), re.DOTALL | re.IGNORECASE
+    )
     for table in re.findall(r"new DataTable\('(#\w+)'", script)
     if ' columns: [' in script
 }
