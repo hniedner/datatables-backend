@@ -264,7 +264,7 @@ def test_a_view_that_repeats_its_primary_key_is_read_by_the_declared_key(runs: A
         annotations['counted'] = models.Count('confirmed')
     columns = [Column('sample'), Column('run'), *map(Column, annotations)]
     table = django_table(runs.model, columns, unique_key=declared['unique_key'], annotations=annotations)
-    window = models.Window(functions.RowNumber(), order_by=models.F('run'))
+    window = models.Window(functions.RowNumber(), order_by=models.F('run').asc())
     for right in (
         runs,
         runs.distinct(),
