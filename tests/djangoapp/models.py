@@ -162,6 +162,18 @@ class TitledBook(Book):
         ordering = ('-title',)
 
 
+class Unfilled(models.Model):
+    """An unmanaged model over a view that gives NULL for a title the model declares filled."""
+
+    title = models.CharField(max_length=50)
+
+    objects: ClassVar[models.Manager['Unfilled']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_dj_unfilled'
+
+
 class Placement(models.Model):
     """A book on a shelf: the `through` model of Book.shelves."""
 

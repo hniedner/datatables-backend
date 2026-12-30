@@ -3499,17 +3499,10 @@ def test_distinct_on_answers_the_row_its_order_picks(books: None, published: str
     assert answer.recordsTotal == len(expected)
 
 
-def test_null_placement_is_written_only_for_a_field_that_can_hold_null(books: None):
-    """PRD-O2, PRD-J1: on PostgreSQL an order that says where NULL goes is served by no index in the default order.
-    Catches a page of a large table that sorts it whole for a field declared without ``null=True``, and the placement
-    left out where a field, an annotation or a joined row can give NULL."""
-    from django.db.models import functions
-
-    columns = [Column('id'), Column('title'), Column('pages'), Column('author', field='author__name'), Column('least')]
-    table = django_table(app().Book, columns, annotations={'least': functions.Lower('title')})
-    ends: dict[str, tuple[int, int]] = {}
-    names, books_ = [each.name for each in columns], app().Book.objects.all()
-    for place, column in enumerate(columns):
+def _placed(table: Any, names: list[str], rows: Any) -> dict[str, bool]:
+    """Whether the order by each of ``names``, descending, says where NULL goes."""
+    placed: dict[str, bool] = {}
+    for place, name in enumerate(names):
         statements: list[str] = []
 
         def record(_conn: object, _cursor: object, statement: str, *_rest: object, sent: Any = statements) -> None:
@@ -3517,12 +3510,44 @@ def test_null_placement_is_written_only_for_a_field_that_can_hold_null(books: No
 
         event.listen(sa.Engine, 'before_cursor_execute', record)
         try:
-            table.fetch_sync(request(*names, order=[{'column': place, 'dir': 'desc'}]), books_)
+            table.fetch_sync(request(*names, order=[{'column': place, 'dir': 'desc'}]), rows)
         finally:
             event.remove(sa.Engine, 'before_cursor_execute', record)
-        end = statements[-1][statements[-1].rindex('ORDER BY') :]
-        ends[column.name] = (end.count('DESC'), end.count('NULLS LAST'))
-    written = int(DJANGO_VENDOR == 'postgresql')
-    assert ends == {
-        'id': (2, 0), 'title': (2, 0), 'pages': (2, written), 'author': (2, written), 'least': (2, written)
-    }  # fmt: skip
+        assert 'ORDER BY' in statements[-1], 'no page was read'
+        placed[name] = 'DESC NULLS LAST' in statements[-1]
+    return placed
+
+
+@ON_POSTGRESQL_ONLY
+def test_null_placement_is_written_only_for_a_field_that_can_give_null(books: None):
+    """PRD-O2, PRD-J1: no index in the default order serves an order that says where NULL goes. Catches a page of a large
+    table that sorts it whole for a field declared without ``null=True``, and the placement left out where NULL can
+    come: of a field declared so, of a related row that is missing, of an expression, of a parent model's field, and of
+    an unmanaged model, whose view gives what the model does not say."""
+    from django.db import connections
+    from django.db.models import functions
+
+    models = app()
+    paths = {'id': 'id', 'title': 'title', 'pages': 'pages', 'author': 'author__name', 'least': 'least'}
+    columns = [Column(name, field=path) for name, path in paths.items()]
+    of_books = django_table(models.Book, columns, annotations={'least': functions.Lower('title')})
+    given = {'id': False, 'title': False, 'pages': True, 'author': True, 'least': True}
+    for rows in (models.Book.objects.all(), models.Book.objects.filter(author__name__startswith='Z')):
+        assert _placed(of_books, list(paths), rows) == given
+    assert _placed(django_table(models.TitledBook, [Column('title')]), ['title'], models.TitledBook.objects.all()) == {
+        'title': False
+    }
+    models.Novel.objects.create(title='Inherited', genre='crime')
+    of_novels = django_table(models.Novel, [Column('title'), Column('genre')])
+    assert _placed(of_novels, ['title', 'genre'], models.Novel.objects.all()) == {'title': True, 'genre': False}
+    of_a_view = django_table(models.Unfilled, [Column('id'), Column('title')])
+    with connections['default'].cursor() as cursor:
+        cursor.execute("CREATE VIEW dtb_test_dj_unfilled AS SELECT 1 AS id, 'a' AS title UNION ALL SELECT 2, NULL")
+        try:
+            assert _placed(of_a_view, ['title'], models.Unfilled.objects.all()) == {'title': True}
+            answer = of_a_view.fetch_sync(
+                request('id', 'title', order=[{'column': 1, 'dir': 'desc'}]), models.Unfilled.objects.all()
+            )
+            assert [row['id'] for row in answer.data] == [1, 2]
+        finally:
+            cursor.execute('DROP VIEW dtb_test_dj_unfilled')

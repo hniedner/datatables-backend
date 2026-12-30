@@ -191,7 +191,10 @@ def selectable(
 
 def _never_null(query: DjangoQuery) -> frozenset[str]:
     """The aliases that read a field of the model's own table declared without ``null=True``. A field across a relation
-    can be NULL where the related row is missing."""
+    can be NULL where the related row is missing, and any field of an unmanaged model, whose view may give what the
+    model does not say."""
+    if not cast('type[Model]', query.model._meta.concrete_model)._meta.managed:
+        return frozenset()
     return frozenset(alias for alias, read in query.annotations.items() if _is_filled(read, query.base_table))
 
 

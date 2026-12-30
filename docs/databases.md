@@ -23,7 +23,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 - **What you see:** the library orders NULL first ascending on every backend. PostgreSQL puts it last ascending, so
   for a column that can hold NULL the library writes `NULLS FIRST` (`NULLS LAST` descending), and a B-tree index in
   the default order cannot serve that sort: declare the index `NULLS FIRST`. A column declared `nullable=False`
-  keeps its plain index, and with `DjangoTable` a field of the model itself without `null=True`; a field across a relation can be NULL. The rule is in [Columns and ordering](rules.md#columns-and-ordering).
+  keeps its plain index, and with `DjangoTable` a field of the model itself without `null=True`; a field
+  across a relation can be NULL, a parent model's too, and so can any field of a model with `managed = False`. The rule is in [Columns and ordering](rules.md#columns-and-ordering).
 - **Example:** `ORDER BY age NULLS FIRST` on a large table is sorted, not read from `CREATE INDEX ON people (age)`;
   `CREATE INDEX ON people (age NULLS FIRST)` can serve it, and the descending order too.
 - **How it is known:** the clause the library writes is pinned by `tests/test_sql.py`
