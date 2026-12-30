@@ -559,13 +559,32 @@ def key_beside_the_primary_key(
     aliases: Mapping[str, str],
     unique_key: str | Sequence[str] | None,
     annotations: Mapping[str, Expression],
-) -> dict[str, Apart]:
-    """What each column of ``unique_key`` reads, under its alias, where the primary key of ``model`` may name several
-    rows: an unmanaged model, as over a view. A row is read again by these then (``queryset_rows``,
-    ``selected_text``)."""
-    names = [] if unique_key is None or model._meta.managed else _names_of(unique_key)
-    read = _read(columns, aliases, names)
-    return {alias: Apart(annotations.get(source, F(source)), alias) for alias, source in read}
+) -> dict[str, Apart] | None:
+    """The stored field that each column of ``unique_key`` reads, under its alias, where the primary key of ``model``
+    may name several rows: an unmanaged model, as over a view. A row is read again by these too then
+    (``queryset_rows``, ``selected_text``). None where one of them is computed: read a second time, over other rows,
+    it may have another value."""
+    names = [] if unique_key is None or _is_managed(model) else _names_of(unique_key)
+    return _stored_ones({alias: _stored_path(source, annotations) for alias, source in _read(columns, aliases, names)})
+
+
+def _stored_ones(paths: Mapping[str, str | None]) -> dict[str, Apart] | None:
+    """Each of ``paths`` under its alias; None where one of them is."""
+    stored = {alias: Apart(path, alias) for alias, path in paths.items() if path is not None}
+    return stored if len(stored) == len(paths) else None
+
+
+def _is_managed(model: type[Model]) -> bool:
+    """Whether Django makes the table of ``model``, whose primary key is unique then. A proxy reads its model's."""
+    return cast('type[Model]', model._meta.concrete_model)._meta.managed
+
+
+def _stored_path(source: str, annotations: Mapping[str, Expression]) -> str | None:
+    """The path of the field that a column's ``source`` reads, itself or as an annotation by a plain ``F()``."""
+    if source not in annotations:
+        return source
+    read = cast('object', annotations[source])
+    return read.name if type(read) is F and read.name not in annotations else None
 
 
 def _read(columns: Sequence[Column], aliases: Mapping[str, str], names: Sequence[str]) -> list[tuple[str, str]]:
@@ -591,7 +610,7 @@ def _shows_a_window(query: DjangoQuery) -> bool:
 
 
 def queryset_rows(
-    queryset: QuerySet[Model], keys: Mapping[str, Apart], *, grouped: bool, windowed: bool
+    queryset: QuerySet[Model], keys: Mapping[str, Apart] | None, *, grouped: bool, windowed: bool
 ) -> QuerySet[Model]:
     """The rows the table selects from: ``queryset`` without its order, or the model's rows whose keys it selects when
     its own SQL would change the table's answer: a join over a many-valued relation (or its own aggregate) would
@@ -603,13 +622,23 @@ def queryset_rows(
     out: a join of a declared column's then takes the name, and a limit on the owner reads the creator. No manager's
     filter is added to the keys it selects, and neither path keeps the model's ``Meta.ordering``, a sort PostgreSQL
     would not flatten. The rows are chosen by ``keys`` too where the primary key may repeat
-    (``key_beside_the_primary_key``)."""
+    (``key_beside_the_primary_key``).
+
+    Raises:
+        SchemaError: they are chosen by their keys, and the declared key is computed (``keys`` is None).
+    """
     query = cast('DjangoQuery', cast('object', queryset.query))
     if _is_empty(query, queryset.db):
         return _of_keys(queryset, [])  # as Django, which runs no SQL for it, whatever its text names
     chosen = _choosing(queryset, query, grouped=grouped, windowed=windowed)
     if chosen is None:
         return queryset.order_by()
+    if keys is None:
+        raise SchemaError(_COMPUTED)
+    return _chosen_rows(queryset, chosen, keys)
+
+
+def _chosen_rows(queryset: QuerySet[Model], chosen: QuerySet[Model], keys: Mapping[str, Apart]) -> QuerySet[Model]:
     # while a table is built no row is read, and Django may ask the server before it writes the SQL of the keys
     if is_building():
         return _of_keys(queryset, [])
@@ -683,6 +712,14 @@ def _of_these(queryset: QuerySet[Model], keys: Mapping[str, Apart], chosen: RawS
     return unfiltered.filter(among).order_by()
 
 
+#: What a QuerySet read by its keys is refused with where the declared key is computed
+_COMPUTED = (
+    'The QuerySet groups its rows or holds SQL text, or the table counts over a relation that it joins, so the table '
+    'reads its rows again by their keys. The model is unmanaged, so its primary key may name several rows, and the '
+    'unique_key is computed by an annotation, so it may differ when it is read again: rows that the QuerySet leaves '
+    'out could come back. Declare as unique_key a stored column of the view or the table, or pass a QuerySet that '
+    'only filters.'
+)
 #: What a QuerySet read by its keys is refused with whose own name for a column is one of those Django makes
 _TWICE = (
     'The QuerySet holds SQL text or an aggregate, so the table reads its rows by the names Django gives their columns '

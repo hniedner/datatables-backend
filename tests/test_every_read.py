@@ -22,6 +22,7 @@ from sqlalchemy import Table
 
 from datatables_backend import Column
 from datatables_backend import FullTextSearch
+from datatables_backend import SchemaError
 from datatables_backend import VectorSearch
 from datatables_backend.mongodb import MongoTable
 from datatables_backend.opensearch import IndexColumn
@@ -296,6 +297,16 @@ def _codes(first: str, second: str, alias: str = 'default') -> Iterator[None]:
         cursor.execute('DROP VIEW dtb_test_every_codes')
 
 
+@contextmanager
+def _a_table_of_codes(cursor: Any) -> Iterator[None]:
+    """The same as a table: PostgreSQL groups by the primary key alone, as Django asks it to, only where a table declares
+    one."""
+    cursor.execute('CREATE TEMPORARY TABLE dtb_test_every_codes (id INTEGER PRIMARY KEY, code VARCHAR(9))')
+    cursor.execute("INSERT INTO dtb_test_every_codes VALUES (1, 'A'), (2, NULL)")
+    yield
+    cursor.execute('DROP TABLE dtb_test_every_codes')
+
+
 def test_a_key_that_is_not_unique_leaves_the_primary_key_in_force(django_configured: None):
     """PRD-J1: an unmanaged model with a primary key that names one row, and a ``unique_key`` that by mistake does not.
     Catches a row that the QuerySet leaves out brought back by the value it shares."""
@@ -317,12 +328,81 @@ def test_a_row_of_an_ordinary_model_needs_no_value_in_the_declared_key(django_co
     model = _coded('ManagedCode', managed=True)
     table = django_table(model, [Column('id'), Column('code')], unique_key='code')
     with connection.cursor() as cursor:
-        # a table: PostgreSQL groups by the primary key alone, as Django asks it to, only where it is declared
-        cursor.execute('CREATE TEMPORARY TABLE dtb_test_every_codes (id INTEGER PRIMARY KEY, code VARCHAR(9))')
-        cursor.execute("INSERT INTO dtb_test_every_codes VALUES (1, 'A'), (2, NULL)")
-        answer = table.fetch_sync(request('id', 'code'), model.objects.annotate(n=models.Count('id')))
+        with _a_table_of_codes(cursor):
+            answer = table.fetch_sync(request('id', 'code'), model.objects.annotate(n=models.Count('id')))
         assert sorted(row['id'] for row in answer.data) == [1, 2]
-        cursor.execute('DROP TABLE dtb_test_every_codes')
+
+
+COMPUTED: dict[str, Any] = {
+    'an expression': lambda models: {'made': models.F('id') + 10},
+    'an annotation of another': lambda models: {'one': models.F('code'), 'made': functions().Lower('one')},
+    'an aggregate': lambda models: {'made': models.Max('id')},
+}
+
+
+def functions() -> Any:
+    from django.db.models import functions
+
+    return functions
+
+
+@pytest.mark.parametrize('key', COMPUTED)
+def test_a_computed_key_of_a_view_is_not_read_a_second_time(django_configured: None, key: str):
+    """PRD-J1: a key that an annotation computes may have another value over the rows read again. Catches a guess there,
+    and a refusal of a QuerySet that only filters, or of a managed model."""
+    from django.db import connection
+    from django.db import models
+
+    annotations = COMPUTED[key](models)
+    columns = [Column('id'), *map(Column, annotations)]
+    unmanaged, managed = _coded('ComputedCode', managed=False), _coded('ComputedOwnCode', managed=True)
+    with _codes("'A'", "'B'"):
+        table = django_table(unmanaged, columns, unique_key='made', annotations=annotations)
+        rows = unmanaged.objects.filter(id=1)
+        assert [row['id'] for row in table.fetch_sync(request('id'), rows).data] == [1]
+        for refused in (rows.annotate(n=models.Count('id')), rows.extra(where=['1 = 1'])):
+            with pytest.raises(SchemaError, match='stored column'):
+                table.fetch_sync(request('id'), refused)
+    with connection.cursor() as cursor, _a_table_of_codes(cursor):
+        table = django_table(managed, columns, unique_key='made', annotations=annotations)
+        rows = managed.objects.filter(id=1)
+        for right in (rows, rows.annotate(n=models.Count('id')), rows.extra(where=['1 = 1'])):
+            assert [row['id'] for row in table.fetch_sync(request('id'), right).data] == [1]
+
+
+def test_a_proxy_is_read_as_the_model_it_stands_for(runs: Any):
+    """PRD-J1: Django calls a proxy managed, also one of an unmanaged model. Catches its rows read by the primary key
+    that repeats."""
+    from django.db import models
+
+    meta = type('Meta', (), {'app_label': 'dtb_test_dj', 'proxy': True})
+    proxy: Any = type('RunProxy', (runs.model,), {'__module__': __name__, 'Meta': meta})
+    by_run = FullTextSearch(lambda words: (models.Q(run=words), models.Value(1)))
+    table = django_table(proxy, [Column('run')], unique_key='run', full_text_search=by_run)
+    right = proxy.objects.filter(confirmed=True).annotate(n=models.Count('run'))
+    assert [row['run'] for row in table.fetch_sync(request('run'), right).data] == ['A', 'C']
+    assert [row['run'] for row in table.fetch_sync(request('run'), right, query_text='C').data] == ['C']
+
+
+@pytest.mark.parametrize('unique_key', [None, 'id'])
+def test_a_text_of_related_rows_goes_by_the_primary_key(django_configured: None, unique_key: str | None):
+    """PRD-F50, PRD-J1: ``child_text`` beside a ``unique_key`` that names the primary key of an unmanaged model. Catches
+    a table that cannot be built."""
+    from django.db import connection
+    from django.db import models
+
+    paper = _coded(f'Paper{unique_key}', managed=False)
+    meta = type('Meta', (), {'app_label': 'dtb_test_dj', 'managed': False, 'db_table': 'dtb_test_every_parts'})
+    fields = {'paper': models.ForeignKey(paper, models.DO_NOTHING, related_name='parts'), 'body': models.TextField()}
+    type(f'Part{unique_key}', (models.Model,), {'__module__': __name__, 'Meta': meta, **fields})
+    by_body = FullTextSearch(lambda words: (models.Q(body=words), models.Value(1)))
+    table = django_table(paper, [Column('id')], unique_key=unique_key, child_text='parts', full_text_search=by_body)
+    with _codes("'A'", "'B'"), connection.cursor() as cursor:
+        cursor.execute('DROP VIEW IF EXISTS dtb_test_every_parts')
+        cursor.execute("CREATE VIEW dtb_test_every_parts AS SELECT 5 AS id, 2 AS paper_id, 'gene' AS body")
+        rows = paper.objects.all()
+        assert table.fetch_sync(request('id'), rows, query_text='gene').data == [{'id': 2}]
+        cursor.execute('DROP VIEW dtb_test_every_parts')
 
 
 def test_a_view_is_read_on_the_one_database_of_the_request(one_after_the_other: list[str]):

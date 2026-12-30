@@ -186,7 +186,7 @@ class DjangoTable:
         check_store(total_cache)
         selected = annotated_fields(model, self._annotations)
         #: What tells the rows apart beside a primary key that may name several
-        self._keys: dict[str, Apart] = key_beside_the_primary_key(
+        self._keys: dict[str, Apart] | None = key_beside_the_primary_key(
             model, self._columns, self._aliases, unique_key, self._annotations
         )
         #: Whether an annotation aggregates, so that the table groups each row's related values
@@ -394,10 +394,15 @@ class DjangoTable:
             return None, None
         if refused_query_text(text):
             return REFUSED_TEXT, None
+        return self._matched(source, self._text_source(queryset, text))
+
+    def _matched(
+        self, source: FromClause, texts: FromClause
+    ) -> tuple[FullTextSearch[tuple[ColumnElement[bool], ColumnElement[object]]], ChildText | None]:
         top_k = text_top_k(cast('FullTextSearch[object]', self._full_text), self._vector_search)
-        texts = self._text_source(queryset, text)
-        match = selected_text(source, texts, top_k, self._keys)
-        return match, None if self._child_texts is None else ChildText(texts, KEY)
+        if self._child_texts is not None:  # the related rows hold the primary key alone
+            return selected_text(source, texts, top_k), ChildText(texts, KEY)
+        return selected_text(source, texts, top_k, self._keys or ()), None
 
     def _text_source(self, queryset: QuerySet[Model], text: str) -> FromClause:
         """A query text's match condition and score by row key, as the app's ``query`` builds them, in a subquery of
@@ -416,7 +421,7 @@ class DjangoTable:
         wrapped = ExpressionWrapper(cast('Expression', match), output_field=BooleanField())
         # the rows as `_values` reads them
         rows = self._rows_of(queryset).annotate(**self._annotations)
-        values = matched_rows(rows, {KEY: F('pk'), **self._keys, TEXT_MATCH: wrapped, TEXT_SCORE: score})
+        values = matched_rows(rows, {KEY: F('pk'), **(self._keys or {}), TEXT_MATCH: wrapped, TEXT_SCORE: score})
         query = cast('DjangoQuery', cast('object', values.query))
         if any(reads_across(query, query.annotations[alias]) for alias in (TEXT_MATCH, TEXT_SCORE)):
             raise SchemaError(
