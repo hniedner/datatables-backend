@@ -238,8 +238,8 @@ class DjangoTable:
         query_vector: Collection[SupportsFloat] | None = None,
         query_text: str | None = None,
     ) -> DTResponse:
-        """Answer one request from ``queryset``, which selects the rows the request may see. ``cache_namespace`` names
-        the database for the table's caches, which then share entries between processes (PRD-C15). ``ranked`` is a
+        """Answer one request from ``queryset``, which selects the rows the request may see. ``cache_namespace`` says
+        whose data the table's caches keep, which keep nothing without it (PRD-C15). ``ranked`` is a
         list of row keys, best first, as ``SQLTable.fetch`` takes it (PRD-F48, PRD-O9): the key is the table's unique
         key, else the model's primary key. ``query_vector`` is a vector to rank the rows by, on a table built with
         ``vector_search``, as ``SQLTable.fetch`` takes it (PRD-F49). ``query_text`` is the user's text, ranked alone

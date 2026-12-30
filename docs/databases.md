@@ -1791,30 +1791,19 @@ This is a fault of the database, with plain SQL too.
 
 ### A shared `TotalCache` cannot tell two scopes apart that the session sets
 
-The cache keeps a total under whose data it is (the app's `cache_namespace`, else the engine's pool), the
-`schema_translate_map` and the count statement with its bound values. Without a `cache_namespace` the library asks the
-database what each table in the statement is, and keeps something only where the database confirms a plain one: not for a
-view, a synonym, a table with a row policy or a name that is not found (PRD-C15).
+The cache keeps a total under the `cache_namespace` of the call, the `schema_translate_map` and the count statement with its
+bound values, and nothing without a `cache_namespace` (PRD-C15).
 
-- **What you see:** two requests whose rows differ only by another state of their database session share one cached
-  `recordsTotal`, so one scope can be shown the total of another. That state is `USE` of another database on SQL Server,
-  whose catalogue shows one database alone; and, under one `cache_namespace` for all, row-level security, `SET
-  ROLE` with it, a tenant per schema through `search_path`, and a view that asks. An `OptionsCache` keeps its lists the same way (PRD-C19). Give `fetch` a
-  `cache_namespace` with what the database asks for in it, the tenant or the user (`cache_namespace=f'app:{tenant}'`), or
-  each such scope a `TotalCache` and an `OptionsCache` of its own.
-- **Why a view is not followed to what it reads:** MySQL and MariaDB hide from a user what stands behind a view that
-  the user may read, if there is no right to that too; and a view on SQL Server may read another database, whose catalogue is not asked.
-- **How each database is asked:** PostgreSQL (`to_regclass`) and SQL Server (`OBJECT_ID`) find the name themselves, by their
-  own rules: PostgreSQL keeps 63 bytes of a name and lowers A to Z alone. On these two, MySQL, MariaDB and DuckDB a name
-  without a schema that several schemas hold counts against a cache, since a `search_path` or a `USE` may choose another on
-  each connection.
-- **Why Oracle is not asked:** Data Redaction shows a user a mask in place of a value, by who asks, and so may the option list
-  of such a column. It stands in `SYS.REDACTION_POLICIES`, which an app's user may not read (`ORA-00942`), and nothing that the
-  user may read tells of it. So on Oracle nothing is kept without a `cache_namespace`.
-- **What the library cannot ask:** DuckDB ends a transaction when any statement in it fails, also this one, and has no
-  savepoints; on PostgreSQL it stands in one.
-- **How it is known:** MEASURED 2026-12-30 on PostgreSQL 18, MySQL 8.4, MariaDB 12.3, Oracle 23.26, SQLite and DuckDB; `tests/test_cache_catalogue.py`
-  runs on every database, and `tests/test_limits_ledger.py` pins the remedy.
+- **What you see:** under one `cache_namespace` two requests whose rows differ only by another state of their database
+  session share one cached `recordsTotal`, so one user can be shown the total of another. That state is a tenant per schema
+  through `search_path`, `USE` of another database on MySQL or SQL Server, row-level security, `SET ROLE` with it, and a view
+  that asks who the user is. An `OptionsCache` keeps its lists the same way (PRD-C19). Put what the database asks for into
+  the name (`cache_namespace=f'app:{tenant}'`).
+- **Why the library does not find out by itself:** no database tells an app's user all of it. Oracle, MySQL and MariaDB hide
+  what stands behind a view that the user may read; SQL Server does not show a user who may only read a table that it has a
+  row policy; Oracle keeps its Data Redaction in `SYS.REDACTION_POLICIES`, which an app's user may not read (`ORA-00942`).
+- **How it is known:** MEASURED 2026-12-30 on PostgreSQL 18, MySQL 8.4, MariaDB 12.3, Oracle 23.26, SQLite and DuckDB;
+  `tests/test_cache_namespace.py` runs on every database.
 - **Requirement:** PRD-C15.
 
 ### A date stored as a number is read by the engine's own function
@@ -2207,16 +2196,15 @@ view, a synonym, a table with a row policy or a name that is not found (PRD-C15)
 
 ### A shared `TotalCache` cannot tell two users of one client apart
 
-This is a limit of the library, not of OpenSearch: the cache keeps a total under whose documents they are (the app's
-`cache_namespace`, else the client), the index's name and the query, and it sees nothing else.
+This is a limit of the library, not of OpenSearch: the cache keeps a total under the `cache_namespace` of the call, the
+index's name and the query, and it sees nothing else. Without a `cache_namespace` it keeps nothing.
 
 - **What you see:** two users whose documents differ by document-level security share one cached `recordsTotal`
-  when their requests go through one client, or through clients under one `cache_namespace`. Give each such user or
-  role a `TotalCache` of its own. An `OptionsCache` keys its lists the same way (PRD-C19), so it shares them too,
-  showing one user the values of another: give each its own as well.
-- **Example:** one `SearchTable` over `docs` with a cache, used with one client that switches its credentials per
-  request: the second user is answered the first user's total until the TTL ends.
-- **How it is known:** read in the code (the key is built from the namespace or client, the index name and the
+  when their requests are given one `cache_namespace`. Put the user or the role into it. An `OptionsCache` keys its lists the
+  same way (PRD-C19), so it would show one user the values of another.
+- **Example:** one `SearchTable` over `docs` with a cache and one name for all, used with one client that switches its
+  credentials per request: the second user is answered the first user's total until the TTL ends.
+- **How it is known:** read in the code (the key is built from the namespace, the index name and the
   query); not run on a server.
 - **Requirement:** PRD-C15.
 

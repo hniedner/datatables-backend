@@ -1190,12 +1190,12 @@ def test_a_queryset_that_asks_the_session_shares_no_cache_entry(books: None, kin
     params = every('id', 'title', search={'value': 'zzz'})
     totals = []
     for asking[0] in (1, 3):
-        answer = table.fetch_sync(params, rows)
+        answer = table.fetch_sync(params, rows, cache_namespace='app')
         totals.append((answer.recordsTotal, len((answer.columnControl or {}).get('title', []))))
     assert (totals == [(1, 1), (3, 3)]) == (kind != 'now'), totals
     if kind == 'now':
         m.Book.objects.filter(stamped__isnull=False).delete()
-        assert table.fetch_sync(params, rows).recordsTotal == totals[0][0] > 0
+        assert table.fetch_sync(params, rows, cache_namespace='app').recordsTotal == totals[0][0] > 0
 
 
 def test_a_wrapper_of_djangos_connection_shares_no_cache_entry(books: None):
@@ -1230,9 +1230,9 @@ def test_a_method_replaced_on_djangos_connection_keeps_the_caches_out(books: Non
     searched = every('id', column_search={'id': {'value': '1'}})
     with monkeypatch.context() as patched:
         patched.setattr(connection, 'cursor', connection.cursor)
-        table.fetch_sync(searched, orm().Book.objects.all())
+        table.fetch_sync(searched, orm().Book.objects.all(), cache_namespace='app')
     assert store.puts == 0
-    table.fetch_sync(searched, orm().Book.objects.all())
+    table.fetch_sync(searched, orm().Book.objects.all(), cache_namespace='app')
     assert store.puts == 1
 
 
@@ -3118,7 +3118,7 @@ def test_the_log_of_an_unused_cache_names_the_models_table(books: None, caplog: 
     table = django_table(book, [Column('id')], total_cache=TotalCache(ttl=60))
     where = ['of_nobody_known(1) = 1']
     with pytest.raises(Exception, match='of_nobody_known'):  # the database has no such function: told before it runs
-        table.fetch_sync(every('id'), book.objects.extra(where=where))  # noqa: S610  # the app's own SQL
+        table.fetch_sync(every('id'), book.objects.extra(where=where), cache_namespace='app')  # noqa: S610  # the app's own SQL
     assert [each.__dict__['table'] for each in caplog.records if 'asked' in each.__dict__] == [book._meta.db_table]
 
 
@@ -3137,7 +3137,7 @@ def test_shared_caches_keep_the_totals_and_lists_of_two_databases_apart(other_bo
     params = every('id', 'title', searchPanes_options={'cascade': False, 'viewCount': True, 'viewTotal': False})
 
     def total_and_titles(alias: str) -> tuple[int, list[str]]:
-        answer = table.fetch_sync(params, book.objects.using(alias).all())
+        answer = table.fetch_sync(params, book.objects.using(alias).all(), cache_namespace='app')
         assert answer.searchPanes is not None, answer.error
         return answer.recordsTotal, sorted(str(entry.value) for entry in answer.searchPanes.options['title'])
 
@@ -3165,8 +3165,8 @@ def test_each_setting_that_tells_which_rows_an_alias_reads_keeps_its_cached_tota
     books: None, name: str, value: object
 ):
     """SPEC-J1.8: an app that points an alias at another server, port, user, database, backend or search path (`OPTIONS`)
-    while it runs reads other rows by it, so a total cached before is no longer the alias's; nor is the other's once the app
-    points it back. One in-memory database stands behind the alias throughout and gains a book before each request, so
+    while it runs reads other rows by it, so a total cached before is no longer the alias's. Once the app points it back, the alias finds its
+    own total again. One in-memory database stands behind the alias throughout and gains a book before each request, so
     a total cached under the other settings shows. Breaks when a setting is left out of what an alias's engine is
     known by, or when an engine is kept because the new settings only sort after the old ones."""
     from django.db import connections
@@ -3177,7 +3177,7 @@ def test_each_setting_that_tells_which_rows_an_alias_reads_keeps_its_cached_tota
 
     def total() -> int:
         book.objects.using(alias).create(title='one more')
-        return table.fetch_sync(every('id'), book.objects.using(alias).all()).recordsTotal
+        return table.fetch_sync(every('id'), book.objects.using(alias).all(), cache_namespace='app').recordsTotal
 
     settings = connections[alias].settings_dict
     held = settings[name]
@@ -3187,7 +3187,7 @@ def test_each_setting_that_tells_which_rows_an_alias_reads_keeps_its_cached_tota
         totals.append(total())
     finally:
         settings[name] = held
-    assert [*totals, total()] == [1, 1, 3, 4]
+    assert [*totals, total()] == [1, 1, 3, 1]
 
 
 async def test_a_cache_namespace_names_whose_totals_a_request_shares(books: None):

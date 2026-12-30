@@ -831,7 +831,7 @@ def test_a_list_beside_a_cache_holds_what_one_without_does(
     kept = SQLTable(source, [Column('id'), Column('n', options=True)], options_cache=OptionsCache(ttl=60))
 
     def listed(table: SQLTable) -> list[str]:
-        answer = table.fetch_sync(request('id', 'n'), session).to_dict()
+        answer = table.fetch_sync(request('id', 'n'), session, cache_namespace='app').to_dict()
         return [entry['value'] for entry in answer['columnControl']['n']]
 
     assert listed(fresh) == listed(kept) == listed(kept) == shown

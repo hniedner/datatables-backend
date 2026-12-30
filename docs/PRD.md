@@ -2120,40 +2120,31 @@ Two tables that differ only in a bound value (e.g. per tenant), in the source or
 one table that differ in their scope, and two data sources never share a cached total: the cache key covers the
 count's statement or query exactly, with its bound values, and whose data it is.
 
-Whose data it is: the `cache_namespace` that `fetch` or `fetch_sync` is given, else the engine's pool (SQL) or the
-client (OpenSearch, MongoDB) for as long as it lives, so without a namespace no two engines, clients or processes
-share a total. Beside a namespace the key holds, on SQL, the user, host, port and database of the engine's URL, and no
-password or token; where the URL names no database, or adds more than plain settings, the engine's pool stands for it,
-and processes share nothing. The key also holds, on SQL, the dialect and the `schema_translate_map` of the connection that runs the
-count, on OpenSearch the index, and on MongoDB the database and the collection. A bound value is written exactly (JSON
-with a `Decimal`, a date, a time, a `UUID`, bytes and an `Enum` member tagged with their type; on MongoDB the BSON); a
-request with a value that has no exact text reads and keeps nothing in a cache. A `cache_namespace` that is not a `str`
-raises `TypeError`, an empty or blank one `ValueError`.
+Whose data it is, the app says: by the `cache_namespace` that `fetch` or `fetch_sync` is given. Without one a request reads
+and keeps nothing in a cache, on every backend, and the library logs the WARNING `datatables_cache_unused` once for each
+table, with the way back. The name holds all that decides what a user may see and does not stand in the base filter or the
+scope, as the tenant, the role or the `search_path` of the session. Beside it the key holds, on SQL, the user, host, port and
+database of the engine's URL, and no password or token; where the URL names no database, or adds more than plain settings,
+the engine's pool stands for it for as long as it lives, and processes share nothing. The key also holds, on SQL, the dialect
+and the `schema_translate_map` of the connection that runs the count, on OpenSearch the index, and on MongoDB the database
+and the collection. A bound value is written exactly (JSON with a `Decimal`, a date, a time, a `UUID`, bytes and an `Enum`
+member tagged with their type; on MongoDB the BSON); a request with a value that has no exact text reads and keeps nothing in
+a cache. A `cache_namespace` that is not a `str` raises `TypeError`, an empty or blank one `ValueError`.
 
 On SQL a statement may ask the database who the user is, and is then the same for two users. A request reads and keeps
 nothing in a cache where a limit holds SQL text, a construct of the app's, or a function or an operator not known to
 answer everybody alike; and where the SQL, as it is sent, calls a function or an operator not known to answer everybody
 alike, names a value of the session or a relation of the database's own, or holds a sign the library does not know (a comment, a backslash). A
-`cache_namespace` changes nothing in that, as it names a data source and no user. The library logs the WARNING
-`datatables_cache_unused` once for each table and such part, and names both. A temporary table made later in the name of a plain one and an Oracle function written
-without parentheses do not show in the SQL (`docs/usage.md`).
-
-A name in the SQL may stand for a view that asks who the user is, or for a table with a row policy. So without a
-`cache_namespace` a request reads and keeps something in a cache only where the database confirms that every table the
-statement reads is a plain one: no view, no synonym, no temporary or foreign table and none over a foreign one, no table of
-another database on SQL Server, and none with a row policy or a masked column (PostgreSQL, SQL Server). All else counts against it: a name that is not found or is of a kind not known, one without a schema that
-several schemas hold (but on SQLite, which has one order), SQL whose tables the library cannot tell, a database it does
-not know, a question that fails, and all on Oracle, which does not tell an app's user of Data Redaction. It asks the database once in five minutes for each name and engine. It does not follow a view to what it
-reads: a database may hide that from the user, cut the view's text, or keep it in another database. It logs the same
-WARNING with the name. With a `cache_namespace` it does not ask: the app then says whose data it is, and puts the tenant
-or the user into it.
+`cache_namespace` changes nothing in that. The library logs the WARNING
+`datatables_cache_unused` once for each table and such part, and names both. A temporary table and an Oracle function written without parentheses
+do not show in the SQL (`docs/usage.md`).
 
 Two requests with equal scopes may share a total within the TTL. That is a saving the cache happens to make, not a
 promise: nothing may rely on it.
 
-- **Reason:** A shared total would show one tenant another's count. Neither a URL nor a client's settings say which
-  data a source reaches (two servers behind one address, two in-memory databases), so only the app can name a source
-  that several processes share: the namespace is its word, never the client's.
+- **Reason:** A shared total would show one tenant another's count. No database tells an app's user all by which it may
+  show two users two things (row policies, views, masks), and neither a URL nor a client's settings say which data a source
+  reaches, so only the app can name whose data it is: the namespace is its word, never the client's.
 - **Priority:** must
 
 #### PRD-C16
@@ -2208,7 +2199,7 @@ queried when `get` or `put` is a coroutine function, at the first store call whe
 An exception from the store propagates, so the request fails.
 
 The library hands the store a key that is an opaque SHA-256 digest of what PRD-C15 names, never a bound value. The key
-is the same in two processes only under one `cache_namespace` (PRD-C15), and may change between releases, which gives
+is the same in two processes under one `cache_namespace` (PRD-C15), and may change between releases, which gives
 a miss and never a wrong total. A store is in use because it was given, not because it
 is truthy. The protocol has no `clear`: an application that needs fresher totals than a TTL gives, owns its store and
 empties it itself.

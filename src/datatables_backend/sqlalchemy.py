@@ -511,9 +511,9 @@ class SQLTable:
     ) -> DTResponse:
         """Answer one request on an ``AsyncSession`` or ``AsyncConnection``.
 
-        ``cache_namespace`` is the app's name for the database the source reaches (and the tenant, where one source
-        serves several): entries of the table's caches are shared between processes only under the same name. Without
-        it they are kept for this engine's pool alone (PRD-C15).
+        ``cache_namespace`` says whose data the table's caches keep: all who are given one name share their entries, in
+        every process. It holds what decides who sees what in the database itself, as the tenant or the role, and any
+        one name does where every user sees the same rows. Without it a cache keeps nothing (PRD-C15).
 
         ``scope`` limits the rows for this request only, together with the table's ``base_filter``, to ``recordsTotal``,
         ``recordsFiltered`` and the page alike (PRD-F31). It is a condition on the source's columns, such as

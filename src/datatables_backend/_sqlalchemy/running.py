@@ -9,6 +9,8 @@ import logging
 import re
 from typing import TYPE_CHECKING
 from typing import cast
+import uuid
+from weakref import WeakKeyDictionary
 from weakref import WeakSet
 
 from sqlalchemy import select
@@ -20,11 +22,10 @@ from sqlalchemy.orm import Session
 from .._backends import supported
 from ..cache import AsyncWaits
 from ..cache import SyncWaits
-from ..cache import cache_identity
 from ..cache import cache_key
+from ..cache import named_data
 from ..cache import note_uncached
 from ..cache import sends_as_written
-from .catalogue import asks_behind
 from .compiled import COMPILED
 from .compiled import asks_a_function
 from .inside import called
@@ -188,12 +189,6 @@ def _map_text(translated: Mapping[object, object]) -> list[str]:
     return sorted(map(repr, written.items()))
 
 
-def pool_of(bind: Engine | Connection | AsyncConnection) -> object:
-    """The pool behind ``bind``, which an engine's copies made by ``execution_options()`` share: whose data a key is
-    of when the app names no namespace (``cache_identity``)."""
-    return synced_bind(bind).engine.pool
-
-
 #: What a URL may add behind its ``?`` that is neither a secret nor a text of several settings, in which one may stand
 _PLAIN = frozenset({
     'host', 'hostaddr', 'port', 'user', 'dbname', 'service_name', 'sid', 'schema', 'role', 'warehouse', 'unix_socket',
@@ -205,7 +200,11 @@ _PLAIN = frozenset({
 _DATABASES = ('dbname', 'service_name', 'sid')
 
 
-def _address(bind: Engine | Connection | AsyncConnection) -> str | None:
+#: A token of each engine's pool whose URL does not say which database it reaches, for as long as it lives
+_TOKENS: WeakKeyDictionary[object, str] = WeakKeyDictionary()
+
+
+def _address(bind: Engine | Connection | AsyncConnection) -> str:
     """Which database ``bind`` reaches and as whom, as its URL names them: two binds of one session are two databases
     also under one ``cache_namespace``, which stands for the same database in several processes. Where the URL names
     none (a ``creator``), or holds what may be a secret or tell two databases apart (``options``, ``odbc_connect``, a
@@ -213,7 +212,7 @@ def _address(bind: Engine | Connection | AsyncConnection) -> str | None:
     engine = synced_bind(bind).engine
     url = engine.url
     if not _names_a_database(url) or {name.lower() for name in url.query} - _PLAIN:
-        return cache_identity(None, engine.pool)
+        return f'process {_TOKENS.setdefault(engine.pool, uuid.uuid4().hex)}'
     return repr((url.username, url.host, url.port, url.database, sorted(url.query.items())))
 
 
@@ -319,20 +318,18 @@ def _with_its_originals(engine: Engine) -> Iterator[Engine]:
 
 
 async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, facts: str = '') -> str | None:
-    """Whose data (the app's ``cache_namespace``, else the engine's pool) and the statements as this database runs
-    them, under the schema map they run under, with every bound value of the table's source, the base filter and the
-    request's scope written exactly, and ``facts`` that shape the answer: two scopes that differ only in a value never
-    share a total, nor a list (PRD-C15, PRD-C19). None for a source whose connection the table does not recognise or a
-    bound value that has no exact text, and for a statement that may read the session's state (``asks_the_session``),
-    whatever the ``cache_namespace``, which says whose data it is: the request reads and keeps nothing in a cache."""
+    """Whose data (the app's ``cache_namespace``) and the statements as this database runs them, under the schema map
+    they run under, with every bound value of the table's source, the base filter and the request's scope written
+    exactly, and ``facts`` that shape the answer: two scopes that differ only in a value never share a total, nor a list
+    (PRD-C15, PRD-C19). None without a ``cache_namespace``, for a source whose connection the table does not recognise
+    or a bound value that has no exact text, and for a statement that may read the session's state
+    (``asks_the_session``), whatever the ``cache_namespace``: the request reads and keeps nothing in a cache."""
+    named = named_data(waits.namespace, called(waits.table))
     # what a limit holds may ask who the user is (``unknown_part``), and so may what is added after this key
-    running = await waits.running(statement)
-    if running is None or _changes(waits, running):
+    running = None if named is None else await waits.running(statement)
+    if named is None or running is None or _changes(waits, running):
         return None
-    written = _written(waits, running, (statement, *others))
-    if written is None or await _asks_behind(waits, running, (statement, *others)):
-        return None
-    return _statements_key(waits, running, written, facts)
+    return _statements_key(waits, running, (statement, *others), named, facts)
 
 
 def _changes(waits: Waits, running: Engine | Connection | AsyncConnection) -> bool:
@@ -343,58 +340,25 @@ def _changes(waits: Waits, running: Engine | Connection | AsyncConnection) -> bo
     return unknown is not None
 
 
-def _written(
-    waits: Waits, running: Engine | Connection | AsyncConnection, statements: tuple[_Counted, ...]
-) -> list[tuple[str, str]] | None:
-    """The SQL and the values of each statement (``_key_text``); None where one of them has none."""
+def _statements_key(
+    waits: Waits,
+    running: Engine | Connection | AsyncConnection,
+    statements: tuple[_Counted, ...],
+    named: str,
+    facts: str,
+) -> str | None:
     dialect = synced_bind(running).dialect
     written = [_key_text(each, dialect, called(waits.table)) for each in statements]
-    return None if None in written else list(filter(None, written))
-
-
-async def _asks_behind(
-    waits: Waits, running: Engine | Connection | AsyncConnection, read: tuple[_Counted, ...]
-) -> bool:
-    """Whether what stands behind a name in the SQL of ``read`` may answer by who asks (``asks_behind``). Not asked
-    under a ``cache_namespace``, by which the app says whose data it is."""
-    if waits.namespace is not None:
-        return False
-    statements = [_as_sent(each, running, waits.source) for each in read]
-    if isinstance(running, Connection):
-        asked = asks_behind(running, statements)
-    else:
-        asked = await cast('AsyncConnection', running).run_sync(asks_behind, statements)
-    if asked is not None:
-        note_uncached(called(waits.table), asked)
-    return asked is not None
-
-
-def _as_sent(
-    statement: _Counted, running: Engine | Connection | AsyncConnection, source: AsyncSource | SyncSource
-) -> str:
-    """The SQL of ``statement`` with the schemas in it that its ``schema_translate_map`` gives."""
-    of_connection, of_session = _maps(running, source)
-    schemas, dialect = {**of_connection, **of_session}, synced_bind(running).dialect
-    return written_out(
-        statement.compile(dialect=dialect, schema_translate_map=schemas, render_schema_translate=bool(schemas))
-    )[0]
-
-
-def _statements_key(
-    waits: Waits, running: Engine | Connection | AsyncConnection, written: list[tuple[str, str]], facts: str
-) -> str | None:
-    identity = cache_identity(waits.namespace, pool_of(running))
-    address = _address(running)
-    if identity is None or address is None:
+    if None in written:
         return None
     return cache_key(
         'sql',
-        identity,
-        address,
-        synced_bind(running).dialect.name,
+        named,
+        _address(running),
+        dialect.name,
         schema_map(running, waits.source),
         facts,
-        *(f'{sql} {values}' for sql, values in written),
+        *(f'{sql} {values}' for sql, values in filter(None, written)),
     )
 
 

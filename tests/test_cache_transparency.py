@@ -277,7 +277,7 @@ def test_a_cache_is_read_through_every_source(database: tuple[Path, Engine], kin
     for _ in range(2):
         before = len(ran)
         with _opened(SYNC_SOURCES[kind](engine, False)) as source:
-            _ = cached.fetch_sync(SEARCHED, source)
+            _ = cached.fetch_sync(SEARCHED, source, cache_namespace='app')
         counts.append(len(ran) - before)
     assert counts[1] < counts[0], counts
 
@@ -292,6 +292,6 @@ async def test_a_cache_is_read_through_every_async_source(database: tuple[Path, 
     async with _async_source(tmp_path, kind, False, ran) as source:  # one engine: a key is of its pool
         for _ in range(2):
             before = len(ran)
-            _ = await cached.fetch(SEARCHED, source)
+            _ = await cached.fetch(SEARCHED, source, cache_namespace='app')
             counts.append(len(ran) - before)
     assert counts[1] < counts[0], counts

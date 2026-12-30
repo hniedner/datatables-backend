@@ -260,7 +260,7 @@ past 9999).
   values are ([the limits](django.md#limits)).
 - A shared `TotalCache` or `OptionsCache` tells databases apart by the alias's settings (engine, host, port, name, user,
   options); where the same settings see other rows per request (a schema search path, row-level-security variables),
-  give each such scope a cache of its own, as with `SQLTable` ([the limits](django.md#limits)).
+  put them into the `cache_namespace`, without which nothing is kept, as with `SQLTable` ([the limits](django.md#limits)).
 - Only SQLite, PostgreSQL, MySQL and MariaDB are answered; any other database is refused, and `SQLTable` answers it.
   `fetch` runs `fetch_sync` in a worker thread, as Django runs its ORM from async code, so an `AsyncTotalStore` is
   refused when the table is built ([the guide](django.md)).

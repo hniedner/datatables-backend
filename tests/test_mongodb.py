@@ -218,7 +218,7 @@ async def fetch(
     params: DTParams,
     db: Database,
     scope: Mapping[str, Any] | None = None,
-    cache_namespace: str | None = None,
+    cache_namespace: str | None = 'app',
     **extra: Any,
 ) -> DTResponse:
     """``mongo``'s answer through `fetch` on an `AsyncDatabase`, else `fetch_sync`; ``extra`` holds the keywords of a
@@ -517,8 +517,7 @@ async def test_a_limit_by_the_roles_of_the_clients_user_shares_no_total_under_a_
     mode: str, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ):
     """PRD-C15: `$$USER_ROLES` is another for each client's user, and a `cache_namespace` stands for several clients.
-    Catches one user's total shown to the next, and a log that names no variable of MongoDB's; without a namespace each
-    client has its own, whose total is kept."""
+    Catches one user's total shown to the next, and a log that names no variable of MongoDB's."""
     monkeypatch.setattr(cache, '_uncached_logged', set[tuple[str, str]]())  # which other tests may have filled
     cached = MongoTable('by_role', COLUMNS, total_cache=TotalCache(60))
     mine = {'$expr': {'$in': ['$tenant', '$$USER_ROLES.role']}}
@@ -529,9 +528,6 @@ async def test_a_limit_by_the_roles_of_the_clients_user_shares_no_total_under_a_
         totals.append((await fetch(cached, searched, db, mine, cache_namespace='people-db')).recordsTotal)
     assert totals == [1, 3]
     assert [record.__dict__['asked'] for record in caplog.records if 'asked' in record.__dict__] == ['$$USER_ROLES']
-    held = iter((5, 7))
-    own = database(mode, counter=lambda query: 1 if '$regex' in repr(query) else next(held))
-    assert [(await fetch(cached, searched, own, mine)).recordsTotal for _ in range(2)] == [5, 5]
 
 
 class Around:
@@ -2426,7 +2422,7 @@ def test_two_ranked_lists_share_one_cached_total_and_each_is_counted():
 
     db = Database(counter=counter)
     answers = [
-        cached.fetch_sync(request(*NAMES), db, **extra)  # type: ignore[arg-type]
+        cached.fetch_sync(request(*NAMES), db, cache_namespace='app', **extra)  # type: ignore[arg-type]
         for extra in ({}, ranking([2, 1]), ranking([5, 4, 3]))
     ]
     assert [(answer.recordsTotal, answer.recordsFiltered) for answer in answers] == [(40, 40), (40, 2), (40, 3)]
@@ -2440,8 +2436,8 @@ def test_two_ranked_lists_share_the_cached_option_lists():
     reads and caches the lists again for every list a vector store answers."""
     listing = MongoTable('people', [Column('name', options=True)], options_cache=OptionsCache(60))
     db = Database(groups=answering(LIST_ANSWERS))
-    first = listing.fetch_sync(request('name', **PANES), db, **ranking([1, 2]))  # type: ignore[arg-type]
+    first = listing.fetch_sync(request('name', **PANES), db, cache_namespace='app', **ranking([1, 2]))  # type: ignore[arg-type]
     read = len(db.aggregates)
-    other = listing.fetch_sync(request('name', **PANES), db, **ranking([5, 4, 3]))  # type: ignore[arg-type]
+    other = listing.fetch_sync(request('name', **PANES), db, cache_namespace='app', **ranking([5, 4, 3]))  # type: ignore[arg-type]
     assert (read, len(db.aggregates)) == (1, 1)
     assert other.searchPanes == first.searchPanes

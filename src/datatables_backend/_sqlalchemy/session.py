@@ -165,13 +165,13 @@ def asks_the_session(sql: str, dialect: str) -> str | None:
     a relation not known to answer everybody alike, a value of the session, or SQL that cannot be read. None for none.
     Two users' statements are the same then, and so would be their entry in a cache."""
     listed = _ESCAPE_ON.get(dialect, _ESCAPE).sub('', sql)
-    said = scanned(listed, dialect, _as_name)
+    said = _scanned(listed, dialect, _as_name)
     if _READ_ON.get(dialect, _READ_ELSEWHERE).fullmatch(said) is None:
         return 'a comment, a backslash, a dollar quote or another sign, which the library does not read past'
     return _relation(listed, dialect) or _named(said, dialect) or _unknown(said, dialect)
 
 
-def scanned(sql: str, dialect: str, write: Callable[[re.Match[str]], str]) -> str:
+def _scanned(sql: str, dialect: str, write: Callable[[re.Match[str]], str]) -> str:
     """``sql`` with each quoted text or name as ``write`` gives it, also in what surrounds the values of a list."""
     quoted = _QUOTED_ON.get(dialect, _QUOTED)
 
@@ -183,7 +183,7 @@ def scanned(sql: str, dialect: str, write: Callable[[re.Match[str]], str]) -> st
 
 def _relation(listed: str, dialect: str) -> str | None:
     """The first relation of the database's own, in quotes too, as Django writes every table."""
-    bare = scanned(listed, dialect, _unquoted)
+    bare = _scanned(listed, dialect, _unquoted)
     found = next(filter(None, (each.search(bare) for each in _RELATIONS.get(dialect, (_RELATION,)))), None)
     return None if found is None else f'the relation {found[0]}'
 

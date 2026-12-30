@@ -286,6 +286,7 @@ class Databases:
 
     async def answer(self, entry: str, table: SQLTable, params: DTParams, **options: Any) -> DTResponse:
         """``params`` answered through ``entry``, `fetch_sync` or `fetch`."""
+        options = {'cache_namespace': 'app', **options}
         if entry == 'fetch_sync':
             return table.fetch_sync(params, self.session, **options)
         return await table.fetch(params, self.async_session, **options)
@@ -1585,12 +1586,12 @@ def _on_sqlite(_element: OnSQLite, _compiler: Any, **_kw: Any) -> str:
 
 def test_a_construct_for_one_database_is_written_for_it(db: Databases):
     """PRD-F31: catches the check of a statement without a cache key asking for another database's SQL."""
-    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=OnSQLite())) == [2]
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=OnSQLite(), cache_namespace='app')) == [2]
     store = Store()  # and in a source, whose total a cache keeps
     table = table_of(select(people).where(OnSQLite()).subquery(), total_cache=store)
     for _ in range(2):
         searched = request('id', column_search={'id': {'value': '2'}})
-        assert table.fetch_sync(searched, db.session).recordsTotal == 1
+        assert table.fetch_sync(searched, db.session, cache_namespace='app').recordsTotal == 1
     assert store.puts == 1
 
 
@@ -2378,7 +2379,9 @@ def test_a_limit_through_a_mapped_class_keeps_its_total(db: Databases, limit: An
     store = Store()
     table = table_of(people, total_cache=store)
     for _ in range(2):
-        table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session, scope=limit)
+        table.fetch_sync(
+            request('id', column_search={'id': {'value': '1'}}), db.session, scope=limit, cache_namespace='app'
+        )
     assert store.puts == 1
 
 
@@ -3714,7 +3717,7 @@ def test_a_list_that_a_type_of_sqlmodels_own_reads_is_kept(
     typed = Table('people', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('name', auto_string()))
     table = SQLTable(typed, [Column('id'), Column('name', options=True)], options_cache=OptionsCache(60))
     for _ in range(2):
-        table.fetch_sync(request('id', 'name'), db.session)
+        table.fetch_sync(request('id', 'name'), db.session, cache_namespace='app')
     assert [record.__dict__['asked'] for record in caplog.records if 'asked' in record.__dict__] == []
 
 
@@ -4116,7 +4119,7 @@ def test_a_filter_of_many_forms_keeps_its_total(db: Databases, limit: Any):
     store = Store()
     table = table_of(people, base_filter=limit, total_cache=store)
     for _ in range(2):
-        table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session)
+        table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session, cache_namespace='app')
     assert store.puts == 1
 
 
@@ -4185,7 +4188,7 @@ def test_an_engine_that_picks_the_tenant_shares_no_total(
 
     def asked(engine: Engine) -> tuple[int, list[object]]:
         with engine.connect() as connection:
-            answer = listed.fetch_sync(request('id', 'name'), connection).to_dict()
+            answer = listed.fetch_sync(request('id', 'name'), connection, cache_namespace='app').to_dict()
         return answer['recordsTotal'], [entry['value'] for entry in answer['columnControl']['name']]
 
     picking = own(TENANTS['a'])
@@ -4205,7 +4208,7 @@ def test_a_filter_that_a_callable_gives_is_told_to_have_no_cache(
     monkeypatch.setattr(cache, '_uncached_logged', set[tuple[str, str]]())  # which other tests may have filled
     limit = people.c.id != bindparam('other', callable_=lambda: 0, type_=Integer)
     table = table_of(people, base_filter=limit, total_cache=TotalCache(60))
-    table.fetch_sync(request('id'), db.session)
+    table.fetch_sync(request('id'), db.session, cache_namespace='app')
     told = [record.__dict__['asked'] for record in caplog.records if 'asked' in record.__dict__]
     assert told == ['a bindparam() with callable_']
 
@@ -4227,7 +4230,7 @@ def test_a_handle_whose_classes_are_known_keeps_its_cache(db: Databases, handle:
     table = SQLTable(people, [Column('id')], total_cache=store)
     for _ in range(2):
         opened = handle(engine)
-        table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), opened)
+        table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), opened, cache_namespace='app')
         opened.close()
     assert store.puts == 1
 
@@ -4268,7 +4271,9 @@ def test_an_engine_whose_listener_changes_statements_shares_no_cache_entry(
     """PRD-C15: the same by `before_execute` of an engine. Catches one user's total shown to the next."""
     monkeypatch.setattr(cache, '_uncached_logged', set[tuple[str, str]]())  # which other tests may have filled
     asking, engine = [1], db.session.connection().engine
-    _ = SQLTable(people, [Column('id')], total_cache=TotalCache(60)).fetch_sync(request('id'), db.session)
+    _ = SQLTable(people, [Column('id')], total_cache=TotalCache(60)).fetch_sync(
+        request('id'), db.session, cache_namespace='app'
+    )
     assert 'datatables_cache_unused' not in caplog.text
 
     def limited(_connection: Any, statement: Any, values: Any, given: Any, _options: Any) -> Any:
@@ -4279,7 +4284,7 @@ def test_an_engine_whose_listener_changes_statements_shares_no_cache_entry(
     table = SQLTable(people, [Column('id')], total_cache=TotalCache(60))
     totals = []
     for asking[0] in (1, 3):
-        totals.append(table.fetch_sync(request('id'), db.session).recordsTotal)
+        totals.append(table.fetch_sync(request('id'), db.session, cache_namespace='app').recordsTotal)
     event.remove(engine, 'before_execute', limited)
     assert totals == [1, 3]
     assert 'by a before_execute listener of the engine' in caplog.text
@@ -4500,7 +4505,9 @@ def _cached(source: Any = people, *columns: Column, **options: Any) -> SQLTable:
 
 def _shown(table: SQLTable, session: Any, **options: Any) -> tuple[int, list[Any]]:
     """The total and the list of names, on a request that filters, so that the total may come from the cache."""
-    answer = table.fetch_sync(request('id', 'name', search={'value': 'n'}), session, **options)
+    answer = table.fetch_sync(
+        request('id', 'name', search={'value': 'n'}), session, **{'cache_namespace': 'app', **options}
+    )
     return answer.recordsTotal, [one.value for one in (answer.columnControl or {})['name']]
 
 
@@ -4870,7 +4877,7 @@ def test_a_list_that_a_type_of_the_apps_reads_takes_no_room_in_the_cache(db: Dat
     sent: list[int] = []
     for table in (plain, masked, plain):
         db.sent.clear()
-        _ = table.fetch_sync(request('id', 'name'), db.session)
+        _ = table.fetch_sync(request('id', 'name'), db.session, cache_namespace='app')
         sent.append(len(db.sent))
     assert sent[2] < sent[0], sent
 
@@ -4902,7 +4909,12 @@ def test_a_stored_total_of_no_rows_is_a_total(db: Databases):
             pass
 
     table = table_of(people, total_cache=Empty())
-    assert table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session).recordsTotal == 0
+    assert (
+        table.fetch_sync(
+            request('id', column_search={'id': {'value': '1'}}), db.session, cache_namespace='app'
+        ).recordsTotal
+        == 0
+    )
 
 
 @pytest.mark.parametrize('stored', [-3, -1, True, 2.5, -2.0, '5', b'5'], ids=repr)

@@ -2004,11 +2004,11 @@ def test_the_cached_total_is_counted_again_after_the_ttl(client: SearchClient):
     TTL spans the cluster's index and refresh of the document, which took over 0.3 s on CI's 2.19.7 leg."""
     cached = SearchTable(INDEX, COLUMNS, unique_key='id', total_cache=TotalCache(ttl=2))
     params = request(*NAMES, search={'value': 'apple'})
-    assert cached.fetch_sync(params, client).recordsTotal == 5
+    assert cached.fetch_sync(params, client, cache_namespace='app').recordsTotal == 5
     with added_document(client):
-        assert cached.fetch_sync(params, client).recordsTotal == 5
+        assert cached.fetch_sync(params, client, cache_namespace='app').recordsTotal == 5
         time.sleep(2.05)
-        assert cached.fetch_sync(params, client).recordsTotal == 6
+        assert cached.fetch_sync(params, client, cache_namespace='app').recordsTotal == 6
 
 
 def test_clear_makes_the_next_request_count_the_cluster_again(client: SearchClient):
@@ -2016,11 +2016,11 @@ def test_clear_makes_the_next_request_count_the_cluster_again(client: SearchClie
     cache = TotalCache(ttl=3600)
     cached = SearchTable(INDEX, COLUMNS, unique_key='id', total_cache=cache)
     params = request(*NAMES, search={'value': 'apple'})
-    assert cached.fetch_sync(params, client).recordsTotal == 5
+    assert cached.fetch_sync(params, client, cache_namespace='app').recordsTotal == 5
     with added_document(client):
-        assert cached.fetch_sync(params, client).recordsTotal == 5
+        assert cached.fetch_sync(params, client, cache_namespace='app').recordsTotal == 5
         cache.clear()
-        assert cached.fetch_sync(params, client).recordsTotal == 6
+        assert cached.fetch_sync(params, client, cache_namespace='app').recordsTotal == 6
 
 
 @pytest.mark.parametrize(

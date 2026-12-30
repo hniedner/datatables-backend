@@ -1,11 +1,11 @@
-"""A view, or a table under a row policy, that reads a setting of the session shares no total and no list between two
-users, though its SQL shows nothing (PRD-C15): the library asks the database's catalogue, and a plain table alone keeps
-a cache. Through ``fetch_sync`` and
-``fetch``, on SQLite and on the database of DTB_SQL_URL, against the database's own answer.
+"""A cache keeps something only under a ``cache_namespace``, by which the app says whose data it is (PRD-C15). Every way
+that is known to have shared one user's total and option list with another in 2.8.3, or in a repair of it, shares nothing
+without a name: views, row policies, foreign tables, names that a database reads in its own way, SQL that hides a table.
+Through ``fetch_sync`` and ``fetch``, on SQLite and on the database of DTB_SQL_URL, against the database's own answer.
 
 It owns what is named ``dtb_test_seen_...``, and the view ``x_dtb_test_seen``, dropped before and after each test, also a
-schema (a database on MySQL and MariaDB), a user (there) and a role (PostgreSQL, never committed). On Oracle the user
-needs EXECUTE on DBMS_RLS for the row policy.
+schema (a database on MySQL and MariaDB) and a role (PostgreSQL, never committed). On Oracle the user needs EXECUTE on
+DBMS_RLS for the row policy.
 """
 
 from collections.abc import AsyncIterator
@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from dataclasses import field
 from inspect import isawaitable
 import re
-import time
 from typing import Any
 from typing import NamedTuple
 
@@ -23,7 +22,6 @@ import pytest
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import Integer
 from sqlalchemy import MetaData
-from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import create_engine
 from sqlalchemy import event
@@ -38,7 +36,6 @@ from datatables_backend import DTResponse
 from datatables_backend import OptionsCache
 from datatables_backend import TotalCache
 from datatables_backend import cache
-from datatables_backend._sqlalchemy import catalogue
 from datatables_backend.sqlalchemy import SQLTable
 
 from .conftest import DJANGO_VENDOR
@@ -59,7 +56,7 @@ ROWS, HELD, WHO_ASKS = 'dtb_test_seen_rows', 'dtb_test_seen_held', 'dtb_test_see
 MINE, PLAIN, OVER, QUOTED = 'dtb_test_seen_mine', 'dtb_test_seen_plain', 'dtb_test_seen_over', 'Dtb_Test_Seen_Table'
 #: Whose signs are in quotes, some of them twice, and one that starts like no other here
 TWICE, FIRST = 'DDtb_Test_Seen_OF' + '"' * (ON != 'oracle') + ']' * (ON == 'mssql') + 'BoSS', 'x_dtb_test_seen'
-MIXED, SYNONYM, READER = 'Dtb_Test_Seen_Mixed', 'dtb_test_seen_synonym', 'dtb_test_seen_reader'
+MIXED, SYNONYM = 'Dtb_Test_Seen_Mixed', 'dtb_test_seen_synonym'
 #: Letters that each database, and Python, lowers in its own way; and signs that part names elsewhere
 LETTERS, SIGNS = 'Dtb_Test_Seen_ÜİΣ', 'Dtb Test.Seen, x'
 LONG = 'dtb_test_seen_' + 'of_a_name_that_postgresql_cuts_' * 2  # 76 bytes, of which it keeps 63
@@ -116,7 +113,6 @@ DROPS = [
     *(f'DROP TABLE IF EXISTS {each}' for each in (ROWS, HELD, quoted(QUOTED), quoted(LETTERS), quoted(SIGNS))),
     *[f'DROP FUNCTION IF EXISTS {RULE}'] * _ON_ORACLE,
     *[f'DROP FUNCTION IF EXISTS {WHO_ASKS}', f'DROP DATABASE IF EXISTS {OTHER}'] * ON_MYSQL,
-    *[f'DROP USER IF EXISTS {READER}'] * (ON_MYSQL or _ON_MSSQL),
 ]
 ANEW = [*DROPS, *rows(ROWS), *[f'CREATE FUNCTION {WHO_ASKS}() RETURNS integer NO SQL RETURN {WHO[ON][1]}'] * ON_MYSQL]
 
@@ -278,8 +274,15 @@ PLACES = {
     'in an EXISTS': 'SELECT s.id, s.tenant FROM {1} s WHERE EXISTS (SELECT 1 FROM {0} t WHERE s.id = t.id)',
     'in a value': 'SELECT s.id, s.tenant FROM {1} s WHERE (SELECT count(*) FROM {0} t WHERE s.id = t.id) = 1',
     'in a union': 'SELECT s.id, s.tenant FROM {1} s WHERE 1 = 0 UNION ALL SELECT t.id, t.tenant FROM {0} t',
+    'after a query in parentheses': 'SELECT s.id, s.tenant FROM {1} s JOIN ((SELECT id FROM {1}) a JOIN {0} t ON a.id = t.id) ON s.id = t.id',
     'in a query in a query': 'SELECT q.id, q.tenant FROM (SELECT p.id, p.tenant FROM (SELECT * FROM {0}) p) q',
 }
+if ON not in ('mssql', 'oracle'):  # where it is a word of SQL
+    PLACES['after an alias minus'] = 'SELECT minus.id, minus.tenant FROM {1} minus JOIN {0} t ON minus.id = t.id'
+if ON == 'postgresql':
+    PLACES['in an array'] = (
+        'SELECT s.id, s.tenant FROM {1} s WHERE s.id = ANY(ARRAY(SELECT id FROM {0}) || ARRAY[(SELECT min(id) FROM {0})])'
+    )
 if ON != 'mssql':  # which takes no WITH in a subquery
     PLACES |= {
         'in a WITH': 'WITH a AS (SELECT * FROM {1}), b AS (SELECT * FROM {0}) SELECT a.id, a.tenant FROM a JOIN b ON a.id = b.id',
@@ -363,105 +366,81 @@ if POLICY:
         NO_TABLES['a synonym'] = Case(SYNONYM, (synonym + ROWS,))
 
 
-@pytest.mark.parametrize('case', ASKING.values(), ids=ASKING)
-async def test_what_asks_who_the_user_is_shares_nothing(db: Database, case: Case, caplog: pytest.LogCaptureFixture):
-    """PRD-C15: catches one user's total and list shown to the next, and a cache that keeps nothing without a word."""
+#: Every case, a plain table too: only the app knows that all may see the same
+CASES = ASKING | {f'nobody asked, {name}': case for name, case in (TABLES | NO_TABLES).items()}
+
+
+@pytest.mark.parametrize('case', CASES.values(), ids=CASES)
+async def test_without_a_name_nothing_is_kept(db: Database, case: Case, caplog: pytest.LogCaptureFixture):
+    """PRD-C15: catches one user's total and list shown to the next, a cache asked or filled, a statement of the
+    library's own, and a cache that keeps nothing without a word on the way back."""
     await db.run(*case.made)
     source, limit = case.read()
-    table, answers = table_of(source, limit), []
+    table, uncached, shown_to = table_of(source, limit), table_of(source, limit, kept=False), []
     for u in (1, 2, 1):
         await db.become(u)
-        assert await db.own(source, limit) == RIGHT[u]  # or the case has come apart from this database
-        answers.append(await db.ask(table))
-    assert answers == [RIGHT[1], RIGHT[2], RIGHT[1]]
-    assert [case.name in each for each in told(caplog)] == [True], told(caplog)
+        right = await db.own(source, limit)
+        assert await db.ask(uncached) == right
+        alone = list(db.sent)
+        assert await db.ask(table) == right
+        assert db.sent == alone
+        shown_to.append(right)
+    if case in ASKING.values():
+        assert shown_to == [RIGHT[1], RIGHT[2], RIGHT[1]]  # or the case has come apart from this database
+    assert ["cache_namespace=f'app:{tenant}'" in each for each in told(caplog)] == [True], told(caplog)
 
 
-keeps_a_cache = pytest.mark.skipif(_ON_ORACLE, reason='nothing is kept there without a namespace')
-
-
-@keeps_a_cache
-@pytest.mark.parametrize('case', TABLES.values(), ids=TABLES)
-async def test_a_table_keeps_its_cache(db: Database, case: Case, caplog: pytest.LogCaptureFixture):
-    """PRD-C15: catches a guard that takes a plain table for more: the second request then counts and lists again."""
+@pytest.mark.parametrize('case', ASKING.values(), ids=ASKING)
+async def test_a_name_with_the_tenant_keeps_each_tenants_own(
+    db: Database, case: Case, caplog: pytest.LogCaptureFixture
+):
+    """PRD-C15, the first right example of docs/usage.md: catches the way back taken away, and one tenant's total shown to
+    the other under a name each."""
     await db.run(*case.made)
-    table = table_of(*case.read())
-    assert [await db.ask(table), await db.ask(table)] == [ALL, ALL]
+    table, answers = table_of(*case.read()), []
+    for u in (1, 2, 1, 2):
+        await db.become(u)
+        answers.append(await db.ask(table, cache_namespace=f'app:{u}'))
+    assert answers == [RIGHT[1], RIGHT[2]] * 2
     assert len(db.sent) == 1, db.sent  # the page
     assert told(caplog) == []
 
 
-@pytest.mark.parametrize('case', NO_TABLES.values(), ids=NO_TABLES)
-async def test_what_is_no_table_keeps_nothing_without_a_namespace(
-    db: Database, case: Case, caplog: pytest.LogCaptureFixture
-):
-    """PRD-C15: a view or a synonym is not followed to what it reads. Catches one kept, and a line in the log without
-    the name and the way back, which is tried here."""
-    await db.run(*case.made)
-    table = table_of(*case.read())
-    assert [await db.ask(table), await db.ask(table)] == [ALL, ALL]
-    assert len(db.sent) > 1, 'the total and the list were kept'
-    assert [case.name in each and 'cache_namespace' in each for each in told(caplog)] == [True], told(caplog)
-    assert ['GRANT VIEW DEFINITION' in each for each in told(caplog)] == [_ON_MSSQL]
-    assert [await db.ask(table, cache_namespace='app') for _ in 'ab'] == [ALL, ALL]
-    assert len(db.sent) == 1, db.sent  # the page
-
-
-def other_schema() -> tuple[str, ...]:
-    """What makes the schema ``OTHER`` with a table and, in it, a view that asks, by the name of a table here."""
-    held = f'{OTHER}.{HELD}'
-    made = f'CREATE {"DATABASE" if ON_MYSQL else "SCHEMA"} {OTHER}'
-    made = f"ATTACH ':memory:' AS {OTHER}" if ON == 'sqlite' else made
-    # a view of an attached database names its own tables without the database
-    return made, *rows(held), view(f'{OTHER}.{ROWS}', HELD if ON == 'sqlite' else held, ASKS)
-
-
-@keeps_a_cache
-async def test_a_name_in_two_schemas_is_asked_of_each(db: Database, caplog: pytest.LogCaptureFixture):
-    """PRD-C15: one name, of a view that asks in another schema and of a table in the default one. Catches a question by
-    the name alone, which shares the one's total or keeps nothing of the other."""
-    await db.run(*other_schema())
-    here = db.connection.dialect.default_schema_name
-    asks, alike, answers = table_of(named(ROWS, OTHER)), table_of(named(ROWS, here)), []
-    held = table_of(named(HELD, OTHER))
-    assert [await db.ask(held), await db.ask(held)] == [ALL, ALL]
-    assert len(db.sent) == 1, db.sent  # the page
+async def test_one_name_is_right_beside_a_scope_and_wrong_where_the_database_decides(db: Database):
+    """PRD-C15, the other two examples of docs/usage.md. The wrong one is today's result: the second tenant is shown the
+    first one's total and list, over rows that are right. Catches the guide's warning going wrong."""
+    await db.run(view(MINE, where=ASKS))
+    source = named(ROWS)
+    scoped, asking = table_of(source), table_of(named(MINE))
+    right, wrong = [], []
     for u in (1, 2):
         await db.become(u)
-        answers.append((await db.ask(asks), await db.ask(alike)))
-    assert answers == [(RIGHT[1], ALL), (RIGHT[2], ALL)]
-    assert len(db.sent) == 1, db.sent  # the page
-    assert len(told(caplog)) == 1, told(caplog)
+        right.append(await db.ask(scoped, cache_namespace='app', scope=source.c.tenant == u))
+        wrong.append(await db.ask(asking, cache_namespace='app'))
+    assert right == [RIGHT[1], RIGHT[2]]
+    assert wrong == [RIGHT[1], (*RIGHT[1][:2], RIGHT[2][2])]
 
 
-@pytest.mark.skipif(ON in ('sqlite', 'oracle'), reason='one order to look for a name, or nothing kept at all')
-async def test_a_bare_name_that_two_schemas_hold_keeps_nothing(db: Database, caplog: pytest.LogCaptureFixture):
-    """PRD-C15: which of two tables a name without a schema reads is the connection's state (a ``search_path``, a ``USE``),
-    which one pool may set for each tenant. Catches one tenant's total and list shown to the next, and a line in the log
-    that does not say to name the schema."""
-    twin = f'{OTHER}.{ROWS}'
-    await db.run(
-        f'CREATE {"DATABASE" if ON_MYSQL else "SCHEMA"} {OTHER}',
-        *rows(twin),
-        f'DELETE FROM {twin} WHERE id = 1',  # noqa: S608
-    )
-    table = table_of(named(ROWS))
+@pytest.mark.skipif(ON not in ('postgresql', 'mysql', 'mariadb', 'duckdb'), reason='no schema for a session there')
+async def test_a_schema_that_the_session_chooses_shares_nothing(db: Database):
+    """PRD-C15: a schema for each tenant, by the ``search_path`` or ``USE``, behind one table without a schema. Catches one
+    tenant's total and list shown to the next, and lost under a name each."""
+    twin, use = f'{OTHER}.{ROWS}', 'SET search_path = {}' if ON == 'postgresql' else 'USE {}'
+    made = f'CREATE {"DATABASE" if ON_MYSQL else "SCHEMA"} {OTHER}'
+    await db.run(made, *rows(twin), f'DELETE FROM {twin} WHERE id = 1')  # noqa: S608
     here = make_url(URLS[0]).database if ON_MYSQL else db.connection.dialect.default_schema_name
-    answers = [await db.ask(table)]
-    if not _ON_MSSQL:  # where a user's default schema is no state of the session
-        await db.run(f'USE {OTHER}' if ON_MYSQL or ON == 'duckdb' else f'SET search_path = {OTHER}')
-        answers.append(await db.ask(table))
-        await db.run(f'USE {here}' if ON_MYSQL or ON == 'duckdb' else f'SET search_path = {here}')
-        assert answers.pop() == (2, ['2'], [2, 3])
-    answers.append(await db.ask(table))
-    assert answers == [ALL, ALL]
-    assert len(db.sent) > 1, 'the total and the list were kept'
-    assert ['name the schema' in each for each in told(caplog)] == [True], told(caplog)
+    table, unnamed, by_name = table_of(named(ROWS)), [], []
+    for schema in (here, OTHER, here, OTHER):
+        await db.run(use.format(schema))
+        unnamed.append(await db.ask(table))
+        by_name.append(await db.ask(table, cache_namespace=f'app:{schema}'))
+    await db.run(use.format(here))
+    assert unnamed == by_name == [ALL, (2, ['2'], [2, 3])] * 2
 
 
-async def test_a_name_that_was_not_there_is_no_table(db: Database):
+async def test_a_view_that_was_not_there_shares_nothing(db: Database):
     """PRD-C15: a request that fails, as its view is not made yet, as during a deployment, and the next ones, once it is.
-    Catches what was not found taken for a plain table, for five minutes."""
+    Catches something learnt from the first."""
     table, answers = table_of(named(MINE)), []
     with pytest.raises(DBAPIError):
         await db.ask(table)
@@ -473,214 +452,31 @@ async def test_a_name_that_was_not_there_is_no_table(db: Database):
     assert answers == [RIGHT[1], RIGHT[2]]
 
 
-@pytest.mark.skipif(ON != 'sqlite', reason='the library reads the names, not the database')
-@pytest.mark.parametrize('real', ['seen_other', 'seen.other'])
-@pytest.mark.parametrize('written', ['mine', None], ids=['a schema', 'no schema'])
-async def test_a_translated_schema_is_asked_by_its_own_name(db: Database, real: str, written: str | None):
-    """PRD-C15: catches a view in a schema that a ``schema_translate_map`` names, taken for a table, as for the one of its
-    name in the default schema."""
-    await db.run(f'ATTACH \':memory:\' AS "{real}"', *rows(f'"{real}".{HELD}'))
-    await db.run(view(f'"{real}".{ROWS}', HELD, ASKS))
-    await done(db.connection.execution_options(schema_translate_map={written: real}))
-    table, answers = table_of(named(ROWS, written)), []
-    for u in (1, 2):
-        await db.become(u)
-        answers.append(await db.ask(table))
-    assert answers == [RIGHT[1], RIGHT[2]]
-
-
-@pytest.mark.skipif(ON != 'sqlite', reason='elsewhere a name without a schema is found in another way')
-@pytest.mark.parametrize('schema', ['temp', 'main'])
-async def test_a_name_in_several_databases_of_sqlite_is_the_one_sqlite_reads(db: Database, schema: str):
-    """PRD-C15: SQLite looks for a bare name among the temporary ones, then in the main database, then in one attached.
-    Catches a view that hides a table, or that a table elsewhere has the name of, taken for that table."""
-    table, view_of_it = ('main', 'temp') if schema == 'temp' else ('zoo', 'main')
-    await db.run("ATTACH ':memory:' AS zoo", *rows(f'{table}.{MIXED}'), view(f'{view_of_it}.{MIXED}', ROWS, ASKS))
-    asked, answers = table_of(named(MIXED)), []
-    for u in (1, 2):
-        await db.become(u)
-        answers.append(await db.ask(asked))
-    await db.run(f'DROP VIEW {view_of_it}.{MIXED}', f'DROP TABLE {table}.{MIXED}')
-    assert answers == [RIGHT[1], RIGHT[2]]
-
-
-@pytest.mark.skipif(ON != 'sqlite', reason='the library keeps the names, not the database')
-async def test_the_names_known_do_not_grow_for_ever(db: Database, monkeypatch: pytest.MonkeyPatch):
-    """PRD-C15: an app with ever new names, as a schema for each tenant. Catches a memory that only grows: past its bound
-    all are forgotten, and a table is asked for anew."""
-    monkeypatch.setattr(catalogue, '_MOST_KNOWN', 2)
-    await db.run(*rows(HELD))
-    alone, again = await db.alone(HELD), []
-    await db.ask(table_of(named(HELD)))
-    for name in (ROWS, ROWS.upper(), ROWS.title()):
-        await db.ask(table_of(in_text(name)))
-    for _ in 'ab':
-        await db.ask(table_of(named(HELD)))
-        again.append(len(db.sent) > len(alone))
-    assert again == [True, False]
-
-
-@keeps_a_cache
-async def test_a_name_is_asked_again_after_five_minutes(db: Database, monkeypatch: pytest.MonkeyPatch):
-    """PRD-C15: a policy may be made while the app runs. Catches a table that is asked for once and never again, and one
-    asked for on each request."""
-    passed, now = [0], time.monotonic
-    monkeypatch.setattr(time, 'monotonic', lambda: now() + passed[0])
-    alone, asked = await db.alone(ROWS), []
-    for passed[0] in (0, 290, 310, 590):
-        await db.ask(table_of(named(ROWS)))  # another table, whose caches are empty
-        asked.append(len(db.sent) > len(alone))
-    assert asked == [True, False, True, False]
-
-
-async def test_under_a_namespace_nothing_is_asked_and_the_cache_is_used(db: Database):
-    """PRD-C15: catches the remedy taken away, by a question or by a cache unused in spite of it."""
-    await db.run(view(MINE, where=ASKS))
-    await db.become(1)
-    alone, table = await db.alone(MINE), table_of(named(MINE))
-    await db.ask(table, cache_namespace='app:1')
-    assert db.sent == alone
-    assert await db.ask(table, cache_namespace='app:1') == RIGHT[1]
-    assert len(db.sent) == 1, db.sent  # the page
-
-
-@keeps_a_cache
-@pytest.mark.parametrize(('name', 'where'), [(MINE, ASKS), (ROWS, None)], ids=['a view', 'a table'])
-async def test_the_catalogue_is_asked_once_for_a_name_and_only_for_a_cache(db: Database, name: str, where: str | None):
-    """PRD-C15: catches a question on every request, for each table over one name, or for a table without a cache."""
-    await db.run(*[] if where is None else [view(name, where=where)])
-    await db.become(1)
-    alone = await db.alone(name)
-    assert all(name in each for each in alone), alone
-    await db.ask(table_of(named(name)))
-    assert set(db.sent) > set(alone), 'the catalogue was not asked'
-    await db.ask(table_of(named(name)))  # another table, whose caches are empty
-    assert db.sent == alone
-
-
-@pytest.mark.skipif(ON == 'duckdb', reason='any failure ends a transaction there, which has no savepoints')
-async def test_a_question_that_fails_leaves_the_transaction(db: Database, caplog: pytest.LogCaptureFixture):
-    """PRD-C15: each statement but the table's own fails in the database, as where the user may not read the
-    catalogue. Catches a failure raised or taken for "asks nobody", and the app's transaction ended with it."""
-    alone, table, totals = await db.alone(ROWS), table_of(named(ROWS)), []
-    for key in (4, 5):
-        await db.run(f"INSERT INTO {ROWS} VALUES ({key}, 2, 'seen')")  # noqa: S608
-        db.allowed = alone
-        totals.append((await db.ask(table))[0])
-        db.allowed = None
-    assert totals == [4, 5]
-    assert (await db.own(named(ROWS)))[0] == 5
-    assert [ROWS in each for each in told(caplog)] == [True], told(caplog)
-
-
-@pytest.mark.skipif(not ON_MYSQL, reason='a user who may read a view alone needs a login of its own')
-async def test_a_view_over_what_the_user_may_not_see_shares_nothing(db: Database, way: str):
-    """PRD-C15: a user with a right to one view alone, over another that asks. The database hides that one. Catches it
-    taken for a table."""
-    password = make_url(URLS[0]).password
-    await db.run(view(MINE, where=ASKS), view(OVER, MINE), f"CREATE USER {READER} IDENTIFIED BY '{password}'")
-    await db.run(f'GRANT SELECT, SHOW VIEW ON {OVER} TO {READER}')
-    await done(db.connection.commit())
-    table, answers = table_of(named(OVER)), []
-    async with opened_as(way, READER) as asker:
-        for u in (1, 2):
-            await asker.become(u)
-            answers.append(await asker.ask(table))
-    assert answers == [RIGHT[1], RIGHT[2]]
-
-
-@pytest.mark.skipif(not _ON_MSSQL, reason='elsewhere a name of three is of the same database')
-async def test_a_table_of_another_database_keeps_nothing(db: Database, caplog: pytest.LogCaptureFixture):
-    """PRD-C15: SQL Server's catalogue tells of one database alone. Catches another's table taken for a plain one, by
-    any way to name it, and one of this database, named in full, that keeps no cache."""
-    here = quoted(str(make_url(URLS[0]).database))
-    named_so = ('master.dbo.spt_values', 1), ('master..spt_values', 1), (f'{here}.dbo.{ROWS}', 0)
-    for number, (written, databases) in enumerate(named_so):
-        caplog.clear()
-        columns = 'number id, status tenant' if databases else 'id, tenant'
-        some = "WHERE type = 'P' AND number < 3" if databases else ''
-        asked = text(f'SELECT {columns} FROM {written} {some}').columns(id=Integer, tenant=Integer)  # noqa: S608
-        table = table_of(asked.subquery(f'written_{number}'))  # a line in the log is told once for each name
-        assert [(await db.ask(table))[0] for _ in 'ab'] == [3, 3]
-        assert ['another database' in each for each in told(caplog)] == [True] * databases, told(caplog)
-        assert (len(db.sent) == 1) == (not databases), db.sent
-
-
-@pytest.mark.skipif(not _ON_MSSQL, reason='elsewhere a name of three is of the same database')
-@pytest.mark.parametrize('kept', [True, False], ids=['a schema', 'a schema of another database'])
-async def test_a_translated_schema_may_name_another_database(
-    db: Database, kept: bool, caplog: pytest.LogCaptureFixture
-):
-    """PRD-C15: catches a table of another database that only the ``schema_translate_map`` names, taken for a plain one,
-    and the map's own name for a schema taken for a database."""
-    keys = (
-        SQLColumn('id' if kept else 'number', Integer, key='id'),
-        SQLColumn('tenant' if kept else 'status', Integer, key='tenant'),
-    )
-    name = ROWS if kept else 'spt_values'
-    source = Table(name, MetaData(), *keys, SQLColumn('kind' if kept else 'type', String(9), key='kind'), schema='mine')
-    table = table_of(source, None if kept else (source.c.kind == 'P') & (source.c.id < 3))
-    await done(db.connection.execution_options(schema_translate_map={'mine': 'dbo' if kept else 'master.dbo'}))
-    assert [(await db.ask(table))[0] for _ in 'ab'] == [3, 3]
-    assert ['another database' in each for each in told(caplog)] == [True] * (not kept), told(caplog)
-    assert (len(db.sent) == 1) == kept, db.sent
-
-
-@pytest.mark.skipif(not _ON_MSSQL, reason='elsewhere a user who reads a table sees whether it has a policy')
-async def test_a_policy_not_to_be_seen_keeps_nothing(db: Database, caplog: pytest.LogCaptureFixture):
-    """PRD-C15: SQL Server shows a user who may read a table neither its policy nor that it has one. Catches such a user's
-    table taken for one without, a line in the log without the way back, and the cache kept from one who may see it."""
-    await db.run(*rows(HELD), *POLICY, f'CREATE USER {READER} WITHOUT LOGIN')
-    await db.run(f'GRANT SELECT ON {HELD} TO {READER}', f'GRANT SELECT ON {ROWS} TO {READER}')
-    await db.run(f"EXECUTE AS USER = '{READER}'")
-    policed, plain, answers = table_of(named(HELD)), table_of(named(ROWS)), []
-    for u in (1, 2):
-        await db.become(u)
-        answers.append((await db.ask(policed), await db.ask(plain)))
-    assert answers == [(RIGHT[1], ALL), (RIGHT[2], ALL)]
-    assert [name in each for name, each in zip((HELD, ROWS), told(caplog), strict=True)] == [True, True], told(caplog)
-    assert all("cache_namespace=f'app:{tenant}'" in each for each in told(caplog)), told(caplog)
-    assert all('GRANT VIEW DEFINITION TO' in each for each in told(caplog)), told(caplog)
-    await db.run('REVERT', f'GRANT VIEW DEFINITION TO {READER}', f"EXECUTE AS USER = '{READER}'")
-    async with opened_as('fetch' if isinstance(db.connection, AsyncConnection) else 'fetch_sync') as again:
-        await done(db.connection.commit())
-        await again.run(f"EXECUTE AS USER = '{READER}'")
-        table = table_of(named(ROWS))
-        assert [await again.ask(table), await again.ask(table)] == [ALL, ALL]
-        assert len(again.sent) == 1, again.sent  # the page
-        policed, answers = table_of(named(HELD)), []
-        for u in (1, 2):
-            await again.become(u)
-            answers.append(await again.ask(policed))
-        assert answers == [RIGHT[1], RIGHT[2]]
-        await again.run('REVERT')
-    await db.run('REVERT')
-
-
 @pytest.mark.skipif(DJANGO_VENDOR != ON, reason='Django does not connect to this database with its driver')
-@pytest.mark.parametrize('asks', [True, False], ids=['a view that asks', 'a table'])
-def test_a_django_table_keeps_the_cache_of_a_table_alone(django_configured: None, asks: bool):
+@pytest.mark.parametrize('by_name', [True, False], ids=['a name each', 'no name'])
+def test_a_django_table_keeps_a_cache_under_a_name_alone(django_configured: None, by_name: bool):
     """PRD-C15, PRD-J1: catches one user's total and list shown to the next through a model over a view, and a cache
-    that Django's quoted names keep out for good."""
+    unused under a name."""
     from django.db import connection
     from django.db import models
 
-    name = MINE if asks else ROWS
-    meta = type('Meta', (), {'app_label': 'dtb_test_dj', 'managed': False, 'db_table': name})
+    meta = type('Meta', (), {'app_label': 'dtb_test_dj', 'managed': False, 'db_table': MINE})
     fields = {'id': models.IntegerField(primary_key=True), 'tenant': models.IntegerField()}
-    model: Any = type(f'Seen{asks}', (models.Model,), {'__module__': __name__, 'Meta': meta, **fields})
+    model: Any = type(f'Seen{by_name}', (models.Model,), {'__module__': __name__, 'Meta': meta, **fields})
     store, columns, answers = Store(), [Column('id'), Column('tenant', options=True)], []
     table = django_table(model, columns, total_cache=store, options_cache=OptionsCache(600))
     with connection.cursor() as cursor:
-        for each in (*ANEW, *[view(MINE, where=ASKS)] * asks):
+        for each in (*ANEW, view(MINE, where=ASKS)):
             cursor.execute(each)
         for u in (1, 2):
             if ON == 'sqlite':
                 connection.connection.create_function('dtb_who', 0, lambda u=u: u)
             else:
                 cursor.execute(WHO[ON][0].format(u=u))
-            answers.append(shown(table.fetch_sync(WHOLE, model.objects.all())))
+            answers.append(
+                shown(table.fetch_sync(WHOLE, model.objects.all(), cache_namespace=f'app:{u}' if by_name else None))
+            )
         for each in DROPS:
             cursor.execute(each)
-    assert answers == ([RIGHT[1], RIGHT[2]] if asks else [ALL, ALL])
-    assert store.puts == (0 if asks else 1)
+    assert answers == [RIGHT[1], RIGHT[2]]
+    assert store.puts == (2 if by_name else 0)
