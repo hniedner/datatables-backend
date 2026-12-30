@@ -9,7 +9,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 A release of fixes: what a cell shows, what an option list holds and what a filter takes are one text now, on SQLAlchemy's `Enum` and on types of your own that show an enum or true and false.
 
-**If your database decides who sees what** (row-level security, or a view with the current user or tenant in it) **and you set a shared cache, update now:** in every release before this one, one tenant could get another's total and list values. The rows were right. This release keeps a cache for plain tables alone, unless you name whose data it is. **Without a `total_cache` or an `options_cache` nothing changes for you. With one:**
+**If your database decides who sees what** (row-level security, or a view with the current user or tenant in it) **and you set a shared cache** (a `total_cache` keeps the number of rows between requests, an `options_cache` the entries of the option lists), **update now:** in every release before this one, one tenant could get another's number of rows and list entries. The rows were right. This release keeps a cache for plain tables alone, unless you name whose data it is. **Without a `total_cache` or an `options_cache` nothing changes for you. With one:**
 
 | Your table reads | After the update | What to do |
 | --- | --- | --- |
