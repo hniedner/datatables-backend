@@ -5,7 +5,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
-## [2.8.4] - 2026-12-31
+## [2.8.4] - 2026-12-30
 
 A release of fixes: what a cell shows, what an option list holds and what a filter takes are one text now, on SQLAlchemy's `Enum` and on types of your own that show an enum or true and false.
 
