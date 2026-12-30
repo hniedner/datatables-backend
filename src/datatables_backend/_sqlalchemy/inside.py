@@ -145,7 +145,7 @@ def holds_no_null(source: FromClause, column: Expr) -> bool:
     if isinstance(source, Table):
         return getattr(column, 'nullable', True) is False
     origin = _origin(source)
-    return origin is not None and getattr(column, 'name', None) in origin.never_null
+    return origin is not None and any(column is source.columns.get(name) for name in origin.never_null)
 
 
 def _origin(source: FromClause) -> Origin | None:

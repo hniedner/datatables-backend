@@ -3545,9 +3545,52 @@ def test_null_placement_is_written_only_for_a_field_that_can_give_null(books: No
         cursor.execute("CREATE VIEW dtb_test_dj_unfilled AS SELECT 1 AS id, 'a' AS title UNION ALL SELECT 2, NULL")
         try:
             assert _placed(of_a_view, ['title'], models.Unfilled.objects.all()) == {'title': True}
+            proxied = models.UnfilledProxy
+            of_a_proxy = django_table(proxied, [Column('title')])
+            assert _placed(of_a_proxy, ['title'], proxied.objects.all()) == {'title': True}
             answer = of_a_view.fetch_sync(
                 request('id', 'title', order=[{'column': 1, 'dir': 'desc'}]), models.Unfilled.objects.all()
             )
             assert [row['id'] for row in answer.data] == [1, 2]
         finally:
             cursor.execute('DROP VIEW dtb_test_dj_unfilled')
+
+
+def test_a_generated_field_without_a_value_is_ordered_as_the_lowest(books: None):
+    """PRD-O2, PRD-J1: a ``GeneratedField`` says that it is never NULL, and is where what it reads is. Catches it ordered
+    as a filled field."""
+    from django.db import connection
+
+    model = app().Reckoned
+    with connection.cursor() as cursor:
+        cursor.execute(f'DROP TABLE IF EXISTS {model._meta.db_table}')
+    with connection.schema_editor() as editor:
+        editor.create_model(model)
+    try:
+        for n in (1, None, 2):
+            model.objects.create(n=n)
+        table = django_table(model, [Column('id'), Column('double')])
+        for direction, expected in (('desc', [4, 2, None]), ('asc', [None, 2, 4])):
+            answer = table.fetch_sync(
+                request('id', 'double', order=[{'column': 1, 'dir': direction}]), model.objects.all()
+            )
+            assert [row['double'] for row in answer.data] == expected
+    finally:
+        with connection.schema_editor() as editor:
+            editor.delete_model(model)
+
+
+def test_a_score_is_no_field_of_the_same_name(books: None):
+    """PRD-O2, PRD-F50: a row whose related text has no score comes last, also where the QuerySet has an annotation named
+    as the function that chooses the best score. Catches the order of the scores taken for that of a filled field."""
+    from django.db import models
+
+    tag = app().Tag
+    first, second = app().Book.objects.order_by('pk')[:2]
+    first.tags.set([tag.objects.create(name='scoreless')])
+    second.tags.set([tag.objects.create(name='scored')])
+    score = models.Case(models.When(name='scored', then=1), default=None, output_field=models.IntegerField())
+    by_name = FullTextSearch(lambda _: (models.Q(name__startswith='score'), score), top_k=1)
+    table = django_table(app().Book, [Column('id')], child_text='tags', full_text_search=by_name)
+    rows = app().Book.objects.annotate(max=models.F('id'))
+    assert [row['id'] for row in table.fetch_sync(request('id'), rows, query_text='any').data] == [second.pk]
