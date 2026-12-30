@@ -572,12 +572,14 @@ async def _counted(
     total = await count()
     if _times_cleared(store) == cleared:
         await waits.write_total(store, key, total)
+        if isinstance(store, TotalCache) and _times_cleared(store) != cleared:  # between the two lines above
+            store.clear()
     return total
 
 
-def _times_cleared(store: TotalStore | AsyncTotalStore) -> int | None:
+def _times_cleared(store: TotalStore | AsyncTotalStore) -> object:
     """How often ``clear`` was called on a ``TotalCache``; None for a store of the app's, which does not tell."""
-    return store._cleared if isinstance(store, TotalCache) else None  # pyright: ignore[reportPrivateUsage]
+    return cast('object', getattr(store, '_cleared', None)) if isinstance(store, TotalCache) else None
 
 
 def drive[T](flow: Coroutine[object, object, T]) -> T:

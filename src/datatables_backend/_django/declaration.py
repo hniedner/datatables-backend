@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
+from copy import copy
 import inspect
 import logging
 from typing import TYPE_CHECKING
@@ -164,19 +165,31 @@ def annotated_fields(model: type[Model], annotations: Mapping[str, Expression]) 
     _refuse_a_relation(annotations)
     try:
         query = cast('DjangoQuery', cast('object', model._default_manager.annotate(**annotations).query))
-        fields = {name: cast('Selected', query.annotations[name]).output_field for name in annotations}
+        fields = {name: _field_read(cast('Selected', query.annotations[name])) for name in annotations}
     except (FieldError, ValueError) as found:  # ValueError: a name that is a field's
         raise SchemaError(f'The annotations cannot be selected: {found}') from None
     _check_annotations_repeat(query, annotations)
     return fields
 
 
+def _field_read(selected: Selected) -> Field[object, object]:
+    """The output field of an annotation: of ``F('parent__pk')`` it is the parent's key, though the value is read from
+    the row's own foreign key, which is no key of the row."""
+    field = selected.output_field
+    if not field.primary_key or cast('Field[object, object]', getattr(selected, 'target', field)).primary_key:
+        return field
+    held = copy(field)
+    held.primary_key = False
+    return held
+
+
 def _refuse_a_relation(annotations: Mapping[str, Expression]) -> None:
     for name, expression in annotations.items():
         if isinstance(expression, FilteredRelation):
             raise SchemaError(
-                f'The annotation {name!r} is a FilteredRelation, which has no value to select: annotate the QuerySet '
-                f'that you pass with it, and with a value that reads it, such as F({name + "__name"!r}).'
+                f'The annotation {name!r} is a FilteredRelation, which has no value to select: write its '
+                'condition into the value that you want to show, such as Subquery(rows.filter(...).values(...)[:1]) or '
+                "Max('tags__name', filter=Q(...))."
             )
 
 

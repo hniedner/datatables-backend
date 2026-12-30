@@ -2064,9 +2064,16 @@ def test_a_time_stamp_declared_as_text_is_searched_by_its_whole_text(session: Se
     """PRD-F9: the declared type decides. Breaks when the search box reads the day alone of a column that is declared
     text: SearchBuilder's `contains` finds 23:59 and the box finds nothing."""
     declared = SQLTable(people, [Column('id', searchable=False), Column('seen', type='string')])
-    builder = ids(declared.fetch_sync(request('id', 'seen', **criterion('seen', 'contains', ':59')), session))
-    assert builder
-    assert ids(declared.fetch_sync(request('id', 'seen', **glob(':59')), session)) == builder
+    held = {row['id']: row['seen'] for row in declared.fetch_sync(request('id', 'seen'), session).data}
+    for written in ('2026-07-15', '23:59'):
+        shown = [key for key, seen in held.items() if seen and written in str(seen)]
+        assert shown
+        for asked in (
+            criterion('seen', 'contains', written),
+            glob(written),
+            {'column_search': {'seen': {'value': written}}},
+        ):
+            assert ids(declared.fetch_sync(request('id', 'seen', **asked), session)) == shown
 
 
 def test_a_row_that_a_joined_search_index_finds_several_times_takes_one_place(session: Session):

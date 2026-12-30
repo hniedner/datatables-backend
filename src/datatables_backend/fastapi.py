@@ -126,7 +126,10 @@ def _query(request: Request) -> Sequence[tuple[str, object]]:
 def _form_read(request: Request) -> Sequence[tuple[str, object]] | None:
     """The fields of the form that another part of the app has read from ``request`` already, as an ``await
     request.form()`` or a ``Form()`` parameter does; None where none was: the body is still to be read."""
-    form = cast('object', vars(request).get('_form'))  # Starlette keeps it here, and the stream is used up then
+    # Starlette keeps the form here, and the stream is used up then; but a body that was read before it is kept too, and
+    # is read as any other
+    held = vars(request)
+    form = None if '_body' in held else cast('object', held.get('_form'))
     # of a body that is no form Starlette makes an empty one, and leaves the body to be read
     return form.multi_items() if isinstance(form, FormData) and _media_type(request) in _FORMS else None
 

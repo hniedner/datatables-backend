@@ -13,11 +13,11 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 **A filter or a search finds the rows its text names:**
 
-- **Decimals in a column of single precision** (`REAL`, `Float(24)`, a `Float` on MySQL and MariaDB): `= 0.7` finds the row that shows 0.7, and `!=`, a list of values and the ends of a range agree with it.
+- **Decimals in a column of single precision** (`REAL`, `Float(24)`; on MySQL and MariaDB a `Float`, and numbers of up to six digits): `= 0.7` finds the row that shows 0.7, and `!=`, a list of values and the ends of a range agree with it.
 - **A search that leaves out one emoji,** such as `!🧬`, leaves out the rows that hold it. It was ignored before.
 - **A `search_value` function that returns `None`** finds no row. It found the rows without a value before.
 - **SQLite and Oracle:** a UUID that is stored as a text in capitals, by `Uuid(as_uuid=False)`, is found by the text its cell shows.
-- **A time stamp declared `type='string'`:** the search box and the column search look in its whole text, as SearchBuilder does.
+- **A time stamp declared `type='string'`:** the search box and the column search look in its whole text too, as SearchBuilder does. On SQL Server that text is `2026-07-15 23:59:00.000` now, not `Jul 15 2026 11:59PM`.
 - **A full-text search over a table joined to the source:** a row with many hits takes one place among the `top_k`, and no longer pushes other rows out.
 - **MongoDB:** very large whole numbers stored as doubles are listed in every digit, so that choosing one finds its rows; and in a collection that ignores capitals an option's count is no longer 0 beside a row that is there.
 - **OpenSearch and Elasticsearch:** a column that reads a field in a list of objects, such as `authors.name`, shows the list of the values. Its cell was empty before.
@@ -25,9 +25,9 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 **An error where an answer was expected, or an answer where an error was due:**
 
 - **SearchBuilder on a page column with `data: null`** is answered with an error that says what to do, since such a column gives the server no name. The filter was ignored before, and all rows were shown.
-- **A saved choice of an `Enum` value that no longer exists** finds no row, also with `validate_strings=True`. Every request failed before.
+- **A saved choice of an `Enum` value that no longer exists** finds no row, also with `validate_strings=True` and inside a `TypeDecorator`. Every request failed before.
 - **`DjangoTable`:** a sum over a small integer field, and a large value in a positive one, are no longer refused as out of range. A `FilteredRelation` among the annotations, an annotation over many related rows under a default manager with `distinct()`, and a related model's key as `unique_key` beside `child_text` are refused when the table is built, with what to do.
-- **The FastAPI dependency** reads a form that another part of the app has read already.
+- **The FastAPI dependency** reads a form that another dependency or a `Form()` parameter of the route has read already.
 
 **Caches and lists:**
 

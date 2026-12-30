@@ -3633,14 +3633,21 @@ def test_an_annotation_over_many_rows_is_refused_under_a_default_manager_that_is
     assert table.fetch_sync(every('id', 'n'), once.objects.all()).recordsTotal == app().Book.objects.count()
 
 
-def test_a_filtered_relation_among_the_annotations_is_refused_with_what_to_do():
+def test_a_filtered_relation_among_the_annotations_is_refused_with_what_to_do(books: None):
     """PRD-J1: breaks when Django's relation without a value ends in a bare `KeyError`."""
+    from django.db.models import Count
     from django.db.models import FilteredRelation
+    from django.db.models import Max
     from django.db.models import Q
 
-    ours = FilteredRelation('author', condition=Q(author__name='Ann'))
-    with pytest.raises(SchemaError, match=r"'ours' is a FilteredRelation.*F\('ours__name'\)"):
-        django_table(app().Book, [Column('id'), Column('ours')], annotations={'ours': ours})
+    book = app().Book
+    ours = FilteredRelation('tags', condition=Q(tags__name='t1'))
+    with pytest.raises(SchemaError, match=r"'ours' is a FilteredRelation.*Max\('tags__name', filter=Q"):
+        django_table(book, [Column('id'), Column('ours')], annotations={'ours': ours})
+    advised = Max('tags__name', filter=Q(tags__name='t1'))
+    table = django_table(book, [Column('id'), Column('ours')], annotations={'ours': advised})
+    shown = [row['ours'] for row in table.fetch_sync(every('id', 'ours'), book.objects.all()).data]
+    assert shown.count('t1') == book.objects.aggregate(n=Count('pk', filter=Q(tags__name='t1')))['n'] > 0
 
 
 def test_a_related_models_key_is_no_unique_key_beside_a_child_text(books: None):
@@ -3656,3 +3663,13 @@ def test_a_related_models_key_is_no_unique_key_beside_a_child_text(books: None):
             full_text_search=words_search(lambda _: (orm().Q(pk__gt=0), orm().F('pk'))),
             **by_child_text('placement'),
         )
+
+
+def test_a_parents_key_of_the_same_model_is_no_unique_key_beside_child_vectors(django_configured: None):
+    """PRD-D26: `F('up__pk')` has the output field of the model's own key and reads the row's foreign key. Breaks when the
+    field alone is asked: the rows are joined to the vectors of another folder."""
+    folder = app().Folder
+    declared: dict[str, Any] = {'unique_key': 'by', 'vector_search': VectorSearch('leaves__embedding', 3)}
+    with pytest.raises(SchemaError, match='unique_key names by'):
+        django_table(folder, [Column('by')], annotations={'by': orm().F('up__pk')}, **declared)
+    assert django_table(folder, [Column('by')], annotations={'by': orm().F('pk')}, **declared)

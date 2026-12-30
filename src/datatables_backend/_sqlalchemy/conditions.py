@@ -186,10 +186,12 @@ def _values_condition(node: AnyEquals | AnyOneOf, column: Expr, dialect: Dialect
 def _contains_condition(node: Contains, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     pattern = f'%{_escape_like(node.value, dialect)}%'
     sql_type = _day_type(column, dialect)
-    # a column declared text is searched by the whole text of its moment, as SearchBuilder's `contains` does
-    if node.column.type != 'string' and isinstance(sql_type, Date | DateTime):
-        return day_text(utc(column) if _aware(sql_type) else column).ilike(pattern, escape='\\')
-    return _text(column).ilike(pattern, escape='\\')
+    whole = _text(column).ilike(pattern, escape='\\')
+    if not isinstance(sql_type, Date | DateTime):
+        return whole
+    day = day_text(utc(column) if _aware(sql_type) else column).ilike(pattern, escape='\\')
+    # a column declared text is searched by the whole text of its moment too, as SearchBuilder's `contains` does
+    return or_(day, whole) if node.column.type == 'string' else day
 
 
 def _part_condition(node: Part, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
@@ -356,7 +358,7 @@ def _in_single(column: Expr, number: _Compared, dialect: Dialect) -> float | Non
         single: float = struct.unpack('f', struct.pack('f', number))[0]
     except OverflowError:  # no such column holds it
         return None
-    return None if single == number else single
+    return None if single in {number, 0.0} else single  # a number too small for the column is not its 0
 
 
 #: What each database calls a type of single precision; ``FLOAT(p)`` is one up to 24 bits on all of them
@@ -666,7 +668,7 @@ def _as_sent(declared: Column, column: Expr, dialect: Dialect) -> tuple[Expr, Co
     if declared.search_value is not None:
         return column, None
     sql_type: TypeEngine[object] = column.type
-    labels = _postgresql_labels(sql_type, dialect)
+    labels = _known_labels(sql_type, dialect)
     return (column if labels is not None else _beside_text(column)), labels
 
 
@@ -694,20 +696,22 @@ class _Converted(Container[object]):
     def __contains__(self, value: object) -> bool:
         try:
             return bound_by_the_app(self._kind, value, self._dialect) in self._labels
+        except LookupError:  # what a strict ``Enum`` says of a text that is none of its members
+            return not _is_strict(stored_on(self._kind, self._dialect))
         except Exception:  # what the app's own refuses is told by ``_typed``
             return True
 
 
-def _postgresql_labels(sql_type: TypeEngine[object], dialect: Dialect) -> Container[object] | None:
-    """The only values a PostgreSQL column of the type ``sql_type`` can match, as ``_as_sent`` says: an ``INET``'s or a
-    ``CIDR``'s addresses, a native enum's labels, also where a ``TypeDecorator`` stores one; None for any, and on any
-    other database."""
-    if dialect.name != 'postgresql':
-        return None
-    labels = _labels_of(stored_on(sql_type, dialect))
-    if labels is None or not isinstance(sql_type, TypeDecorator):
+def _known_labels(sql_type: TypeEngine[object], dialect: Dialect) -> Container[object] | None:
+    """The only values a column of the type ``sql_type`` can match, or None for any, as ``_as_sent`` says: on PostgreSQL
+    an ``INET``'s or a ``CIDR``'s addresses and a native enum's labels, also where a ``TypeDecorator`` stores one; on
+    any database the members of a strict ``Enum`` that a ``TypeDecorator`` stores."""
+    stored = stored_on(sql_type, dialect)
+    labels = _labels_of(stored) if dialect.name == 'postgresql' else None
+    if not isinstance(sql_type, TypeDecorator):
         return labels
-    return _Converted(labels, sql_type, dialect)
+    labels = cast('Enum', stored).enums if _is_strict(stored) else labels
+    return None if labels is None else _Converted(labels, sql_type, dialect)
 
 
 def _labels_of(sql_type: TypeEngine[object]) -> Container[object] | None:

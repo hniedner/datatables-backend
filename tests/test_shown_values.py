@@ -845,19 +845,21 @@ def test_a_fraction_in_single_precision_is_found_as_its_cell_shows_it(session: S
     the number leaves it out or takes it in wrongly."""
     if session.get_bind().dialect.name not in {'postgresql', 'mysql', 'mariadb', 'mssql', 'duckdb'}:
         pytest.skip('PRD-F25: this database has no single precision column')
-    table = _held(session, Float(24), [0.7, 1.5, None, 0.8], options=False)
+    table = _held(session, Float(24), [0.7, 1.5, None, 0.8, 0], options=False)
     asked: dict[tuple[str, ...], list[int]] = {
         ('=', '0.7'): [1],
         ('=', '1.5'): [2],
-        ('!=', '0.7'): [2, 3, 4],
+        ('!=', '0.7'): [2, 3, 4, 5],
         ('>=', '0.7'): [1, 2, 4],
         ('>', '0.7'): [2, 4],
-        ('<=', '0.8'): [1, 4],
-        ('<', '0.8'): [1],
+        ('<=', '0.8'): [1, 4, 5],
+        ('<', '0.8'): [1, 5],
         ('between', '0.7', '0.8'): [1, 4],
-        ('!between', '0.7', '0.8'): [2, 3],
+        ('!between', '0.7', '0.8'): [2, 3, 5],
         ('=', '1e300'): [],
-        ('<', '1e300'): [1, 2, 4],
+        ('>', '-1e-50'): [1, 2, 4, 5],
+        ('=', '1e-50'): [],
+        ('<', '1e300'): [1, 2, 4, 5],
     }
     assert {each: _found(session, table, **criterion('n', *each)) for each in asked} == asked
     assert _found(session, table, **_listed('0.7', '0.8')) == [1, 4]
@@ -873,11 +875,17 @@ def test_a_number_in_a_double_is_not_taken_for_its_neighbour(session: Session):
     assert _found(session, table, **criterion('n', '>=', '0.7')) == [1, 3]
 
 
-def test_a_saved_choice_of_an_enum_that_lacks_it_now_finds_no_row(session: Session):
+@pytest.mark.parametrize('own', [False, True], ids=['Enum', 'TypeDecorator'])
+def test_a_saved_choice_of_an_enum_that_lacks_it_now_finds_no_row(session: Session, own: bool):
     """PRD-F47: a pane's saved state may name a value that the app has removed since. Breaks when it is bound as the
     `Enum` itself, which raises with `validate_strings=True`: every request fails until the state is deleted."""
     phase = SQLEnum('open', 'closed', native_enum=False, validate_strings=True, name='dtb_test_phase')
-    table = _held(session, phase, ['open', 'closed', None])
+
+    class Phase(TypeDecorator[str]):
+        impl = phase
+        cache_ok = True
+
+    table = _held(session, Phase() if own else phase, ['open', 'closed', None])
     assert _found(session, table, **_pick('retired')) == []
     assert _found(session, table, **_pick('open')) == [1]
     assert _found(session, table, **criterion('n', '!=', 'retired')) == [1, 2, 3]

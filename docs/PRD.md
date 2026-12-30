@@ -1523,7 +1523,8 @@ criterion, or an order entry the request marks orderable, naming an undeclared c
 #### PRD-F42
 
 The day text of a timezone-aware column, in the global or a column search, is its UTC day, the day PRD-F21 defines for
-the criteria (and PRD-F22's spans).
+the criteria (and PRD-F22's spans). A column declared `string` is searched by this text and by the database's whole text
+of the value.
 
 - **Reason:** A row must fall on one day whichever way it is searched; PostgreSQL's `to_char` renders a `timestamptz` in
   the session zone, and SQL Server's `CONVERT(VARCHAR(10), col, 23)` a `DATETIMEOFFSET` in its stored offset, so either
@@ -2771,7 +2772,8 @@ An optional FastAPI dependency parses the request from a non-empty body when the
 string; the two are never merged. A body that decodes to a JSON object is read as JSON whatever its Content-Type; any
 other body is read as a form. A JSON body in which any object repeats a key, an app's own keys included, is answered
 422, as colliding form keys are (PRD-P6). A body or a query string longer than 2 MiB is answered 413 before more of it is read, and a body
-it read stays readable for the route. A form is read up to 32,768 fields, PRD-P22's values, and answered 422 beyond; a multipart form, which DataTables never
+it read stays readable for the route. A form that the app has read before
+from the same request is taken as it was read, and none of these bounds is asked of it. A form is read up to 32,768 fields, PRD-P22's values, and answered 422 beyond; a multipart form, which DataTables never
 posts, up to Starlette's 1,000.
 
 A client that disconnects while the body is read is answered HTTP 400 with a text that names no value, and no exception

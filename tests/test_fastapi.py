@@ -909,3 +909,31 @@ def test_a_json_body_is_read_after_a_form_was_asked_for():
         return len(params.columns)
 
     assert TestClient(own).post('/table', json={'columns': [{'data': 'name'}]}).json() == 1
+
+
+@pytest.mark.parametrize(
+    ('sent', 'answered'),
+    [
+        (b'{"columns": [{"data": "name"}]}', (200, ['name'])),
+        (b'columns[0][data]=na%C3%AFve', (200, ['na\u00efve'])),
+        ('columns[0][data]=na\u00efve'.encode(), (200, ['na\u00efve'])),
+    ],
+    ids=['json', 'escaped', 'raw utf-8'],
+)
+def test_a_body_that_was_read_before_its_form_is_read_as_any_other(sent: bytes, answered: tuple[int, Any]):
+    """PRD-A9: DataTables sends JSON under a form's Content-Type (`submitAs: 'json'`), and a dependency that logs the body
+    may read its form too. Breaks when Starlette's form is taken where the body itself is still there."""
+    own = FastAPI()
+
+    async def logged(request: Request) -> None:
+        await request.body()
+        await request.form()
+
+    @own.post('/table', dependencies=[Depends(logged)])
+    def answer(params: DataTablesParams) -> list[str]:
+        return [column.key for column in params.columns]
+
+    response = TestClient(own).post(
+        '/table', content=sent, headers={'content-type': 'application/x-www-form-urlencoded'}
+    )
+    assert (response.status_code, response.json() if response.status_code == 200 else None) == answered
