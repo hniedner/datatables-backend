@@ -329,6 +329,18 @@ def check_cache_namespace(namespace: object) -> str | None:
     return namespace
 
 
+#: A token of each engine's pool whose URL does not say which database it reaches, for as long as it lives
+_TOKENS: weakref.WeakKeyDictionary[object, str] = weakref.WeakKeyDictionary()
+
+
+def cache_identity(namespace: str | None, owner: object) -> str:
+    """What a key names a data source by: the app's ``namespace``, else a token of ``owner``, an engine's pool, which
+    nothing outside the process shares (PRD-C15)."""
+    if namespace is not None:
+        return f'namespace {namespace!r}'
+    return f'process {_TOKENS.setdefault(owner, uuid.uuid4().hex)}'
+
+
 log = logging.getLogger('datatables_backend')
 
 #: What was told of which table, and how much at most: an app that writes a new text each time is told no more
@@ -366,7 +378,7 @@ _UNNAMED = (
 def named_data(namespace: str | None, table: str) -> str | None:
     """Whose data a key of ``table`` is of, by the app's ``namespace`` (PRD-C15); None where the app gives none, as only
     the app knows whether its database shows two users the same."""
-    return note_uncached(table, _UNNAMED) if namespace is None else f'namespace {namespace!r}'
+    return note_uncached(table, _UNNAMED) if namespace is None else cache_identity(namespace, None)
 
 
 def sends_as_written(handle: object, packages: frozenset[str]) -> bool:

@@ -9,8 +9,6 @@ import logging
 import re
 from typing import TYPE_CHECKING
 from typing import cast
-import uuid
-from weakref import WeakKeyDictionary
 from weakref import WeakSet
 
 from sqlalchemy import select
@@ -22,6 +20,7 @@ from sqlalchemy.orm import Session
 from .._backends import supported
 from ..cache import AsyncWaits
 from ..cache import SyncWaits
+from ..cache import cache_identity
 from ..cache import cache_key
 from ..cache import named_data
 from ..cache import note_uncached
@@ -200,10 +199,6 @@ _PLAIN = frozenset({
 _DATABASES = ('dbname', 'service_name', 'sid')
 
 
-#: A token of each engine's pool whose URL does not say which database it reaches, for as long as it lives
-_TOKENS: WeakKeyDictionary[object, str] = WeakKeyDictionary()
-
-
 def _address(bind: Engine | Connection | AsyncConnection) -> str:
     """Which database ``bind`` reaches and as whom, as its URL names them: two binds of one session are two databases
     also under one ``cache_namespace``, which stands for the same database in several processes. Where the URL names
@@ -212,7 +207,7 @@ def _address(bind: Engine | Connection | AsyncConnection) -> str:
     engine = synced_bind(bind).engine
     url = engine.url
     if not _names_a_database(url) or {name.lower() for name in url.query} - _PLAIN:
-        return f'process {_TOKENS.setdefault(engine.pool, uuid.uuid4().hex)}'
+        return cache_identity(None, engine.pool)
     return repr((url.username, url.host, url.port, url.database, sorted(url.query.items())))
 
 
