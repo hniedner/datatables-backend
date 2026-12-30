@@ -51,7 +51,7 @@ orders.fetch_sync(params, session, cache_namespace=f'app:{user.tenant}')  # the 
 
 A page that was open during the upgrade shows the old entries until it is loaded again. A pick of a stored name still finds its rows, as said above; one of `Status.RED` is refused, as before.
 
-**If your page saves its state (`stateSave`)** and a user had picked an entry of such an `Enum`, the saved name still filters the rows when the page is loaded after the upgrade, but its lists hold no entry of that name and show no pick. With SearchPanes and ColumnControl's list the filter then ends without a word once the user sorts or pages; SearchBuilder keeps it, in a condition that shows an empty value. Discard the saved states once, by a new version in the table's options, as `stateSaveParams: (settings, data) => { data.app = 2 }` with `stateLoadParams: (settings, data) => data.app === 2`.
+**If your page saves its state (`stateSave`)** and a user had picked an entry of such an `Enum`, the saved name still filters the rows when the page is loaded after the upgrade, but its lists hold no entry of that name and show no pick. With SearchPanes and ColumnControl's list the filter then ends without a word once the user sorts or pages; SearchBuilder keeps it, in a condition that shows an empty value. Discard the saved states once, by a new version in the table's options, as `stateSaveParams: (settings, data) => { data.app = 2 }` with `stateLoadParams: (settings, data) => data.app === 2`. Put the two lines in together with the update: they discard the whole saved state of the table once, picks made after the update too.
 
 ### Fixed
 

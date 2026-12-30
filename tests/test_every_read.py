@@ -277,10 +277,11 @@ def test_a_view_that_repeats_its_primary_key_is_read_by_the_declared_key(runs: A
 
 
 def _coded(name: str, *, managed: bool, **managers: Any) -> Any:
-    """A model over the view ``dtb_test_every_codes``: a primary key, and a code."""
+    """A model over the view ``dtb_test_every_codes``, or a managed one over a table: a primary key, and a code."""
     from django.db import models
 
-    meta = type('Meta', (), {'app_label': 'dtb_test_dj', 'managed': managed, 'db_table': 'dtb_test_every_codes'})
+    table = 'dtb_test_every_own_codes' if managed else 'dtb_test_every_codes'
+    meta = type('Meta', (), {'app_label': 'dtb_test_dj', 'managed': managed, 'db_table': table})
     fields = {'id': models.IntegerField(primary_key=True), 'code': models.CharField(max_length=9, null=True)}
     return type(name, (models.Model,), {'__module__': __name__, 'Meta': meta, **fields, **managers})
 
@@ -301,10 +302,11 @@ def _codes(first: str, second: str, alias: str = 'default') -> Iterator[None]:
 def _a_table_of_codes(cursor: Any) -> Iterator[None]:
     """The same as a table: PostgreSQL groups by the primary key alone, as Django asks it to, only where a table declares
     one."""
-    cursor.execute('CREATE TEMPORARY TABLE dtb_test_every_codes (id INTEGER PRIMARY KEY, code VARCHAR(9))')
-    cursor.execute("INSERT INTO dtb_test_every_codes VALUES (1, 'A'), (2, NULL)")
+    cursor.execute('DROP TABLE IF EXISTS dtb_test_every_own_codes')
+    cursor.execute('CREATE TABLE dtb_test_every_own_codes (id INTEGER PRIMARY KEY, code VARCHAR(9))')
+    cursor.execute("INSERT INTO dtb_test_every_own_codes VALUES (1, 'A'), (2, NULL)")
     yield
-    cursor.execute('DROP TABLE dtb_test_every_codes')
+    cursor.execute('DROP TABLE dtb_test_every_own_codes')
 
 
 def _papers(name: str, *, managed: bool) -> tuple[Any, Any]:

@@ -517,7 +517,7 @@ jobs:
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
           tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_types_of_the_app.py tests/test_shown_values.py tests/test_limits_sql.py tests/test_limits_ledger.py tests/test_cache_namespace.py tests/test_sql_vector.py
-          tests/test_reference_properties.py tests/test_django.py
+          tests/test_reference_properties.py tests/test_django.py tests/test_every_read.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-postgresql
@@ -570,11 +570,11 @@ jobs:
       - run: >-
           uv run --no-sync pytest --cov=datatables_backend --cov-branch --cov-report=
           tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_types_of_the_app.py tests/test_shown_values.py tests/test_limits_sql.py tests/test_limits_ledger.py tests/test_cache_namespace.py tests/test_sql_vector.py
-          tests/test_reference_properties.py tests/test_django.py
+          tests/test_reference_properties.py tests/test_django.py tests/test_every_read.py
       # DjangoTable on the oldest SQLAlchemy too, whose psycopg2 dialect its psycopg2 route subclasses (#501), and its
       # query vector on this server's pgvector; the minimum-versions job has no PostgreSQL
       - run: uv pip install sqlalchemy==2.0.31
-      - run: uv run --no-sync pytest --cov=datatables_backend --cov-branch --cov-report= --cov-append tests/test_django.py
+      - run: uv run --no-sync pytest --cov=datatables_backend --cov-branch --cov-report= --cov-append tests/test_django.py tests/test_every_read.py
       - run: >-
           uv run --no-sync pytest --cov=datatables_backend --cov-branch --cov-report= --cov-append
           tests/test_sql_vector.py -k djangotable
@@ -705,7 +705,7 @@ jobs:
       # here (#502)
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
-          tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_types_of_the_app.py tests/test_shown_values.py tests/test_limits_sql.py tests/test_limits_ledger.py tests/test_cache_namespace.py tests/test_reference_properties.py tests/test_django.py
+          tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_types_of_the_app.py tests/test_shown_values.py tests/test_limits_sql.py tests/test_limits_ledger.py tests/test_cache_namespace.py tests/test_reference_properties.py tests/test_django.py tests/test_every_read.py
       # DjangoTable on Django 5.2, the oldest the django extra supports, and the oldest SQLAlchemy, whose mysqldb dialect
       # its MySQL route subclasses, with the reference property through it; `--no-sync` keeps them
       - run: uv pip install django==5.2 sqlalchemy==2.0.31
@@ -714,7 +714,7 @@ jobs:
           assert (django.__version__, sqlalchemy.__version__) == ('5.2', '2.0.31'), (django.__version__, sqlalchemy.__version__)"
       - run: >-
           uv run --no-sync pytest --cov=datatables_backend --cov-branch --cov-report= --cov-append
-          tests/test_reference_properties.py tests/test_django.py
+          tests/test_reference_properties.py tests/test_django.py tests/test_every_read.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-mysql-mysqlclient
@@ -802,7 +802,7 @@ jobs:
       # here (#502)
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
-          tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_types_of_the_app.py tests/test_shown_values.py tests/test_limits_sql.py tests/test_limits_ledger.py tests/test_cache_namespace.py tests/test_reference_properties.py tests/test_django.py
+          tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_types_of_the_app.py tests/test_shown_values.py tests/test_limits_sql.py tests/test_limits_ledger.py tests/test_cache_namespace.py tests/test_reference_properties.py tests/test_django.py tests/test_every_read.py
           tests/test_sql_vector_mariadb.py
       # DjangoTable on Django 5.2, the oldest the django extra supports, and the oldest SQLAlchemy, whose mysqldb dialect
       # its MySQL route subclasses, with the reference property through it; `--no-sync` keeps them
@@ -812,7 +812,7 @@ jobs:
           assert (django.__version__, sqlalchemy.__version__) == ('5.2', '2.0.31'), (django.__version__, sqlalchemy.__version__)"
       - run: >-
           uv run --no-sync pytest --cov=datatables_backend --cov-branch --cov-report= --cov-append
-          tests/test_reference_properties.py tests/test_django.py
+          tests/test_reference_properties.py tests/test_django.py tests/test_every_read.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-mariadb-mysqlclient

@@ -2720,6 +2720,11 @@ A refused number then logs `{"event": "datatables_number_unreadable", "level": "
 
 ## SearchPanes
 
+**On the page, SearchPanes 3, the version for DataTables 3, needs a paid licence:** it belongs to
+[DataTables Plus](https://datatables.net/plus), and without a key it shows the badge "Evaluation Mode", which can cover
+the table's Next button. SearchPanes 2, for DataTables 2, is under the MIT licence. SearchBuilder and ColumnControl are
+free in both.
+
 Declare `options=True` on each column whose pane lists its values, and give the panes `show: true` on the page:
 
 ```python
