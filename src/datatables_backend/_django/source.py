@@ -200,7 +200,7 @@ def _never_null(query: DjangoQuery) -> frozenset[str]:
 
 
 def _is_filled(read: object, table: str | None) -> bool:
-    if not isinstance(read, Col):
+    if type(read) is not Col:  # a field's own, whose SQL may give NULL, included
         return False
     field, alias = (cast('object', getattr(read, name)) for name in ('target', 'alias'))
     # Django writes no NOT NULL for a GeneratedField, whatever its `null` says
