@@ -9,15 +9,16 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 A release of fixes: what a cell shows, what an option list holds and what a filter takes are one text now, on SQLAlchemy's `Enum` and on types of your own that show an enum or true and false.
 
-**If your database decides who sees what** (row-level security, or a view with the current user or tenant in it) **and you set a shared cache, update now:** in every release before this one, one tenant could get another's total and list values. The rows were right. This release asks the database what stands behind a table's name and keeps nothing there. Two effects:
+**If your database decides who sees what** (row-level security, or a view with the current user or tenant in it) **and you set a shared cache, update now:** in every release before this one, one tenant could get another's total and list values. The rows were right. This release keeps a cache for plain tables alone, unless you name whose data it is. **Without a `total_cache` or an `options_cache` nothing changes for you. With one:**
 
-- A table with a `total_cache` or an `options_cache` costs one more small query to the database's catalogue in each process and every five minutes, not for each request.
-- **SQL Server with a shared cache: after the update most app users have no cache until you choose one of two ways.** SQL Server does not show a user who may only read and write tables whether a table has a row policy, so the library counts on each request and says so in the log (`datatables_cache_unused`).
-  1. Give `fetch` a `cache_namespace`: any name where no table has a policy, as `cache_namespace='app'`, else one with the tenant in it, as below. It needs no right in the database.
-  2. Or run `GRANT VIEW DEFINITION TO your_app_user;` in the database. The library then sees for itself which table has a policy.
-- On MySQL and MariaDB a user without the `SHOW VIEW` right keeps no cache of a view any more (of a table, still), and nobody does of an encrypted view on SQL Server; the log says so too. [Which user keeps what](docs/usage.md#a-shared-total-cache).
+| Your table reads | After the update | What to do |
+| --- | --- | --- |
+| a table | keeps its cache, on every database but SQL Server; one more small query to the database's catalogue in each process and every five minutes | nothing |
+| a view, or a synonym on Oracle or SQL Server | counts on each request | give `fetch` a `cache_namespace`: any name where every user sees the same rows, as `cache_namespace='app'`, else one with the tenant or the user in it, as `cache_namespace=f'app:{tenant}'` |
+| a table with row-level security, or a foreign table of PostgreSQL | counts on each request | a `cache_namespace` with the tenant or the user in it |
+| anything on SQL Server | most apps count on each request, as SQL Server does not show a user who may only read and write tables whether a table has a row policy | a `cache_namespace` as above, or, for tables without a policy, `GRANT VIEW DEFINITION TO your_app_user;` in the database |
 
-To have the cache in either case, give `fetch` a `cache_namespace` with what the database asks for in it: the tenant, as `cache_namespace=f'app:{tenant}'`, or the user ([more](docs/usage.md#a-shared-total-cache)). **A `cache_namespace` of yours that is the same for all tenants still shares:** add the tenant to it. Nothing to do without these caches, or where the tenant stands in your `scope` or `base_filter`.
+The rows are right in every case; a request that counts again is slower on a large table. The log names each such table once, with the way back (`datatables_cache_unused`; [more](docs/usage.md#a-shared-total-cache)). **A `cache_namespace` of yours that is the same for all tenants still shares, if the database decides who sees what:** add the tenant to it. Where the tenant stands in your `scope` or `base_filter`, a cache was and is right.
 
 **Upgrade impact:** some lists show other entries and some filters find other rows, as the table says. No rows outside your `base_filter` or `scope` were or are shown.
 

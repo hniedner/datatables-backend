@@ -86,8 +86,8 @@ class TotalCache:
     OpenSearch the index's name and the query, on MongoDB the collection and the query. Rows scoped by anything else
     share a total: a role or a schema search path of the database session, the current database, or OpenSearch's
     document-level security under one client. Give ``fetch`` a ``cache_namespace`` with the tenant or user in it, or
-    each such scope a cache of its own. For a view that reads the user or tenant, and for a table with a row policy,
-    nothing is kept without a ``cache_namespace``: the database is asked what stands behind each name.
+    each such scope a cache of its own. Without a ``cache_namespace`` something is kept for plain tables alone, not for
+    a view, a synonym or a table with a row policy: the database is asked what each name stands for.
 
     A request with a bound value that has no exact text (a set, a numpy array) reads and keeps nothing. It keeps a key
     as given: the backends hand it the key's digest, so

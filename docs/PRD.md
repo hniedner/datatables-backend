@@ -2138,12 +2138,14 @@ alike, names a value of the session or a relation of the database's own, or hold
 `datatables_cache_unused` once for each table and such part, and names both. A temporary table and an Oracle function written
 without parentheses do not show in the SQL (`docs/usage.md`).
 
-A name in the SQL may stand for a view that asks who the user is, or for a table with a row policy. Without a
-`cache_namespace` the library asks the database's catalogue once in five minutes for each name and engine, and reads and
-keeps nothing in a cache where the statement reads a view whose definition asks, or cannot be read, directly or through
-another view or a synonym; a table with a row policy (PostgreSQL, SQL Server, Oracle); or where the catalogue does not
-answer. It logs the same WARNING with the name. With a `cache_namespace` it does not ask: the app then says whose data it
-is, and puts the tenant or the user into it.
+A name in the SQL may stand for a view that asks who the user is, or for a table with a row policy. So without a
+`cache_namespace` a request reads and keeps something in a cache only where every table in the statement is a plain one:
+no view, no synonym, no foreign table, no table of another database on SQL Server, and none with a row policy
+(PostgreSQL, SQL Server, Oracle). The library asks the database's catalogue once in five minutes for each name and
+engine; where that does not answer, or does not tell this user, nothing is kept. It does not follow a view to what it
+reads: a database may hide that from the user, cut the view's text, or keep it in another database. It logs the same
+WARNING with the name. With a `cache_namespace` it does not ask: the app then says whose data it is, and puts the tenant
+or the user into it.
 
 Two requests with equal scopes may share a total within the TTL. That is a saving the cache happens to make, not a
 promise: nothing may rely on it.

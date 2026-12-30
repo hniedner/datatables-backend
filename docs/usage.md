@@ -104,28 +104,27 @@ The tests run the blocks above on each server they run on; the other lines were 
 
 ## A shared total cache
 
-**If your database decides who sees what,** by row-level security or by a view with the current user or tenant in it, the
-library keeps nothing for such a table: the answers are right, and each request counts and lists again. To have the
-cache there too, give `fetch` a `cache_namespace` with what the database asks for in it: the tenant, as
-`cache_namespace=f'app:{tenant}'`, or the user where a policy or a view reads the user. **Under a `cache_namespace` the
-library does not ask the database,** so one name for all tenants shares one tenant's total and list values with the
-next.
+**Over plain tables a cache works as it is. Over a view, a synonym or a table with a row policy, give `fetch` a
+`cache_namespace`,** or nothing is kept: the answers are right, and each request counts and lists again. The library cannot
+see whether the view or the policy shows each user other rows, but you can:
 
-How it knows: before it keeps the first total of a table, it asks the database's catalogue what stands behind each name in
-the SQL: a view that asks who the user is (its definition is read as SQL text of yours is), a row policy, a synonym for
-one of these, or a view over one. It asks again after five minutes, the time in which it may not yet notice a new policy.
-Where the database does not show the app's user the answer, it keeps nothing. In each of these cases it logs the WARNING
-`datatables_cache_unused` once, with the name and the way back to a cache.
+- **Every user sees the same rows:** any name will do, as `cache_namespace='app'`.
+- **The database decides who sees what,** by row-level security or by a view with the current user or tenant in it: put what
+  it asks for into the name, the tenant, as `cache_namespace=f'app:{tenant}'`, or the user. One name for all tenants would
+  share one tenant's total and list values with the next, as the library does not ask the database under a name.
 
-| Database | The usual user of an app, who may read and write its tables |
+How it knows: before it keeps the first total of a table, it asks the database's catalogue what each name in the SQL stands
+for, and again after five minutes, the time in which it may not yet notice a new policy. Where it keeps nothing, it logs
+the WARNING `datatables_cache_unused` once, with the name and the way back to a cache.
+
+| Database | Keeps a cache without a `cache_namespace` |
 |---|---|
-| PostgreSQL, SQLite, DuckDB | keeps the cache |
-| Oracle | keeps the cache |
-| MySQL, MariaDB | keeps the cache of tables; that of views too with the `SHOW VIEW` right, which `GRANT ALL ON app.*` holds |
-| SQL Server | **has no cache:** it is not shown whether a table has a row policy. Give `fetch` a `cache_namespace` as above, or, where no table has one, run `GRANT VIEW DEFINITION TO your_app_user;` in the database |
+| SQLite, DuckDB, MySQL, MariaDB | tables, not views |
+| PostgreSQL | tables without a row policy, not views and foreign tables; a materialized view is a table here |
+| Oracle | tables without a row policy, not views and synonyms, also not a synonym of a plain table |
+| SQL Server | **nothing for most apps:** a user who may only read and write tables is not shown whether one has a row policy. Give a `cache_namespace`, or, where no table has a policy, run `GRANT VIEW DEFINITION TO your_app_user;` in the database. Then tables without a row policy, not views, synonyms and tables of another database |
 
-It cannot see what a table in another database behind a link does, a foreign table's own policies, or a role or a schema
-search path that changes from request to request: see "What you must not cache" below.
+It cannot see a role or a schema search path that changes from request to request: see "What you must not cache" below.
 
 `recordsTotal` is a count of every row, the slowest part of a draw on a large table. A `TotalCache` keeps it for `ttl`
 seconds (300 by default) and is passed to a table as `total_cache=`:

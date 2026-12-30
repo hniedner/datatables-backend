@@ -3,6 +3,7 @@ the SQL that is sent, so it holds for whatever wrote it: SQLAlchemy, Django, SQL
 
 from collections.abc import Callable
 from collections.abc import Iterator
+from itertools import chain
 import re
 from typing import NamedTuple
 
@@ -186,21 +187,23 @@ _PART = r'(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[(?:[^\]]|\]\])*\]|[^\W\d][\w$#]*)'
 _NAMES = re.compile(rf"'(?:[^']|'')*'|{_PART}(?:\s*\.\s*{_PART})*")
 _PARTS = re.compile(_PART)
 _READ_FROM = re.compile(rf'\b(?:from|join)\s+((?:{_PART}\s*\.\s*)*{_PART})', re.IGNORECASE)
-#: What stands before a view's own select in the text that some databases hold of it
-_HEAD = re.compile(r'\A\s*create\b.*?\bas\b', re.IGNORECASE | re.DOTALL)
-
-
-def defined(view: str) -> str:
-    """The select of a ``view``, of the text that the database holds of it."""
-    return _HEAD.sub('', view, count=1).strip().rstrip(';')
+#: A name with two points or more behind it, as SQL Server's ``other.dbo.docs`` and ``other..docs``
+_OF_THREE = re.compile(rf"'(?:[^']|'')*'|({_PART})(?=(?:\s*\.\s*(?:{_PART})?){{2}})(?:\s*\.\s*(?:{_PART})?)+")
 
 
 def names_in(sql: str, dialect: str) -> frozenset[Name]:
     """Every name in ``sql`` that may be a table's: each before a point, of ``org.docs.id`` ``org`` and ``org.docs``,
     also the last."""
     listed = _scanned(sql, dialect, lambda quoted: quoted[0])
-    chains = (found[0] for found in _NAMES.finditer(listed) if not found[0].startswith("'"))
-    return frozenset(name for each in chains for name in _of_parts(_PARTS.findall(each)))
+    named = (found[0] for found in _NAMES.finditer(listed) if not found[0].startswith("'"))
+    return frozenset(name for each in named for name in _of_parts(_PARTS.findall(each)))
+
+
+def databases_in(sql: str) -> frozenset[Name]:
+    """The first name of each three with points between them in ``sql`` of SQL Server: a schema's before a table and a
+    column, or a database's."""
+    firsts = (found[1] for found in _OF_THREE.finditer(sql) if found[1])
+    return frozenset(chain.from_iterable(_of_parts([first]) for first in firsts))
 
 
 def tables_in(sql: str) -> frozenset[str]:
