@@ -45,18 +45,20 @@ _WHY = {
     'view': 'it is a view, which may choose its rows by who asks',
     'synonym': 'it is a synonym, which may stand for a view or for a table with a row policy',
     'policy': 'a row policy decides who sees what',
-    'mask': 'the database shows some users a mask in place of a value',
+    'mask': 'the database may show some users a mask in place of a value',
     'foreign': 'it is a foreign table or has one below it, of which the other database decides who sees what',
     'temporary': 'it is a temporary table, which may be another on each connection',
     'database': 'it is another database, which is not asked who sees what',
     'several': 'several schemas hold this name, and a connection may read any of them: name the schema in the table',
     'unsure': 'SQL Server does not show the user of the database whether a row policy decides who sees what',
+    'hidden': "Oracle does not show an app's user all that lets it answer two users differently, as Data Redaction",
     _UNKNOWN: 'the database does not confirm that it is a table',
 }
 _UNREAD = 'the library does not know which tables the SQL reads'
 
 #: The server finds the name, as it does in the statement: by its own rules for case, for a name too long and for the
-#: ``search_path``. A table is read with its partitions and heirs, any of which may be a foreign one
+#: ``search_path``. A security label is how extensions mask a
+#: column. A table is read with its partitions and heirs, any of which may be a foreign one
 _POSTGRESQL = """
 WITH RECURSIVE below (oid) AS (
   SELECT CAST(pg_catalog.to_regclass(CAST(:written AS text)) AS pg_catalog.oid)
@@ -65,6 +67,8 @@ SELECT CASE
   WHEN n.nspname IN ('pg_catalog', 'information_schema') THEN 'unknown'
   WHEN c.relkind = 'v' THEN 'view'
   WHEN c.relrowsecurity THEN 'policy'
+  WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_seclabel s WHERE s.objoid = c.oid
+    AND s.classoid = CAST('pg_catalog.pg_class' AS pg_catalog.regclass)) THEN 'mask'
   WHEN EXISTS (SELECT 1 FROM below b JOIN pg_catalog.pg_class f ON f.oid = b.oid WHERE f.relkind = 'f') THEN 'foreign'
   WHEN c.relpersistence = 't' THEN 'temporary'
   WHEN c.relkind IN ('r', 'p', 'm') THEN 'table'
@@ -107,17 +111,6 @@ FROM (SELECT 'view' AS kind, view_name AS name, schema_name, database_name, data
   UNION ALL SELECT 'table', table_name, schema_name, database_name, database_oid, temporary FROM duckdb_tables()) o
 JOIN duckdb_databases() d ON d.database_oid = o.database_oid
 WHERE lower(o.name) = lower(:name) AND {schema}
-"""
-#: A policy is a hit of its own beside its table, and so are the names that a synonym may hide. Left out are the
-#: synonyms of the database's own objects, as ``PATH``
-_ORACLE = """
-SELECT kind, name, DECODE(owner, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA'), 1, 'PUBLIC', 1, 0) FROM (
-  SELECT 'view' AS kind, view_name AS name, owner FROM all_views
-  UNION ALL SELECT DECODE(temporary, 'N', 'table', 'temporary'), table_name, owner FROM all_tables
-  UNION ALL SELECT 'policy', object_name, object_owner FROM all_policies WHERE enable = 'YES'
-  UNION ALL SELECT 'synonym', synonym_name, owner FROM all_synonyms s WHERE NOT EXISTS (
-    SELECT 1 FROM all_users u WHERE u.username = s.table_owner AND u.oracle_maintained = 'Y'))
-WHERE name = {name} AND {schema}
 """
 #: Whose schemas hold no table of an app
 _MYSQLS_OWN = "NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema')"
@@ -176,10 +169,11 @@ def _kind(connection: Connection, name: _Name) -> str:
 
 
 def _asked(connection: Connection, name: _Name) -> str:
-    """What the database says that ``name`` is; ``_UNKNOWN`` where it cannot be asked, or is none known."""
+    """What the database says that ``name`` is; ``_UNKNOWN`` where the question fails or the database is none known.
+    Oracle is not asked, as it hides Data Redaction from an app's user: no answer would be a proof."""
     find = _FIND.get(connection.dialect.name)
     if find is None:
-        return _UNKNOWN
+        return 'hidden' if connection.dialect.name == 'oracle' else _UNKNOWN
     try:
         with _apart(connection):
             return _judged(find(connection, name), name)
@@ -233,17 +227,6 @@ def _of_duckdb(connection: Connection, name: _Name) -> list[_Hit]:
     return _hits(connection, _DUCKDB.format(schema=wheres[len(name)]), **_given(name)) if len(name) in wheres else []
 
 
-def _of_oracle(connection: Connection, name: _Name) -> list[_Hit]:
-    """A name without quotes is in capitals there, as the database makes them."""
-    *schemas, last = name
-    schema = f'owner = {_folded(schemas[-1], ":schema")}' if schemas else '1 = 1'
-    return _hits(connection, _ORACLE.format(name=_folded(last, ':name'), schema=schema), **_given(name))
-
-
-def _folded(part: str, value: str) -> str:
-    return value if part[0] == '"' else f'UPPER({value})'
-
-
 def _given(name: _Name) -> dict[str, object]:
     return dict(zip(('name', 'schema', 'database', 'server'), map(bare, reversed(name)), strict=False))
 
@@ -282,6 +265,5 @@ _FIND: dict[str, Callable[[Connection, _Name], list[_Hit]]] = {
     'mysql': _of_mysql,
     'mariadb': _of_mysql,
     'duckdb': _of_duckdb,
-    'oracle': _of_oracle,
     'sqlite': _of_sqlite,
 }

@@ -5,12 +5,11 @@ a cache. Through ``fetch_sync`` and
 
 It owns what is named ``dtb_test_seen_...``, and the view ``x_dtb_test_seen``, dropped before and after each test, also a
 schema (a database on MySQL and MariaDB), a user (there) and a role (PostgreSQL, never committed). On Oracle the user
-needs EXECUTE on DBMS_RLS for the row policy, and the other schema is the user ``dtb_test_other``'s.
+needs EXECUTE on DBMS_RLS for the row policy.
 """
 
 from collections.abc import AsyncIterator
 from collections.abc import Callable
-from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from dataclasses import field
@@ -316,6 +315,8 @@ if _of_names:
     )
 #: What is no plain table, though it asks nobody
 NO_TABLES = {'a view': Case(PLAIN, (view(PLAIN),))}
+if _ON_ORACLE:  # which hides from an app's user what may show two users two things
+    NO_TABLES |= {f'plain, {name}': case for name, case in TABLES.items() if case.name != MINE}
 if ON == 'postgresql':  # of rows that a program writes, as a second server is not to be had here
     _server = (
         'CREATE EXTENSION IF NOT EXISTS file_fdw',
@@ -329,6 +330,10 @@ if ON == 'postgresql':  # of rows that a program writes, as a second server is n
     _part = f'CREATE TABLE {HELD}_part PARTITION OF {HELD} DEFAULT PARTITION BY LIST (tenant)'
     _of_the_part = f'{_below} PARTITION OF {HELD}_part DEFAULT SERVER dtb_test_seen_server {_written}'
     _heir = f'{_below} () INHERITS ({HELD}) SERVER dtb_test_seen_server {_written}'
+    # as the extension anon, which is not to be had here, labels the column tenant
+    _label = f"'{HELD}'::regclass, 'pg_class'::regclass, 2, 'anon', 'MASKED WITH VALUE NULL'"
+    _labelled = f'INSERT INTO pg_seclabel VALUES ({_label})'  # noqa: S608
+    NO_TABLES['a table with a masked column'] = Case(HELD, (*rows(HELD), _labelled))
     NO_TABLES['a table over a foreign partition'] = Case(HELD, (*_server, _parted, _part, _of_the_part))
     NO_TABLES['a table with a foreign heir'] = Case(
         HELD, (*_server, f'CREATE TABLE {HELD} (id integer, tenant integer)', _heir)
@@ -372,6 +377,10 @@ async def test_what_asks_who_the_user_is_shares_nothing(db: Database, case: Case
     assert [case.name in each for each in told(caplog)] == [True], told(caplog)
 
 
+keeps_a_cache = pytest.mark.skipif(_ON_ORACLE, reason='nothing is kept there without a namespace')
+
+
+@keeps_a_cache
 @pytest.mark.parametrize('case', TABLES.values(), ids=TABLES)
 async def test_a_table_keeps_its_cache(db: Database, case: Case, caplog: pytest.LogCaptureFixture):
     """PRD-C15: catches a guard that takes a plain table for more: the second request then counts and lists again."""
@@ -398,40 +407,25 @@ async def test_what_is_no_table_keeps_nothing_without_a_namespace(
     assert len(db.sent) == 1, db.sent  # the page
 
 
-@pytest.fixture
-def other_schema() -> Iterator[tuple[str, ...]]:
+def other_schema() -> tuple[str, ...]:
     """What makes the schema ``OTHER`` with a table and, in it, a view that asks, by the name of a table here."""
-    twin, held = f'{OTHER}.{ROWS}', f'{OTHER}.{HELD}'
-    if not _ON_ORACLE:
-        made = f'CREATE {"DATABASE" if ON_MYSQL else "SCHEMA"} {OTHER}'
-        made = f"ATTACH ':memory:' AS {OTHER}" if ON == 'sqlite' else made
-        # a view of an attached database names its own tables without the database
-        yield made, *rows(held), view(twin, HELD if ON == 'sqlite' else held, ASKS)
-        return
-    url = make_url(URLS[0])
-    engine = create_engine(url.set(username=OTHER), isolation_level='AUTOCOMMIT')
-    drops = f'DROP VIEW IF EXISTS {twin}', f'DROP TABLE IF EXISTS {held}'
-    with engine.connect() as connection:
-        for each in (*drops, *rows(held), view(twin, held, ASKS), f'GRANT SELECT ON {twin} TO {url.username}'):
-            connection.exec_driver_sql(each)
-        yield ()
-        for each in drops:
-            connection.exec_driver_sql(each)
-    engine.dispose()
+    held = f'{OTHER}.{HELD}'
+    made = f'CREATE {"DATABASE" if ON_MYSQL else "SCHEMA"} {OTHER}'
+    made = f"ATTACH ':memory:' AS {OTHER}" if ON == 'sqlite' else made
+    # a view of an attached database names its own tables without the database
+    return made, *rows(held), view(f'{OTHER}.{ROWS}', HELD if ON == 'sqlite' else held, ASKS)
 
 
-async def test_a_name_in_two_schemas_is_asked_of_each(
-    db: Database, other_schema: tuple[str, ...], caplog: pytest.LogCaptureFixture
-):
+@keeps_a_cache
+async def test_a_name_in_two_schemas_is_asked_of_each(db: Database, caplog: pytest.LogCaptureFixture):
     """PRD-C15: one name, of a view that asks in another schema and of a table in the default one. Catches a question by
     the name alone, which shares the one's total or keeps nothing of the other."""
-    await db.run(*other_schema)
+    await db.run(*other_schema())
     here = db.connection.dialect.default_schema_name
     asks, alike, answers = table_of(named(ROWS, OTHER)), table_of(named(ROWS, here)), []
-    if not _ON_ORACLE:  # whose user may read the view alone there
-        held = table_of(named(HELD, OTHER))
-        assert [await db.ask(held), await db.ask(held)] == [ALL, ALL]
-        assert len(db.sent) == 1, db.sent  # the page
+    held = table_of(named(HELD, OTHER))
+    assert [await db.ask(held), await db.ask(held)] == [ALL, ALL]
+    assert len(db.sent) == 1, db.sent  # the page
     for u in (1, 2):
         await db.become(u)
         answers.append((await db.ask(asks), await db.ask(alike)))
@@ -440,13 +434,11 @@ async def test_a_name_in_two_schemas_is_asked_of_each(
     assert len(told(caplog)) == 1, told(caplog)
 
 
-@pytest.mark.skipif(ON == 'sqlite', reason='a connection has one order in which it looks for a name there')
+@pytest.mark.skipif(ON in ('sqlite', 'oracle'), reason='one order to look for a name, or nothing kept at all')
 async def test_a_bare_name_that_two_schemas_hold_keeps_nothing(db: Database, caplog: pytest.LogCaptureFixture):
     """PRD-C15: which of two tables a name without a schema reads is the connection's state (a ``search_path``, a ``USE``),
     which one pool may set for each tenant. Catches one tenant's total and list shown to the next, and a line in the log
     that does not say to name the schema."""
-    if _ON_ORACLE:
-        pytest.skip('the other schema is of another user there, who makes no table for this one')
     twin = f'{OTHER}.{ROWS}'
     await db.run(
         f'CREATE {"DATABASE" if ON_MYSQL else "SCHEMA"} {OTHER}',
@@ -528,6 +520,7 @@ async def test_the_names_known_do_not_grow_for_ever(db: Database, monkeypatch: p
     assert again == [True, False]
 
 
+@keeps_a_cache
 async def test_a_name_is_asked_again_after_five_minutes(db: Database, monkeypatch: pytest.MonkeyPatch):
     """PRD-C15: a policy may be made while the app runs. Catches a table that is asked for once and never again, and one
     asked for on each request."""
@@ -551,6 +544,7 @@ async def test_under_a_namespace_nothing_is_asked_and_the_cache_is_used(db: Data
     assert len(db.sent) == 1, db.sent  # the page
 
 
+@keeps_a_cache
 @pytest.mark.parametrize(('name', 'where'), [(MINE, ASKS), (ROWS, None)], ids=['a view', 'a table'])
 async def test_the_catalogue_is_asked_once_for_a_name_and_only_for_a_cache(db: Database, name: str, where: str | None):
     """PRD-C15: catches a question on every request, for each table over one name, or for a table without a cache."""

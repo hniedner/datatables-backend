@@ -1802,14 +1802,15 @@ view, a synonym, a table with a row policy or a name that is not found (PRD-C15)
   ROLE` with it, a tenant per schema through `search_path`, and a view that asks. An `OptionsCache` keeps its lists the same way (PRD-C19). Give `fetch` a
   `cache_namespace` with what the database asks for in it, the tenant or the user (`cache_namespace=f'app:{tenant}'`), or
   each such scope a `TotalCache` and an `OptionsCache` of its own.
-- **Why a view is not followed to what it reads:** Oracle, MySQL and MariaDB hide from a user what stands behind a view that
-  the user may read, if there is no right to that too; Oracle's `all_views.text_vc` holds the first 4,000 bytes of a view's
-  text; and a view on SQL Server may read another database, whose catalogue is not asked.
+- **Why a view is not followed to what it reads:** MySQL and MariaDB hide from a user what stands behind a view that
+  the user may read, if there is no right to that too; and a view on SQL Server may read another database, whose catalogue is not asked.
 - **How each database is asked:** PostgreSQL (`to_regclass`) and SQL Server (`OBJECT_ID`) find the name themselves, by their
-  own rules: PostgreSQL keeps 63 bytes of a name and lowers A to Z alone. On PostgreSQL, MySQL, MariaDB, DuckDB and SQL Server a name
+  own rules: PostgreSQL keeps 63 bytes of a name and lowers A to Z alone. On these two, MySQL, MariaDB and DuckDB a name
   without a schema that several schemas hold counts against a cache, since a `search_path` or a `USE` may choose another on
-  each connection; on Oracle also one that another visible schema holds. Oracle's Data Redaction shows in no view that every
-  user may read, so it is not asked for.
+  each connection.
+- **Why Oracle is not asked:** Data Redaction shows a user a mask in place of a value, by who asks, and so may the option list
+  of such a column. It stands in `SYS.REDACTION_POLICIES`, which an app's user may not read (`ORA-00942`), and nothing that the
+  user may read tells of it. So on Oracle nothing is kept without a `cache_namespace`.
 - **What the library cannot ask:** DuckDB ends a transaction when any statement in it fails, also this one, and has no
   savepoints; on PostgreSQL it stands in one.
 - **How it is known:** MEASURED 2026-12-30 on PostgreSQL 18, MySQL 8.4, MariaDB 12.3, Oracle 23.26, SQLite and DuckDB; `tests/test_cache_catalogue.py`

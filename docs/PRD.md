@@ -2141,10 +2141,9 @@ without parentheses do not show in the SQL (`docs/usage.md`).
 A name in the SQL may stand for a view that asks who the user is, or for a table with a row policy. So without a
 `cache_namespace` a request reads and keeps something in a cache only where the database confirms that every table the
 statement reads is a plain one: no view, no synonym, no temporary or foreign table and none over a foreign one, no table of
-another database on SQL Server, and none with a row policy (PostgreSQL, SQL Server, Oracle) or a masked column (SQL
-Server). All else counts against it: a name that is not found or is of a kind not known, one without a schema that
+another database on SQL Server, and none with a row policy or a masked column (PostgreSQL, SQL Server). All else counts against it: a name that is not found or is of a kind not known, one without a schema that
 several schemas hold (but on SQLite, which has one order), SQL whose tables the library cannot tell, a database it does
-not know, and a question that fails. It asks the database once in five minutes for each name and engine. It does not follow a view to what it
+not know, a question that fails, and all on Oracle, which does not tell an app's user of Data Redaction. It asks the database once in five minutes for each name and engine. It does not follow a view to what it
 reads: a database may hide that from the user, cut the view's text, or keep it in another database. It logs the same
 WARNING with the name. With a `cache_namespace` it does not ask: the app then says whose data it is, and puts the tenant
 or the user into it.

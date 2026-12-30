@@ -104,9 +104,9 @@ The tests run the blocks above on each server they run on; the other lines were 
 
 ## A shared total cache
 
-**Over plain tables a cache works as it is. Over a view, a synonym or a table with a row policy, give `fetch` a
-`cache_namespace`,** or nothing is kept: the answers are right, and each request counts and lists again. The library cannot
-see whether the view or the policy shows each user other rows, but you can:
+**Over plain tables a cache works as it is, but not on Oracle. Over a view or a table with a row policy, and for any table on
+Oracle, give `fetch` a `cache_namespace`,** or nothing is kept: the answers are right, and each request counts and lists again. The library cannot
+see whether the database shows each user something else, but you can:
 
 - **Every user sees the same rows:** any name will do, as `cache_namespace='app'`.
 - **The database decides who sees what,** by row-level security or by a view with the current user or tenant in it: put what
@@ -120,8 +120,8 @@ orders.fetch_sync(params, session, cache_namespace='app')  # every user sees the
 orders.fetch_sync(params, session, cache_namespace=f'app:{user.tenant}')  # the database shows each tenant its own
 ```
 
-On Oracle an app's user often reads the tables of another schema through synonyms: such a table needs the name too, or the
-schema in its model, `Table('orders', metadata, ..., schema='shop')`.
+On Oracle every table needs the name: Data Redaction may show two users two values in one place, and Oracle does not tell an
+app's user of it, so the library cannot know that a table is the same for everybody.
 
 How it knows: before it keeps the first total of a table, it asks the database what each table in the SQL is, and keeps
 something only where the database confirms a plain table; a name that is not found, a kind it does not know and a question
@@ -137,8 +137,8 @@ the schema too.
 | Database | Keeps a cache without a `cache_namespace` |
 |---|---|
 | SQLite, DuckDB, MySQL, MariaDB | tables, not views and temporary tables |
-| PostgreSQL | tables without a row policy, not views, temporary tables, foreign tables and tables with a foreign partition or heir; a materialized view is a table here |
-| Oracle | tables without a row policy, not views, temporary tables and synonyms, also not a synonym of a plain table |
+| PostgreSQL | tables without a row policy, not views, temporary tables, foreign tables, tables with a foreign partition or heir and tables with a security label, by which extensions mask a column; a materialized view is a table here |
+| Oracle | nothing, as said above |
 | SQL Server | **nothing for most apps:** a user who may only read and write tables is not shown whether one has a row policy. Give a `cache_namespace`, or, where no table has a policy, run `GRANT VIEW DEFINITION TO your_app_user;` in the database. Then tables without a row policy or a masked column, not views, synonyms and tables of another database |
 | any other database that SQLAlchemy reaches | nothing: the library does not know how to ask it |
 
@@ -181,7 +181,6 @@ users = SQLTable(users_table, columns, total_cache=cache)
   - an option list alone: of a column whose type is a class of yours that changes a value as it is read (`process_result_value`), or of a MongoDB database with a `TypeDecoder` or a `document_class` of your own.
 - **What you must not cache,** as the library cannot see it. Give such a table no cache, or each such scope a cache of its own:
   - what the database session decides: a role, a schema search path, a temporary table, a function written as a column (Oracle's `app_ctx.tenant`, PostgreSQL's `docs.visible` for `visible(docs)`) or one of yours with the name of a standard one (`position`, SQLite's `match` and `regexp`), an operator of yours with the sign of a standard one (`&&` on two texts) or a cast of yours whose function asks (`owner::seen`). [databases.md](databases.md#a-shared-totalcache-cannot-tell-two-scopes-apart-that-the-session-sets) has the case;
-  - what the database changes in a value before it sends it, by who asks, as Oracle's Data Redaction does. The database does not tell an app's user of it, and the option list of such a column would hold the values of the user who came first;
   - settings of the session that change an answer: its time zone, text search configuration, `pg_trgm.similarity_threshold` (the `%` operator) or Oracle's `NLS_DATE_FORMAT`, which `created::date`, `to_tsvector(body)` and `to_char(day)` follow. Where they differ between users, name them in the `cache_namespace`;
   - what is added below the statement: a `before_cursor_execute` or `do_execute` listener, an option that a listener sets for a copy of an engine, a dialect, a Django database backend or a search client's `connection_class`, `node_class` or serializer of your own, or a method replaced on a driver's class itself;
   - one pool that reaches several databases: a `creator`, a `do_connect` listener or a replaced `connect` of the dialect that picks one for each request, or `sqlite://`, one in-memory database for each thread;
