@@ -1106,7 +1106,9 @@ time and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the ru
 - **What you see:** duckdb-engine leaves SQLAlchemy's `supports_native_decimal` off, so a `Numeric` value goes through
   a float when it is written and when it is read: 12345678901234567.89 written to a `DECIMAL(20, 2)` is stored as
   12345678901234567.68, and a row holding it comes back in `data` as 12345678901234568. The library sends its own
-  search numbers as text cast to `DECIMAL`, so a search compares exactly either way. For exact rows, set
+  search numbers as text cast to `DECIMAL`, so a search compares exactly either way. A key is another matter: two keys
+  of more than 15 digits can come back as one number. A full-text search, which reads the rows by their keys, raises a
+  `TypeError` for such a `Numeric` key therefore. For exact rows and such keys, set
   `engine.dialect.supports_native_decimal = True` right after `create_engine`, before the engine's first statement:
   set later, it changes nothing, as SQLAlchemy has cached the conversions (the tests set it on the dialect class).
   Reported upstream as [duckdb_engine#1411](https://github.com/Mause/duckdb_engine/issues/1411).
@@ -1845,8 +1847,8 @@ bound values, and nothing without a `cache_namespace` (PRD-C15).
   it had none, with every other document that lacks one, and the tie-breaker no longer tells them apart.
   A key of a ranked list (PRD-F48) longer than the limit matches nothing either, as any exact match of the value does.
   On any column of `text='text+keyword'`, the default for a mapping that the cluster made, a filter by "starts with" misses
-  such a row, and "does not start with" finds it, without an error (MEASURED 2026-12-30 on OpenSearch 3.10); "contains" and
-  the search box are right.
+  such a row, and "does not start with" finds it, without an error (MEASURED 2026-12-30 on OpenSearch 3.10). "contains" and
+  the search box find it by whole words, and miss it by a part of a word.
 - **What to do:** declare the key `IndexColumn(..., text='keyword')` (a `keyword` field has no such limit by default),
   or use a number.
 - **How it is known:** documented, not run. OpenSearch's page on `ignore_above` says a string longer than the limit is

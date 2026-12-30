@@ -540,6 +540,42 @@ def check_queryset(model: type[Model], queryset: object) -> None:
         raise SchemaError(refused)
 
 
+def on_one_database[Rows](queryset: Rows) -> Rows:
+    """``queryset`` on the database that Django names for it now: a router may name another each time it is asked, and
+    the SQL written for the one would run on the other. Anything else as it is, for ``check_queryset``."""
+    return cast('Rows', queryset.using(queryset.db)) if isinstance(queryset, QuerySet) else queryset
+
+
+def repeats_its_key(
+    model: type[Model],
+    columns: Sequence[Column],
+    unique_key: str | Sequence[str] | None,
+    annotated: Mapping[str, Field[object, object]],
+) -> bool:
+    """Whether the app says that ``model``'s primary key may repeat in its rows: an unmanaged model, as over a view,
+    with another ``unique_key``. No row can be read again by its primary key then."""
+    if unique_key is None or model._meta.managed:
+        return False
+    names = [unique_key] if isinstance(unique_key, str) else list(unique_key)
+    return not _names_the_primary_key(model, columns, names, annotated)
+
+
+def refuse_to_read_by_the_key(model: type[Model], what: str) -> None:
+    """Raise ``SchemaError`` for ``what`` of a request, which the table reads by the primary key that repeats."""
+    raise SchemaError(
+        f'The table reads {what} by the primary key, and {model.__name__} is unmanaged with a unique_key of another '
+        'column, so its primary key may name several rows, among them some that the QuerySet leaves out. Declare the '
+        'column whose values are unique as the primary key of the model (primary_key=True), and leave unique_key out.'
+    )
+
+
+def refuse_to_choose_by_the_key(queryset: QuerySet[Model], *, grouped: bool, windowed: bool) -> None:
+    """Raise ``SchemaError`` where the table reads the rows of ``queryset`` again by their keys (``queryset_rows``)."""
+    query = cast('DjangoQuery', cast('object', queryset.query))
+    if _choosing(queryset, query, grouped=grouped, windowed=windowed) is not None:
+        refuse_to_read_by_the_key(queryset.model, 'a QuerySet that groups or holds SQL text')
+
+
 def _told_of_rows(query: DjangoQuery, alias: str) -> str | None:
     """Why ``query`` gives a row twice, or one it hides, if it does."""
     if repeats_rows(query):

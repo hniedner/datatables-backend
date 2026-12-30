@@ -257,7 +257,8 @@ past 9999).
   one, and one that joins over a many-valued relation without `distinct()`
   ([what the table refuses](django.md#what-the-table-refuses)).
 - A model whose primary key is not unique in its rows (an unmanaged model over a view) needs a `unique_key` whose
-  values are ([the limits](django.md#limits)).
+  values are, or better, that column as its primary key: with a `unique_key` a full-text search, a QuerySet that groups
+  and one with SQL text are refused ([the limits](django.md#limits)).
 - A shared `TotalCache` or `OptionsCache` tells databases apart by the alias's settings (engine, host, port, name, user,
   options); where the same settings see other rows per request (a schema search path, row-level-security variables),
   put them into the `cache_namespace`, without which nothing is kept, as with `SQLTable` ([the limits](django.md#limits)).

@@ -192,7 +192,23 @@ def _key_misses_a_table(source: FromClause) -> bool:
     """Whether the primary key of a source that is no join is none, or misses a table it reads (``_row_sources``)."""
     # `getattr` is typed `Any | None`
     primary_key = cast('Collection[Expr] | None', getattr(source, 'primary_key', None))
-    return not primary_key or not all(_holds_the_key_of(table, primary_key) for table in _row_sources(source))
+    if not primary_key or not all(_holds_the_key_of(table, primary_key) for table in _row_sources(source)):
+        return True
+    path = _on_the_row_path(source)
+    return not all(_holds_the_key_of(table, _apart_from_aliases(table, path, primary_key)) for table in path)
+
+
+def _apart_from_aliases(table: FromClause, path: Sequence[FromClause], primary_key: Collection[Expr]) -> list[Expr]:
+    """The columns of ``primary_key`` that come from none of ``table``'s aliases on the ``path`` of the rows. SQLAlchemy
+    derives an alias's column from the table's, so in a self-join the key of the second side would pass for the
+    first's."""
+    aliases = [each for each in path if getattr(each, 'element', None) is table]
+    return [kept for kept in primary_key if not _comes_from(kept, aliases)]
+
+
+def _comes_from(column: Expr, tables: Sequence[FromClause]) -> bool:
+    """Whether ``column`` is a primary-key column of one of ``tables``, or derived from one."""
+    return any(not column.proxy_set.isdisjoint(table.primary_key) for table in tables)
 
 
 def _holds_the_key_of(table: FromClause, primary_key: Collection[Expr]) -> bool:
@@ -204,16 +220,16 @@ def _holds_the_key_of(table: FromClause, primary_key: Collection[Expr]) -> bool:
 
 def _row_sources(source: FromClause) -> list[FromClause]:
     """Every table the source reads (``find_tables``, which reads an alias as its table), and on the path its rows come
-    from each alias of a table as one of its own (a self-join's second side repeats the first side's rows, and its key
-    is not the table's) and each table-valued function and ``VALUES`` list, which have no key. An alias that only
-    filters, in a ``WHERE`` or a scalar subquery, is read as its table."""
+    from each table and each alias of one as one of its own (a self-join's second side repeats the first side's rows,
+    and its key is not the table's) and each table-valued function and ``VALUES`` list, which have no key. An alias
+    that only filters, in a ``WHERE`` or a scalar subquery, is read as its table."""
     return [*find_tables(source), *_on_the_row_path(source)]
 
 
 def _on_the_row_path(source: FromClause) -> list[FromClause]:
-    """The aliases of tables, table-valued functions and ``VALUES`` lists the source's rows come from: the source
+    """The tables, their aliases, table-valued functions and ``VALUES`` lists the source's rows come from: the source
     itself, a side of a join, or a ``FROM`` of a subquery, CTE or alias under them (``_rows_from``)."""
-    if isinstance(source, Values) or (
+    if isinstance(source, Values | TableClause) or (
         isinstance(source, Alias) and isinstance(source.element, TableClause | FunctionElement)
     ):
         return [source]

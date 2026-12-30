@@ -791,16 +791,17 @@ class SearchTable:
             hits = ranked_rows(hits, window, hit_id)
         if len(hits) < len(window):
             lost_rows(len(window) - len(hits), DOCUMENT_ID, LOST_DOCUMENTS)
-        return self._rows(hits, await self._row_fields(nearest.vector, hits, waits))
+        return self._rows(hits, await self._row_fields(nearest, hits, waits))
 
     async def _row_fields(
-        self, vector: Vector | None, hits: Sequence[Hit], waits: _Waits
+        self, nearest: Nearest, hits: Sequence[Hit], waits: _Waits
     ) -> Mapping[Document, Mapping[str, object]]:
         """The row fields of the page's ``hits`` by document (#681), read by one search after the page's, for a request
         with a query vector on a table that declares them and a page that holds rows; else none."""
+        vector = nearest.vector
         if not self._fields.names or vector is None or not hits:
             return {}
-        body = fields_body(self._fields, vector, hits)
+        body = fields_body(self._fields, vector, hits, nearest.within)
         answered = self._hits(await waits.search(index=self._index, body=body), 'row fields')
         return found_fields(self._fields, vector, answered)
 

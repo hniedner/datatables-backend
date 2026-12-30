@@ -226,8 +226,14 @@ no search or sort: shape it in `RowHooks`, or leave it out. If the stored key ma
   gives it aware; on PostgreSQL it is aware when `USE_TZ` is true.
 - **A QuerySet with an `order_by()` over a many-valued relation** is refused, as one that repeats rows, once Django has run it or written its SQL (`list(rows)`, `str(rows.query)`): pass `rows.order_by()`, as the request orders the rows.
 - **The primary key breaks ties.** Every order ends on the model's primary key, or on `unique_key`. A model whose
-  primary key is not unique in its rows (an unmanaged model over a view) is not supported: declare a `unique_key`
-  whose values are.
+  primary key is not unique in its rows (an unmanaged model, `managed = False`, over a view) needs one whose values
+  are unique. The best way is to declare that column as the model's primary key (`primary_key=True`), and everything
+  works. With a `unique_key` of the table in its place, a plain QuerySet works, and a `SchemaError` refuses a
+  `full_text_search`, a QuerySet that groups (as `annotate(Count('orders'))`) and one with SQL text of your own (as
+  `extra(where=...)`): these read the rows by the primary key, which would bring back rows that your QuerySet leaves
+  out.
+- **One database for each request.** A database router is asked once in a request, and all its queries go to the
+  database that it names.
 - **The caches.** A `cache_namespace` names one database for each alias, so two aliases share nothing. While an `execute_wrapper` is on the connection nothing is kept in a cache, as it may add a condition to each statement. A shared `TotalCache` or `OptionsCache` tells two databases apart by the alias's settings (its
   engine, host, port, name, user and options; never its password). Processes share under a `cache_namespace` while its `OPTIONS` hold plain settings, as `sslmode`, `charset` or `isolation_level`; with another, as an `init_command`, which may hold a secret, and with a database in memory each process keeps its own. Where the same settings see other rows from one request to the next (a
   schema search path or row-level-security variables set per request), put that into the `cache_namespace`, as

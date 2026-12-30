@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 from inspect import getattr_static
+import math
 from numbers import Integral
 from typing import TYPE_CHECKING
 from typing import Literal
@@ -239,8 +240,25 @@ def ranked_key(column: Expr, dialect: Dialect, name: str = 'ranked') -> RankedKe
             f'key stores {type(stored).__name__}: key the table by a column of one of those kinds.'
             f'{numeric if isinstance(stored, Numeric) and not isinstance(stored, Float) else ""}'
         )
+    if _loses_digits(stored, dialect):
+        raise TypeError(_DIGITS.format(name=name))
     coerced = cast('Expr', type_coerce(column, stored))
     return RankedKey(coerced, cast('Expr', type_coerce(column, NullType())), stored, kind, converter, dialect)
+
+
+#: The digits of a whole number that a float holds, each of them
+_OF_A_FLOAT = 15
+_DIGITS = (
+    '{name} finds rows by their key, and duckdb-engine sends this one, a decimal of more than 15 digits, through a '
+    'float, which would find another row: set engine.dialect.supports_native_decimal = True right after create_engine, '
+    'or store the key as BigInteger.'
+)
+
+
+def _loses_digits(stored: TypeEngine[object], dialect: Dialect) -> bool:
+    """Whether the driver may change a key of the type ``stored`` on its way: duckdb-engine's decimals."""
+    is_sent_as_float = dialect.name == 'duckdb' and not dialect.supports_native_decimal
+    return is_sent_as_float and isinstance(stored, Numeric) and (stored.precision or math.inf) > _OF_A_FLOAT
 
 
 def _stored_key_type(

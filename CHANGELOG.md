@@ -20,9 +20,9 @@ orders.fetch_sync(params, session, cache_namespace=f'app:{user.tenant}')  # the 
 
 **Why:** where the database itself decides who sees what (row-level security, a view with the current user or tenant in it, a schema for each tenant), one tenant could get another's number of rows and list entries, in every release before this one. The rows were right. The library cannot find that out for you, as no database tells an app's user all of it. **If this is your app, update now; if you give one `cache_namespace` to all tenants already, add the tenant to it.** Where the tenant stands in your `scope` or `base_filter`, a cache was and is right.
 
-**Upgrade impact:** some lists show other entries and some filters find other rows, as the table says. No rows outside your `base_filter` or `scope` were or are shown.
+**Upgrade impact:** some lists show other entries and some filters find other rows, as the table says. No row outside your `base_filter` or `scope` is shown by these changes. Three kinds of table that gave wrong rows are refused now: some of `DjangoTable` over a view, a table joined with itself of which only one key is selected, and a full-text search on DuckDB by a very long `Numeric` key; each error says what to write.
 
-**Security:** four faults, each in one kind of app alone, and a line for your pages. No row of another user was shown; a cached total or list could be another user's in rare setups, and where the database itself decides who sees what, as said above.
+**Security:** seven faults, each in one kind of app alone, and a line for your pages. Rows of another user could be shown in one of them, `DjangoTable` over a view whose primary key repeats, and in a rare moment in two more. A cached total or list could be another user's in rare setups, and where the database itself decides who sees what, as said above.
 
 - **`DjangoTable` (medium; warned of, not yet repaired):** a column over a foreign key to a field with a `from_db_value`, such as a model's own key field, shows the value as it is stored, not as your field makes it, in every release since 1.4.0. An app that hides its ids that way shows them, and a client can filter by them. This release logs the WARNING `datatables_stored_key` with the column's name when such a table is built; the next minor release refuses it. **Your app is not concerned if no field that a foreign key refers to (a primary key, or the one that `to_field` names) has a `from_db_value`.** [What to do, in this release and in earlier ones](docs/django.md#a-foreign-key-to-a-key-that-django-converts).
 - **Cached totals and option lists (medium; repaired), in two rare setups.** A `total_cache` or an `options_cache` kept the count and the list of one user for the next, though the guide says that such a table keeps none. The rows were right. It keeps none now, and logs `datatables_cache_unused`. **Your app is not concerned without a cache, or with an engine from `create_engine()` and no SQL text of the second kind.**
@@ -34,6 +34,10 @@ orders.fetch_sync(params, session, cache_namespace=f'app:{user.tenant}')  # the 
 - **If you copied a page script from the guide or the examples, let it show text as text.** DataTables writes a cell as HTML, and the library sends a value as it is stored, so without a renderer a script that one user has stored runs in the browser of every other. An update of the package does not change your pages. The README's script was right.
   - Add `{ targets: '_all', render: DataTable.render.text() }` to the table's `columnDefs` (to the list that is there, where there is one). It was missing in [the user's error](docs/usage.md#show-a-users-error-on-the-page) (`#users`), [SearchPanes](docs/usage.md#searchpanes) (`#tickets`), [the page beside a graph](docs/usage.md#the-page) (`#documents`) and the six pages in `examples/`.
   - A `render` of your own replaces it. Of [a MongoDB column of several values](docs/usage.md#mongodb), write `render: (tags) => DataTable.util.escapeHtml(tags.join(', '))` in place of `tags.join(', ')`.
+
+- **`DjangoTable` over a view whose primary key repeats, with a `unique_key` of another column (high; refused now).** Where the QuerySet groups, as `annotate(Count('orders'))`, or holds SQL text of your own, as `extra(where=...)`, rows came back that the QuerySet leaves out, so possibly another user's. With a `full_text_search` rows came that do not match. All three raise `SchemaError` now. Declare the unique column as the model's primary key (`primary_key=True`) and take the `unique_key` out. **Your app is not concerned without a model with `managed = False`;** a plain QuerySet over such a view was right and works on.
+- **OpenSearch and Elasticsearch: the text of the nearest passage, `NestedVectors` (medium; repaired).** It is read in a search of its own, right after the one that finds the documents, and that search did not hold your `base_filter` and `scope`. A document that you withdraw from a user in the moment between, and store with a new text, was shown with the new text once. Every search of a request holds the limits now.
+- **`DjangoTable` with a database router that answers another database on each call (medium; repaired),** as one that picks a read replica by chance: a limit by a date or a text could be written for one database and sent to another. That is wrong only where the databases differ in their engine or time zone. The router is asked once for each request now.
 
 ### What you will notice
 
@@ -48,8 +52,14 @@ A page that was open during the upgrade shows the old entries until it is loaded
 
 **If your page saves its state (`stateSave`)** and a user had picked an entry of such an `Enum`, the saved name still filters the rows when the page is loaded after the upgrade, but its lists hold no entry of that name and show no pick. With SearchPanes and ColumnControl's list the filter then ends without a word once the user sorts or pages; SearchBuilder keeps it, in a condition that shows an empty value. Discard the saved states once, by a new version in the table's options, as `stateSaveParams: (settings, data) => { data.app = 2 }` with `stateLoadParams: (settings, data) => data.app === 2`.
 
+### Refused now, where it gave wrong rows
+
+- **A table joined with itself in a subquery that gives only one side's key** (`select(right.c.id, left.c.name)` over `left` and `right`): its rows repeat that key, so a full-text search showed rows that do not match. It is a `SchemaError` when the table is built. Declare a `unique_key`, of both sides' keys where no one column is unique.
+- **DuckDB: a full-text search over a `Numeric` key of more than 15 digits** could show another record, as the driver reads such a number through a float. It is a `TypeError` that names the way out: [the setting of the engine](docs/databases.md#duckdb-engine-passes-a-decimal-through-a-float-both-ways).
+
 ### Fixed
 
+- SQLite: where keys differ in capitals alone and the reference of the child table is declared `COLLATE NOCASE`, a row is shown with its own child's text. It could be the other key's.
 - SQL: a member of an `Enum` whose value is the empty text counts as empty, as it is shown.
 - **The order of the rows** by an `Enum` that stores names goes on by the stored name. [What to do](docs/databases.md#an-enum-is-shown-and-found-by-its-value-and-sorted-by-its-name).
 

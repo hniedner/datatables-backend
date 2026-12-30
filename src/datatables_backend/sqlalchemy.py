@@ -1141,7 +1141,8 @@ class SQLTable:
         child = self._child if child is None else child
         if child is None:
             return rows
-        return self._apart(rows).join(child.source, child.source.columns[child.parent_key] == self._tie_breakers[0])
+        # the row's key first: SQLite compares by the collation of the first
+        return self._apart(rows).join(child.source, self._tie_breakers[0] == child.source.columns[child.parent_key])
 
     def _drawn_key(self, dialect: Dialect) -> Expr:
         """The key column as a draw reads it and the page reads it back: as the driver reads it on SQLite, where the
