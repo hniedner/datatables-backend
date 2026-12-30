@@ -5,7 +5,6 @@ MongoDB. It owns the view ``dtb_test_every_runs`` on Django's in-memory SQLite d
 
 from collections.abc import Iterator
 from collections.abc import Mapping
-from decimal import Decimal
 from itertools import cycle
 import json
 import struct
@@ -233,31 +232,43 @@ def test_a_table_joined_with_itself_needs_the_key_of_each_side():
         assert SQLTable(of_one, [Column('id')]).fetch_sync(request('id'), connection).recordsTotal == 2
 
 
-@pytest.mark.parametrize('by', ['query_text', 'ranked'])
-def test_a_decimal_key_too_long_for_a_float_is_refused_on_duckdb(by: str):
+@pytest.mark.parametrize('asked', [{'query_text': 'target'}, {'ranked': [9007199254740993]}])
+@pytest.mark.parametrize(
+    ('url', 'digits', 'native', 'refused'),
+    [
+        ('duckdb:///:memory:', 20, False, True),
+        ('duckdb:///:memory:', 16, False, True),
+        ('duckdb:///:memory:', None, False, True),
+        ('duckdb:///:memory:', 15, False, False),
+        ('duckdb:///:memory:', 20, True, False),
+        ('sqlite://', 20, False, False),
+    ],
+)
+def test_a_decimal_key_too_long_for_a_float_is_refused_on_duckdb(
+    url: str, digits: int | None, *, native: bool, refused: bool, asked: dict[str, Any]
+):
     """PRD-F48, PRD-F50: duckdb-engine sends a decimal through a float, which holds 15 digits, so a longer key found the
-    row of its neighbour. Catches that, and a key refused that a float holds, or on an engine that keeps every digit."""
-    pytest.importorskip('duckdb_engine')
-    given: dict[str, Any] = {'query_text': 'target'} if by == 'query_text' else {'ranked': [Decimal(9007199254740993)]}
-    for digits, native in ((20, False), (15, False), (20, True)):
-        docs = Table(
-            'docs', MetaData(), SQLColumn('id', Numeric(digits, 0), primary_key=True), SQLColumn('title', String)
-        )
-        by_title = FullTextSearch(lambda words, docs=docs: (docs.c.title == words, func.length(docs.c.title)))
-        table = SQLTable(docs, [Column('title')], full_text_search=by_title)
-        engine = create_engine('duckdb:///:memory:')
-        if native:
-            engine.dialect.supports_native_decimal = True
-        high = 9007199254740993 if digits == 20 else 7
-        with engine.begin() as connection:
-            docs.create(connection)
-            connection.exec_driver_sql(f"INSERT INTO docs VALUES ({high - 1}, 'other'), ({high}, 'target')")  # noqa: S608
-            asking: dict[str, Any] = {'ranked': [high]} if 'ranked' in given else given
-            if digits == 20 and not native:
-                with pytest.raises(TypeError, match='supports_native_decimal'):
-                    table.fetch_sync(request('title'), connection, **asking)
-                continue
-            assert table.fetch_sync(request('title'), connection, **asking).data == [{'title': 'target'}]
+    row of its neighbour. Catches that, and a key refused that a float holds, on an engine that keeps every digit, or on
+    SQLite, where a key arrives whole."""
+    if url.startswith('duckdb'):
+        pytest.importorskip('duckdb_engine')
+    docs = Table('docs', MetaData(), SQLColumn('id', Numeric(digits, 0), primary_key=True), SQLColumn('title', String))
+    by_title = FullTextSearch(lambda words: (docs.c.title == words, func.length(docs.c.title)))
+    table = SQLTable(docs, [Column('title')], full_text_search=by_title)
+    engine = create_engine(url)
+    if native:
+        engine.dialect.supports_native_decimal = True
+    high = 7 if digits == 15 else 9007199254740993
+    if 'ranked' in asked:
+        asked = {'ranked': [high]}
+    with engine.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE docs (id DECIMAL(20, 0) PRIMARY KEY, title VARCHAR)')
+        connection.exec_driver_sql(f"INSERT INTO docs VALUES ({high - 1}, 'other'), ({high}, 'target')")  # noqa: S608
+        if refused:
+            with pytest.raises(TypeError, match='supports_native_decimal'):
+                table.fetch_sync(request('title'), connection, **asked)
+        else:
+            assert table.fetch_sync(request('title'), connection, **asked).data == [{'title': 'target'}]
 
 
 @pytest.fixture
