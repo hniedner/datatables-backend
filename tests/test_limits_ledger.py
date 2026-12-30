@@ -41,7 +41,7 @@ from sqlalchemy import text
 from sqlalchemy import true
 from sqlalchemy import type_coerce
 from sqlalchemy.exc import DatabaseError
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import StatementError
 from sqlalchemy.orm import aliased
 
 from datatables_backend import Column
@@ -443,7 +443,9 @@ def test_sql_text_that_asks_who_the_user_is_shares_nothing(ledger: Leg, seed: in
             right: dict[int, Any] = {}
             for u in (1, 2):
                 _become(connection, u)
-                with suppress(DBAPIError):  # not this database's SQL
+                with suppress(
+                    StatementError
+                ):  # not this database's SQL, or a sign that an old SQLAlchemy takes for a value
                     right[u] = connection.scalar(counted)
                 connection.rollback()
             if len(set(right.values())) < 2:
