@@ -28,7 +28,6 @@ from sqlalchemy import Integer
 from sqlalchemy import Numeric
 from sqlalchemy import SQLColumnExpression
 from sqlalchemy import String
-from sqlalchemy import Table
 from sqlalchemy import and_
 from sqlalchemy import asc
 from sqlalchemy import desc
@@ -101,6 +100,7 @@ from ._sqlalchemy.exact import incapable
 from ._sqlalchemy.exact import refuse_unanswered
 from ._sqlalchemy.inside import Probed
 from ._sqlalchemy.inside import called
+from ._sqlalchemy.inside import holds_no_null
 from ._sqlalchemy.inside import seen_inside
 from ._sqlalchemy.joined_limits import grouped
 from ._sqlalchemy.joined_limits import set_apart
@@ -1388,12 +1388,9 @@ class SQLTable:
     def _by(self, column: Expr, descending: bool, dialect: Dialect) -> Expr:
         """One term of the order (``_TERMS``). Where NULL goes is written only where it must be: not on a database that
         orders NULL lowest itself, and not for a column that holds none, since on PostgreSQL an index in the default
-        order does not serve an order that says where NULL goes. Only a column of a table, declared not nullable (a
-        primary key's are), is known to hold none: a join or a subquery can give NULL for any column, and so can an
-        expression."""
+        order does not serve an order that says where NULL goes (``holds_no_null``)."""
         order, nulls = _TERMS[descending]
-        never_null = isinstance(self._source, Table) and getattr(column, 'nullable', True) is False
-        if never_null or dialect.name in _NULL_IS_LOWEST:
+        if dialect.name in _NULL_IS_LOWEST or holds_no_null(self._source, column):
             return order(column)
         return nulls(order(column))
 

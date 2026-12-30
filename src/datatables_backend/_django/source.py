@@ -185,8 +185,27 @@ def selectable(
     sql, params = written(query, values.db)
     bound = [bindparam(f'{binds}{index}', value, type_=NullType()) for index, value in enumerate(params)]
     typed = [_typed(alias, query.annotations[alias], vector) for alias in query.annotations if alias.startswith('dtb_')]
-    origin = Origin(_leaves_out(query), stored, query.model._meta.db_table)
+    managed = cast('type[Model]', query.model._meta.concrete_model)._meta.managed
+    never_null = _never_null(query) if managed else frozenset[str]()
+    origin = Origin(_leaves_out(query), stored, query.model._meta.db_table, never_null)
     return _DjangoSQL(sql, bound, origin).columns(*typed).subquery(name)
+
+
+def _never_null(query: DjangoQuery) -> frozenset[str]:
+    """The aliases that read a field of the model's own table declared without ``null=True``. A field across a relation
+    can be NULL where the related row is missing. Not to be asked of an unmanaged model, whose view may give what the
+    model does not say."""
+    selected = ((alias, read) for alias, read in query.annotations.items() if alias.startswith('dtb_'))
+    return frozenset(alias for alias, read in selected if _is_filled(read, query.base_table))
+
+
+def _is_filled(read: object, table: str | None) -> bool:
+    if type(read) is not Col:  # a field's own, whose SQL may give NULL, included
+        return False
+    field, alias = (cast('object', getattr(read, name)) for name in ('target', 'alias'))
+    # Django writes no NOT NULL for a GeneratedField, whatever its `null` says
+    filled = not cast('Field[object, object]', field).null and not getattr(field, 'generated', False)
+    return alias == table and filled
 
 
 def _leaves_out(query: DjangoQuery) -> bool:

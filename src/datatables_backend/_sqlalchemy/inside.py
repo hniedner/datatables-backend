@@ -42,6 +42,8 @@ class Origin:
     stored: tuple[str, Expr, Expr] | None = None
     #: The name of the table whose rows it reads
     table: str = ''
+    #: The names of the source's columns that hold no NULL (PRD-O2)
+    never_null: frozenset[str] = frozenset()
 
 
 def seen_inside(
@@ -134,6 +136,16 @@ def _selected(element: object, column: Expr) -> Expr | None:
         return None
     inner = cast('Expr | None', cast('RowsSelect', element).selected_columns.get(_name(column)))
     return inner.element if isinstance(inner, Label) else inner
+
+
+def holds_no_null(source: FromClause, column: Expr) -> bool:
+    """Whether ``column`` of ``source`` is known to hold no NULL: one of a table, declared not nullable (a primary
+    key's are), or one that the maker of the source's SQL text names. A join or a subquery can give NULL for any
+    column, and so can an expression."""
+    if isinstance(source, Table):
+        return getattr(column, 'nullable', True) is False
+    origin = _origin(source)
+    return origin is not None and any(column is source.columns.get(name) for name in origin.never_null)
 
 
 def _origin(source: FromClause) -> Origin | None:

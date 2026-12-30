@@ -5,6 +5,10 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Changed
+
+- `DjangoTable` on PostgreSQL: a page sorted by a field of the model itself without `null=True`, or by the primary key, can be read from the field's index. The order said where empty values go, though such a field has none, and PostgreSQL then sorted the whole table for each page. With 200,000 rows and an index on the date, the first page took 11 ms in place of 49, and a search over eight columns 334 ms in place of 684. A QuerySet with SQL text or a `distinct('field')`, or filtered by a window function, is sorted as before. A field that can be NULL, a `GeneratedField`, one of a related or parent model, and any of a model with `managed = False` still need [an index of its own kind](docs/databases.md#an-index-in-the-default-order-does-not-serve-a-sort-on-a-column-that-can-hold-null).
+
 ## [2.8.4] - 2026-12-30
 
 A release of fixes: what a cell shows, what an option list holds and what a filter takes are one text now, on SQLAlchemy's `Enum` and on types of your own that show an enum or true and false.

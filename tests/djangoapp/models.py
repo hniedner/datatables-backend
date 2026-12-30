@@ -162,6 +162,40 @@ class TitledBook(Book):
         ordering = ('-title',)
 
 
+class Unfilled(models.Model):
+    """An unmanaged model over a view that gives NULL for a title the model declares filled."""
+
+    title = models.CharField(max_length=50)
+
+    objects: ClassVar[models.Manager['Unfilled']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_dj_unfilled'
+
+
+class UnfilledProxy(Unfilled):
+    """A proxy of it, which Django calls managed."""
+
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  # Django reads each model's own Meta
+        proxy = True
+
+
+class Reckoned(models.Model):
+    """A number and its double, which the database computes: Django writes no NOT NULL for it. Its table is created by
+    the test that reads it."""
+
+    n = models.IntegerField(null=True)
+    double: ClassVar[Any] = models.GeneratedField(
+        expression=models.F('n') * 2, output_field=models.IntegerField(), db_persist=True
+    )
+
+    objects: ClassVar[models.Manager['Reckoned']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_reckoned'
+
+
 class Placement(models.Model):
     """A book on a shelf: the `through` model of Book.shelves."""
 
