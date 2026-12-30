@@ -18,6 +18,13 @@ A release of fixes: what a cell shows, what an option list holds and what a filt
 | a table with row-level security, or a foreign table of PostgreSQL | counts on each request | a `cache_namespace` with the tenant or the user in it |
 | anything on SQL Server | most apps count on each request, as SQL Server does not show a user who may only read and write tables whether a table has a row policy | a `cache_namespace` as above, or, for tables without a policy, `GRANT VIEW DEFINITION TO your_app_user;` in the database |
 
+**On Oracle this is usual:** an app's user often reads the tables of another schema through synonyms, so its tables lose the cache though they are plain ones. Name whose data it is, in one of two ways, where you call `fetch` or `fetch_sync`:
+
+```python
+orders.fetch_sync(params, session, cache_namespace='app')  # every user sees the same rows
+orders.fetch_sync(params, session, cache_namespace=f'app:{user.tenant}')  # the database shows each tenant its own
+```
+
 The rows are right in every case; a request that counts again is slower on a large table. The log names each such table once, with the way back (`datatables_cache_unused`; [more](docs/usage.md#a-shared-total-cache)). **A `cache_namespace` of yours that is the same for all tenants still shares, if the database decides who sees what:** add the tenant to it. Where the tenant stands in your `scope` or `base_filter`, a cache was and is right.
 
 **Upgrade impact:** some lists show other entries and some filters find other rows, as the table says. No rows outside your `base_filter` or `scope` were or are shown.

@@ -113,6 +113,16 @@ see whether the view or the policy shows each user other rows, but you can:
   it asks for into the name, the tenant, as `cache_namespace=f'app:{tenant}'`, or the user. One name for all tenants would
   share one tenant's total and list values with the next, as the library does not ask the database under a name.
 
+The name goes into the call, `fetch` or `fetch_sync`:
+
+```python
+orders.fetch_sync(params, session, cache_namespace='app')  # every user sees the same rows
+orders.fetch_sync(params, session, cache_namespace=f'app:{user.tenant}')  # the database shows each tenant its own
+```
+
+On Oracle an app's user often reads the tables of another schema through synonyms: such a table needs the name too, or the
+schema in its model, `Table('orders', metadata, ..., schema='shop')`.
+
 How it knows: before it keeps the first total of a table, it asks the database's catalogue what each name in the SQL stands
 for, and again after five minutes, the time in which it may not yet notice a new policy. Where it keeps nothing, it logs
 the WARNING `datatables_cache_unused` once, with the name and the way back to a cache.
