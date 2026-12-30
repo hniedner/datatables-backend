@@ -336,6 +336,7 @@ def test_a_row_of_an_ordinary_model_needs_no_value_in_the_declared_key(django_co
 COMPUTED: dict[str, Any] = {
     'an expression': lambda models: {'made': models.F('id') + 10},
     'an annotation of another': lambda models: {'one': models.F('code'), 'made': functions().Lower('one')},
+    'another name of an annotation': lambda models: {'one': models.F('code'), 'made': models.F('one')},
     'an aggregate': lambda models: {'made': models.Max('id')},
 }
 
@@ -368,6 +369,19 @@ def test_a_computed_key_of_a_view_is_not_read_a_second_time(django_configured: N
         rows = managed.objects.filter(id=1)
         for right in (rows, rows.annotate(n=models.Count('id')), rows.extra(where=['1 = 1'])):
             assert [row['id'] for row in table.fetch_sync(request('id'), right).data] == [1]
+
+
+def test_a_query_text_beside_a_computed_key_goes_by_the_primary_key(django_configured: None):
+    """PRD-F50, PRD-J1: over an unmanaged model whose primary key is unique. Catches a table that cannot be built or
+    searched for its key."""
+    from django.db import models
+
+    model = _coded('SearchedCode', managed=False)
+    by_code = FullTextSearch(lambda words: (models.Q(code=words), models.Value(1)))
+    columns, made = [Column('id'), Column('made')], {'made': models.F('id') + 10}
+    table = django_table(model, columns, unique_key='made', annotations=made, full_text_search=by_code)
+    with _codes("'A'", "'B'"):
+        assert table.fetch_sync(request('id'), model.objects.all(), query_text='B').data == [{'id': 2, 'made': 12}]
 
 
 def test_a_proxy_is_read_as_the_model_it_stands_for(runs: Any):
