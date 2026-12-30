@@ -266,6 +266,14 @@ TABLES = {
 }
 #: What is no plain table, though it asks nobody
 NO_TABLES = {'a view': Case(PLAIN, (view(PLAIN),))}
+if ON == 'postgresql':  # of rows that a program writes, as a second server is not to be had here
+    _server = (
+        'CREATE EXTENSION IF NOT EXISTS file_fdw',
+        'CREATE SERVER dtb_test_seen_server FOREIGN DATA WRAPPER file_fdw',
+    )
+    _written = "OPTIONS (program 'printf \"1,1\\n2,2\\n3,2\\n\"', format 'csv')"
+    _foreign = f'CREATE FOREIGN TABLE {HELD} (id integer, tenant integer) SERVER dtb_test_seen_server {_written}'
+    NO_TABLES['a foreign table'] = Case(HELD, (*_server, _foreign))
 if POLICY:
     _held = (*rows(HELD), *POLICY)
     _invoker = 'WITH (security_invoker = true)' if ON == 'postgresql' else ''  # else its owner's rows, a superuser's
