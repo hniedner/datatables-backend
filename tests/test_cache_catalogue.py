@@ -400,12 +400,13 @@ async def test_a_table_of_another_database_keeps_nothing(db: Database, caplog: p
     """PRD-C15: SQL Server's catalogue tells of one database alone. Catches another's table taken for a plain one, by
     any way to name it, and one of this database, named in full, that keeps no cache."""
     here = quoted(str(make_url(URLS[0]).database))
-    for written, databases in (('master.dbo.spt_values', 1), ('master..spt_values', 1), (f'{here}.dbo.{ROWS}', 0)):
+    named_so = ('master.dbo.spt_values', 1), ('master..spt_values', 1), (f'{here}.dbo.{ROWS}', 0)
+    for number, (written, databases) in enumerate(named_so):
         caplog.clear()
         columns = 'number id, status tenant' if databases else 'id, tenant'
         some = "WHERE type = 'P' AND number < 3" if databases else ''
         asked = text(f'SELECT {columns} FROM {written} {some}').columns(id=Integer, tenant=Integer)  # noqa: S608
-        table = table_of(asked.subquery('written'))
+        table = table_of(asked.subquery(f'written_{number}'))  # a line in the log is told once for each name
         assert [(await db.ask(table))[0] for _ in 'ab'] == [3, 3]
         assert ['another database' in each for each in told(caplog)] == [True] * databases, told(caplog)
         assert (len(db.sent) == 1) == (not databases), db.sent
