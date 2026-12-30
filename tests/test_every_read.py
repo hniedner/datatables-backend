@@ -5,6 +5,7 @@ MongoDB. It owns the view ``dtb_test_every_runs`` on Django's in-memory SQLite d
 
 from collections.abc import Iterator
 from collections.abc import Mapping
+from contextlib import contextmanager
 from itertools import cycle
 import json
 import struct
@@ -274,22 +275,67 @@ def test_a_view_that_repeats_its_primary_key_is_read_by_the_declared_key(runs: A
         assert ([row['run'] for row in answer.data], answer.recordsTotal) == (['A', 'C'], 2), str(right.query)
 
 
+def _coded(name: str, *, managed: bool) -> Any:
+    """A model over the view ``dtb_test_every_codes``: a primary key, and a code."""
+    from django.db import models
+
+    meta = type('Meta', (), {'app_label': 'dtb_test_dj', 'managed': managed, 'db_table': 'dtb_test_every_codes'})
+    fields = {'id': models.IntegerField(primary_key=True), 'code': models.CharField(max_length=9, null=True)}
+    return type(name, (models.Model,), {'__module__': __name__, 'Meta': meta, **fields})
+
+
+@contextmanager
+def _codes(first: str, second: str, alias: str = 'default') -> Iterator[None]:
+    from django.db import connections
+
+    with connections[alias].cursor() as cursor:
+        cursor.execute('DROP VIEW IF EXISTS dtb_test_every_codes')
+        rows = f'SELECT 1 AS id, {first} AS code UNION ALL SELECT 2, {second}'
+        cursor.execute(f'CREATE VIEW dtb_test_every_codes AS {rows}')
+        yield
+        cursor.execute('DROP VIEW dtb_test_every_codes')
+
+
 def test_a_key_that_is_not_unique_leaves_the_primary_key_in_force(django_configured: None):
     """PRD-J1: an unmanaged model with a primary key that names one row, and a ``unique_key`` that by mistake does not.
     Catches a row that the QuerySet leaves out brought back by the value it shares."""
+    from django.db import models
+
+    model = _coded('EveryCode', managed=False)
+    table = django_table(model, [Column('id'), Column('code')], unique_key='code')
+    with _codes("'A'", "'A'"):
+        right = model.objects.filter(id=1).annotate(n=models.Count('code'))
+        assert [row['id'] for row in table.fetch_sync(request('id', 'code'), right).data] == [1]
+
+
+def test_a_row_of_an_ordinary_model_needs_no_value_in_the_declared_key(django_configured: None):
+    """PRD-J1: Django keeps the primary key of a managed model unique, so it alone chooses the rows. Catches a row
+    without a value in the ``unique_key`` left out where the QuerySet groups."""
     from django.db import connection
     from django.db import models
 
-    meta = type('Meta', (), {'app_label': 'dtb_test_dj', 'managed': False, 'db_table': 'dtb_test_every_codes'})
-    fields = {'id': models.IntegerField(primary_key=True), 'code': models.CharField(max_length=9)}
-    model: Any = type('EveryCode', (models.Model,), {'__module__': __name__, 'Meta': meta, **fields})
+    model = _coded('ManagedCode', managed=True)
     table = django_table(model, [Column('id'), Column('code')], unique_key='code')
     with connection.cursor() as cursor:
-        cursor.execute('DROP VIEW IF EXISTS dtb_test_every_codes')
-        cursor.execute("CREATE VIEW dtb_test_every_codes AS SELECT 1 AS id, 'A' AS code UNION ALL SELECT 2, 'A'")
-        right = model.objects.filter(id=1).annotate(n=models.Count('code'))
-        assert [row['id'] for row in table.fetch_sync(request('id', 'code'), right).data] == [1]
-        cursor.execute('DROP VIEW dtb_test_every_codes')
+        # a table: PostgreSQL groups by the primary key alone, as Django asks it to, only where it is declared
+        cursor.execute('CREATE TEMPORARY TABLE dtb_test_every_codes (id INTEGER PRIMARY KEY, code VARCHAR(9))')
+        cursor.execute("INSERT INTO dtb_test_every_codes VALUES (1, 'A'), (2, NULL)")
+        answer = table.fetch_sync(request('id', 'code'), model.objects.annotate(n=models.Count('id')))
+        assert sorted(row['id'] for row in answer.data) == [1, 2]
+        cursor.execute('DROP TABLE dtb_test_every_codes')
+
+
+def test_a_view_is_read_on_the_one_database_of_the_request(one_after_the_other: list[str]):
+    """PRD-J1: over an unmanaged model with a ``unique_key``. Catches the rows read by both keys written for another
+    database than that of the request."""
+    from django.db import models
+
+    model = _coded('RoutedCode', managed=False)
+    table = django_table(model, [Column('code')], unique_key='code')
+    with _codes("'A'", "'B'", IN_MEMORY[0]), _codes("'A'", "'B'", IN_MEMORY[1]):
+        one_after_the_other.clear()
+        answer = table.fetch_sync(request('code'), model.objects.annotate(n=models.Count('id')))
+        assert (len(one_after_the_other), len(answer.data)) == (1, 2)
 
 
 @pytest.mark.parametrize('key', ['a column', 'an annotation'])
