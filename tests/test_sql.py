@@ -416,10 +416,10 @@ def test_a_cached_total_that_answers_both_counts_carries_the_key(session: Sessio
     runs no count, yet its answer carries the table's counts, so the key, false. Catches a key tied to a count having
     run."""
     cached = bounded(2, total_cache=TotalCache(ttl=60))
-    cached.fetch_sync(request(*ALL), session)
+    cached.fetch_sync(request(*ALL), session, cache_namespace='app')
     sent: list[str] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
-    response = cached.fetch_sync(request(*ALL), session).to_dict()
+    response = cached.fetch_sync(request(*ALL), session, cache_namespace='app').to_dict()
     assert [text for text in sent if 'count(' in text.lower()] == []
     assert (response['recordsFiltered'], response.get(BOUNDED)) == (5, False)
 
@@ -465,11 +465,13 @@ async def test_fetch_sync_answers_on_the_session_an_async_sessions_run_sync_hand
         )
 
     params = item_request(searchPanes={'active': ['true']}, searchPanesLast='active', **CASCADE)
-    expected = cached().fetch_sync(params, session)
+    expected = cached().fetch_sync(params, session, cache_namespace='app')
     assert expected.searchPanes is not None
     table = cached()
     for _ in range(2):  # the second draw is served by the caches
-        assert await async_session.run_sync(lambda sync: table.fetch_sync(params, sync)) == expected
+        assert (
+            await async_session.run_sync(lambda sync: table.fetch_sync(params, sync, cache_namespace='app')) == expected
+        )
 
 
 async def test_an_async_connection_works_too(async_session: AsyncSession):
@@ -551,7 +553,7 @@ def test_a_session_that_binds_each_table_works_too(database: tuple[str, str]):
     engine = create_engine(database[0])
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60), options_cache=OptionsCache(ttl=60))
     with Session(binds={people: engine}) as bound:
-        assert ids(cached.fetch_sync(request(*ALL), bound)) == [1, 2, 3, 4, 5]
+        assert ids(cached.fetch_sync(request(*ALL), bound, cache_namespace='app')) == [1, 2, 3, 4, 5]
     engine.dispose()
 
 
@@ -559,7 +561,7 @@ async def test_an_async_session_that_binds_each_table_works_too(database: tuple[
     engine = async_engine(database[1])
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
     async with AsyncSession(binds={people: engine}) as bound:
-        assert ids(await cached.fetch(request(*ALL), bound)) == [1, 2, 3, 4, 5]
+        assert ids(await cached.fetch(request(*ALL), bound, cache_namespace='app')) == [1, 2, 3, 4, 5]
     await engine.dispose()
 
 
@@ -706,12 +708,12 @@ def test_sql_text_and_a_mapped_attribute_are_conditions_of_the_whole_answer(sess
     listed_team = [*COLUMNS[:-1], Column('team', orderable=False, options=True)]
     above_one = SQLTable(people, listed_team, base_filter=text('id > 1'), total_cache=cache)
     above_three = SQLTable(people, COLUMNS, base_filter=text('id > 3'), total_cache=cache)
-    found = above_one.fetch_sync(request(*ALL, search={'value': 'bob'}, **PANE_OPTIONS), session)
+    found = above_one.fetch_sync(request(*ALL, search={'value': 'bob'}, **PANE_OPTIONS), session, cache_namespace='app')
     assert (found.recordsTotal, found.recordsFiltered, ids(found)) == (4, 1, [2])
     assert listed(found)['team'] == [option('blue', 2), option('green'), option('red')]
-    assert above_three.fetch_sync(request(*ALL), session).recordsTotal == 2
-    assert above_one.fetch_sync(request(*ALL), session).recordsTotal == 4
-    scoped = table.fetch_sync(request(*ALL), session, scope=text('id > 3'))
+    assert above_three.fetch_sync(request(*ALL), session, cache_namespace='app').recordsTotal == 2
+    assert above_one.fetch_sync(request(*ALL), session, cache_namespace='app').recordsTotal == 4
+    scoped = table.fetch_sync(request(*ALL), session, scope=text('id > 3'), cache_namespace='app')
     assert (scoped.recordsTotal, scoped.recordsFiltered, ids(scoped)) == (2, 2, [4, 5])
 
     class Base(DeclarativeBase):
@@ -723,7 +725,7 @@ def test_sql_text_and_a_mapped_attribute_are_conditions_of_the_whole_answer(sess
         active: Mapped[bool] = mapped_column()
 
     mapped = SQLTable(Person.__table__, [Column('id')], base_filter=Person.active)
-    assert ids(mapped.fetch_sync(request('id'), session)) == [1, 4]
+    assert ids(mapped.fetch_sync(request('id'), session, cache_namespace='app')) == [1, 4]
 
 
 def test_row_hooks_shape_rows_and_add_row_id_and_data(session: Session):
@@ -793,19 +795,6 @@ def test_a_declared_column_the_source_lacks_fails_at_construction():
         SQLTable(people, [Column('id'), Column('nope')])
 
 
-def test_the_total_is_cached_until_the_ttl(session: Session):
-    """SPEC-C16.1: with a global search `red` (rows 1 and 3), so that the total is a count of its own (PRD-C8), a write
-    is not seen until `clear()`; the filtered count is always live."""
-    cache, params = TotalCache(ttl=60), request(*ALL, search={'value': 'red'})
-    cached = SQLTable(people, COLUMNS, total_cache=cache)
-    assert cached.fetch_sync(params, session).recordsTotal == 5
-    session.execute(people.insert(), EVE)  # a sixth row, `red` too
-    response = cached.fetch_sync(params, session)
-    assert (response.recordsTotal, response.recordsFiltered) == (5, 3)  # the cached total, the live filtered count
-    cache.clear()
-    assert cached.fetch_sync(params, session).recordsTotal == 6
-
-
 def _scoped_by_base_filter(team: str, cache: TotalCache) -> SQLTable:
     return SQLTable(people, [Column('id'), Column('name')], base_filter=people.c.team == team, total_cache=cache)
 
@@ -829,7 +818,9 @@ def test_two_scopes_that_differ_only_in_a_bound_value_never_share_a_total(
     """SPEC-C15.1, SPEC-C15.5, SPEC-C15.6: one cache, and the team `red` (rows 1 and 3) then `green` (row 4). A key
     that leaves out a bound value, of the base filter or of the source, shows `green` the total of `red`."""
     cache, params = TotalCache(ttl=60), request('id', 'name', search={'value': 'e'})
-    totals = [scoped(team, cache).fetch_sync(params, session).recordsTotal for team in ('red', 'green')]
+    totals = [
+        scoped(team, cache).fetch_sync(params, session, cache_namespace='app').recordsTotal for team in ('red', 'green')
+    ]
     assert totals == [2, 1]
 
 
@@ -837,18 +828,9 @@ async def test_the_async_fetch_keeps_two_scopes_apart_too(async_session: AsyncSe
     """SPEC-C15.5 through `fetch`, which reads and fills the cache in code of its own."""
     cache, params = TotalCache(ttl=60), request('id', 'name', search={'value': 'e'})
     totals = [
-        (await _scoped_in_a_subquery(team, cache).fetch(params, async_session)).recordsTotal
+        (await _scoped_in_a_subquery(team, cache).fetch(params, async_session, cache_namespace='app')).recordsTotal
         for team in ('red', 'green')
     ]
-    assert totals == [2, 1]
-
-
-def test_two_scopes_passed_to_fetch_never_share_a_total(session: Session):
-    """SPEC-C15.8: one table without a base filter and one cache, and the scopes `team = 'red'` (rows 1 and 3) then
-    `green` (row 4) on the same request. A key built from the table alone shows `green` the total of `red`."""
-    cache, params = TotalCache(ttl=60), request('id', 'name', search={'value': 'e'})
-    cached = SQLTable(people, [Column('id'), Column('name')], total_cache=cache)
-    totals = [cached.fetch_sync(params, session, scope=people.c.team == team).recordsTotal for team in ('red', 'green')]
     assert totals == [2, 1]
 
 
@@ -857,7 +839,7 @@ async def test_the_async_fetch_keeps_two_scopes_apart_too_when_they_are_passed_t
     cache, params = TotalCache(ttl=60), request('id', 'name', search={'value': 'e'})
     cached = SQLTable(people, [Column('id'), Column('name')], total_cache=cache)
     totals = [
-        (await cached.fetch(params, async_session, scope=people.c.team == team)).recordsTotal
+        (await cached.fetch(params, async_session, scope=people.c.team == team, cache_namespace='app')).recordsTotal
         for team in ('red', 'green')
     ]
     assert totals == [2, 1]
@@ -913,10 +895,10 @@ def test_a_base_filter_whose_bound_value_the_app_changes_is_counted_again(
     text, or of the values with the compiled SQL) answers the total of row 1 for the page of rows 1 and 2."""
     base_filter, widen = changed(1)
     cached = SQLTable(people, COLUMNS, base_filter=base_filter, total_cache=TotalCache(ttl=60))
-    first = cached.fetch_sync(request(*ALL), session)
+    first = cached.fetch_sync(request(*ALL), session, cache_namespace='app')
     assert (first.recordsTotal, first.recordsFiltered, ids(first)) == (1, 1, [1])
     widen()
-    second = cached.fetch_sync(request(*ALL), session)
+    second = cached.fetch_sync(request(*ALL), session, cache_namespace='app')
     assert (second.recordsTotal, second.recordsFiltered, ids(second)) == (2, 2, [1, 2])
 
 
@@ -928,12 +910,17 @@ def test_a_value_set_by_params_keys_each_scope_and_base_filter_apart(session: Se
     scope the first one's total, and refuses the base filter for a missing value."""
     scoped = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
     totals = [
-        scoped.fetch_sync(request(*ALL), session, scope=text('id <= :upto').bindparams(upto=0).params(upto=upto))
+        scoped.fetch_sync(
+            request(*ALL),
+            session,
+            scope=text('id <= :upto').bindparams(upto=0).params(upto=upto),
+            cache_namespace='app',
+        )
         for upto in (2, 4)
     ]
     assert [(answer.recordsTotal, len(ids(answer))) for answer in totals] == [(2, 2), (4, 4)]
     filtered = SQLTable(people, COLUMNS, base_filter=text('id <= :upto').params(upto=2), total_cache=TotalCache(ttl=60))
-    assert filtered.fetch_sync(request(*ALL), session).recordsTotal == 2
+    assert filtered.fetch_sync(request(*ALL), session, cache_namespace='app').recordsTotal == 2
 
 
 class _every_row(ColumnElement[bool]):  # noqa: N801
@@ -957,7 +944,7 @@ def _every_row_sql(element: _every_row, compiler: SQLCompiler, **kw: Any) -> str
 def test_a_base_filter_only_its_database_can_compile_works_with_a_cache(session: Session):
     """SPEC-C15.7: a cache key compiled for another dialect than the session's raises on every request."""
     cached = SQLTable(people, COLUMNS, base_filter=_every_row(), total_cache=TotalCache(ttl=60))
-    assert cached.fetch_sync(request(*ALL), session).recordsTotal == 5
+    assert cached.fetch_sync(request(*ALL), session, cache_namespace='app').recordsTotal == 5
 
 
 class _up_to(ColumnElement[bool]):  # noqa: N801
@@ -987,7 +974,10 @@ def test_two_scopes_only_their_database_can_compile_never_share_a_total(session:
     they hold, are counted apart. Catches a key written by SQLAlchemy's default dialect, which writes such a construct
     without its value: the second user is answered the first one's total."""
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
-    totals = [cached.fetch_sync(request(*ALL), session, scope=_up_to(highest)).recordsTotal for highest in (2, 4)]
+    totals = [
+        cached.fetch_sync(request(*ALL), session, scope=_up_to(highest), cache_namespace='app').recordsTotal
+        for highest in (2, 4)
+    ]
     assert totals == [2, 4]
 
 
@@ -1001,9 +991,9 @@ def test_a_store_that_is_no_total_cache_serves_the_second_draw_and_sees_only_dig
     store = Store()
     cached = SQLTable(people, COLUMNS, total_cache=store)
     scope = people.c.team != SCOPE_VALUE
-    assert cached.fetch_sync(request(*ALL), session, scope=scope).recordsTotal == 5
+    assert cached.fetch_sync(request(*ALL), session, scope=scope, cache_namespace='app').recordsTotal == 5
     session.execute(people.delete().where(people.c.id == 5))
-    assert cached.fetch_sync(request(*ALL), session, scope=scope).recordsTotal == 5
+    assert cached.fetch_sync(request(*ALL), session, scope=scope, cache_namespace='app').recordsTotal == 5
     assert store.keys
     assert all(re.fullmatch('[0-9a-f]{64}', key) for key in store.keys)
     assert not any(SCOPE_VALUE in key for key in store.keys)
@@ -1014,9 +1004,9 @@ async def test_an_async_store_serves_the_second_async_draw_and_sees_only_digests
     store = AsyncStore()
     cached = SQLTable(people, COLUMNS, total_cache=store)
     scope = people.c.team != SCOPE_VALUE
-    assert (await cached.fetch(request(*ALL), async_session, scope=scope)).recordsTotal == 5
+    assert (await cached.fetch(request(*ALL), async_session, scope=scope, cache_namespace='app')).recordsTotal == 5
     await async_session.execute(people.delete().where(people.c.id == 5))
-    assert (await cached.fetch(request(*ALL), async_session, scope=scope)).recordsTotal == 5
+    assert (await cached.fetch(request(*ALL), async_session, scope=scope, cache_namespace='app')).recordsTotal == 5
     assert store.keys
     assert all(re.fullmatch('[0-9a-f]{64}', key) for key in store.keys)
     assert not any(SCOPE_VALUE in key for key in store.keys)
@@ -1027,9 +1017,9 @@ async def test_a_store_whose_methods_return_awaitables_is_awaited_too(async_sess
     store = AwaitingStore()
     cached = SQLTable(people, COLUMNS, total_cache=store)
     scope = people.c.team != SCOPE_VALUE
-    assert (await cached.fetch(request(*ALL), async_session, scope=scope)).recordsTotal == 5
+    assert (await cached.fetch(request(*ALL), async_session, scope=scope, cache_namespace='app')).recordsTotal == 5
     await async_session.execute(people.delete().where(people.c.id == 5))
-    assert (await cached.fetch(request(*ALL), async_session, scope=scope)).recordsTotal == 5
+    assert (await cached.fetch(request(*ALL), async_session, scope=scope, cache_namespace='app')).recordsTotal == 5
     assert store.keys
     assert all(re.fullmatch('[0-9a-f]{64}', key) for key in store.keys)
     assert not any(SCOPE_VALUE in key for key in store.keys)
@@ -1038,17 +1028,17 @@ async def test_a_store_whose_methods_return_awaitables_is_awaited_too(async_sess
 def test_a_store_that_says_it_is_empty_is_used_all_the_same(session: Session):
     """SPEC-C18.3: a store is in use because it was given, not because it is truthy."""
     cached = SQLTable(people, COLUMNS, total_cache=EmptyStore())
-    assert cached.fetch_sync(request(*ALL), session).recordsTotal == 5
+    assert cached.fetch_sync(request(*ALL), session, cache_namespace='app').recordsTotal == 5
     session.execute(people.delete().where(people.c.id == 5))
-    assert cached.fetch_sync(request(*ALL), session).recordsTotal == 5
+    assert cached.fetch_sync(request(*ALL), session, cache_namespace='app').recordsTotal == 5
 
 
 async def test_the_async_fetch_uses_a_store_that_says_it_is_empty_too(async_session: AsyncSession):
     """SPEC-C18.3 through `fetch`, which reads and fills the store in code of its own."""
     cached = SQLTable(people, COLUMNS, total_cache=EmptyStore())
-    assert (await cached.fetch(request(*ALL), async_session)).recordsTotal == 5
+    assert (await cached.fetch(request(*ALL), async_session, cache_namespace='app')).recordsTotal == 5
     await async_session.execute(people.delete().where(people.c.id == 5))
-    assert (await cached.fetch(request(*ALL), async_session)).recordsTotal == 5
+    assert (await cached.fetch(request(*ALL), async_session, cache_namespace='app')).recordsTotal == 5
 
 
 def test_a_cached_total_is_read_and_not_written_again(session: Session):
@@ -1056,7 +1046,7 @@ def test_a_cached_total_is_read_and_not_written_again(session: Session):
     store = Store()
     cached = SQLTable(people, COLUMNS, total_cache=store)
     for _ in range(2):
-        cached.fetch_sync(request(*ALL), session)
+        cached.fetch_sync(request(*ALL), session, cache_namespace='app')
     assert store.puts == 1
 
 
@@ -1065,7 +1055,7 @@ async def test_the_async_fetch_reads_a_cached_total_and_does_not_write_it_again(
     store = AsyncStore()
     cached = SQLTable(people, COLUMNS, total_cache=store)
     for _ in range(2):
-        await cached.fetch(request(*ALL), async_session)
+        await cached.fetch(request(*ALL), async_session, cache_namespace='app')
     assert store.inner.puts == 1
 
 
@@ -1083,7 +1073,7 @@ def test_fetch_sync_with_a_store_returning_awaitables_raises(session: Session):
     """SPEC-C18.4: `get` returns an awaitable the sync path cannot use; it is an error, not a total."""
     cached = SQLTable(people, COLUMNS, total_cache=AwaitingStore())
     with pytest.raises(TypeError, match='call fetch'):
-        cached.fetch_sync(request(*ALL), session)
+        cached.fetch_sync(request(*ALL), session, cache_namespace='app')
 
 
 @pytest.mark.parametrize(
@@ -7697,10 +7687,10 @@ def lists_read(
     listen = lambda *args: sent.append(args[2])  # noqa: E731
     event.listen(session.get_bind(), 'before_cursor_execute', listen)
     try:
-        unlisted(table).fetch_sync(item_request(**body), session, scope=scope)
+        unlisted(table).fetch_sync(item_request(**body), session, scope=scope, cache_namespace='app')
         plain = [statement for statement in sent if 'dtb_test_people' in statement]
         sent.clear()
-        response = table.fetch_sync(item_request(**body, **modes), session, scope=scope)
+        response = table.fetch_sync(item_request(**body, **modes), session, scope=scope, cache_namespace='app')
     finally:
         event.remove(session.get_bind(), 'before_cursor_execute', listen)
     asked = [statement for statement in sent if 'dtb_test_people' in statement]
@@ -7721,10 +7711,10 @@ async def async_lists_read(
     listen = lambda *args: sent.append(args[2])  # noqa: E731
     event.listen(async_session.get_bind(), 'before_cursor_execute', listen)
     try:
-        await unlisted(table).fetch(item_request(**body), async_session, scope=scope)
+        await unlisted(table).fetch(item_request(**body), async_session, scope=scope, cache_namespace='app')
         plain = [statement for statement in sent if 'dtb_test_people' in statement]
         sent.clear()
-        response = await table.fetch(item_request(**body, **modes), async_session, scope=scope)
+        response = await table.fetch(item_request(**body, **modes), async_session, scope=scope, cache_namespace='app')
     finally:
         event.remove(async_session.get_bind(), 'before_cursor_execute', listen)
     asked = [statement for statement in sent if 'dtb_test_people' in statement]
@@ -7768,11 +7758,11 @@ def test_a_cached_option_list_is_read_again_after_the_ttl(session: Session):
     and one that is not cached at all (`teal` listed at once)."""
     table = item_table(options=('colour',), options_cache=OptionsCache(ttl=0.3))
     params = item_request(**PANE_OPTIONS)
-    first = listed(table.fetch_sync(params, session))['colour']
+    first = listed(table.fetch_sync(params, session, cache_namespace='app'))['colour']
     session.execute(people.insert(), [{'id': 15, 'team': 'teal', 'secret': 's'}])
-    assert listed(table.fetch_sync(params, session))['colour'] == first
+    assert listed(table.fetch_sync(params, session, cache_namespace='app'))['colour'] == first
     time.sleep(0.35)
-    assert listed(table.fetch_sync(params, session))['colour'] == [*first, option('teal')]
+    assert listed(table.fetch_sync(params, session, cache_namespace='app'))['colour'] == [*first, option('teal')]
 
 
 #: SPEC-R8.4's `colour` list where `price` is above 7, and above 8
@@ -7818,9 +7808,9 @@ def test_a_base_filter_whose_bound_value_the_app_changes_is_listed_again(
     base_filter, widen = changed(11)
     table = item_table(options=('colour',), base_filter=base_filter, options_cache=OptionsCache(ttl=60))
     params = item_request(**PANE_OPTIONS)
-    assert listed(table.fetch_sync(params, session))['colour'] == [option('red')]
+    assert listed(table.fetch_sync(params, session, cache_namespace='app'))['colour'] == [option('red')]
     widen()
-    second = table.fetch_sync(params, session)
+    second = table.fetch_sync(params, session, cache_namespace='app')
     assert item_ids(second) == [1, 2]  # the spec's rows 1 and 2, ids 11 and 12
     assert listed(second)['colour'] == [option('red'), option('reddish')]
 
@@ -7899,7 +7889,9 @@ def test_one_options_cache_keeps_a_columns_lists_of_two_declared_types_apart(tmp
     with Session(engine) as database_session:
         for source, declared in declarations:
             columns = [Column('id'), Column('n', type=declared, options=True)]
-            response = SQLTable(source, columns, options_cache=cache).fetch_sync(request('id', 'n'), database_session)
+            response = SQLTable(source, columns, options_cache=cache).fetch_sync(
+                request('id', 'n'), database_session, cache_namespace='app'
+            )
             lists.append([each['value'] for each in column_control(response)['n']])
     engine.dispose()
     assert lists == [['0', '1'], ['false', 'true']]
@@ -8668,12 +8660,12 @@ def test_a_refused_request_answers_column_controls_lists_from_the_options_cache_
     """SPEC-R8.20, PRD-C19: a refusal reads the lists as an answer does, so a list the options cache holds is not read
     again; a refusal that bypassed the cache would read every listed column on each mistake the user types."""
     table = item_table(options=('colour',), options_cache=OptionsCache(ttl=60))
-    first = table.fetch_sync(item_request(), session)
+    first = table.fetch_sync(item_request(), session, cache_namespace='app')
     sent: list[str] = []
     listen = lambda *args: sent.append(args[2])  # noqa: E731
     event.listen(session.get_bind(), 'before_cursor_execute', listen)
     try:
-        mistake = table.fetch_sync(item_request(searchPanes={'nope': ['x']}), session)
+        mistake = table.fetch_sync(item_request(searchPanes={'nope': ['x']}), session, cache_namespace='app')
     finally:
         event.remove(session.get_bind(), 'before_cursor_execute', listen)
     refused(mistake)
@@ -8688,7 +8680,7 @@ async def test_the_async_fetch_answers_a_refusals_column_control_lists_from_the_
     holds is not read again for a refusal."""
     await async_session.execute(people.insert(), ITEM_ROWS)
     table = item_table(options=('colour',), options_cache=OptionsCache(ttl=60))
-    first = await table.fetch(item_request(), async_session)
+    first = await table.fetch(item_request(), async_session, cache_namespace='app')
     sent: list[str] = []
 
     def listen(*args: Any) -> None:
@@ -8696,7 +8688,7 @@ async def test_the_async_fetch_answers_a_refusals_column_control_lists_from_the_
 
     event.listen(async_session.get_bind(), 'before_cursor_execute', listen)
     try:
-        mistake = await table.fetch(item_request(searchPanes={'nope': ['x']}), async_session)
+        mistake = await table.fetch(item_request(searchPanes={'nope': ['x']}), async_session, cache_namespace='app')
     finally:
         event.remove(async_session.get_bind(), 'before_cursor_execute', listen)
     refused(mistake)

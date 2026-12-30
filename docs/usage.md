@@ -10,7 +10,7 @@ Set a time limit on the database first. The library bounds how large a request i
 ([measured](databases.md#the-largest-request-takes-seconds-to-minutes-on-a-large-table)), and the library cancels nothing. Then put your app's sign-in on the route if you can, and in your proxy limit how many requests one user may send and the size of a body: DataTables sends a few KB for ten columns, so 64 KB leaves room.
 
 The limits below are 5 seconds for each statement. `fetch` then raises SQLAlchemy's `DBAPIError`: [a failure that is not the user's](#a-failure-that-is-not-the-users). A request sends a few statements (the page, its counts,
-two for each option list), so it can take several times as long. The limit does not count the time Python takes to write the statements: with 50 option lists, `cascade` and 16 words, a request of about 1 KB took Python 4 seconds. Declare `options=True` on the columns that need a list.
+two for each option list), so it can take several times as long. The limit does not count the time Python takes to write the statements: with 50 option lists, `cascade` and 16 words, a request of about 1 KB took Python 4 seconds; an `Enum` of hundreds of members that stores its names adds to it, as each member that a word matches is written out (20 such columns with 300 members each: 2.5 seconds for 12 words). Declare `options=True` on the columns that need a list.
 
 PostgreSQL, through psycopg or psycopg2:
 
@@ -104,6 +104,30 @@ The tests run the blocks above on each server they run on; the other lines were 
 
 ## A shared total cache
 
+**A cache works only where the call names whose data it is, by a `cache_namespace`.** All who are given one name share the
+totals and the option lists kept under it, in every process. The library cannot see whether the database shows two users the
+same rows, but you can. So without a name nothing is kept: the answers are right, and each request counts and lists again.
+
+**Put into the name all that decides what a user may see,** but for what stands in the table's `base_filter` or the call's
+`scope`, which the library knows: the tenant, the role or the user that a row policy or a view asks for, the `search_path` or
+the current database where it differs between requests, and which cluster it is, where your app has several.
+
+```python
+# right: the database shows each tenant its own rows, by a row policy or a view that reads the tenant
+orders.fetch_sync(params, session, cache_namespace=f'app:{user.tenant}')
+
+# right: every user may see the same rows, or the scope limits them
+orders.fetch_sync(params, session, cache_namespace='app', scope=orders_table.c.tenant == user.tenant)
+
+# WRONG where the database decides who sees what: the second tenant gets the total and the list values of the first
+orders.fetch_sync(params, session, cache_namespace='app')
+```
+
+- Take the name from what your server knows of the user, never from the request.
+- An empty or blank name raises `ValueError`, so that a tenant that is not known is no name for all: write
+  `cache_namespace=user.tenant`, not `f'app:{user.tenant}'`, where the tenant may be missing, as `None` keeps nothing.
+- Without a name the library logs the WARNING `datatables_cache_unused` once for each table.
+
 `recordsTotal` is a count of every row, the slowest part of a draw on a large table. A `TotalCache` keeps it for `ttl`
 seconds (300 by default) and is passed to a table as `total_cache=`:
 
@@ -115,37 +139,34 @@ users = SQLTable(users_table, columns, total_cache=cache)
 ```
 
 - A total can be up to `ttl` seconds old: nothing outside the process tells the cache about a write. Call
-  `cache.clear()` after a write that must show at once.
+  `cache.clear()` after a write that must show at once. A request that is counting at that moment can still store the
+  old total afterwards; it ends with the `ttl`, or with the next `clear()`. An option list does the same.
 - A request inside a transaction counts what that transaction sees. If it rolls back, its total and its option lists stay in the cache until the `ttl` ends: read tables outside a
   transaction that writes, or give such a view no cache.
 - When a request filters nothing beyond the base filter and the scope, its filtered count is its total (PRD-C8). On
   SQL the cached total then answers both and no count runs, so both are as old as the total. A request for all rows
   (`length` -1) counts each time, since its count decides whether every row is answered, and caches that count.
-- A total is kept under whose data it is and what the table sends, exactly. Whose data: the engine's pool on SQL
-  (which the engine's copies made by `execution_options()` share) or the client on OpenSearch and MongoDB, for as
-  long as it lives, so two engines or two client objects never share a total (even clients that compare equal, as
-  PyMongo's of one cluster do), nor do two processes. A client copied per request (Elasticsearch's
-  `client.options(...)`) is a new client each time and finds no total: keep the copy, or pass a `cache_namespace`. Where the copies sign in as different users and
-  the cluster shows each user other documents (document-level security), a namespace they share shares their totals and option
-  lists too: put the user in it. What is sent: on SQL the
+- A total is kept under your name for whose data it is and what the table sends, exactly: on SQL the
   dialect, the `schema_translate_map` the statements run under (read from the connection that runs them, a session's
   own included) and the count with every bound value, the request's scope included; on OpenSearch the index's name
   and the query; on MongoDB the database's and the collection's names and the query. A source the table recognises
   as neither a session nor a connection reads and keeps nothing in a cache.
 - **What is counted on each request, whatever the `cache_namespace`.** The library keeps nothing where two users' statements may be the same and their answers not, and logs the WARNING `datatables_cache_unused` once, with the table and what decided it:
-  - a session, a connection, an engine, a PyMongo database or a search client (or its transport) of any class of your own, around the driver's object or made from it, whatever it does. Pass the driver's own object to keep the cache. SQLAlchemy's sessions, also of a `sessionmaker()` or a `scoped_session()`, those of SQLModel and Flask-SQLAlchemy, and an engine that OpenTelemetry or Sentry traces keep it;
+  - a session, a connection, an engine, its pool, a PyMongo database or a search client (or its transport) of any class of your own, around the driver's object or made from it, whatever it does (of an `AsyncEngine`, the engine in it is asked). Pass the driver's own object to keep the cache. SQLAlchemy's sessions, also of a `sessionmaker()` or a `scoped_session()`, those of SQLModel and Flask-SQLAlchemy, and an engine that OpenTelemetry or Sentry traces keep it;
   - a session with a `do_orm_execute` listener, an engine with a `before_execute` one, a Django connection with an `execute_wrapper` or a method replaced on it;
   - in a limit: SQL text, a construct of your own, a `bindparam(callable_=...)`, a function or an operator that the library does not know to answer everybody alike. Write the limit with the user's value to keep the cache, `docs.c.tenant == user.tenant`;
-  - SQL that calls such a function or operator anywhere, names a variable of the session (`current_user`, `current_setting('app.tenant')`) or a table of the database's own, or holds a comment or a backslash. In a QuerySet, SQL text without these keeps its cache;
-  - a MongoDB limit that names `$$USER_ROLES`, under a `cache_namespace`;
+  - SQL that calls such a function or operator anywhere, names a variable of the session (`current_user`, `current_setting('app.tenant')`) or a table that the library knows as the database's own, or holds anything but words, numbers, quoted texts and names (with a space before the quote), brackets, commas, points and the known operators, as a comment, a backslash, a dollar quote or `E'...'`. In a QuerySet, SQL text without these keeps its cache;
+  - a MongoDB limit that names `$$USER_ROLES`;
   - an option list alone: of a column whose type is a class of yours that changes a value as it is read (`process_result_value`), or of a MongoDB database with a `TypeDecoder` or a `document_class` of your own.
-- **What you must not cache,** as the library cannot see it. Give such a table no cache, or each such scope a cache of its own:
-  - what the database session decides: row-level security, a role, a schema search path, a temporary table, a view that asks who the user is, a function written as a column (Oracle's `app_ctx.tenant`, PostgreSQL's `docs.visible` for `visible(docs)`) or one of yours with the name of a standard one (`position`). [databases.md](databases.md#a-shared-totalcache-cannot-tell-two-scopes-apart-that-the-session-sets) has the case;
-  - settings of the session that change an answer: its time zone, text search configuration, `pg_trgm.similarity_threshold` (the `%` operator) or Oracle's `NLS_DATE_FORMAT`, which `created::date`, `to_tsvector(body)` and `to_char(day)` follow. Where they differ between users, name them in the `cache_namespace`;
+- **What the library cannot see,** and what the name must therefore hold where it differs between users. Where you cannot name
+  it, give no name:
+  - what the database session decides: a role, a schema search path, a temporary table, a function written as a column (Oracle's `app_ctx.tenant`, PostgreSQL's `docs.visible` for `visible(docs)`) or one of yours with the name of a standard one (`position`, SQLite's `match` and `regexp`), an operator of yours with the sign of a standard one (`&&` on two texts) or a cast of yours whose function asks (`owner::seen`);
+  - what the database shows in place of a value, by who asks, as Oracle's Data Redaction and SQL Server's dynamic data masking do;
+  - settings of the session that change an answer: its time zone, text search configuration, `pg_trgm.similarity_threshold` (the `%` operator) or Oracle's `NLS_DATE_FORMAT`, which `created::date`, `to_tsvector(body)` and `to_char(day)` follow;
   - what is added below the statement: a `before_cursor_execute` or `do_execute` listener, an option that a listener sets for a copy of an engine, a dialect, a Django database backend or a search client's `connection_class`, `node_class` or serializer of your own, or a method replaced on a driver's class itself;
-  - one pool that reaches several databases: a `creator` that picks one for each request, or `sqlite://`, one in-memory database for each thread;
-  - OpenSearch's document-level security under one client or one `cache_namespace`.
-- **A `cache_namespace` names one data source.** On SQL the user, host, port and database of the engine's URL are in the key beside it, and on Django the alias, so two of them share nothing. No password or token is in a key. Only the URL is read: give two engines a namespace each that differ in their `connect_args`, their `creator`, an environment variable of the driver's or the directory of a relative SQLite path. **Processes share nothing**, and each engine keeps its own, where the URL names no database or one in memory, or adds more behind its `?` than plain settings as `sslmode`, `charset` or `driver`: with `options`, `odbc_connect`, `init_command` or a token. Write the database into the URL, `mssql+pyodbc://user:password@host/database?driver=...`, and settings into `connect_args`. On MongoDB and the search engines two clients under one namespace share: give each cluster a name of its own.
+  - one pool that reaches several databases: a `creator`, a `do_connect` listener or a replaced `connect` of the dialect that picks one for each request, or `sqlite://`, one in-memory database for each thread;
+  - document-level security of a search engine, the user a search client signs in as, or the one of a MongoDB client.
+- **Two databases under one name.** On SQL the user, host, port and database of the engine's URL are in the key beside it, and on Django the alias, so two of them share nothing. No password or token is in a key. Only the URL is read: give two engines a namespace each that differ in their `connect_args`, their `creator`, an environment variable of the driver's or the directory of a relative SQLite path. So too where an engine attaches another file for each tenant (`ATTACH ... AS crm` in a `connect` listener). **Processes share nothing**, and each engine keeps its own, where the URL names no database or one in memory, or adds more behind its `?` than plain settings as `sslmode`, `charset` or `driver`: with `options`, `odbc_connect`, `init_command` or a token. Write the database into the URL, `mssql+pyodbc://user:password@host/database?driver=...`, and settings into `connect_args`. On MongoDB and the search engines two clients under one namespace share: give each cluster a name of its own.
 - A bound value enters the key by an exact text: JSON, with a `Decimal`, a date or time, a `UUID`, bytes and an
   `Enum` member written with their type (MongoDB: the query's BSON). A value with no exact text (a set, a numpy array,
   any other object) keeps that request out of the cache: it is counted each time. A store is handed only a SHA-256
@@ -192,23 +213,16 @@ With the sync client (`redis.Redis`, and `Retry` from `redis.retry`), the same m
 
 - The key is an opaque string, a SHA-256 digest; keep it as it is. It may change between releases of this library,
   which gives a miss and never a wrong total.
-- Each process keys its totals by its own engines and clients, so a store that several processes share shares
-  nothing between them, and a store without expiry grows by each process's keys. To share, pass `fetch` and
-  `fetch_sync` a `cache_namespace`: your name for the data source, which replaces the engine or the client in the key.
-  Give each database, cluster, MongoDB deployment or tenant whose rows differ a name of its own, and take it from
-  your configuration, never from the request: two sources under one name share their totals and option lists.
-
-  ```python
-  users.fetch_sync(params, session, cache_namespace='crm-primary')
-  ```
+- The store is asked only where `fetch` or `fetch_sync` is given a [`cache_namespace`](#a-shared-total-cache). Processes under
+  one name share their totals, so give each cluster and MongoDB deployment a name of its own, as
+  `cache_namespace='crm-primary'`.
 
 - Under `fetch` a sync store runs inline and blocks the event loop on every draw, so give `fetch` an `AsyncTotalStore`.
 - An exception from the store propagates and the request fails (Redis is down, say). To count again instead, catch it
   inside the store and return `None` from `get`.
 - The protocol has no `clear`. An application that must show a write at once gives the table a store of its own and
   empties that store after the write.
-- The scope caveat above applies, and a store that several processes share widens it: rows scoped by session state
-  share a total across every process under one `cache_namespace`, so give each such scope a store of its own.
+- What the name must hold, as said above, matters more here: a name that is too short shares a total across every process.
 
 ## A bounded filtered count
 
@@ -500,7 +514,7 @@ people = MongoTable('people', [Column('name'), Column('tags', many=True)])
 - Only a string column of several values is in the global search; a number or a date one takes one value in a column
   search, matched by an element.
 - The row value is always a list, so DataTables can join it in the column's `render`, for example
-  `render: (tags) => tags.join(', ')`. Write the join in `render`, not in `data` (`data: 'tags[, ]'`): `data` is sent
+  `render: (tags) => DataTable.util.escapeHtml(tags.join(', '))`, as DataTables writes a cell as HTML. Write the join in `render`, not in `data` (`data: 'tags[, ]'`): `data` is sent
   as `columns[i][data]`, which the server reads as the column's name when `name` is empty (PRD-P15), and no column is
   declared `tags[, ]`; a `data` holding `[` or `]` is also refused as malformed in a SearchPanes request.
 - It is not sorted by (`orderable=True` raises `SchemaError`). Its option lists (`options=True`) have one entry per
@@ -586,7 +600,7 @@ cache = TotalCache()
 users = SQLTable(users_table, columns, total_cache=cache)  # built once, at module level
 
 
-response = await users.fetch(params, session, scope=users_table.c.owner_id == current_user.id)
+response = await users.fetch(params, session, scope=users_table.c.owner_id == current_user.id, cache_namespace='app')
 ```
 
 On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={'term': {'owner': user.id}})`, and
@@ -1924,6 +1938,7 @@ const table = new DataTable('#documents', {
   order: [],
   ajax: { url: '/documents/table', type: 'POST', submitAs: 'json', data: (request) => Object.assign(request, picked) },
   columns: [{ data: 'id' }, { data: 'title' }],
+  columnDefs: [{ targets: '_all', render: DataTable.render.text() }], // DataTables writes a cell as HTML otherwise
 });
 
 async function post(url, body) {
@@ -2318,6 +2333,7 @@ const table = new DataTable('#users', {
   processing: true,
   ajax: { url: '/users/table', type: 'POST' },
   columns: [{ data: 'id' }, { data: 'email' }, { data: 'team' }],
+  columnDefs: [{ targets: '_all', render: DataTable.render.text() }], // DataTables writes a cell as HTML otherwise
 });
 
 table.on('xhr', (e, settings, json) => {
@@ -2704,6 +2720,11 @@ A refused number then logs `{"event": "datatables_number_unreadable", "level": "
 
 ## SearchPanes
 
+**On the page, SearchPanes 3, the version for DataTables 3, needs a paid licence:** it belongs to
+[DataTables Plus](https://datatables.net/plus), and without a key it shows the badge "Evaluation Mode", which can cover
+the table's Next button. SearchPanes 2, for DataTables 2, is under the MIT licence. SearchBuilder and ColumnControl are
+free in both.
+
 Declare `options=True` on each column whose pane lists its values, and give the panes `show: true` on the page:
 
 ```python
@@ -2720,7 +2741,10 @@ new DataTable('#tickets', {
   ajax: { url: '/tickets/table', type: 'POST' },
   layout: { top1: 'searchPanes' },
   columns: [{ data: 'id' }, { data: 'title' }, { data: 'status' }, { data: 'priority' }],
-  columnDefs: [{ searchPanes: { show: true }, targets: [2, 3] }],
+  columnDefs: [
+    { searchPanes: { show: true }, targets: [2, 3] },
+    { targets: '_all', render: DataTable.render.text() }, // DataTables writes a cell as HTML otherwise
+  ],
 });
 ```
 
@@ -2775,10 +2799,11 @@ new DataTable('#tickets', {
 
   lists = OptionsCache(ttl=60)  # one instance for every table and request of the process
   tickets = SQLTable(ticket_table, columns, options_cache=lists)
+  tickets.fetch_sync(params, session, cache_namespace='app')  # without a name nothing is kept
   ```
 
-  A list is kept per column under its scope and base filter, as a total is (the caveats of
-  [the total cache](#a-shared-total-cache) apply: a session's state is not in the key). A cached list can be up to `ttl` old, listing a value no row holds any more or a count other than
+  A list is kept per column under its scope and base filter and the call's `cache_namespace`, which must hold
+  [all else that decides what a user may see](#a-shared-total-cache). A cached list can be up to `ttl` old, listing a value no row holds any more or a count other than
   the rows a selection finds; call `clear()` after a write that must show at once. A column over `max_options` is kept
   as such, so its WARNING is logged once per `ttl`. The cache holds the listed values in the process's memory, at
   most `max_values` of them (100,000 by default, about 15 MB for values of 40 characters), the oldest lists dropped

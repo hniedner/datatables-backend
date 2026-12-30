@@ -114,6 +114,19 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `docs/decisions/006-number-search-text.md`).
 - **Requirement:** PRD-F23.
 
+### A fraction on a `real` column is missed by an exact filter
+
+- **What you see:** 0.7 in a single precision column is stored as 0.699999988, and the table shows 0.7. The library
+  compares the column with the double precision 0.7, as the database does in plain SQL. So SearchBuilder's `= 0.7` and
+  a list of values find no row, `!= 0.7` finds that row, `>= 0.7` leaves it out, and nothing says so. A number that a
+  float holds exactly (1.5, 20) is found, and so is 0.7 by the search box and a column search, which compare the text.
+- **What to do:** where users filter by fractions, make the column `DOUBLE PRECISION` or `NUMERIC` in the database.
+  Declaring it so in the model alone changes nothing. Or build the table on a `select()` that casts it to the places
+  that your app shows: `cast(items.c.weight, Numeric(12, 2)).label('weight')`; no index then serves a filter on it. A
+  user can ask for a range around the number: `between` 0.69 and 0.71.
+- **How it is known:** `tests/test_shown_values.py`, on PostgreSQL, MySQL, MariaDB and SQL Server.
+- **Requirement:** PRD-F25.
+
 ### pgvector: the versions the library takes and the bounds it checks
 
 - **What you see:** a search by meaning runs on pgvector 0.8.0 or later. An older one has no iterative scan, so an
@@ -518,6 +531,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   double precision column keeps every digit. Declare the column double precision (`Float(53)`, `DOUBLE`) to see
   them.
 - **Example:** a `FLOAT` column holding 1234567: the column search `1234570` finds the row, and `1234567` does not.
+- **A fraction** in such a column, which SQLAlchemy's plain `Float` makes on MySQL and MariaDB, is not found by `=`:
+  [what to do](#a-fraction-on-a-real-column-is-missed-by-an-exact-filter).
 - **How it is known:** MEASURED 2026-11-23 on MySQL 8.4.13 (`docs/decisions/006-number-search-text.md`), and the
   same on MariaDB by CI's run of the test (2026-11-29); pinned by
   `tests/test_sql.py` (`test_a_number_as_the_table_shows_it_finds_its_row`), which CI's MySQL and MariaDB jobs run.
@@ -1091,7 +1106,10 @@ time and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the ru
 - **What you see:** duckdb-engine leaves SQLAlchemy's `supports_native_decimal` off, so a `Numeric` value goes through
   a float when it is written and when it is read: 12345678901234567.89 written to a `DECIMAL(20, 2)` is stored as
   12345678901234567.68, and a row holding it comes back in `data` as 12345678901234568. The library sends its own
-  search numbers as text cast to `DECIMAL`, so a search compares exactly either way. For exact rows, set
+  search numbers as text cast to `DECIMAL`, so a search compares exactly either way. A key is another matter: two
+  `Numeric` keys of more than 15 digits can come back as one number, and a full-text search or a search by meaning,
+  which reads the rows by their keys, can then show the row of the other. Store such a key as `BigInteger`, or leave
+  `asdecimal` on and use the setting below. For exact rows, set
   `engine.dialect.supports_native_decimal = True` right after `create_engine`, before the engine's first statement:
   set later, it changes nothing, as SQLAlchemy has cached the conversions (the tests set it on the dialect class).
   Reported upstream as [duckdb_engine#1411](https://github.com/Mause/duckdb_engine/issues/1411).
@@ -1695,7 +1713,9 @@ This is a fault of the database, with plain SQL too.
     takes both (with `None` answered before it, as in every such type);
   - **a type that shows words of its own and writes by truth,** as `yes` and `no` by `'Y' if value else 'N'`: it takes the text
     `no` for true, so `= no` finds the wrong rows, without an error;
-  - a type that stores an enum's **name:** a pick of the shown value is refused or fails. Use SQLAlchemy's `Enum` itself;
+  - a type that stores an enum's **name:** a pick of the shown value is refused, fails, or finds no row without an error, as with
+    `value.name if isinstance(value, Status) else value`. Write `return Status(value).name`, which takes the member and its
+    value, or use SQLAlchemy's `Enum` itself;
   - a type that gives a member whose value is `None` for a stored text: the lists get a second empty entry, and a pick of
     it finds the rows without a value;
   - a type around an `Enum` that shows true and false: it is given the text, not the boolean. So is one around a `Boolean`
@@ -1776,21 +1796,19 @@ This is a fault of the database, with plain SQL too.
 
 ### A shared `TotalCache` cannot tell two scopes apart that the session sets
 
-This is a limit of the library, not a rule of the databases: the cache keeps a total under whose data it is (the
-app's `cache_namespace`, else the engine's pool), the `schema_translate_map` and the count statement with its bound
-values, and it sees nothing else.
+The cache keeps a total under the `cache_namespace` of the call, the `schema_translate_map` and the count statement with its
+bound values, and nothing without a `cache_namespace` (PRD-C15).
 
-- **What you see:** two requests whose rows differ only by the state of their database session share one cached
-  `recordsTotal`, so one scope can be shown the total of another. That state is row-level security or `SET ROLE`
-  on PostgreSQL, a tenant per schema through `search_path`, and `USE` of
-  another database on MySQL or SQL Server. A scope written into the source, the base filter or the `scope` of `fetch`
-  is told apart, and one that asks the session in the SQL itself is not cached (`current_setting('app.tenant')`, `current_user`, a function of yours). Give each such scope a `TotalCache` of its own. An `OptionsCache` keeps its lists the same way
-  (PRD-C19), so it shares them across such scopes too, which shows one scope the values of another: give each such
-  scope an `OptionsCache` of its own as well.
-- **Example:** one engine, one `SQLTable` with a cache, and `SET ROLE` per request with a row-level security
-  policy: the second role is answered the first role's total until the TTL ends.
-- **How it is known:** read in the code (the key is built from the pool or namespace, the schema map and the compiled
-  count); not run on a server.
+- **What you see:** under one `cache_namespace` two requests whose rows differ only by another state of their database
+  session share one cached `recordsTotal`, so one user can be shown the total of another. That state is a tenant per schema
+  through `search_path`, `USE` of another database on MySQL or SQL Server, row-level security, `SET ROLE` with it, and a view
+  that asks who the user is. An `OptionsCache` keeps its lists the same way (PRD-C19). Put what the database asks for into
+  the name (`cache_namespace=f'app:{tenant}'`).
+- **Why the library does not find out by itself:** no database tells an app's user all of it. Oracle, MySQL and MariaDB hide
+  what stands behind a view that the user may read; SQL Server does not show a user who may only read a table that it has a
+  row policy; Oracle keeps its Data Redaction in `SYS.REDACTION_POLICIES`, which an app's user may not read (`ORA-00942`).
+- **How it is known:** MEASURED 2026-12-30 on PostgreSQL 18, MySQL 8.4, MariaDB 12.3, Oracle 23.26, SQLite and DuckDB;
+  `tests/test_cache_namespace.py` runs on every database.
 - **Requirement:** PRD-C15.
 
 ### A date stored as a number is read by the engine's own function
@@ -1829,6 +1847,9 @@ values, and it sees nothing else.
   document whose value is longer than 256 characters has no value in it. As a `unique_key` that document sorts as if
   it had none, with every other document that lacks one, and the tie-breaker no longer tells them apart.
   A key of a ranked list (PRD-F48) longer than the limit matches nothing either, as any exact match of the value does.
+  On any column of `text='text+keyword'`, the default for a mapping that the cluster made, a filter by "starts with" misses
+  such a row, and "does not start with" finds it, without an error (MEASURED 2026-12-30 on OpenSearch 3.10). "contains" and
+  the search box find it by whole words, and miss it by a part of a word.
 - **What to do:** declare the key `IndexColumn(..., text='keyword')` (a `keyword` field has no such limit by default),
   or use a number.
 - **How it is known:** documented, not run. OpenSearch's page on `ignore_above` says a string longer than the limit is
@@ -2183,16 +2204,15 @@ values, and it sees nothing else.
 
 ### A shared `TotalCache` cannot tell two users of one client apart
 
-This is a limit of the library, not of OpenSearch: the cache keeps a total under whose documents they are (the app's
-`cache_namespace`, else the client), the index's name and the query, and it sees nothing else.
+This is a limit of the library, not of OpenSearch: the cache keeps a total under the `cache_namespace` of the call, the
+index's name and the query, and it sees nothing else. Without a `cache_namespace` it keeps nothing.
 
 - **What you see:** two users whose documents differ by document-level security share one cached `recordsTotal`
-  when their requests go through one client, or through clients under one `cache_namespace`. Give each such user or
-  role a `TotalCache` of its own. An `OptionsCache` keys its lists the same way (PRD-C19), so it shares them too,
-  showing one user the values of another: give each its own as well.
-- **Example:** one `SearchTable` over `docs` with a cache, used with one client that switches its credentials per
-  request: the second user is answered the first user's total until the TTL ends.
-- **How it is known:** read in the code (the key is built from the namespace or client, the index name and the
+  when their requests are given one `cache_namespace`. Put the user or the role into it. An `OptionsCache` keys its lists the
+  same way (PRD-C19), so it would show one user the values of another.
+- **Example:** one `SearchTable` over `docs` with a cache and one name for all, used with one client that switches its
+  credentials per request: the second user is answered the first user's total until the TTL ends.
+- **How it is known:** read in the code (the key is built from the namespace, the index name and the
   query); not run on a server.
 - **Requirement:** PRD-C15.
 

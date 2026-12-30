@@ -180,6 +180,10 @@ mistake in its declaration, and when a request is answered for one in the QueryS
   - a field or annotation whose values Django converts in Python (a `JSONField`, a custom or encrypted field with
     `from_db_value`): the table's SQL does not run the converter, so annotate the field with a `Cast` to a plain type,
     or shape the value in `RowHooks`;
+  - a foreign key to a field with a `from_db_value` (a model's key, or the field that `to_field` names) is not refused in 2.8. **It shows the key as it is
+    stored, not as your field makes it,** so an app that hides its ids shows them there, and the table logs the WARNING
+    `datatables_stored_key` when it is built. [What to do](#a-foreign-key-to-a-key-that-django-converts). The next
+    minor release refuses it;
   - a field type the table has no SQL type for (`DurationField`, `BinaryField`): annotate it with a `Cast`;
   - an annotation across a many-valued relation that does not aggregate it (`F('tags__name')`, also inside an
     expression or beside an aggregate), which repeats rows even with `.distinct()`: aggregate it (`Count`, `ArrayAgg`,
@@ -192,6 +196,26 @@ mistake in its declaration, and when a request is answered for one in the QueryS
   - a QuerySet with SQL text or an aggregate whose own `annotate()` or `extra(select=...)` names a column `col1`, `col2` and so on, as Django does itself: give it another name;
   - a database other than SQLite, PostgreSQL, MySQL and MariaDB: answer the table from SQLAlchemy as below.
 
+### A foreign key to a key that Django converts
+
+A model may keep `7` as its key and show `h7919`, by a key field with a `from_db_value`. `Column('owner')` over a
+foreign key to it shows the 7, and a client can filter and sort by it. If your app hides the stored key, leave the
+column out, or shape it and close it to searches and sorts:
+
+```python
+orders = DjangoTable(
+    Order,
+    [Column('id'), Column('owner_key', searchable=False, orderable=False)],
+    annotations={'owner_key': Cast('owner', BigIntegerField())},
+    row_hooks=RowHooks(shape=lambda row: {**row, 'owner_key': hidden(row['owner_key'])}),
+)
+```
+
+Cast to the plain type that the key is stored as. `hidden` stands for your field's own conversion: it is given the
+stored value, and `None` where the foreign key is empty. A column of `nearest_child_columns` takes no annotation and
+no search or sort: shape it in `RowHooks`, or leave it out. If the stored key may be seen, as a ULID kept as text, the
+`Cast` alone says so: `Column('owner_key')` beside the annotation shows it, filters and sorts by it, and logs nothing.
+
 ## Limits
 
 - **The databases.** SQLite, PostgreSQL (through psycopg 3 or psycopg2, whichever Django uses), and MySQL and MariaDB
@@ -202,12 +226,25 @@ mistake in its declaration, and when a request is answered for one in the QueryS
   gives it aware; on PostgreSQL it is aware when `USE_TZ` is true.
 - **A QuerySet with an `order_by()` over a many-valued relation** is refused, as one that repeats rows, once Django has run it or written its SQL (`list(rows)`, `str(rows.query)`): pass `rows.order_by()`, as the request orders the rows.
 - **The primary key breaks ties.** Every order ends on the model's primary key, or on `unique_key`. A model whose
-  primary key is not unique in its rows (an unmanaged model over a view) is not supported: declare a `unique_key`
-  whose values are.
+  primary key is not unique in its rows (over a view) needs `managed = False` in its `Meta` and a `unique_key` that
+  names stored columns of the view, whose values together are unique. Such a table
+  tells its rows apart by both keys, also where the QuerySet groups or holds SQL text, and in a full-text search, which
+  needs a `unique_key` of one column. **Nothing checks what you declare:** where two rows of the view share both keys,
+  such a QuerySet can bring back the one that it leaves out, without an error, and a row with `NULL` in either key is
+  missing from it.
+- **A computed `unique_key` of an unmanaged model,** as an annotation by `Max('tags__id')` or `RowNumber()`, **and a
+  proxy of an unmanaged model with a `unique_key`** raise `SchemaError` for a QuerySet whose rows the table reads a second
+  time: one that groups, one that holds SQL text, one with `distinct('code')` (PostgreSQL), and one that is `distinct()`
+  over a many-valued relation where it filters on a window function or the table's annotations have one or aggregate. Give the view a stored column (an annotation by
+  a plain `F()` counts as one if it names a field, not another annotation), build the table on the model of the view
+  itself, or leave `unique_key` out where the primary key is unique. A full-text search beside a computed key goes by
+  the primary key alone, so it finds each row that shares it.
+- **One database for each request.** A database router is asked once in a request, and all its queries go to the
+  database that it names.
 - **The caches.** A `cache_namespace` names one database for each alias, so two aliases share nothing. While an `execute_wrapper` is on the connection nothing is kept in a cache, as it may add a condition to each statement. A shared `TotalCache` or `OptionsCache` tells two databases apart by the alias's settings (its
   engine, host, port, name, user and options; never its password). Processes share under a `cache_namespace` while its `OPTIONS` hold plain settings, as `sslmode`, `charset` or `isolation_level`; with another, as an `init_command`, which may hold a secret, and with a database in memory each process keeps its own. Where the same settings see other rows from one request to the next (a
-  schema search path or row-level-security variables set per request), give each such scope a cache of its own, as
-  [the usage guide](usage.md) says for `SQLTable`.
+  schema search path or row-level-security variables set per request), put that into the `cache_namespace`, as
+  [the usage guide](usage.md#a-shared-total-cache) says. Without a `cache_namespace` nothing is kept.
 
 ## Answering from SQLAlchemy instead
 

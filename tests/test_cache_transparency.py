@@ -108,9 +108,13 @@ def test_a_cache_answers_every_source_as_no_cache_does(database: tuple[Path, Eng
         for mapped in (False, True, False, True):
             params = request('id', 'name', 'team', **body)
             with _opened(SYNC_SOURCES[kind](engine, mapped)) as source:
-                expected = answer(plain.fetch_sync(params, source))
+                expected = answer(plain.fetch_sync(params, source, cache_namespace='app'))
             with _opened(SYNC_SOURCES[kind](engine, mapped)) as source:
-                assert answer(cached.fetch_sync(params, source)) == expected, (kind, mapped, body)
+                assert answer(cached.fetch_sync(params, source, cache_namespace='app')) == expected, (
+                    kind,
+                    mapped,
+                    body,
+                )
 
 
 class Base(DeclarativeBase):
@@ -144,10 +148,12 @@ def test_a_cache_follows_a_session_that_chooses_the_database_by_what_it_is_asked
     for body in REQUESTS:
         for mapped in (False, True):
             with Routed(info={'mapped': mapped}) as session:
-                response = cached.fetch_sync(request('id', 'name', 'team', **body), session)
+                response = cached.fetch_sync(request('id', 'name', 'team', **body), session, cache_namespace='app')
             with Session(tenants[mapped]) as session:
                 assert answer(response) == answer(
-                    SQLTable(people, COLUMNS).fetch_sync(request('id', 'name', 'team', **body), session)
+                    SQLTable(people, COLUMNS).fetch_sync(
+                        request('id', 'name', 'team', **body), session, cache_namespace='app'
+                    )
                 )
             totals.append(response.recordsTotal)
     assert totals == [5, 1, 5, 1]
@@ -165,7 +171,7 @@ def test_a_session_that_chooses_the_database_by_the_mapper_is_asked_with_it(data
 
     cached = SQLTable(select(Person).subquery(), [Column('id')], total_cache=TotalCache(ttl=60))
     with ByMapper() as session:
-        assert cached.fetch_sync(request('id'), session).recordsTotal == 5
+        assert cached.fetch_sync(request('id'), session, cache_namespace='app').recordsTotal == 5
 
 
 def _filled(path: Path, held: int) -> Any:
@@ -190,7 +196,9 @@ async def test_a_cache_follows_an_async_session_that_chooses_the_database(tmp_pa
     totals = []
     for tenant in ('one', 'two', 'one'):
         async with AsyncSession(sync_session_class=Routed, info={'tenant': tenant}) as session:
-            totals.append((await cached.fetch(request('id', search={'value': '1'}), session)).recordsTotal)
+            totals.append(
+                (await cached.fetch(request('id', search={'value': '1'}), session, cache_namespace='app')).recordsTotal
+            )
     for engine in engines.values():
         await engine.dispose()
     assert totals == [3, 2, 3]
@@ -236,9 +244,13 @@ async def test_a_cache_answers_every_async_source_as_no_cache_does(database: tup
         for mapped in (False, True, False, True):
             params = request('id', 'name', 'team', **body)
             async with _async_source(tmp_path, kind, mapped) as source:
-                expected = answer(await plain.fetch(params, source))
+                expected = answer(await plain.fetch(params, source, cache_namespace='app'))
             async with _async_source(tmp_path, kind, mapped) as source:
-                assert answer(await cached.fetch(params, source)) == expected, (kind, mapped, body)
+                assert answer(await cached.fetch(params, source, cache_namespace='app')) == expected, (
+                    kind,
+                    mapped,
+                    body,
+                )
 
 
 async def test_a_refused_request_leaves_an_async_sessions_transaction_as_no_cache_does(database: tuple[Path, Engine]):
@@ -277,7 +289,7 @@ def test_a_cache_is_read_through_every_source(database: tuple[Path, Engine], kin
     for _ in range(2):
         before = len(ran)
         with _opened(SYNC_SOURCES[kind](engine, False)) as source:
-            _ = cached.fetch_sync(SEARCHED, source)
+            _ = cached.fetch_sync(SEARCHED, source, cache_namespace='app')
         counts.append(len(ran) - before)
     assert counts[1] < counts[0], counts
 
@@ -292,6 +304,6 @@ async def test_a_cache_is_read_through_every_async_source(database: tuple[Path, 
     async with _async_source(tmp_path, kind, False, ran) as source:  # one engine: a key is of its pool
         for _ in range(2):
             before = len(ran)
-            _ = await cached.fetch(SEARCHED, source)
+            _ = await cached.fetch(SEARCHED, source, cache_namespace='app')
             counts.append(len(ran) - before)
     assert counts[1] < counts[0], counts

@@ -137,9 +137,10 @@ def row_fields(declared: Sequence[Column], vector_search: VectorSearch | None, n
     return found
 
 
-def fields_body(fields: RowFields, vector: Vector, hits: Sequence[Hit]) -> Query:
+def fields_body(fields: RowFields, vector: Vector, hits: Sequence[Hit], within: Query) -> Query:
     """The search of the row fields of the page's ``hits`` (#681): a ``script_score`` over those of the page's
-    documents that hold the vector field, scored by ``_script``, the query vector in ``params.q``; under nested
+    documents that hold the vector field and are still ``within`` the filters the page was read under (PRD-F31: one may
+    have been withdrawn and stored anew since), scored by ``_script``, the query vector in ``params.q``; under nested
     vectors a ``nested`` query of it over the nested objects with a vector, scored by the best, whose inner hit of
     size 1 reads the nested columns from ``_source`` (none without columns: the inner hits cost most of the search,
     MEASURED). No ``_source`` of the documents, and no total."""
@@ -148,7 +149,7 @@ def fields_body(fields: RowFields, vector: Vector, hits: Sequence[Hit]) -> Query
     has_vector: Query = {'exists': {'field': declaration.field}}
     page = _page_ids(hits)
     if vector.nested is None:
-        query: Query = {'script_score': {'query': {'bool': {'filter': [page, has_vector]}}, 'script': script}}
+        query: Query = {'script_score': {'query': {'bool': {'filter': [page, within, has_vector]}}, 'script': script}}
     else:
         nested: Query = {
             'path': vector.nested,
@@ -157,7 +158,7 @@ def fields_body(fields: RowFields, vector: Vector, hits: Sequence[Hit]) -> Query
         }
         if fields.columns:
             nested['inner_hits'] = {'size': 1, '_source': {'includes': [column.source for column in fields.columns]}}
-        query = {'bool': {'filter': [page], 'must': [{'nested': nested}]}}
+        query = {'bool': {'filter': [page, within], 'must': [{'nested': nested}]}}
     return {'size': len(hits), 'query': query, '_source': False, 'track_total_hits': False}
 
 

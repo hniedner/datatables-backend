@@ -47,6 +47,7 @@ from sqlalchemy import Connection
 from sqlalchemy import Date
 from sqlalchemy import DateTime
 from sqlalchemy import Engine
+from sqlalchemy import Enum
 from sqlalchemy import Enum as SQLEnum
 from sqlalchemy import Float
 from sqlalchemy import ForeignKey
@@ -107,7 +108,9 @@ from sqlalchemy.orm import with_loader_criteria
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.functions import FunctionElement
+from sqlalchemy.sql.visitors import InternalTraversal
 from sqlalchemy.types import ARRAY
+from sqlalchemy.types import NullType
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import UserDefinedType
 from sqlalchemy.util import immutabledict
@@ -283,6 +286,7 @@ class Databases:
 
     async def answer(self, entry: str, table: SQLTable, params: DTParams, **options: Any) -> DTResponse:
         """``params`` answered through ``entry``, `fetch_sync` or `fetch`."""
+        options = {'cache_namespace': 'app', **options}
         if entry == 'fetch_sync':
             return table.fetch_sync(params, self.session, **options)
         return await table.fetch(params, self.async_session, **options)
@@ -1582,12 +1586,12 @@ def _on_sqlite(_element: OnSQLite, _compiler: Any, **_kw: Any) -> str:
 
 def test_a_construct_for_one_database_is_written_for_it(db: Databases):
     """PRD-F31: catches the check of a statement without a cache key asking for another database's SQL."""
-    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=OnSQLite())) == [2]
+    assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=OnSQLite(), cache_namespace='app')) == [2]
     store = Store()  # and in a source, whose total a cache keeps
     table = table_of(select(people).where(OnSQLite()).subquery(), total_cache=store)
     for _ in range(2):
         searched = request('id', column_search={'id': {'value': '2'}})
-        assert table.fetch_sync(searched, db.session).recordsTotal == 1
+        assert table.fetch_sync(searched, db.session, cache_namespace='app').recordsTotal == 1
     assert store.puts == 1
 
 
@@ -2375,7 +2379,9 @@ def test_a_limit_through_a_mapped_class_keeps_its_total(db: Databases, limit: An
     store = Store()
     table = table_of(people, total_cache=store)
     for _ in range(2):
-        table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session, scope=limit)
+        table.fetch_sync(
+            request('id', column_search={'id': {'value': '1'}}), db.session, scope=limit, cache_namespace='app'
+        )
     assert store.puts == 1
 
 
@@ -2636,6 +2642,38 @@ def test_a_value_by_params_is_refused_where_sqlalchemy_does_not_tell_of_it(
     assert 'this version of SQLAlchemy does not tell' in str(outcome)
 
 
+class TwoTexts(ColumnElement[bool]):
+    """A construct of the app's own that writes two conditions by the compiler's own method."""
+
+    type = Boolean()
+    inherit_cache = True
+    _traverse_internals: ClassVar[Any] = [
+        ('first', InternalTraversal.dp_clauseelement),
+        ('second', InternalTraversal.dp_clauseelement),
+    ]
+
+    def __init__(self, first: Any, second: Any) -> None:
+        self.first = first
+        self.second = second
+
+    def get_children(self, **_kw: Any) -> Any:
+        return ()
+
+
+@compiles(TwoTexts)
+def _two_texts(element: TwoTexts, compiler: Any, **kw: Any) -> str:
+    return f'({compiler.visit_textclause(element.first, **kw)} AND {compiler.visit_textclause(element.second, **kw)})'
+
+
+@pytest.mark.skipif(OLD, reason='SQLAlchemy 2.0 gives the value to the element alone')
+def test_a_value_by_params_counts_for_its_own_part_of_a_construct_alone(db: Databases):
+    """PRD-F31: one name in two parts of a construct, of which one has a `.params()`. Catches that value taken for the
+    other part's too, and the limit answered with it."""
+    limit = TwoTexts(text('people.id >= :low').params(low=2), text('people.id >= :low').bindparams(low=3))
+    with pytest.raises(SchemaError, match='"low"'):
+        table_of(people).fetch_sync(request('id'), db.session, scope=limit)
+
+
 def test_a_value_by_params_for_a_name_sqlalchemy_made_is_refused_at_its_own_place(db: Databases):
     """PRD-F31: `tenant_1` is the first value of the statement, `tenant_2` the next. Catches a limit that means `THEIRS`
     alone, by its own `.params()`, and beside another limit the value written in it."""
@@ -2757,7 +2795,7 @@ def test_a_later_user_is_not_shown_the_first_ones_rows(db: Databases):
         for user, kept in ((USER, [1]), (ANOTHER, [2, 3, 4]), (USER, [1]), (ANOTHER, [2, 3, 4])):
             theirs = aliased(Profile, select(Profile).where(Profile.user == user).subquery())
             scope = people.c.id.in_(select(Person.id).join(theirs, theirs.person_id == Person.id))
-            answer = table.fetch_sync(request('id'), db.session, scope=scope)
+            answer = table.fetch_sync(request('id'), db.session, scope=scope, cache_namespace='app')
             assert (ids(answer), answer.recordsTotal) == (kept, len(kept))
 
 
@@ -2810,6 +2848,35 @@ def test_an_orm_option_in_a_limits_subquery_is_ignored_as_sqlalchemy_does(db: Da
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == db.paired(people, limit)
 
 
+def test_a_name_that_an_unused_orm_option_gives_another_value_is_refused(db: Databases):
+    """PRD-F31: SQLAlchemy sends one value for a name, also where the other stands in an option for a class that the
+    statement does not read, and so in none of its SQL. Catches the row of the other value shown."""
+    unused = with_loader_criteria(Profile, Profile.user == bindparam('who', 2))
+    source = select(Person).where(Person.id == bindparam('who', 1)).options(unused).subquery('mine')
+    with pytest.raises(SchemaError, match='Two values of the limits and the source are named "who"'):
+        table_of(source).fetch_sync(request('id'), db.session)
+
+
+def test_one_value_without_a_type_beside_two_enums_is_answered(db: Databases):
+    """PRD-F31: SQLAlchemy sends one `literal()` to each column by that column's type. Catches it refused, as a name with
+    two values is."""
+
+    class State(enum.Enum):
+        OPEN = 'o'
+        SHUT = 's'
+
+    by_value = Enum(State, values_callable=lambda kind: [each.value for each in kind])
+    held = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True),
+                 SQLColumn('n', Enum(State)), SQLColumn('o', by_value))  # fmt: skip
+    held.create(db.session.connection())
+    rows = (State.OPEN, State.SHUT), (State.SHUT, State.OPEN), (State.SHUT, State.SHUT)
+    db.session.execute(held.insert(), [{'id': key, 'n': n, 'o': o} for key, (n, o) in enumerate(rows, 1)])
+    opened = literal(State.OPEN, NullType())
+    limit = and_(or_(held.c.n == opened, held.c.o == opened), held.c.id >= bindparam('low', 2))
+    answer = SQLTable(held, [Column('id')]).fetch_sync(request('id'), db.session, scope=limit)
+    assert ids(answer) == list(db.session.scalars(select(held.c.id).where(limit))) == [2]
+
+
 @pytest.mark.parametrize('place', ['source', 'scope', 'base_filter'])
 def test_an_orm_option_beside_a_value_by_params_is_answered(db: Databases, place: str):
     """PRD-F31: a `select()` with `with_loader_criteria()` and a `.params()`, which works with SQLAlchemy alone. Catches
@@ -2852,7 +2919,7 @@ def test_a_fetch_changes_no_type_of_the_apps(db: Databases):
         return func.lower(names.c.name, type_=names.c.name.type) != 'ANN'
 
     table = SQLTable(names, [Column('id'), Column('name', options=True)], total_cache=TotalCache(60))
-    shown = table.fetch_sync(request('id', 'name'), db.session, scope=limit())
+    shown = table.fetch_sync(request('id', 'name'), db.session, scope=limit(), cache_namespace='app')
     assert ids(shown) == list(db.session.scalars(select(names.c.id).where(limit()))) == [2, 3, 4]
 
 
@@ -2891,6 +2958,16 @@ def test_a_table_one_limit_joins_is_read_under_the_other_beside_child_texts(db: 
         table, scope = _read_beside_notes(user, both, turned=turned)
         with pytest.raises(SchemaError, match='A limit joins profiles, teams to the source'):
             table.fetch_sync(request('id'), db.session, scope=scope, query_text='kiwi')
+
+
+def test_a_lateral_that_a_limit_joins_is_refused_beside_child_texts(db: Databases):
+    """PRD-F31, PRD-F50: a `lateral()` may read the note that the library joins, as a subquery may. Catches it answered as a
+    table that a limit only compares."""
+    first = select(profiles.c.word).where(profiles.c.person_id == people.c.id).limit(1).lateral('first')
+    found = words_search(lambda words: (notes.c.body.contains(words), func.length(notes.c.body)))
+    table = table_of(people, full_text_search=found, child_text=ChildText(notes, 'person_id'))
+    with pytest.raises(SchemaError, match='A limit joins first to the source'):
+        table.fetch_sync(request('id'), db.session, scope=first.c.word == people.c.name, query_text='kiwi')
 
 
 @pytest.mark.parametrize('sql', ['tenant = 1) OR (active', "name = ')' AND id = 1) OR (id = 2", '1 = 1) -- ('])
@@ -2951,6 +3028,7 @@ async def test_a_type_of_the_apps_is_asked_for_the_connected_database_alone(
     options: dict[str, Any] = {'base_filter': limit} if kind == 'text in the base filter' else {}
     table = SQLTable(names, [Column('id'), Column('name', options=True)], total_cache=TotalCache(60), **options)
     beside: dict[str, Any] = {'ranked': ['bob', 'ann']} if kind == 'the key' else {}
+    beside['cache_namespace'] = 'app'
     if not options:
         beside['scope'] = limit
     if entry == 'fetch_sync':
@@ -3114,7 +3192,9 @@ def test_a_value_of_a_callable_in_a_joined_subquery_is_asked_for(paged: VecEngin
         for value in (_named(1), bindparam('lvl', callable_=lambda: asks[0], type_=Integer)):
             read = select(pages.c.reader_id).where(or_(value.is_(None), pages.c.id == value)).subquery()
             for asks[0], kept in ((1, [2]), (2, [1])) if value.callable else ((1, [2]),):
-                answer = table.fetch_sync(request('id'), session, scope=read.c.reader_id == readers.c.id)
+                answer = table.fetch_sync(
+                    request('id'), session, scope=read.c.reader_id == readers.c.id, cache_namespace='app'
+                )
                 assert (ids(answer), answer.recordsTotal) == (kept, 1)
 
 
@@ -3163,7 +3243,7 @@ def test_two_columns_whose_names_the_driver_takes_for_one(db: Databases):
     for org, kept in ((1, [3]), (2, [2])):
         search = request('id', 'org_id', column_search={'org_id': {'value': '2'}})
         try:
-            answer = table.fetch_sync(search, db.session, scope=owned.c['org.id'] == org)
+            answer = table.fetch_sync(search, db.session, scope=owned.c['org.id'] == org, cache_namespace='app')
         except SchemaError as refused:
             assert 'both sent as' in str(refused)
         else:
@@ -3181,7 +3261,7 @@ def test_two_limits_whose_names_the_driver_takes_for_one(db: Databases, named: b
     values = (bindparam('org.id', 1), bindparam('org_id', 2)) if named else (1, 2)
     table = SQLTable(owned, [Column('id')], total_cache=TotalCache(60), base_filter=owned.c['org.id'] == values[0])
     try:
-        answer = table.fetch_sync(request('id'), db.session, scope=owned.c.org_id == values[1])
+        answer = table.fetch_sync(request('id'), db.session, scope=owned.c.org_id == values[1], cache_namespace='app')
     except SchemaError as refused:
         assert 'both sent as' in str(refused)
     else:
@@ -3206,7 +3286,7 @@ def test_a_list_and_a_value_whose_names_the_driver_takes_for_one(db: Databases):
         table = SQLTable(owned, [Column('id')], base_filter=one, total_cache=TotalCache(60))
         for asked, scope in ((table, other), (SQLTable(owned, [Column('id')]), and_(one, other))):
             try:
-                answer = asked.fetch_sync(request('id'), db.session, scope=scope)
+                answer = asked.fetch_sync(request('id'), db.session, scope=scope, cache_namespace='app')
             except SchemaError as refused:
                 assert 'both sent as' in str(refused)
             else:
@@ -3313,7 +3393,7 @@ def test_columns_whose_names_collide_are_answered_as_columns_whose_names_do_not(
             shown = [Column('id'), *(Column(name, options=True, fold_case=False) for name in names)]
             table = SQLTable(source, shown, total_cache=TotalCache(60), options_cache=OptionsCache(60))
             params = request('id', *names, **ASKED_OF[asked](names[chosen]))
-            answer = table.fetch_sync(params, db.session, scope=limit)
+            answer = table.fetch_sync(params, db.session, scope=limit, cache_namespace='app')
             assert answer.error is None
             assert {row[names[limited]] for row in answer.data} <= {'x'}
             told = repr(
@@ -3434,9 +3514,34 @@ def test_a_list_of_two_types_over_one_column_is_kept_apart(db: Databases):
     for kind in (Integer(), Boolean()):
         typed = Table('people', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('active', kind))
         table = SQLTable(typed, [Column('id'), Column('active', options=True)], options_cache=cache)
-        answer = table.fetch_sync(request('id', 'active'), db.session)
+        answer = table.fetch_sync(request('id', 'active'), db.session, cache_namespace='app')
         shown.append([repr(one.value) for one in (answer.columnControl or {})['active']])
     assert shown[0] != shown[1]
+
+
+class ShownToOne(TypeDecorator[str]):
+    """A text that the SQL shows to one user alone."""
+
+    impl = String
+    cache_ok = False
+    shown_to: ClassVar[list[str]] = ['boss']
+
+    def column_expression(self, column: Any) -> Any:
+        return case((literal(self.shown_to[0]) == 'boss', column), else_='***')
+
+
+def test_a_list_that_a_type_of_the_apps_masks_in_its_sql_is_kept_for_each_user(db: Databases, monkeypatch: Any):
+    """PRD-C15, PRD-C19: only the statement that reads the values holds what the type writes around the column, not the one
+    that counts them. Catches one user's unmasked list shown to the next."""
+    masked = Table('people', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('name', ShownToOne))
+    table = SQLTable(masked, [Column('id'), Column('name', options=True)], options_cache=OptionsCache(60))
+    shown = []
+    for user in ('boss', 'eve', 'boss'):
+        monkeypatch.setattr(ShownToOne, 'shown_to', [user])
+        answer = table.fetch_sync(request('id', 'name'), db.session, cache_namespace='app')
+        shown.append({one.value for one in (answer.columnControl or {})['name']})
+    assert '***' not in shown[0]
+    assert (shown[1], shown[2]) == ({'***'}, shown[0])
 
 
 @pytest.mark.parametrize('awaited', [False, True], ids=['sync', 'async'])
@@ -3615,7 +3720,7 @@ def test_a_list_that_a_type_of_sqlmodels_own_reads_is_kept(
     typed = Table('people', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('name', auto_string()))
     table = SQLTable(typed, [Column('id'), Column('name', options=True)], options_cache=OptionsCache(60))
     for _ in range(2):
-        table.fetch_sync(request('id', 'name'), db.session)
+        table.fetch_sync(request('id', 'name'), db.session, cache_namespace='app')
     assert [record.__dict__['asked'] for record in caplog.records if 'asked' in record.__dict__] == []
 
 
@@ -3773,7 +3878,9 @@ def test_a_session_inside_a_class_of_the_apps_shares_no_cache_entry(db: Database
     table = SQLTable(select(Person).subquery(), [Column('id')], total_cache=TotalCache(60))
     totals = []
     for asking[0] in (1, 3):
-        totals.append(table.fetch_sync(request('id'), typing_cast('Any', Around(db.session))).recordsTotal)
+        totals.append(
+            table.fetch_sync(request('id'), typing_cast('Any', Around(db.session)), cache_namespace='app').recordsTotal
+        )
     assert totals == [1, 3]
 
 
@@ -4017,7 +4124,85 @@ def test_a_filter_of_many_forms_keeps_its_total(db: Databases, limit: Any):
     store = Store()
     table = table_of(people, base_filter=limit, total_cache=store)
     for _ in range(2):
-        table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session)
+        table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session, cache_namespace='app')
+    assert store.puts == 1
+
+
+ASKS = {'now': 'a'}
+TENANTS: dict[str, Engine] = {}
+
+
+class OfOneTenant(Engine):
+    """An engine of an app's own, whose connection is that of the tenant who asks."""
+
+    def raw_connection(self) -> Any:
+        return TENANTS[ASKS['now']].raw_connection()
+
+
+class PoolByTenant(Engine):
+    """The same by its pool, which a copy of it with options reads."""
+
+    @property
+    def pool(self) -> Any:  # pyright: ignore[reportIncompatibleVariableOverride]
+        return TENANTS[ASKS['now']].pool
+
+    @pool.setter
+    def pool(self, _pool: object) -> None:  # pyright: ignore[reportIncompatibleVariableOverride]
+        pass
+
+
+class PoolOfTenants(StaticPool):
+    """The same as a pool."""
+
+    def connect(self) -> Any:
+        return TENANTS[ASKS['now']].pool.connect()
+
+
+def _patched(engine: Engine) -> Engine:
+    """SQLAlchemy's own engine, a method of which the app replaced."""
+    engine.raw_connection = lambda _own=None: TENANTS[ASKS['now']].raw_connection()  # pyright: ignore[reportAttributeAccessIssue]
+    return engine
+
+
+@pytest.mark.parametrize(
+    'own',
+    [
+        lambda plain: OfOneTenant(plain.pool, plain.dialect, plain.url),
+        lambda plain: PoolByTenant(plain.pool, plain.dialect, plain.url).execution_options(of='a copy'),
+        lambda plain: PoolByTenant(plain.pool, plain.dialect, plain.url).execution_options(a=1).execution_options(b=2),
+        lambda _: create_engine('sqlite://', poolclass=PoolOfTenants),
+        lambda _: _patched(create_engine('sqlite://', poolclass=StaticPool)),
+    ],
+    ids=['an-engine-class', 'a-copy-of-one', 'a-copy-of-its-copy', 'a-pool-class', 'a-method-replaced'],
+)
+def test_an_engine_that_picks_the_tenant_shares_no_total(
+    monkeypatch: pytest.MonkeyPatch, own: Callable[[Engine], Engine]
+):
+    """PRD-C15: its connections are SQLAlchemy's own, so only the engine and its pool tell. Catches one tenant's total
+    and list shown to the other; a copy with `execution_options()` of SQLAlchemy's own engine keeps its cache."""
+    table = Table('notes', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('name', String(10)))
+    for tenant, rows in (('a', 1), ('b', 3)):
+        engine = create_engine('sqlite://', poolclass=StaticPool)
+        table.metadata.create_all(engine)
+        with engine.begin() as connection:
+            connection.execute(table.insert(), [{'id': key, 'name': tenant} for key in range(rows)])
+        monkeypatch.setitem(TENANTS, tenant, engine)
+    store = Store()
+    columns = [Column('id'), Column('name', options=True)]
+    listed = SQLTable(table, columns, total_cache=store, options_cache=OptionsCache(60))
+
+    def asked(engine: Engine) -> tuple[int, list[object]]:
+        with engine.connect() as connection:
+            answer = listed.fetch_sync(request('id', 'name'), connection, cache_namespace='app').to_dict()
+        return answer['recordsTotal'], [entry['value'] for entry in answer['columnControl']['name']]
+
+    picking = own(TENANTS['a'])
+    assert asked(picking) == (1, ['a'])
+    monkeypatch.setitem(ASKS, 'now', 'b')
+    assert asked(picking) == (3, ['b'])
+    assert store.puts == 0
+    plain = TENANTS['a']
+    assert asked(plain) == asked(plain.execution_options(isolation_level='SERIALIZABLE')) == (1, ['a'])
     assert store.puts == 1
 
 
@@ -4028,7 +4213,7 @@ def test_a_filter_that_a_callable_gives_is_told_to_have_no_cache(
     monkeypatch.setattr(cache, '_uncached_logged', set[tuple[str, str]]())  # which other tests may have filled
     limit = people.c.id != bindparam('other', callable_=lambda: 0, type_=Integer)
     table = table_of(people, base_filter=limit, total_cache=TotalCache(60))
-    table.fetch_sync(request('id'), db.session)
+    table.fetch_sync(request('id'), db.session, cache_namespace='app')
     told = [record.__dict__['asked'] for record in caplog.records if 'asked' in record.__dict__]
     assert told == ['a bindparam() with callable_']
 
@@ -4050,7 +4235,7 @@ def test_a_handle_whose_classes_are_known_keeps_its_cache(db: Databases, handle:
     table = SQLTable(people, [Column('id')], total_cache=store)
     for _ in range(2):
         opened = handle(engine)
-        table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), opened)
+        table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), opened, cache_namespace='app')
         opened.close()
     assert store.puts == 1
 
@@ -4060,7 +4245,7 @@ def test_a_session_with_a_method_of_the_apps_on_it_shares_no_total(db: Databases
     store = Store()
     table = SQLTable(people, [Column('id')], total_cache=store)
     monkeypatch.setattr(db.session, 'execute', db.session.execute)
-    table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session)
+    table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session, cache_namespace='app')
     assert store.puts == 0
 
 
@@ -4081,7 +4266,9 @@ async def test_an_async_session_inside_a_class_of_the_apps_shares_no_cache_entry
     table = SQLTable(select(Person).subquery(), [Column('id')], total_cache=TotalCache(60))
     totals = []
     for asking[0] in (1, 3):
-        totals.append((await table.fetch(request('id'), typing_cast('Any', Around()))).recordsTotal)
+        totals.append(
+            (await table.fetch(request('id'), typing_cast('Any', Around()), cache_namespace='app')).recordsTotal
+        )
     assert totals == [1, 3]
 
 
@@ -4091,7 +4278,9 @@ def test_an_engine_whose_listener_changes_statements_shares_no_cache_entry(
     """PRD-C15: the same by `before_execute` of an engine. Catches one user's total shown to the next."""
     monkeypatch.setattr(cache, '_uncached_logged', set[tuple[str, str]]())  # which other tests may have filled
     asking, engine = [1], db.session.connection().engine
-    _ = SQLTable(people, [Column('id')], total_cache=TotalCache(60)).fetch_sync(request('id'), db.session)
+    _ = SQLTable(people, [Column('id')], total_cache=TotalCache(60)).fetch_sync(
+        request('id'), db.session, cache_namespace='app'
+    )
     assert 'datatables_cache_unused' not in caplog.text
 
     def limited(_connection: Any, statement: Any, values: Any, given: Any, _options: Any) -> Any:
@@ -4102,7 +4291,7 @@ def test_an_engine_whose_listener_changes_statements_shares_no_cache_entry(
     table = SQLTable(people, [Column('id')], total_cache=TotalCache(60))
     totals = []
     for asking[0] in (1, 3):
-        totals.append(table.fetch_sync(request('id'), db.session).recordsTotal)
+        totals.append(table.fetch_sync(request('id'), db.session, cache_namespace='app').recordsTotal)
     event.remove(engine, 'before_execute', limited)
     assert totals == [1, 3]
     assert 'by a before_execute listener of the engine' in caplog.text
@@ -4196,6 +4385,44 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('mysql', 'tenant = @`tenant`', True),
         ('mysql', 'tenant = @@session.tenant', True),
         ('mysql', "name = '' # '\n or name = current_user() # '", True),
+        ('mysql', "name = '' #> '\n or may_read(id) #> '", True),
+        ('mariadb', "name = '' #> '\n or may_read(id) #> '", True),
+        ('postgresql', "doc #> '{a}' = ? AND doc #>> '{b}' = ?", False),
+        ('sqlite', "[it's] = 1 AND may_read(id) AND [it's] = 1", True),
+        ('sqlite', "[it's] = 1 AND id IN (SELECT id FROM temp.mine) AND [it's] = 1", True),
+        ('sqlite', "[it's] = 1 AND lower(name) = ? AND [it's] = 1", False),
+        ('postgresql', """"it's" = 1 AND id IN (SELECT id FROM pg_settings) AND "it's" = 1""", True),
+        ('mssql', "[it's] = 1 AND id IN (SELECT id FROM sysobjects) AND [it's] = 1", True),
+        ('sqlite', "id %(7/*'*/)s = 1 AND may_read(id) AND id %(7/*'*/)s = 1", True),
+        ('postgresql', 'name = %(a name)s', False),
+        ('sqlite', '[a__[POSTCOMPILE_] = 1 AND may_read(id) AND [b] = 1', True),
+        ('sqlite', 'id IN (__[POSTCOMPILE_id_1])', False),
+        ('mssql', 'id IN (__[POSTCOMPILE_id_1])', False),
+        ('mssql', 'id IN (SELECT id FROM [sysobjects]WHERE id > 0)', True),
+        ('oracle', 'id IN (SELECT role FROM "SESSION_PRIVS"WHERE 1 = 1)', True),
+        ('oracle', 'id IN (SELECT job FROM user_jobs)', True),
+        ('oracle', 'id IN (SELECT id FROM user_groups)', False),
+        ('postgresql', 'a ` may_read(id) ` b', True),
+        ('postgresql', 'a @@- b', True),
+        ('postgresql', 'id =-1 AND doc ? $1', False),
+        ('postgresql', 'a ?= b', True),
+        ('postgresql', 'a ?> b', True),
+        ('postgresql', 'owner == tenant', True),
+        ('postgresql', 'a // b = 1', True),
+        ('postgresql', 'a ** b = 1', True),
+        ('duckdb', 'a ~- b = 1', True),
+        ('sqlite', 'owner == tenant', False),
+        ('duckdb', 'a // b ** c = 1', False),
+        ('postgresql', 'made > make_interval(days => 3)', False),
+        ('sqlite', '?=tenant AND id>?', False),
+        ('mssql', "?=tenant AND id!=-1 AND a||-1 = 'x'", False),
+        ('mysql', 'id%%-1 = %s', False),
+        ('oracle', 'SELECT t.user_type_id FROM t WHERE t.user_part_number = 1', False),
+        ('oracle', 'id IN (SELECT type_name FROM user_type_attrs)', True),
+        ('sqlite', "id IN (__[POSTCOMPILE_id_1~~replace(~~REPL~~, ' (', '')~~])", False),
+        ('sqlite', "id IN (__[POSTCOMPILE_id_1~~may_read(~~REPL~~, ' (', '')~~])", True),
+        ('postgresql', """id IN (SELECT id FROM U&"!0070g_settings" UESCAPE '!')""", True),
+        ('postgresql', "made > DATE'2024-01-01' - INTERVAL'1 day' AND raw = x'00'", False),
         ('mssql', "tenant = SESSION_CONTEXT(N'tenant')", True),
         ('mssql', 'owner = SUSER_SNAME()', True),
         ('mssql', 'id IN (SELECT id FROM sysobjects)', True),
@@ -4214,6 +4441,18 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('sqlite', 'WITH RECURSIVE tree(id, parent) AS (SELECT id, parent FROM nodes) SELECT * FROM tree', False),
         ('postgresql', 'SELECT v.id FROM (VALUES ($1), ($2)) AS v (id)', False),
         ('postgresql', 'SELECT 1 WITH ORDINALITY WHERE may_read(id)', True),
+        ('oracle', 'START WITH may_read(id) = 1 CONNECT BY PRIOR id = parent', True),
+        ('oracle', 'START WITH may_read(id, ?) = 1 CONNECT BY PRIOR id = parent', True),
+        (
+            'oracle',
+            'WITH tree(id, "Parent") AS (SELECT id, parent FROM nodes WHERE may_read(id) = 1) SELECT * FROM tree',
+            True,
+        ),
+        ('oracle', 'WITH tree(id, "Parent") AS (SELECT id, parent FROM nodes) SELECT * FROM tree', False),
+        ('postgresql', 'SELECT 1 WITH CHECK may_read(id)', True),
+        ('postgresql', 'tenant = CAST(name AS app_text(may_read(id)))', True),
+        ('oracle', 'START\n with (id = 1) CONNECT BY PRIOR id = parent', False),
+        ('oracle', 'START WITH upper(name) = ? CONNECT BY PRIOR id = parent', False),
         ('sqlite', "django_date_extract('month', made) = ?", False),
         ('postgresql', 'contains(tenant)', True),
         ('sqlite', 'total(tenant)', False),
@@ -4248,6 +4487,12 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('sqlite', 'tenant IN (SELECT t FROM temp.é)', True),
         ('oracle', 'id IN (SELECT n FROM éuser_users)', False),
         ('mssql', 'id IN (SELECT n FROM ésysusers)', False),
+        ('postgresql', "name = 'a\\b'", True),
+        ('mysql', "name LIKE ? ESCAPE '\\\\'", False),
+        ('mariadb', "`name` LIKE ? ESCAPE '\\\\'", False),
+        ('mysql', 'prénom = ?', False),
+        ('mysql', "name <> 'a\\' ' AND owner = may_read(id) AND name <> \"'\"", True),
+        ('mariadb', "name <> 'a\\' ' AND owner = may_read(id) AND name <> \"'\"", True),
     ],
 )
 def test_sql_that_asks_who_the_user_is_is_told_from_sql_that_does_not(dialect: str, sql: str, asks: bool):
@@ -4267,7 +4512,9 @@ def _cached(source: Any = people, *columns: Column, **options: Any) -> SQLTable:
 
 def _shown(table: SQLTable, session: Any, **options: Any) -> tuple[int, list[Any]]:
     """The total and the list of names, on a request that filters, so that the total may come from the cache."""
-    answer = table.fetch_sync(request('id', 'name', search={'value': 'n'}), session, **options)
+    answer = table.fetch_sync(
+        request('id', 'name', search={'value': 'n'}), session, **{'cache_namespace': 'app', **options}
+    )
     return answer.recordsTotal, [one.value for one in (answer.columnControl or {})['name']]
 
 
@@ -4484,7 +4731,7 @@ def test_an_engines_serializer_is_asked_for_json_alone(db: Databases):
         values.create(session.connection())
         session.execute(values.insert(), [{'id': 1}])
         limit = literal(b'a', LargeBinary) == literal(b'a', LargeBinary)
-        assert table.fetch_sync(request('id'), session, scope=limit).recordsTotal == 1
+        assert table.fetch_sync(request('id'), session, scope=limit, cache_namespace='app').recordsTotal == 1
     engine.dispose()
 
 
@@ -4637,7 +4884,7 @@ def test_a_list_that_a_type_of_the_apps_reads_takes_no_room_in_the_cache(db: Dat
     sent: list[int] = []
     for table in (plain, masked, plain):
         db.sent.clear()
-        _ = table.fetch_sync(request('id', 'name'), db.session)
+        _ = table.fetch_sync(request('id', 'name'), db.session, cache_namespace='app')
         sent.append(len(db.sent))
     assert sent[2] < sent[0], sent
 
@@ -4654,7 +4901,9 @@ def test_a_source_of_another_kind_keeps_nothing(db: Databases):
     source = typing_cast('Any', Around(db.session.connection()))
     for _ in range(2):
         db.sent.clear()
-        assert table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), source).recordsTotal == len(EVERY)
+        assert table.fetch_sync(
+            request('id', column_search={'id': {'value': '1'}}), source, cache_namespace='app'
+        ).recordsTotal == len(EVERY)
         assert sum('count(' in each for each in db.sent) == 2
 
 
@@ -4669,7 +4918,12 @@ def test_a_stored_total_of_no_rows_is_a_total(db: Databases):
             pass
 
     table = table_of(people, total_cache=Empty())
-    assert table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session).recordsTotal == 0
+    assert (
+        table.fetch_sync(
+            request('id', column_search={'id': {'value': '1'}}), db.session, cache_namespace='app'
+        ).recordsTotal
+        == 0
+    )
 
 
 @pytest.mark.parametrize('stored', [-3, -1, True, 2.5, -2.0, '5', b'5'], ids=repr)
@@ -4684,7 +4938,9 @@ def test_a_stored_total_that_is_no_count_is_counted_again(db: Databases, stored:
             pass
 
     table = table_of(people, total_cache=Wrong())
-    assert table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session).recordsTotal == len(EVERY)
+    assert table.fetch_sync(
+        request('id', column_search={'id': {'value': '1'}}), db.session, cache_namespace='app'
+    ).recordsTotal == len(EVERY)
 
 
 @pytest.mark.parametrize(
@@ -4746,7 +5002,7 @@ def test_the_log_of_an_unused_cache_names_a_table_the_app_knows(
     """PRD-C15: catches one line for every table without a name of its own, so that the second is never told."""
     monkeypatch.setattr(cache, '_uncached_logged', set[tuple[str, str]]())
     table = SQLTable(source, [Column('id')], unique_key='id', total_cache=TotalCache(60))
-    table.fetch_sync(request('id'), db.session, scope=text('1 = 1'))
+    table.fetch_sync(request('id'), db.session, scope=text('1 = 1'), cache_namespace='app')
     assert [record.__dict__['table'] for record in caplog.records if 'asked' in record.__dict__] == [named]
 
 
@@ -4758,7 +5014,7 @@ def test_an_app_that_writes_ever_new_tables_is_told_of_a_hundred_and_no_more(
     monkeypatch.setattr(cache, '_uncached_logged', set[tuple[str, str]]())
     for number in range(101):
         table = SQLTable(people.alias(f'seen_{number}'), [Column('id')], unique_key='id', total_cache=TotalCache(60))
-        table.fetch_sync(request('id'), db.session, scope=text('1 = 1'))
+        table.fetch_sync(request('id'), db.session, scope=text('1 = 1'), cache_namespace='app')
     told = [record.__dict__['table'] for record in caplog.records if 'asked' in record.__dict__]
     assert told == [f'seen_{number}' for number in range(100)]
 

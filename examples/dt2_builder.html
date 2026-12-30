@@ -57,6 +57,8 @@
       // Only the columns the server lists (colour, size, status) and the date: a column without a list would get a
       // text box for "Equals" where the others get a select, and SearchBuilder cannot mix the two
       searchBuilder: { columns: [2, 3, 4, 5] },
+      // DataTables writes a cell as HTML: this shows a stored `<b>` as the text it is
+      columnDefs: [{ targets: '_all', render: DataTable.render.text() }],
       columns: [
         { data: 'id' },
         { data: 'label' },

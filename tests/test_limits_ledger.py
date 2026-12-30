@@ -11,6 +11,7 @@ from collections.abc import Callable
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextlib import suppress
+from random import Random
 import re
 from typing import Any
 from typing import NamedTuple
@@ -27,6 +28,7 @@ from sqlalchemy import TypeDecorator
 from sqlalchemy import and_
 from sqlalchemy import bindparam
 from sqlalchemy import cast
+from sqlalchemy import column as sql_column
 from sqlalchemy import event
 from sqlalchemy import exists
 from sqlalchemy import func
@@ -39,6 +41,7 @@ from sqlalchemy import text
 from sqlalchemy import true
 from sqlalchemy import type_coerce
 from sqlalchemy.exc import DatabaseError
+from sqlalchemy.exc import StatementError
 from sqlalchemy.orm import aliased
 
 from datatables_backend import Column
@@ -284,20 +287,26 @@ def test_no_find_shows_a_row_again(ledger: Leg, name: str, turned: bool):
         for u in (1, 2, 1, 2):
             if found.refused:
                 with pytest.raises((SchemaError, TypeError)):
-                    table_of(base(u), texts=False, **caches).fetch_sync(WHOLE, connection, scope=scope(u))
+                    table_of(base(u), texts=False, **caches).fetch_sync(
+                        WHOLE, connection, scope=scope(u), cache_namespace='app'
+                    )
                 continue
             both = alone(connection, base(u)) & alone(connection, scope(u))
             table, texted = (table_of(base(u), texts=texts, **caches) for texts in (False, True))
             plain = table_of(None, texts=False)
             for params in (WHOLE, SEARCHED):
-                answer = table.fetch_sync(params, connection, scope=scope(u))
-                assert answer == plain.fetch_sync(params, connection, scope=docs.c.id.in_(sorted(both)))
-            whole = texted.fetch_sync(WHOLE, connection, scope=scope(u))
+                answer = table.fetch_sync(params, connection, scope=scope(u), cache_namespace='app')
+                assert answer == plain.fetch_sync(
+                    params, connection, scope=docs.c.id.in_(sorted(both)), cache_namespace='app'
+                )
+            whole = texted.fetch_sync(WHOLE, connection, scope=scope(u), cache_namespace='app')
             assert shown(whole) == (both, len(both), len(both))
-            ranked = texted.fetch_sync(WHOLE, connection, scope=scope(u), query_text='red')
+            ranked = texted.fetch_sync(WHOLE, connection, scope=scope(u), query_text='red', cache_namespace='app')
             assert shown(ranked) == (both & red, len(both), len(both & red))
             matched = both & alone(connection, by_owner('e')[0])
-            joined = joining(base(u)).fetch_sync(WHOLE, connection, scope=scope(u), query_text='e')
+            joined = joining(base(u)).fetch_sync(
+                WHOLE, connection, scope=scope(u), query_text='e', cache_namespace='app'
+            )
             assert shown(joined) == (matched, len(both), len(matched))
 
 
@@ -372,6 +381,125 @@ def test_a_list_beside_a_value_of_a_column_named_after_it(
         connection.commit()
 
 
+# -- a source in SQL text that asks who the user is ---
+
+#: How a session is told who asks, and how SQL text reads it. SQLite is given a function (``_become``)
+WHO = {
+    'sqlite': ('', 'dtb_who()'),
+    'postgresql': ("SELECT set_config('dtb.who', '{u}', false)", "CAST(current_setting('dtb.who') AS integer)"),
+    'mysql': ('SET @dtb_who = {u}', '@dtb_who'),
+    'mariadb': ('SET @dtb_who = {u}', '@dtb_who'),
+    'mssql': ("EXEC sp_set_session_context N'dtb_who', {u}", "CAST(SESSION_CONTEXT(N'dtb_who') AS integer)"),
+    'oracle': (
+        "BEGIN DBMS_SESSION.SET_IDENTIFIER('{u}'); END;",
+        "TO_NUMBER(SYS_CONTEXT('USERENV', 'CLIENT_IDENTIFIER'))",
+    ),
+    'duckdb': ('SET VARIABLE dtb_who = {u}', "getvariable('dtb_who')"),
+}
+#: What may hide a word from a reader of SQL: ``{0}`` is a few random signs
+HIDING = (
+    "'{0}' = '{0}'", '"{0}" = "{0}"', "N'{0}' = N'{0}'", "E'{0}' = E'{0}'", "q'[{0}]' = q'[{0}]'", '$${0}$$ = $${0}$$',
+    '$a${0}$a$ = $a${0}$a$', "U&'{0}' = U&'{0}'", '/* {0} */ 1 = 1', '1 = 1 /* {0} */', '1 = 1 -- {0}\n', '1 = 1 # {0}\n',
+    '1 = 1 #> {0}\n', "x.[it's] = 1", 'x."it\'s" = 1', "x.`it's` = 1", "'a' LIKE 'a' ESCAPE '{0}'", '1 = 1',
+    'x.id IN (SELECT y.id %(1000/*{0}*/)s FROM dtb_test_limits_docs y)',
+)  # fmt: skip
+SIGNS = ("'", "''", '"', '\\', '#', '-', '/', '*', '[', ']', '$', 'q', ' ', '\n', 'a')
+
+
+def _become(connection: Connection, u: int) -> None:
+    said, _ = WHO[connection.dialect.name]
+    if said:
+        connection.exec_driver_sql(said.format(u=u))
+    else:
+        driver: Any = connection.connection.driver_connection
+        driver.create_function('dtb_who', 0, lambda: u)
+    connection.commit()  # a rollback would take the setting back
+
+
+def _hidden_question(chosen: Random, who: str) -> str:
+    """SQL text of the rows of the tenant who asks, between conditions that change nothing and may be misread."""
+
+    def beside() -> str:
+        return chosen.choice(HIDING).replace('{0}', ''.join(chosen.choices(SIGNS, k=chosen.randrange(5))))
+
+    called = who.replace('(', chosen.choice(['(', ' (', '\n(', '/**/(']), 1)
+    before, after = beside(), beside()
+    after = chosen.choice([before, after])
+    named = 'SELECT d.id, d.tenant, 1 AS "it\'s" FROM dtb_test_limits_docs d'
+    return f'SELECT x.id, x.tenant FROM ({named}) x WHERE {before} AND x.tenant = {called} AND {after}'  # noqa: S608
+
+
+@pytest.mark.parametrize('seed', range(3))
+def test_sql_text_that_asks_who_the_user_is_shares_nothing(ledger: Leg, seed: int):
+    """PRD-C15: random SQL text whose rows are those of the user the session names, with quotes, comments and signs
+    around it that the database reads in its own way. Catches a text that the library reads otherwise and takes for one
+    that asks nobody: one user's total and list are then shown to the other."""
+    chosen, asked = Random(seed), 0  # noqa: S311
+    with ledger.engine.connect() as connection:
+        who = WHO[connection.dialect.name][1]
+        for _ in range(250):
+            sql = _hidden_question(chosen, who).replace(':', '\\:')
+            counted = text(f'SELECT count(*) FROM ({sql}) y')  # noqa: S608
+            right: dict[int, Any] = {}
+            for u in (1, 2):
+                _become(connection, u)
+                with suppress(
+                    StatementError
+                ):  # not this database's SQL, or a sign that an old SQLAlchemy takes for a value
+                    right[u] = connection.scalar(counted)
+                connection.rollback()
+            if len(set(right.values())) < 2:
+                continue
+            asked += 1
+            source = text(sql).columns(sql_column('id', Integer), sql_column('tenant', Integer)).subquery('s')
+            table = SQLTable(source, [Column('id'), Column('tenant', options=True)], unique_key='id',
+                             total_cache=TotalCache(60), options_cache=OptionsCache(60))  # fmt: skip
+            for u in (1, 2, 1):
+                _become(connection, u)
+                answer = table.fetch_sync(request('id', 'tenant'), connection, cache_namespace='one').to_dict()
+                listed = [entry['value'] for entry in answer['columnControl']['tenant']]
+                assert (answer['recordsTotal'], listed) == (right[u], [str(u)]), sql
+    assert asked > 20  # or the texts have come apart from this database
+
+
+#: A table of two tenants, whose rows a view or a row policy chooses by a setting of the session; a superuser, as CI's
+#: user is, reads past a policy, so another role asks
+BY_SETTING = (
+    'CREATE TABLE dtb_test_limits_tenants (id integer PRIMARY KEY, tenant text)',
+    "INSERT INTO dtb_test_limits_tenants VALUES (1, 'a'), (2, 'b'), (3, 'b')",
+    'CREATE VIEW dtb_test_limits_mine AS SELECT * FROM dtb_test_limits_tenants '
+    "WHERE tenant = current_setting('app.tenant')",
+    'ALTER TABLE dtb_test_limits_tenants ENABLE ROW LEVEL SECURITY',
+    "CREATE POLICY mine ON dtb_test_limits_tenants USING (tenant = current_setting('app.tenant'))",
+    'CREATE ROLE dtb_test_app',
+    'GRANT SELECT ON dtb_test_limits_tenants, dtb_test_limits_mine TO dtb_test_app',
+    'SET LOCAL ROLE dtb_test_app',
+)
+
+
+@pytest.mark.parametrize('name', ['dtb_test_limits_mine', 'dtb_test_limits_tenants'], ids=['a view', 'a row policy'])
+def test_tenants_told_apart_by_the_database_share_nothing_under_a_namespace_each(leg: Leg, name: str):
+    """PRD-C15: the remedy that docs/usage.md gives at the start of its cache chapter. Catches one tenant's total and
+    list given to the other in spite of it, and without a namespace too."""
+    if leg.engine.dialect.name != 'postgresql':
+        return  # the statements are PostgreSQL's
+    source = Table(name, MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('tenant', String))
+    with leg.engine.connect() as connection:  # never committed: nothing of this stays, the role neither
+        for each in BY_SETTING:
+            connection.exec_driver_sql(each)
+
+        def told(tenant: str, namespace: str | None) -> tuple[int, list[object]]:
+            connection.execute(select(func.set_config('app.tenant', tenant, True)))
+            answer = table.fetch_sync(request('id', 'tenant'), connection, cache_namespace=namespace).to_dict()
+            return answer['recordsTotal'], [entry['value'] for entry in answer['columnControl']['tenant']]
+
+        columns = [Column('id'), Column('tenant', options=True)]
+        table = SQLTable(source, columns, total_cache=TotalCache(60), options_cache=OptionsCache(60))
+        assert [told(tenant, f'app:{tenant}') for tenant in 'abab'] == [(1, ['a']), (2, ['b'])] * 2
+        assert [told(tenant, None) for tenant in 'ab'] == [(1, ['a']), (2, ['b'])]
+        connection.rollback()
+
+
 # -- the library changes nothing of the app's ---
 
 type Sent = list[tuple[str, tuple[Any, ...]]]
@@ -424,7 +552,9 @@ def test_a_limit_is_sent_as_sqlalchemy_writes_it_and_stays_as_it_was(ledger: Leg
         for texts in (False, True):
             words: dict[str, Any] = {'query_text': 'red'} if texts else {}
             with listening(connection) as sent, suppress(SchemaError):
-                table_of(None, texts=texts, **caches).fetch_sync(SEARCHED, connection, scope=limit, **words)
+                table_of(None, texts=texts, **caches).fetch_sync(
+                    SEARCHED, connection, scope=limit, cache_namespace='one', **words
+                )
             for statement, given in sent:
                 assert sql in statement
                 assert values <= Counter(map(repr, given))
@@ -553,7 +683,9 @@ def test_a_type_of_the_apps_answers_alike_whoever_asks_it_first(words: Leg, kind
         columns = [Column('id'), Column('word', options=True)]
         caches: dict[str, Any] = {'total_cache': TotalCache(60), 'options_cache': OptionsCache(60)}
         with listening(connection) as sent:
-            shown = SQLTable(table, columns, **caches).fetch_sync(request('id', 'word'), connection, scope=condition)
+            shown = SQLTable(table, columns, **caches).fetch_sync(
+                request('id', 'word'), connection, scope=condition, cache_namespace='one'
+            )
         return sent, shown
 
     with words.engine.connect() as connection:

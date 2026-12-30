@@ -154,7 +154,6 @@ from .cache import KeptList
 from .cache import OptionsCache
 from .cache import SyncWaits
 from .cache import TotalStore
-from .cache import cache_identity
 from .cache import cache_key
 from .cache import check_at_least_one
 from .cache import check_cache_namespace
@@ -163,6 +162,7 @@ from .cache import check_total_cache
 from .cache import drive
 from .cache import exact_json
 from .cache import lists_of
+from .cache import named_data
 from .cache import note_uncached
 from .cache import require_sync_store
 from .cache import sends_as_written
@@ -261,12 +261,6 @@ class _SyncOS(SyncWaits):
         self.client: SearchClient = client
         self.namespace: str | None = namespace
 
-    @property
-    def identity(self) -> str | None:
-        """Whose documents a cache key is of: the app's ``cache_namespace``, else this client (PRD-C15); None for a
-        client no weak reference can follow, which then reads and keeps nothing in a cache."""
-        return cache_identity(self.namespace, self.client)
-
     async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
         try:
             answer = self.client.search(index=index, body=cast('dict[str, object]', body))
@@ -287,11 +281,6 @@ class _AsyncOS(AsyncWaits):
     def __init__(self, client: AsyncSearchClient, namespace: str | None = None) -> None:
         self.client: AsyncSearchClient = client
         self.namespace: str | None = namespace
-
-    @property
-    def identity(self) -> str | None:
-        """As ``_SyncOS.identity``."""
-        return cache_identity(self.namespace, self.client)
 
     async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
         try:
@@ -802,16 +791,17 @@ class SearchTable:
             hits = ranked_rows(hits, window, hit_id)
         if len(hits) < len(window):
             lost_rows(len(window) - len(hits), DOCUMENT_ID, LOST_DOCUMENTS)
-        return self._rows(hits, await self._row_fields(nearest.vector, hits, waits))
+        return self._rows(hits, await self._row_fields(nearest, hits, waits))
 
     async def _row_fields(
-        self, vector: Vector | None, hits: Sequence[Hit], waits: _Waits
+        self, nearest: Nearest, hits: Sequence[Hit], waits: _Waits
     ) -> Mapping[Document, Mapping[str, object]]:
         """The row fields of the page's ``hits`` by document (#681), read by one search after the page's, for a request
         with a query vector on a table that declares them and a page that holds rows; else none."""
+        vector = nearest.vector
         if not self._fields.names or vector is None or not hits:
             return {}
-        body = fields_body(self._fields, vector, hits)
+        body = fields_body(self._fields, vector, hits, nearest.within)
         answered = self._hits(await waits.search(index=self._index, body=body), 'row fields')
         return found_fields(self._fields, vector, answered)
 
@@ -1119,15 +1109,16 @@ class SearchTable:
         return await stored_total(waits, self._total_cache, key, count, fresh=body is None)
 
     def _key(self, waits: _Waits, sent: str | None, facts: str = '') -> str | None:
-        """The cache key of what is ``sent`` (its exact JSON), whose documents (``waits.identity``) and from which
-        index, with ``facts`` that shape the answer; None where it has no exact text, which is then not cached."""
-        if sent is None:
+        """The cache key of what is ``sent`` (its exact JSON), whose documents (the app's ``cache_namespace``) and
+        from which index, with ``facts`` that shape the answer; None without a name or an exact text, which is then not
+        cached."""
+        named = named_data(waits.namespace, self._index)
+        if named is None or sent is None:
             return None
         for sending in (waits.client, getattr(waits.client, 'transport', waits.client)):
             if not sends_as_written(sending, _PACKAGES):
                 return note_uncached(self._index, f'the class {type(sending).__name__} of your own')
-        identity = waits.identity
-        return None if identity is None else cache_key('search', identity, self._index, facts, sent)
+        return cache_key('search', named, self._index, facts, sent)
 
     def _count(self, answer: Mapping[str, object]) -> int:
         if partial_answer(answer, index=self._index):

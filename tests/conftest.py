@@ -509,8 +509,8 @@ class Awaitable:
     async def connection(self, **kwargs: Any) -> 'Awaitable':  # `bind_arguments`, as an AsyncSession takes them
         return Awaitable(cast('Session', self.wrapped).connection(**kwargs))
 
-    async def run_sync(self, function: Callable[[Any], Any]) -> Any:
-        return function(self.wrapped)
+    async def run_sync(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        return function(self.wrapped, *args, **kwargs)
 
     async def rollback(self) -> None:
         self.wrapped.rollback()

@@ -244,10 +244,10 @@ def test_a_stored_total_adds_no_statement_to_a_count_taken_here(session: Session
     their own, so a `start` past it runs no page; a search for all rows still reads its total from the cache. Catches a
     page that sorts every matching row to skip them all, and a total counted though it is stored."""
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=math.inf))
-    cached.fetch_sync(request(*ALL), session)
+    cached.fetch_sync(request(*ALL), session, cache_namespace='app')
     statements: list[str] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
-    assert cached.fetch_sync(params, session).error is None
+    assert cached.fetch_sync(params, session, cache_namespace='app').error is None
     assert counts_then_page(statements) == counts
 
 
@@ -257,8 +257,8 @@ def test_a_start_past_a_stored_total_still_runs_its_page(session: Session):
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=math.inf))
     statements: list[str] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
-    _ = cached.fetch_sync(request(*ALL), session)
-    response = cached.fetch_sync(request(*ALL, start=5, length=10), session)
+    _ = cached.fetch_sync(request(*ALL), session, cache_namespace='app')
+    response = cached.fetch_sync(request(*ALL, start=5, length=10), session, cache_namespace='app')
     assert (response.recordsFiltered, response.data) == (5, [])
     assert counts_then_page(statements) == [True, False, False]
 
@@ -401,11 +401,11 @@ def test_a_cached_total_answers_both_counts_of_an_unfiltered_request_and_no_coun
     statements: list[str] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
-    first = cached.fetch_sync(request(*ALL), session)
+    first = cached.fetch_sync(request(*ALL), session, cache_namespace='app')
     ran_first = counts_then_page(statements)
     session.execute(people.insert(), EVE)
     statements.clear()
-    second = cached.fetch_sync(request(*ALL), session)
+    second = cached.fetch_sync(request(*ALL), session, cache_namespace='app')
     assert [(first.recordsTotal, first.recordsFiltered), (second.recordsTotal, second.recordsFiltered)] == [
         (5, 5), (5, 5),
     ]  # fmt: skip
@@ -419,11 +419,11 @@ async def test_the_async_fetch_answers_both_counts_of_an_unfiltered_request_from
     statements: list[str] = []
     event.listen(async_session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
-    first = await cached.fetch(request(*ALL), async_session)
+    first = await cached.fetch(request(*ALL), async_session, cache_namespace='app')
     ran_first = counts_then_page(statements)
     await async_session.execute(people.insert(), EVE)
     statements.clear()
-    second = await cached.fetch(request(*ALL), async_session)
+    second = await cached.fetch(request(*ALL), async_session, cache_namespace='app')
     assert [(first.recordsTotal, first.recordsFiltered), (second.recordsTotal, second.recordsFiltered)] == [
         (5, 5), (5, 5),
     ]  # fmt: skip
@@ -439,14 +439,14 @@ def test_all_rows_always_count_against_the_rows_there_are_and_cache_that_count(s
     statements: list[str] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
-    cached.fetch_sync(request(*ALL), session)
+    cached.fetch_sync(request(*ALL), session, cache_namespace='app')
     session.execute(people.insert(), EVE)
     statements.clear()
-    response = cached.fetch_sync(every_row(5), session)
+    response = cached.fetch_sync(every_row(5), session, cache_namespace='app')
     refused(response, 'page_out_of_range')
     ran_all = counts_then_page(statements)
     statements.clear()
-    after = cached.fetch_sync(request(*ALL), session)
+    after = cached.fetch_sync(request(*ALL), session, cache_namespace='app')
     assert [(response.recordsTotal, response.recordsFiltered), (after.recordsTotal, after.recordsFiltered)] == [
         (6, 6), (6, 6),
     ]  # fmt: skip
@@ -458,14 +458,14 @@ async def test_the_async_fetch_counts_all_rows_always_and_caches_that_count(asyn
     statements: list[str] = []
     event.listen(async_session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
-    await cached.fetch(request(*ALL), async_session)
+    await cached.fetch(request(*ALL), async_session, cache_namespace='app')
     await async_session.execute(people.insert(), EVE)
     statements.clear()
-    response = await cached.fetch(every_row(5), async_session)
+    response = await cached.fetch(every_row(5), async_session, cache_namespace='app')
     refused(response, 'page_out_of_range')
     ran_all = counts_then_page(statements)
     statements.clear()
-    after = await cached.fetch(request(*ALL), async_session)
+    after = await cached.fetch(request(*ALL), async_session, cache_namespace='app')
     assert [(response.recordsTotal, response.recordsFiltered), (after.recordsTotal, after.recordsFiltered)] == [
         (6, 6), (6, 6),
     ]  # fmt: skip
@@ -478,9 +478,9 @@ def test_all_rows_of_a_filtered_request_take_the_total_from_the_cache(session: S
     all rows counting the total again."""
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
     params = request(*ALL, search={'value': 'red'}, length=-1)
-    assert cached.fetch_sync(params, session).recordsTotal == 5
+    assert cached.fetch_sync(params, session, cache_namespace='app').recordsTotal == 5
     session.execute(people.insert(), EVE)
-    assert cached.fetch_sync(params, session).recordsTotal == 5
+    assert cached.fetch_sync(params, session, cache_namespace='app').recordsTotal == 5
 
 
 def test_a_cached_total_is_counted_once_between_two_requests_within_the_ttl(session: Session):
@@ -489,9 +489,9 @@ def test_a_cached_total_is_counted_once_between_two_requests_within_the_ttl(sess
     statements: list[str] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
-    first = cached.fetch_sync(request(*ALL, search={'value': 'red'}), session)
+    first = cached.fetch_sync(request(*ALL, search={'value': 'red'}), session, cache_namespace='app')
     ran_first = len([s for s in statements if 'dtb_test_people' in s])
-    second = cached.fetch_sync(request(*ALL, search={'value': 'red'}), session)
+    second = cached.fetch_sync(request(*ALL, search={'value': 'red'}), session, cache_namespace='app')
     ran_second = len([s for s in statements if 'dtb_test_people' in s]) - ran_first
     assert (first.recordsTotal, second.recordsTotal) == (5, 5)
     assert (ran_first, ran_second) == (3, 2)  # total, filtered count, page; then the last two
@@ -504,9 +504,9 @@ async def test_the_async_fetch_counts_a_cached_total_once_between_two_requests_w
     statements: list[str] = []
     event.listen(async_session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
-    first = await cached.fetch(request(*ALL, search={'value': 'red'}), async_session)
+    first = await cached.fetch(request(*ALL, search={'value': 'red'}), async_session, cache_namespace='app')
     ran_first = len([s for s in statements if 'dtb_test_people' in s])
-    second = await cached.fetch(request(*ALL, search={'value': 'red'}), async_session)
+    second = await cached.fetch(request(*ALL, search={'value': 'red'}), async_session, cache_namespace='app')
     ran_second = len([s for s in statements if 'dtb_test_people' in s]) - ran_first
     assert (first.recordsTotal, second.recordsTotal) == (5, 5)
     assert (ran_first, ran_second) == (3, 2)  # total, filtered count, page; then the last two
@@ -517,11 +517,11 @@ def test_the_cached_total_is_counted_again_after_the_ttl(session: Session):
     """SPEC-C14.2: a row inserted at once is not seen; a request after the TTL (0.3 s, waited out) counts again."""
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=0.3))
     params = request(*ALL, search={'value': 'red'})
-    assert cached.fetch_sync(params, session).recordsTotal == 5
+    assert cached.fetch_sync(params, session, cache_namespace='app').recordsTotal == 5
     session.execute(people.insert(), {'id': 6, 'name': 'Eve', 'team': 'red', 'secret': 's6'})
-    assert cached.fetch_sync(params, session).recordsTotal == 5
+    assert cached.fetch_sync(params, session, cache_namespace='app').recordsTotal == 5
     time.sleep(0.35)
-    assert cached.fetch_sync(params, session).recordsTotal == 6
+    assert cached.fetch_sync(params, session, cache_namespace='app').recordsTotal == 6
 
 
 def _bounded_asker(session: Session, cache: TotalCache) -> Callable[[int], tuple[int, int]]:
@@ -533,7 +533,7 @@ def _bounded_asker(session: Session, cache: TotalCache) -> Callable[[int], tuple
     def ask(bound: int) -> tuple[int, int]:
         before = len([s for s in statements if 'dtb_test_people' in s])
         table_for_bound = SQLTable(people, COLUMNS, base_filter=people.c.id <= bound, total_cache=cache)
-        response = table_for_bound.fetch_sync(request(*ALL, search={'value': 'red'}), session)
+        response = table_for_bound.fetch_sync(request(*ALL, search={'value': 'red'}), session, cache_namespace='app')
         return response.recordsTotal, len([s for s in statements if 'dtb_test_people' in s]) - before
 
     return ask
@@ -636,6 +636,21 @@ def _engine(path: Path, built: str) -> Engine:
     return create_engine(url.format(path=path), poolclass=None if built == 'url' else StaticPool)
 
 
+def test_an_engine_that_ended_hands_its_total_to_no_later_one():
+    """SPEC-C15.20, PRD-C15: an engine whose URL names no database keeps its own totals, for as long as it lives. An app
+    that makes one per request gets each new one at the address of the last. Catches the total of one that ended told
+    of a later one, as by a key made of where the pool is stored."""
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    totals = []
+    for count in range(1, 6):
+        with Session(create_engine('sqlite://', poolclass=StaticPool)) as database_session:
+            people.metadata.create_all(database_session.connection())
+            database_session.execute(people.insert(), ROWS[:count])
+            answer = cached.fetch_sync(request(*ALL, search={'value': 'red'}), database_session, cache_namespace='app')
+            totals.append(answer.recordsTotal)
+    assert totals == [1, 2, 3, 4, 5]
+
+
 @pytest.mark.parametrize('built', list(BUILT))
 def test_one_table_and_one_cache_never_share_a_total_between_two_databases(tmp_path: Path, built: str):
     """SPEC-C15.2: two SQLite files holding 4 and 2 rows. The key holds the database URL on every dialect, so
@@ -650,9 +665,38 @@ def test_one_table_and_one_cache_never_share_a_total_between_two_databases(tmp_p
         with engine.begin() as connection:
             connection.execute(people.insert(), rows)
         with Session(engine) as database_session:
-            totals.append(cached.fetch_sync(request(*ALL, search={'value': 'red'}), database_session).recordsTotal)
+            totals.append(
+                cached.fetch_sync(
+                    request(*ALL, search={'value': 'red'}), database_session, cache_namespace='app'
+                ).recordsTotal
+            )
         engine.dispose()
     assert totals == [4, 2]
+
+
+def test_the_total_is_cached_until_the_ttl(session: Session):
+    """SPEC-C16.1: with a global search `red` (rows 1 and 3), so that the total is a count of its own (PRD-C8), a write
+    is not seen until `clear()`; the filtered count is always live."""
+    cache, params = TotalCache(ttl=60), request(*ALL, search={'value': 'red'})
+    cached = SQLTable(people, COLUMNS, total_cache=cache)
+    assert cached.fetch_sync(params, session, cache_namespace='app').recordsTotal == 5
+    session.execute(people.insert(), EVE)  # a sixth row, `red` too
+    response = cached.fetch_sync(params, session, cache_namespace='app')
+    assert (response.recordsTotal, response.recordsFiltered) == (5, 3)  # the cached total, the live filtered count
+    cache.clear()
+    assert cached.fetch_sync(params, session, cache_namespace='app').recordsTotal == 6
+
+
+def test_two_scopes_passed_to_fetch_never_share_a_total(session: Session):
+    """SPEC-C15.8: one table without a base filter and one cache, and the scopes `team = 'red'` (rows 1 and 3) then
+    `green` (row 4) on the same request. A key built from the table alone shows `green` the total of `red`."""
+    cache, params = TotalCache(ttl=60), request('id', 'name', search={'value': 'e'})
+    cached = SQLTable(people, [Column('id'), Column('name')], total_cache=cache)
+    totals = [
+        cached.fetch_sync(params, session, scope=people.c.team == team, cache_namespace='app').recordsTotal
+        for team in ('red', 'green')
+    ]
+    assert totals == [2, 1]
 
 
 @pytest.mark.parametrize(
@@ -660,7 +704,7 @@ def test_one_table_and_one_cache_never_share_a_total_between_two_databases(tmp_p
     [
         ('two engines of one URL', 'people', True),  # as processes sharing a store do, under the app's name
         ('two engines of one URL', None, False),  # nothing is shared that the app did not name: a URL may mislead
-        ('one engine of a creator', None, True),  # one engine keeps its key across its requests
+        ('one engine of a creator', 'people', True),  # one engine keeps its key across its requests
     ],
     ids=['named', 'unnamed', 'one-engine'],
 )
@@ -721,7 +765,7 @@ def test_one_cache_keeps_the_totals_of_two_schemas_a_translate_map_picks_apart(t
     mapped = [main.execution_options(schema_translate_map={None: tenant}) for tenant in ('other', 'third')]
     for engine in (main, *mapped):
         with Session(engine) as database_session:
-            totals.append(cached.fetch_sync(params, database_session).recordsTotal)
+            totals.append(cached.fetch_sync(params, database_session, cache_namespace='app').recordsTotal)
     assert totals == [4, 2, 3]
 
 
@@ -742,7 +786,7 @@ def test_a_schema_map_keys_its_total_alike_before_and_after_sqlalchemy_first_run
         with engine.connect() as connection:
             mapped = connection.execution_options(schema_translate_map={None: None})
             for _ in range(2):
-                cached.fetch_sync(request(*ALL, search={'value': 'red'}), mapped)
+                cached.fetch_sync(request(*ALL, search={'value': 'red'}), mapped, cache_namespace='app')
     finally:
         event.remove(engine, 'before_cursor_execute', record)
     totals = [statement for statement in ran if 'count(' in statement.lower() and 'WHERE' not in statement]
@@ -768,7 +812,7 @@ def test_a_schema_map_set_on_the_sessions_connection_is_in_the_key(tmp_path: Pat
     for translated in ({}, {'schema_translate_map': {None: 'other'}}):
         with Session(main) as database_session:
             database_session.connection(execution_options=translated)
-            totals.append(cached.fetch_sync(params, database_session).recordsTotal)
+            totals.append(cached.fetch_sync(params, database_session, cache_namespace='app').recordsTotal)
     assert totals == [4, 2]
 
 
@@ -798,7 +842,7 @@ async def test_a_schema_map_set_on_an_async_sessions_connection_is_in_the_key(tm
     for translated in ({}, {'schema_translate_map': {None: 'other'}}):
         async with AsyncSession(engine) as database_session:
             await database_session.connection(execution_options=translated)
-            totals.append((await cached.fetch(params, database_session)).recordsTotal)
+            totals.append((await cached.fetch(params, database_session, cache_namespace='app')).recordsTotal)
     await engine.dispose()
     assert totals == [4, 2]
 
@@ -817,11 +861,11 @@ def test_an_engine_and_its_copies_with_other_options_share_a_token(tmp_path: Pat
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
     params = request(*ALL, search={'value': 'red'})
     with Session(engine) as database_session:
-        before = cached.fetch_sync(params, database_session).recordsTotal
+        before = cached.fetch_sync(params, database_session, cache_namespace='app').recordsTotal
     with seeded.begin() as connection:
         connection.execute(people.insert(), ROWS[4:6])
     with Session(engine.execution_options(isolation_level='SERIALIZABLE')) as database_session:
-        after = cached.fetch_sync(params, database_session).recordsTotal
+        after = cached.fetch_sync(params, database_session, cache_namespace='app').recordsTotal
     assert (before, after) == (4, 4)
 
 
@@ -842,7 +886,7 @@ async def test_one_table_and_one_cache_never_share_a_total_between_two_async_con
         seeded.dispose()
         engine = create_async_engine('sqlite+aiosqlite://', async_creator=lambda path=path: aiosqlite.connect(path))
         async with engine.connect() as connection:
-            response = await cached.fetch(request(*ALL, search={'value': 'red'}), connection)
+            response = await cached.fetch(request(*ALL, search={'value': 'red'}), connection, cache_namespace='app')
         totals.append(response.recordsTotal)
         await engine.dispose()
     assert totals == [4, 2]
@@ -878,5 +922,5 @@ def test_building_and_using_a_table_and_a_cache_registers_no_listener(session: S
     assert _listeners(*targets) == before
     built = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
     assert _listeners(*targets) == before
-    built.fetch_sync(request(*ALL, search={'value': 'red'}), session)
+    built.fetch_sync(request(*ALL, search={'value': 'red'}), session, cache_namespace='app')
     assert _listeners(*targets) == before

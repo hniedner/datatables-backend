@@ -17,8 +17,10 @@ from typing import get_args
 import pytest
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import Enum as SQLEnum
+from sqlalchemy import Float
 from sqlalchemy import Integer
 from sqlalchemy import MetaData
+from sqlalchemy import Numeric
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import Unicode
@@ -593,7 +595,7 @@ def test_two_enums_of_one_name_share_no_list(session: Session):
     for kind, shown in ((colors, 'light red'), (others, 'rouge')):
         source = _source(_named(kind, native_enum=False))
         table = SQLTable(source, [Column('id'), Column('n', options=True)], options_cache=kept)
-        answer = table.fetch_sync(request('id', 'n'), session).to_dict()
+        answer = table.fetch_sync(request('id', 'n'), session, cache_namespace='app').to_dict()
         assert [entry['value'] for entry in answer['columnControl']['n']] == [shown]
 
 
@@ -614,6 +616,16 @@ def test_a_search_over_a_long_enum_stays_within_every_databases_parameters(sessi
     finally:
         event.remove(engine, 'before_cursor_execute', count)
     assert max(sent) < 40
+
+
+def test_two_names_that_differ_in_case_alone_are_two_where_the_column_tells_them_apart(session: Session):
+    """PRD-F9: the names are compared by the column's own collation. Catches a cast to text, which takes the one of the
+    connection or the database and finds both."""
+    dialect = session.get_bind().dialect.name
+    binary = {'mysql': 'utf8mb4_bin', 'mariadb': 'utf8mb4_bin', 'mssql': 'Latin1_General_BIN2'}.get(dialect)
+    colors: Any = Enum('colors', {'a': 'red', 'A': 'green'})
+    table = _held(session, _named(colors), ['a', 'A'], stored=String(9, collation=binary))
+    assert [_found(session, table, **criterion('n', '=', shown)) for shown in ('red', 'green')] == [[1], [2]]
 
 
 def test_a_name_of_any_signs_is_written_as_it_is(session: Session):
@@ -819,9 +831,24 @@ def test_a_list_beside_a_cache_holds_what_one_without_does(
     kept = SQLTable(source, [Column('id'), Column('n', options=True)], options_cache=OptionsCache(ttl=60))
 
     def listed(table: SQLTable) -> list[str]:
-        answer = table.fetch_sync(request('id', 'n'), session).to_dict()
+        answer = table.fetch_sync(request('id', 'n'), session, cache_namespace='app').to_dict()
         return [entry['value'] for entry in answer['columnControl']['n']]
 
     assert listed(fresh) == listed(kept) == listed(kept) == shown
     session.execute(source.delete())
     assert listed(kept) == (shown if cached else [])
+
+
+def test_a_fraction_in_single_precision_is_found_by_a_cast_or_a_range(session: Session):
+    """PRD-F25: the ways round that docs/databases.md gives, and today's answer without them: `=` compares the stored
+    0.699999988 with 0.7 and misses the row that shows 0.7."""
+    if session.get_bind().dialect.name not in {'postgresql', 'mysql', 'mariadb', 'mssql'}:
+        pytest.skip('PRD-F25: this database has no single precision column that shows 0.7')
+    table = _held(session, Float(24), [0.7, 1.5, None, 0.8], options=False)
+    items = _source(Float(24))
+    source = select(items.c.id, cast(items.c.n, Numeric(12, 2)).label('n')).subquery()
+    rounded = SQLTable(source, [Column('id'), Column('n')], unique_key='id')
+    answers = [(_found(session, each, **criterion('n', '=', '0.7'))) for each in (table, rounded)]
+    assert answers == [[], [1]]
+    assert _found(session, rounded, **criterion('n', '!=', '0.7')) == [2, 3, 4]
+    assert _found(session, table, **criterion('n', 'between', '0.69', '0.71')) == [1]

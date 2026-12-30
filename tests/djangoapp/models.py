@@ -74,6 +74,53 @@ class LowerUpper(UpperField):
     """A field that inherits its converter: its own class defines no `from_db_value`, its parent does."""
 
 
+class Coded(models.Model):
+    """A model that shows its key in another form than it stores it, as an app that hides its ids does."""
+
+    code = UpperField(max_length=20, primary_key=True)
+
+    objects: ClassVar[models.Manager['Coded']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_coded'
+
+
+class CodedChild(Coded):
+    """Its key is a relation to the key of `Coded` (multi-table inheritance)."""
+
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  # Django reads each model's own Meta
+        db_table = 'dtb_test_dj_coded_child'
+
+
+class Slugged(models.Model):
+    slug = UpperField(max_length=20, unique=True)
+
+    objects: ClassVar[models.Manager['Slugged']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_slugged'
+
+
+class Ring(models.Model):
+    """A key that is a relation to its own model, which holds no value; it has no table."""
+
+    ring = models.OneToOneField('self', models.CASCADE, primary_key=True)
+
+    class Meta:
+        managed = False
+
+
+class CodedLink(models.Model):
+    coded = models.ForeignKey(Coded, models.CASCADE, related_name='links')
+    child = models.ForeignKey(CodedChild, models.CASCADE, null=True, related_name='child_links')
+    slugged = models.ForeignKey(Slugged, models.CASCADE, to_field='slug', null=True)
+
+    objects: ClassVar[models.Manager['CodedLink']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_coded_link'
+
+
 class InPrintManager(models.Manager['Book']):
     """A manager that limits the rows, as a manager or a permission QuerySet of an app does."""
 

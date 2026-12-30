@@ -86,13 +86,13 @@ from .cache import KeptList
 from .cache import OptionsCache
 from .cache import SyncWaits
 from .cache import TotalStore
-from .cache import cache_identity
 from .cache import cache_key
 from .cache import check_cache_namespace
 from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import drive
 from .cache import lists_of
+from .cache import named_data
 from .cache import note_uncached
 from .cache import require_sync_store
 from .cache import sends_as_written
@@ -172,20 +172,19 @@ class _Mongo[DB: Database[Any] | AsyncDatabase[Any]]:
         self.namespace: str | None = namespace
 
     def key(self, collection: str, document: Query, read: str = '') -> str | None:
-        """A key of the total cache or the options cache (PRD-C15): whose documents (the app's ``cache_namespace``,
-        else the database's client, or the database itself without one; no key when no weak reference can follow it,
-        ``cache_identity``), the database's name, the collection and ``document`` (the limits, or a list's pipeline) as
+        """A key of the total cache or the options cache (PRD-C15): whose documents (the app's ``cache_namespace``;
+        no key without one), the database's name, the collection and ``document`` (the limits, or a list's pipeline) as
         BSON, so that two values of different types (an ObjectId and its text) never
         share one. The document is encoded with the database's own codec options, as PyMongo sends it: a value only
         they encode (a UUID under a ``uuidRepresentation``, a type of a ``TypeRegistry``) is keyed, never refused.
         ``read`` says how a list's values are read, so that two ways share none."""
+        named = named_data(self.namespace, collection)
+        if named is None:
+            return None
         encoded = bson.encode(document, codec_options=self.database.codec_options)
         if asked := self._changes(encoded):
             return note_uncached(collection, asked)
-        identity = cache_identity(self.namespace, self._client)
-        if identity is None:
-            return None
-        return cache_key('mongodb', identity, self.database.name, collection, encoded.hex(), read)
+        return cache_key('mongodb', named, self.database.name, collection, encoded.hex(), read)
 
     def list_key(self, collection: str, pipeline: list[Query]) -> str | None:
         """The key of a column's list by its ``pipeline`` (``key``); None where code of the app's reads the values."""
@@ -200,10 +199,10 @@ class _Mongo[DB: Database[Any] | AsyncDatabase[Any]]:
 
     def _changes(self, encoded: bytes) -> str | None:
         """What may answer two users of one key differently, in words for the log: a class of the app's around the
-        database, or the roles of the client's own user, where the ``cache_namespace`` stands for several clients."""
+        database, or the roles of the client's own user, as the ``cache_namespace`` may stand for several clients."""
         if not all(sends_as_written(each, _PACKAGES) for each in (self.database, self._client)):
             return f'the class {type(self.database).__name__} of your own'
-        return '$$USER_ROLES' if self.namespace is not None and b'$$USER_ROLES' in encoded else None
+        return '$$USER_ROLES' if b'$$USER_ROLES' in encoded else None
 
 
 class _SyncMongo[D: Mapping[str, object]](_Mongo['Database[D]'], SyncWaits):

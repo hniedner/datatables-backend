@@ -167,11 +167,13 @@ class Store:
         raise NotImplementedError
 
     def answer(self, table: Any, params: DTParams, **options: Any) -> DTResponse:
-        return table.fetch_sync(params, self.client, **options)
+        return table.fetch_sync(params, self.client, cache_namespace='app', **options)
 
     def fetched(self, table: Any, params: DTParams, waiting: Callable[[], None], **options: Any) -> DTResponse:
         """`fetch`'s answer where the app calls ``waiting`` once the request waits for the server."""
-        return self.runner.run(interrupted(table.fetch(params, self.async_client, **options), waiting))
+        return self.runner.run(
+            interrupted(table.fetch(params, self.async_client, cache_namespace='app', **options), waiting)
+        )
 
 
 def check(store: Store, given: Case, reached: Reached) -> None:

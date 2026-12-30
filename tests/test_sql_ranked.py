@@ -1296,7 +1296,8 @@ def test_two_ranked_lists_share_one_cached_total_and_each_is_counted(session: Se
     store = Store()
     cached = SQLTable(people, COLUMNS, total_cache=store)
     answers = [
-        cached.fetch_sync(request(*ALL), session, **extra) for extra in ({}, ranking([2, 1]), ranking([5, 4, 3]))
+        cached.fetch_sync(request(*ALL), session, cache_namespace='app', **extra)
+        for extra in ({}, ranking([2, 1]), ranking([5, 4, 3]))
     ]
     assert [(answer.recordsTotal, answer.recordsFiltered, ids(answer)) for answer in answers] == [
         (5, 5, [1, 2, 3, 4, 5]),
@@ -1315,13 +1316,13 @@ def test_two_ranked_lists_share_the_cached_option_lists(session: Session):
     params = request('id', 'team', **PANE_OPTIONS)
     sent: list[str] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
-    first = listing.fetch_sync(params, session, **ranking([1, 2]))
+    first = listing.fetch_sync(params, session, cache_namespace='app', **ranking([1, 2]))
     read = len(sent)
     sent.clear()
-    listing.fetch_sync(params, session, **ranking([1, 2]))
+    listing.fetch_sync(params, session, cache_namespace='app', **ranking([1, 2]))
     served = len(sent)
     sent.clear()
-    other = listing.fetch_sync(params, session, **ranking([5, 4, 3]))
+    other = listing.fetch_sync(params, session, cache_namespace='app', **ranking([5, 4, 3]))
     assert served < read
     assert len(sent) == served
     assert other.searchPanes == first.searchPanes
@@ -1380,8 +1381,8 @@ async def test_a_scope_over_a_selection_table_keeps_the_rows_of_257_and_of_4000_
         odd = [key for key in ascending if key % 2]
         for params, rows in ((everything, ascending), (searched, odd)):
             for response in (
-                cached.fetch_sync(params, session, scope=scope),
-                await uncached.fetch(params, async_session, scope=scope),
+                cached.fetch_sync(params, session, scope=scope, cache_namespace='app'),
+                await uncached.fetch(params, async_session, scope=scope, cache_namespace='app'),
             ):
                 assert ids(response) == rows[:10]
                 assert (response.recordsTotal, response.recordsFiltered) == (len(keys), len(rows))
@@ -1660,5 +1661,5 @@ def test_a_column_of_a_type_that_holds_itself_gets_its_option_list(session: Sess
     declared.create(session.connection())
     session.execute(declared.insert(), [{'k': 1, 'label': 'a'}])
     listing = SQLTable(declared, [Column('label', options=True)], options_cache=OptionsCache(ttl=60))
-    response = listing.fetch_sync(request('label', searchPanes_options=PANE_OPTIONS), session)
+    response = listing.fetch_sync(request('label', searchPanes_options=PANE_OPTIONS), session, cache_namespace='app')
     assert [entry['value'] for entry in listed(response)['label']] == ['a']

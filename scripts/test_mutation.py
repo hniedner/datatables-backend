@@ -384,6 +384,18 @@ def test_a_mutant_runs_on_the_tests_that_cover_its_row_alone(
     assert (tmp_path / 'ran').read_text().splitlines() == [MASKS]
 
 
+def test_the_slowest_tests_run_last(shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """By the seconds that pytest printed for the coverage run: a quick test that kills spares the slow ones, which
+    else run first on nearly every mutant and take the run past its hours."""
+    slow = tmp_path / 'slow.txt'
+    slow.write_text(f'....\n== slowest durations ==\n9.50s call     {FEW}\n2.00s setup    {MANY}\n4 passed in 12s\n')
+    monkeypatch.setenv('RAN', str(tmp_path / 'ran'))
+    ran(shop, tmp_path, chosen(shop, "' ' -> ' x'"), '--slow', slow)
+    names = (tmp_path / 'ran').read_text().splitlines()
+    assert names[-2:] == [MANY, FEW]
+    assert len(names) > 2
+
+
 def test_a_mutant_leaves_nothing_for_the_next(shop: Path, tmp_path: Path) -> None:
     """A killed mutant of shop.py, then one of __init__.py that no test sees, though its test reads shop.py too: with
     the first still in the copy it would be called killed."""
@@ -410,6 +422,8 @@ def test_a_mutant_that_never_ends_is_stopped_with_all_it_started(
     monkeypatch.setenv('CHILD', str(tmp_path / 'child'))
     results = ran(shop, tmp_path, chosen(shop, 'core/ReplaceTrueWithFalse'), '--limit', 3)
     assert [each['result'] for each in results] == ['timeout']
+    with pytest.raises(SystemExit, match='1 mutants were not judged'):
+        mutation.check_judged(results)
     assert '\ntimeout ' in tool(shop, 'report', tmp_path / 'results.jsonl')
     assert gone(int((tmp_path / 'child').read_text()))
 
@@ -492,8 +506,8 @@ def test_shards_whose_coverage_differs_tell_every_mutant_once(shop: Path, tmp_pa
 
 def test_a_later_leg_takes_what_the_first_did_not_run(shop: Path, tmp_path: Path) -> None:
     """A mutant whose first leg failed to run it (its reset, its tests, its time) is not killed: the next takes it."""
-    mutants = chosen(shop, 'drop operand name', "'many' -> 'manyx'", "'cm' -> 'cmx'")
-    results = ['reset failed', 'exit 5', 'not run']
+    mutants = chosen(shop, 'drop operand name', "'many' -> 'manyx'", "'cm' -> 'cmx'", "'-' -> '-x'")
+    results = ['reset failed', 'exit 5', 'not run', 'timeout']
     only = write(tmp_path / '0.jsonl', [{**each, 'result': r} for each, r in zip(mutants, results, strict=True)])
     told = ran(shop, tmp_path, mutants, '--minutes', 0, '--only', only)
     assert [each['id'] for each in told] == [each['id'] for each in mutants]
@@ -586,6 +600,8 @@ def test_a_copy_whose_tests_do_not_import_without_a_mutant_stops_the_run(shop: P
         ('survived', 'reset failed', 'survived'),
         ('uncovered', 'exit 5', 'exit 5'),
         ('survived', 'timeout', 'timeout'),
+        ('timeout', 'survived', 'timeout'),
+        ('timeout', 'killed', None),
     ],
 )
 def test_the_report_takes_the_best_result_of_all_legs(

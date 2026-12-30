@@ -234,16 +234,16 @@ CHUNK_TEXT = Column('chunk_text', field='body')
 
 def noted_by(*columns: Any, source: Table = noted_chunks, **options: Any) -> SQLTable:
     """`parents` over child vectors in ``source`` (`noted_chunks`) that show ``columns`` of the nearest child (#602);
-    ``options`` go to `ChildVectors` (`unique_key`), to the table (`full_text_search`) and to `VectorSearch` (the
+    ``options`` go to `ChildVectors` (`unique_key`), to the table (`full_text_search`, `base_filter`) and to `VectorSearch` (the
     rest)."""
     child = {'unique_key': options.pop('unique_key')} if 'unique_key' in options else {}
-    texts = {'full_text_search': options.pop('full_text_search')} if 'full_text_search' in options else {}
+    own = {name: options.pop(name) for name in ('full_text_search', 'base_filter') if name in options}
     return SQLTable(
         parents,
         ITEM_COLUMNS,
         vector_search=VectorSearch('embedding', 3, **options),
         child_vectors=ChildVectors(cast('Any', source), 'parent_id', columns=columns, **child),
-        **texts,
+        **own,
     )
 
 
@@ -2864,7 +2864,7 @@ def test_two_query_vectors_share_one_cached_total_and_each_is_counted(session: S
     rows = [item(key, 'blue', [key, 1, 0]) for key in range(1, 9)]
     loaded(session, rows)
     answers = [
-        table.fetch_sync(request(*ITEM_NAMES), session, **extra)
+        table.fetch_sync(request(*ITEM_NAMES), session, cache_namespace='app', **extra)
         for extra in ({}, nearest([1, 0, 0]), nearest([0, 1, 0]))
     ]
     assert [(answer.recordsTotal, answer.recordsFiltered, ids(answer)) for answer in answers] == [
@@ -6692,7 +6692,7 @@ def test_two_query_texts_share_one_cached_total_and_each_is_counted(session: Ses
     table = fusing(total_cache=store)
     loaded(session, FUSION_ROWS)
     answers = [
-        table.fetch_sync(request(*ITEM_NAMES), session, **extra)
+        table.fetch_sync(request(*ITEM_NAMES), session, cache_namespace='app', **extra)
         for extra in (
             {},
             nearest(ORIGIN),
@@ -7057,7 +7057,9 @@ async def test_djangotable_shares_one_cached_total_across_query_texts(session: S
         )()
         answers = [
             await sync_to_async(
-                lambda extra=extra: django.fetch_sync(request(*ITEM_NAMES), rows, **nearest(ORIGIN), **extra)
+                lambda extra=extra: django.fetch_sync(
+                    request(*ITEM_NAMES), rows, **nearest(ORIGIN), cache_namespace='app', **extra
+                )
             )()
             for extra in texts
         ]
@@ -7557,6 +7559,46 @@ async def test_under_child_vectors_the_probes_survivors_are_counted_as_parents(
         assert (ids(response), response.recordsFiltered) == (list(range(1, top_k + 1)), top_k)
     for sent in (by_sync, by_async):
         assert steps(session, sent, probe_rows=20, index='dtb_test_vec_chunks_embedding') == taken
+
+
+def _read_by(reader: str, key: int, parent_key: int, far: int) -> dict[str, Any]:
+    return {**chunk(key, parent_key, [far, 0, 0]), 'body': reader}
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize('place', ['scope', 'base_filter'])
+async def test_a_limit_that_joins_the_chunks_ranks_a_row_by_its_joined_chunk_alone(
+    session: Session, async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, place: str
+):
+    """PRD-C21, PRD-F31: each parent has a chunk of two readers, and the limit joins that of the reader `ann`. Ann's
+    chunks rank the parents 1 to 9, bob's the other way round and nearer to the query. Catches a probe of the nearest
+    chunks of all readers, found again by the parent's key alone, whose order tells ann what bob's chunks are near to,
+    and one given up for such a limit, which then computes every distance."""
+    lowered(monkeypatch, bound=5, probe_rows=20, ceiling=500)
+    keys = range(1, 10)
+    ann = [_read_by('ann', key, key, 100 + key) for key in keys]
+    noted_loaded(
+        session,
+        [parent(key, 'crimson') for key in keys],
+        [*ann, *(_read_by('bob', 50 + key, key, 10 - key) for key in keys)],
+    )
+    session.execute(CHUNKS_L2_INDEX)
+    session.commit()
+    limit = and_(noted_chunks.c.parent_id == parents.c.id, noted_chunks.c.body == 'ann')
+    options: dict[str, Any] = {'base_filter': limit} if place == 'base_filter' else {}
+    table = noted_by(CHUNK_TEXT, distance='l2', top_k=3, **options)
+    params = request(*ITEM_NAMES)
+    asked = {'query_vector': ORIGIN_QUERY, 'scope': limit if place == 'scope' else None}
+    set_locally(session, SORTED)
+    sent = recorded(session.get_bind())
+    answers = [table.fetch_sync(params, session, **asked)]
+    taken = steps(session, sent, probe_rows=20, index='dtb_test_vec_chunks_embedding')
+    async with async_session as awaited:
+        answers.append(await table.fetch(params, awaited, **asked))
+    for answer in answers:
+        assert [(row['id'], row['chunk_text']) for row in answer.data] == [(1, 'ann'), (2, 'ann'), (3, 'ann')]
+    # no second count and no draw of every distance (the last statement reads the chunks shown)
+    assert taken == ['count 6', 'indexes', 'probe', 'exact']
 
 
 @ON_PGVECTOR

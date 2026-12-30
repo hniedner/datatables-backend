@@ -923,7 +923,7 @@ def test_two_query_vectors_share_one_cached_total_and_each_is_counted():
     client = Cluster()
     searched = vector_table(total_cache=store)
     answers = [
-        searched.fetch_sync(request(*NAMES), client, scope=SCOPE, **extra)
+        searched.fetch_sync(request(*NAMES), client, scope=SCOPE, cache_namespace='app', **extra)
         for extra in ({}, nearest(QUERY), nearest(SECRET))
     ]
     assert [(each.recordsTotal, each.recordsFiltered) for each in answers] == [(6, 6), (6, 4), (6, 4)]
@@ -2974,7 +2974,7 @@ def test_two_query_texts_share_one_cached_total_and_each_is_counted():
     client = Cluster(FUSION_DOCUMENTS)
     searched = fusing(total_cache=store)
     answers = [
-        searched.fetch_sync(request(*NAMES), client, scope=SCOPE, **extra)
+        searched.fetch_sync(request(*NAMES), client, scope=SCOPE, cache_namespace='app', **extra)
         for extra in (
             {},
             nearest(QUERY),

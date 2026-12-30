@@ -77,8 +77,10 @@ NO_PARAMETER = {
 
 def page_scope(page: str, tmp_path: Path, blocks: int = 1, **names: Any) -> dict[str, Any]:
     """The names the page's first ``blocks`` Python blocks define, run one after the other as one module with
-    `users_table` and `engine` on a SQLite table and ``names``. A page holds no other Python block."""
-    found = re.findall(r'```python\n(.*?)```', (DOCS / page).read_text(encoding='utf-8'), re.DOTALL)
+    `users_table` and `engine` on a SQLite table and ``names``. A page holds no other Python block that is a module; one
+    without an import is a part, which a test of its own runs (`tests/test_django.py`)."""
+    printed = re.findall(r'```python\n(.*?)```', (DOCS / page).read_text(encoding='utf-8'), re.DOTALL)
+    found = [block for block in printed if 'import ' in block]
     assert 1 <= blocks <= len(found) <= 2, len(found)
     block = '\n\n'.join(found[:blocks])
     metadata = sa.MetaData()

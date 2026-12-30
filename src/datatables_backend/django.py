@@ -45,6 +45,8 @@ from ._django.declaration import check_path
 from ._django.declaration import check_queryset
 from ._django.declaration import check_store
 from ._django.declaration import django_pair
+from ._django.declaration import key_beside_the_primary_key
+from ._django.declaration import on_one_database
 from ._django.declaration import own_vector
 from ._django.declaration import queryset_rows
 from ._django.declaration import reads_across
@@ -58,6 +60,7 @@ from ._django.source import KEY
 from ._django.source import TEXT_MATCH
 from ._django.source import TEXT_SCORE
 from ._django.source import VECTOR
+from ._django.source import Apart
 from ._django.source import DjangoQuery
 from ._django.source import StoredVector
 from ._django.source import selectable
@@ -182,6 +185,10 @@ class DjangoTable:
         self._aliases: dict[str, str] = {column.name: f'dtb_c{index}' for index, column in enumerate(self._columns)}
         check_store(total_cache)
         selected = annotated_fields(model, self._annotations)
+        #: What tells the rows apart beside a primary key that may name several
+        self._keys: dict[str, Apart] | None = key_beside_the_primary_key(
+            model, self._columns, self._aliases, unique_key, self._annotations
+        )
         #: Whether an annotation aggregates, so that the table groups each row's related values
         self._grouped: bool = annotations_group(model, self._annotations)
         #: Whether an annotation holds SQL text, which names the tables of the rows' own statement
@@ -238,8 +245,8 @@ class DjangoTable:
         query_vector: Collection[SupportsFloat] | None = None,
         query_text: str | None = None,
     ) -> DTResponse:
-        """Answer one request from ``queryset``, which selects the rows the request may see. ``cache_namespace`` names
-        the database for the table's caches, which then share entries between processes (PRD-C15). ``ranked`` is a
+        """Answer one request from ``queryset``, which selects the rows the request may see. ``cache_namespace`` says
+        whose data the table's caches keep, which keep nothing without it (PRD-C15). ``ranked`` is a
         list of row keys, best first, as ``SQLTable.fetch`` takes it (PRD-F48, PRD-O9): the key is the table's unique
         key, else the model's primary key. ``query_vector`` is a vector to rank the rows by, on a table built with
         ``vector_search``, as ``SQLTable.fetch`` takes it (PRD-F49). ``query_text`` is the user's text, ranked alone
@@ -263,6 +270,7 @@ class DjangoTable:
         declared = self._full_text is not None
         vector = query_vector is not None
         text = read_query_text(query_text, declared=declared, ranked=ranked is not None)
+        queryset = on_one_database(queryset)
         table = self._table(queryset, vector=vector, text=text)
         if vector:
             # the app's mistakes with the vector itself first, as SQLTable finds them before a database's refusal
@@ -320,6 +328,7 @@ class DjangoTable:
                 'check_vector_search checks a table built with vector_search: pass vector_search=VectorSearch(field, '
                 'dimensions) to DjangoTable, or do not call it.'
             )
+        queryset = on_one_database(queryset)
         table = self._checked(queryset, self._vector_search)
         _check_vector_database(queryset.db)
         with django_engine(queryset.db).connect() as connection:
@@ -385,9 +394,15 @@ class DjangoTable:
             return None, None
         if refused_query_text(text):
             return REFUSED_TEXT, None
+        return self._matched(source, self._text_source(queryset, text))
+
+    def _matched(
+        self, source: FromClause, texts: FromClause
+    ) -> tuple[FullTextSearch[tuple[ColumnElement[bool], ColumnElement[object]]], ChildText | None]:
         top_k = text_top_k(cast('FullTextSearch[object]', self._full_text), self._vector_search)
-        texts = self._text_source(queryset, text)
-        return selected_text(source, texts, top_k), None if self._child_texts is None else ChildText(texts, KEY)
+        if self._child_texts is not None:  # the related rows hold the primary key alone
+            return selected_text(source, texts, top_k), ChildText(texts, KEY)
+        return selected_text(source, texts, top_k, self._keys or ()), None
 
     def _text_source(self, queryset: QuerySet[Model], text: str) -> FromClause:
         """A query text's match condition and score by row key, as the app's ``query`` builds them, in a subquery of
@@ -405,8 +420,8 @@ class DjangoTable:
             return self._child_texts.texts(queryset.db, (match, score))
         wrapped = ExpressionWrapper(cast('Expression', match), output_field=BooleanField())
         # the rows as `_values` reads them
-        rows = queryset_rows(queryset, grouped=self._grouped, windowed=self._windowed).annotate(**self._annotations)
-        values = matched_rows(rows, {KEY: F('pk'), TEXT_MATCH: wrapped, TEXT_SCORE: score})
+        rows = self._rows_of(queryset).annotate(**self._annotations)
+        values = matched_rows(rows, {KEY: F('pk'), **(self._keys or {}), TEXT_MATCH: wrapped, TEXT_SCORE: score})
         query = cast('DjangoQuery', cast('object', values.query))
         if any(reads_across(query, query.annotations[alias]) for alias in (TEXT_MATCH, TEXT_SCORE)):
             raise SchemaError(
@@ -416,6 +431,9 @@ class DjangoTable:
             )
         return selectable(values, name='dtb_text', binds='dtb_t')
 
+    def _rows_of(self, queryset: QuerySet[Model]) -> QuerySet[Model]:
+        return queryset_rows(queryset, self._keys, grouped=self._grouped, windowed=self._windowed)
+
     def _values(self, queryset: QuerySet[Model], vector: str | None) -> QuerySet[Model]:
         """``queryset``'s rows as the declared columns' values and the key, and the ``vector`` path if any, under their
         aliases."""
@@ -423,7 +441,7 @@ class DjangoTable:
         sources = {self._aliases[column.name]: column.source for column in self._columns} | {KEY: 'pk'}
         if vector is not None:
             sources[VECTOR] = vector
-        rows = queryset_rows(queryset, grouped=self._grouped, windowed=self._windowed)
+        rows = self._rows_of(queryset)
         expressions = selected(cast('DjangoQuery', cast('object', rows.query)), sources)
         values = cast('QuerySet[Model]', rows.annotate(**self._annotations).values(**expressions))
         query = cast('DjangoQuery', cast('object', queryset.query))

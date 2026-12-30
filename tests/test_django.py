@@ -131,7 +131,9 @@ def recreate_tables(alias: str) -> None:
 
 
 #: The app's models in the order their tables can be created (each after those it refers to)
-RELATED_MODELS = ('Author', 'Profile', 'Tag', 'Shelf', 'Book', 'Placement', 'Novel', 'Note')
+RELATED_MODELS = (
+    'Author', 'Profile', 'Tag', 'Shelf', 'Book', 'Placement', 'Novel', 'Note', 'Coded', 'CodedChild', 'Slugged', 'CodedLink',
+)  # fmt: skip
 
 
 @pytest.fixture
@@ -1188,12 +1190,12 @@ def test_a_queryset_that_asks_the_session_shares_no_cache_entry(books: None, kin
     params = every('id', 'title', search={'value': 'zzz'})
     totals = []
     for asking[0] in (1, 3):
-        answer = table.fetch_sync(params, rows)
+        answer = table.fetch_sync(params, rows, cache_namespace='app')
         totals.append((answer.recordsTotal, len((answer.columnControl or {}).get('title', []))))
     assert (totals == [(1, 1), (3, 3)]) == (kind != 'now'), totals
     if kind == 'now':
         m.Book.objects.filter(stamped__isnull=False).delete()
-        assert table.fetch_sync(params, rows).recordsTotal == totals[0][0] > 0
+        assert table.fetch_sync(params, rows, cache_namespace='app').recordsTotal == totals[0][0] > 0
 
 
 def test_a_wrapper_of_djangos_connection_shares_no_cache_entry(books: None):
@@ -1214,7 +1216,7 @@ def test_a_wrapper_of_djangos_connection_shares_no_cache_entry(books: None):
     for last[0] in (1, 3):
         with connection.execute_wrapper(limited):
             searched = every('id', column_search={'id': {'value': '1'}})
-            totals.append(table.fetch_sync(searched, orm().Book.objects.all()).recordsTotal)
+            totals.append(table.fetch_sync(searched, orm().Book.objects.all(), cache_namespace='app').recordsTotal)
     assert totals == [1, 3]
 
 
@@ -1228,9 +1230,9 @@ def test_a_method_replaced_on_djangos_connection_keeps_the_caches_out(books: Non
     searched = every('id', column_search={'id': {'value': '1'}})
     with monkeypatch.context() as patched:
         patched.setattr(connection, 'cursor', connection.cursor)
-        table.fetch_sync(searched, orm().Book.objects.all())
+        table.fetch_sync(searched, orm().Book.objects.all(), cache_namespace='app')
     assert store.puts == 0
-    table.fetch_sync(searched, orm().Book.objects.all())
+    table.fetch_sync(searched, orm().Book.objects.all(), cache_namespace='app')
     assert store.puts == 1
 
 
@@ -1711,6 +1713,139 @@ def test_a_field_with_a_converter_of_its_own_is_refused_naming_the_cast_or_rowho
     assert answered(answer) == list(book.objects.order_by('pk').values_list('pk', flat=True))
     expected = list(book.objects.annotate(**cast).order_by('pk').values_list('converted', flat=True))
     assert [row['converted'] for row in answer.data] == expected
+
+
+def _key_of_a_link() -> dict[str, Any]:
+    from django.db.models import OuterRef
+    from django.db.models import Subquery
+
+    links = app().CodedLink.objects.filter(pk=OuterRef('pk'))
+    return {'shown': Subquery(links.values('coded')[:1])}
+
+
+def _warned(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [each.getMessage() for each in caplog.records if each.name == 'datatables_backend']
+
+
+@pytest.mark.parametrize('path', ['coded', 'coded_id', 'child', 'child__coded_ptr', 'slugged', 'a subquery'])
+def test_a_relation_to_a_key_that_django_converts_is_answered_as_stored_and_warned_of(
+    books: None, caplog: pytest.LogCaptureFixture, path: str
+):
+    """PRD-J1: the column holds the key of the other row as it is stored (`abc`), where Django gives `ABC`: an app that
+    hides its ids shows them. Breaks when nothing says so, or when the warning names no column or no way out."""
+    models = app()
+    child = models.CodedChild.objects.create(code='abc')
+    slugged = models.Slugged.objects.create(slug='abc')  # its key is a plain number; `to_field` names the slug
+    models.CodedLink.objects.create(coded_id='abc', child=child, slugged=slugged)
+    selected, column = (
+        (_key_of_a_link(), Column('shown')) if path == 'a subquery' else ({}, Column('shown', field=path))
+    )
+    table = django_table(models.CodedLink, [Column('id'), column], annotations=selected)
+    (warning,) = _warned(caplog)
+    assert all(
+        each in warning
+        for each in ('"shown"', 'shows the stored value', 'leave the column out', 'Cast', 'searchable=False')
+    ), warning
+    (record,) = (each.__dict__ for each in caplog.records if each.name == 'datatables_backend')
+    assert (record['column'], record['field']) == ('shown', column.source)
+    answer = table.fetch_sync(every('id', 'shown'), models.CodedLink.objects.all())
+    assert [row['shown'] for row in answer.data] == ['abc']
+    assert len(_warned(caplog)) == 1
+
+
+def test_a_nearest_chunks_relation_to_a_key_that_django_converts_is_warned_of(
+    django_configured: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """PRD-J1, PRD-D26: a column of the nearest chunk reads the stored key too. Breaks when only the table's own columns
+    are looked at."""
+    document = app().VecDocument
+
+    def declared() -> None:
+        django_table(
+            document,
+            [Column('label')],
+            vector_search=VectorSearch('chunks__meaning', 3),
+            nearest_child_columns=[Column('owner', field='chunks__document')],
+        )
+
+    declared()
+    assert _warned(caplog) == []
+    monkeypatch.setattr(document._meta.pk, 'from_db_value', lambda *_: None, raising=False)
+    declared()
+    (warning,) = _warned(caplog)
+    assert ('"owner"' in warning, 'RowHooks' in warning, 'Cast' in warning) == (True, True, False), warning
+
+
+def test_the_guides_table_over_such_a_key_hides_it(books: None):
+    """The block of docs/django.md as it is printed, but for the names of the model, its field and the key's type. Breaks
+    when a name in it is wrong, or when it shows the stored key."""
+    from django.db.models import CharField
+    from django.db.models.functions import Cast
+
+    from datatables_backend.django import DjangoTable
+
+    page = (Path(__file__).parents[1] / 'docs/django.md').read_text()
+    (block,) = (each for each in re.findall(r'```python\n(.*?)```', page, re.DOTALL) if 'hidden(' in each)
+    models = app()
+    models.CodedLink.objects.create(coded=models.Coded.objects.create(code='abc'))
+    names: dict[str, Any] = {
+        'DjangoTable': DjangoTable, 'Order': models.CodedLink, 'Column': Column, 'RowHooks': RowHooks, 'Cast': Cast,
+        'BigIntegerField': lambda: CharField(max_length=20), 'hidden': lambda stored: f'h{len(stored)}',
+    }  # fmt: skip
+    exec(block.replace("Cast('owner'", "Cast('coded'"), names)  # noqa: S102  # our own page
+    answer = names['orders'].fetch_sync(every('id', 'owner_key'), models.CodedLink.objects.all())
+    assert [row['owner_key'] for row in answer.data] == ['h3']
+
+
+def test_a_key_that_is_a_relation_to_its_own_model_is_refused_by_django(django_configured: None):
+    """PRD-J1: such a key names no value, and Django says so. Breaks when it is followed from itself to itself without
+    an end, which stops the app's start without a word."""
+    with pytest.raises(ValueError, match='output_field'):
+        django_table(app().Ring, [Column('ring')])
+
+
+def test_a_relation_to_an_ordinary_key_is_not_warned_of(relations: None, caplog: pytest.LogCaptureFixture):
+    """PRD-J1: a foreign key, one to one, and one to a multi-table child, whose key is itself a relation. Breaks when
+    every relation is warned of."""
+    models = app()
+    django_table(models.Book, [Column('id'), Column('author'), Column('author_id')])
+    django_table(models.Profile, [Column('author')])
+    django_table(models.Novel, [Column('id'), Column('book_ptr')])
+    assert _warned(caplog) == []
+
+
+def test_the_ways_out_of_a_key_that_django_converts(books: None, caplog: pytest.LogCaptureFixture):
+    """PRD-J1: what the warning advises. A `Cast` shows, filters and orders the stored key on purpose; closed to searches
+    and orders and shaped by a hook, it gives the client nothing of the stored key: not the value, not whether one
+    exists. Neither is warned of."""
+    from django.db.models import CharField
+    from django.db.models.functions import Cast
+
+    models = app()
+    for code in ('abc', 'xyz'):
+        models.CodedLink.objects.create(coded=models.Coded.objects.create(code=code))
+    links, key = models.CodedLink.objects.all(), {'key': Cast('coded', CharField(max_length=20))}
+    shown = django_table(models.CodedLink, [Column('id'), Column('key')], annotations=key)
+    hidden = django_table(
+        models.CodedLink,
+        [Column('id'), Column('key', searchable=False, orderable=False)],
+        annotations=key,
+        row_hooks=RowHooks(shape=lambda row: {**row, 'key': row['key'].upper()}),
+    )
+    assert _warned(caplog) == []
+
+    def asked(table: Any, **what: Any) -> Any:
+        answer = table.fetch_sync(every('id', 'key', **what), links)
+        return answer.errorCode or [row['key'] for row in answer.data]
+
+    down = {'order': [{'column': 1, 'dir': 'desc'}]}
+    assert asked(shown, **down) == ['xyz', 'abc']
+    assert asked(shown, **criterion('key', '=', 'xyz')) == ['xyz']
+    assert asked(hidden) == ['ABC', 'XYZ']
+    asks = [down, criterion('key', '=', 'xyz'), criterion('key', '!null'), {'searchPanes': {'key': {'0': 'xyz'}}}]
+    asks += [{'column_search': {'key': {'value': 'xyz'}}}, {'column_search': {'key': {'multi_values': ['xyz']}}}]
+    assert [asked(hidden, **each) for each in asks] == ['invalid_filter'] * len(asks)
+    assert asked(hidden, search={'value': 'xyz'}) == []
 
 
 @pytest.mark.parametrize(
@@ -2894,13 +3029,13 @@ def test_an_alias_whose_database_changes_is_answered_and_cached_as_the_database_
 
     book = app().Book
     table = django_table(book, [Column('id')], total_cache=TotalCache(ttl=60))
-    assert table.fetch_sync(every('id'), book.objects.using('other').all()).recordsTotal == 2
+    assert table.fetch_sync(every('id'), book.objects.using('other').all(), cache_namespace='app').recordsTotal == 2
     settings = connections['other'].settings_dict
     named = settings['NAME']
     connections['other'].close()
     settings['NAME'] = connections['default'].settings_dict['NAME']
     try:
-        answer = table.fetch_sync(every('id'), book.objects.using('other').all())
+        answer = table.fetch_sync(every('id'), book.objects.using('other').all(), cache_namespace='app')
     finally:
         connections['other'].close()
         settings['NAME'] = named
@@ -2983,7 +3118,7 @@ def test_the_log_of_an_unused_cache_names_the_models_table(books: None, caplog: 
     table = django_table(book, [Column('id')], total_cache=TotalCache(ttl=60))
     where = ['of_nobody_known(1) = 1']
     with pytest.raises(Exception, match='of_nobody_known'):  # the database has no such function: told before it runs
-        table.fetch_sync(every('id'), book.objects.extra(where=where))  # noqa: S610  # the app's own SQL
+        table.fetch_sync(every('id'), book.objects.extra(where=where), cache_namespace='app')  # noqa: S610  # the app's own SQL
     assert [each.__dict__['table'] for each in caplog.records if 'asked' in each.__dict__] == [book._meta.db_table]
 
 
@@ -3002,7 +3137,7 @@ def test_shared_caches_keep_the_totals_and_lists_of_two_databases_apart(other_bo
     params = every('id', 'title', searchPanes_options={'cascade': False, 'viewCount': True, 'viewTotal': False})
 
     def total_and_titles(alias: str) -> tuple[int, list[str]]:
-        answer = table.fetch_sync(params, book.objects.using(alias).all())
+        answer = table.fetch_sync(params, book.objects.using(alias).all(), cache_namespace='app')
         assert answer.searchPanes is not None, answer.error
         return answer.recordsTotal, sorted(str(entry.value) for entry in answer.searchPanes.options['title'])
 
@@ -3030,8 +3165,8 @@ def test_each_setting_that_tells_which_rows_an_alias_reads_keeps_its_cached_tota
     books: None, name: str, value: object
 ):
     """SPEC-J1.8: an app that points an alias at another server, port, user, database, backend or search path (`OPTIONS`)
-    while it runs reads other rows by it, so a total cached before is no longer the alias's; nor is the other's once the app
-    points it back. One in-memory database stands behind the alias throughout and gains a book before each request, so
+    while it runs reads other rows by it, so a total cached before is no longer the alias's. Once the app points it back, the alias finds its
+    own total again. One in-memory database stands behind the alias throughout and gains a book before each request, so
     a total cached under the other settings shows. Breaks when a setting is left out of what an alias's engine is
     known by, or when an engine is kept because the new settings only sort after the old ones."""
     from django.db import connections
@@ -3042,7 +3177,7 @@ def test_each_setting_that_tells_which_rows_an_alias_reads_keeps_its_cached_tota
 
     def total() -> int:
         book.objects.using(alias).create(title='one more')
-        return table.fetch_sync(every('id'), book.objects.using(alias).all()).recordsTotal
+        return table.fetch_sync(every('id'), book.objects.using(alias).all(), cache_namespace='app').recordsTotal
 
     settings = connections[alias].settings_dict
     held = settings[name]
@@ -3052,7 +3187,7 @@ def test_each_setting_that_tells_which_rows_an_alias_reads_keeps_its_cached_tota
         totals.append(total())
     finally:
         settings[name] = held
-    assert [*totals, total()] == [1, 1, 3, 4]
+    assert [*totals, total()] == [1, 1, 3, 1]
 
 
 async def test_a_cache_namespace_names_whose_totals_a_request_shares(books: None):
@@ -3088,7 +3223,10 @@ def test_two_aliases_of_equal_settings_keep_their_totals_apart(books: None):
         for title in titles:
             book.objects.using(alias).create(title=title)
     table = django_table(book, [Column('id')], total_cache=TotalCache(ttl=60))
-    totals = [table.fetch_sync(every('id'), book.objects.using(alias).all()).recordsTotal for alias in IN_MEMORY]
+    totals = [
+        table.fetch_sync(every('id'), book.objects.using(alias).all(), cache_namespace='app').recordsTotal
+        for alias in IN_MEMORY
+    ]
     assert totals == [1, 3]
 
 

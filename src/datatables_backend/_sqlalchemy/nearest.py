@@ -174,11 +174,11 @@ def fields_statement(
     if child is None:
         own = select(read.label('k'), computed.label('d')).select_from(source).where(*conditions)
         return own if kept is None else kept(own)
-    joined = source.join(child, child.columns[shown.parent_key] == key)
+    joined = source.join(child, key == child.columns[shown.parent_key])  # by the collation of the key on SQLite
     keyed = select(read.label('k')).select_from(joined).where(*conditions)
     if not shown.columns:
         return _least(keyed, computed, read, kept)
-    return _nearest_child(shown, _child_distances(shown, keyed, computed, kept), usable, ordered=kept is None)
+    return _nearest_child(shown, _child_distances(shown, (keyed, key), computed, kept), usable, ordered=kept is None)
 
 
 def _least(
@@ -194,16 +194,21 @@ def _least(
 
 
 def _child_distances(
-    shown: Shown, keyed: RowsSelect, computed: ColumnElement[float], kept: Callable[[RowsSelect], RowsSelect] | None
+    shown: Shown,
+    rows: tuple[RowsSelect, Expr],
+    computed: ColumnElement[float],
+    kept: Callable[[RowsSelect], RowsSelect] | None,
 ) -> Subquery:
-    """``keyed``, each child row of the page's rows with its row's key ``k``, with its ``parent_key`` ``p``, its
-    ``unique_key`` ``t`` and its distance ``d`` (with ``kept``, the child rows whose distance is usable alone): the
+    """``rows``, each child row of the page's rows with its row's key as it is read, ``k``, and as
+    it is stored, ``p``, its ``unique_key`` ``t`` and its distance ``d`` (with ``kept``, the child rows whose distance
+    is usable alone): the
     window over it carries no vector or child column through its sort. A plain subquery, which any SQLite since window
     functions (3.25) runs: a ``MATERIALIZED`` CTE (SQLite 3.35) would compute the distance once a child row instead of
     twice, which the page's few child rows do not need (MEASURED, decision 033)."""
     child = cast('FromClause', shown.child)
+    keyed, key = rows
     distances = keyed.add_columns(
-        child.columns[shown.parent_key].label('p'), child.columns[shown.tie].label('t'), computed.label('d')
+        cast('Expr', key.label('p')), child.columns[shown.tie].label('t'), computed.label('d')
     )
     return (distances if kept is None else kept(distances)).subquery('dtb_child_distances')
 
@@ -224,7 +229,7 @@ def _nearest_child(
     nearest = nulls_last(distances.c.d) if ordered else distances.c.d
     rank = func.row_number().over(partition_by=distances.c.k, order_by=(nearest, distances.c.t))
     ranked = select(distances, cast('Expr', rank.label('dtb_rank'))).subquery('dtb_ranked')
-    winner = and_(child.columns[shown.parent_key] == ranked.c.p, child.columns[shown.tie] == ranked.c.t)
+    winner = and_(ranked.c.p == child.columns[shown.parent_key], child.columns[shown.tie] == ranked.c.t)
     # each under a label of its own, whatever the child calls it (a child column `k` or `d`)
     values: list[Expr] = [child.columns[column.source].label(f'dtb_c{at}') for at, column in enumerate(shown.columns)]
     found: list[Expr] = [ranked.c.k, ranked.c.d, *values]

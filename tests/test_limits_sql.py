@@ -921,7 +921,9 @@ def refused_for_text(ask_it: Callable[[], object]) -> None:
 
 def sent(table: SQLTable, connection: Connection, given: Case, **options: Any) -> dict[str, Any]:
     listing = {} if given.asked.ranked is None else {'ranked': given.asked.ranked}
-    response = table.fetch_sync(given.asked.params, connection, **options, **listing, **searched_for(given.search))
+    response = table.fetch_sync(
+        given.asked.params, connection, **{'cache_namespace': 'app', **options}, **listing, **searched_for(given.search)
+    )
     return response.to_dict()
 
 
@@ -1530,9 +1532,9 @@ def test_what_the_engines_json_serializer_makes_of_a_value_is_in_the_cache_key(s
         asked.execute(rows.insert(), [{'id': 1}, {'id': 2}, {'id': 3}])
         totals = []
         for asking['most'] in (1, 2, 1):
-            totals.append(table.fetch_sync(request('id'), asked, scope=limit).recordsTotal)
+            totals.append(table.fetch_sync(request('id'), asked, scope=limit, cache_namespace='app').recordsTotal)
         asked.execute(rows.delete())
-        totals.append(table.fetch_sync(request('id'), asked, scope=limit).recordsTotal)
+        totals.append(table.fetch_sync(request('id'), asked, scope=limit, cache_namespace='app').recordsTotal)
     engine.dispose()
     assert totals == [1, 2, 1, 1]
 
@@ -1547,4 +1549,6 @@ def test_a_json_value_keeps_its_total_on_an_engine_without_a_serializer_of_its_o
     session.execute(rows.insert(), [{'id': 1}, {'id': 2}])
     table = SQLTable(rows, [Column('id')], total_cache=TotalCache(600))
     limit = rows.c.id <= cast(literal({'most': 1}, postgresql.JSONB())['most'].astext, Integer)
-    assert [table.fetch_sync(request('id'), session, scope=limit).recordsTotal for _ in range(2)] == [1, 1]
+    assert [
+        table.fetch_sync(request('id'), session, scope=limit, cache_namespace='app').recordsTotal for _ in range(2)
+    ] == [1, 1]

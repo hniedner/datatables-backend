@@ -2,9 +2,12 @@
 
 import importlib
 from importlib.metadata import version
+import logging
+from pkgutil import walk_packages
 
 import pytest
 
+import datatables_backend
 from datatables_backend import FullTextSearch
 from datatables_backend import RowHooks
 from datatables_backend import VectorSearch
@@ -150,6 +153,16 @@ def test_a_built_table_offers_no_attribute(table: object):
     """The tables' API is the constructor and the methods: an attribute with a public name would be one more name 1.x
     keeps, and assigning it would skip the constructor's checks."""
     assert [name for name in vars(table) if not name.startswith('_')] == []
+
+
+def test_every_line_is_logged_under_the_packages_name(django_configured: None):
+    """``docs/usage.md`` tells an app to listen to the logger ``datatables_backend``. Catches a module whose WARNINGs,
+    as of a key shown as it is stored, go to another one that nobody listens to."""
+    names = [each.name for each in walk_packages(datatables_backend.__path__, 'datatables_backend.')]
+    loggers = {name: getattr(importlib.import_module(name), 'log', None) for name in names}
+    told = {name: each.name for name, each in loggers.items() if isinstance(each, logging.Logger)}
+    assert 'datatables_backend._django.declaration' in told
+    assert set(told.values()) == {'datatables_backend'}, told
 
 
 def test_the_options_cache_offers_only_its_api():

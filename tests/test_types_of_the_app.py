@@ -33,6 +33,7 @@ from sqlalchemy import MetaData
 from sqlalchemy import Numeric
 from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy import Uuid
 from sqlalchemy import create_engine
 from sqlalchemy import func
 from sqlalchemy import select
@@ -521,6 +522,111 @@ def test_a_number_that_the_driver_does_not_send_is_refused_under_a_type_that_wri
     assert table.fetch_sync(request('id', 'n', **criterion('n', '<', '1e200')), source).errorCode == 'invalid_number'
     for value in ('1.25', '1.25' + '0' * 40):
         assert table.fetch_sync(request('id', 'n', **criterion('n', '<', value)), source).error is None
+
+
+class AtMostAHundred(TypeDecorator[int]):
+    """Keeps a larger number as 100, and says nothing of how it is read."""
+
+    impl = Integer
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        return None if value is None else min(int(value), 100)
+
+
+@pytest.mark.parametrize('value', ['150', '150.5'])
+def test_a_number_is_looked_for_as_the_type_stores_it(session: Session, value: str):
+    """PRD-F25: as SQLAlchemy sends the value of a comparison. Catches 150 looked for as it is, which no row holds."""
+    held = Table(
+        'dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', AtMostAHundred)
+    )
+    held.create(session.connection())
+    session.execute(held.insert(), [{'id': 1, 'n': 8}, {'id': 2, 'n': 150}])
+    table = SQLTable(held, [Column('id'), Column('n')])
+    assert ids(table.fetch_sync(request('id', 'n', **criterion('n', '=', value)), session)) == [2]
+
+
+class FromOne(TypeDecorator[int]):
+    """Takes whole numbers from one on, and says nothing of how they are read."""
+
+    impl = Integer
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        if value is not None and value <= 0:
+            raise ValueError('not from one on')
+        return None if value is None else int(value)
+
+
+class Rank(TypeDecorator[int]):
+    """Counts from nought what the app counts from one."""
+
+    impl = Integer
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        return None if value is None else round(value) - 1
+
+
+class Debt(Cents):
+    """An amount kept as cents below nought, by way of a float."""
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> Any:
+        return None if value is None else float(value) * -100
+
+    def process_result_value(self, value: Any, dialect: Dialect) -> Decimal | None:
+        return None if value is None else Decimal(value) / -100
+
+
+class KnownPairs(TypeDecorator[int]):
+    """Keeps two numbers as two others, and any other as none."""
+
+    impl = Integer
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        return {1: 10, 2: 20}.get(value)
+
+
+@pytest.mark.parametrize(
+    ('kind', 'rows', 'asked', 'found'),
+    [
+        (FromOne, [1, 2, 3], '> 0.5', [1, 2, 3]),
+        (Rank, [6, 7, 8], '= 7.6', [2]),
+        (Rank, [6, 7, 8], '< 7.6', [1]),
+        (Debt, [-110, -111, -109], '= 1.1', [1]),
+        (KnownPairs, [10, 20], '= 2.0', [2]),
+        (KnownPairs, [10, 20], '= 8.0', []),
+    ],
+)
+def test_a_number_is_compared_as_an_unusual_type_stores_it(
+    session: Session, kind: Any, rows: list[int], asked: str, found: list[int]
+):
+    """PRD-F25: types that refuse some numbers, count from another one or turn the order round. Catches the number beside
+    it found, an error of Python's own, and a number no row holds told as a mistake."""
+    answer = _held(session, kind, Integer, rows).fetch_sync(
+        request('id', 'n', **criterion('n', *asked.split())), session
+    )
+    assert (answer.errorCode, ids(answer)) == (None, found)
+
+
+def test_of_two_values_that_no_row_can_hold_the_first_is_answered():
+    """PRD-E3: a value that a type of the app's refuses and a text that is no UUID are mistakes of one step. Catches the
+    second one named."""
+    source: Any = Compiling(postgresql.dialect())
+    keys = MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', BelowTen), SQLColumn('u', Uuid)
+    table = SQLTable(Table('dtb_test_tags', *keys), [Column('id'), Column('n'), Column('u')])
+    panes = {'n': {'0': '12'}, 'u': {'0': 'no uuid'}}
+    assert '"n"' in (table.fetch_sync(request('id', 'n', 'u', searchPanes=panes), source).error or '')
+
+
+def test_a_value_that_the_type_does_not_take_comes_after_a_number_out_of_range():
+    """PRD-E3: of two mistakes in a request the one of the earlier step is answered, whichever is read first."""
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(_table(BelowTen), [Column('n'), Column('id')])
+    not_taken = {'n': {'0': '12'}}
+    for panes, code in ((not_taken, 'invalid_filter'), ({**not_taken, 'id': {'0': '9' * 30}}, 'invalid_number')):
+        assert table.fetch_sync(request('n', 'id', searchPanes=panes), source).errorCode == code
 
 
 class NotBelowZero(Cents):

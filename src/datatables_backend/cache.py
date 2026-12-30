@@ -38,12 +38,11 @@ class TotalStore(Protocol):
     """Where a table keeps ``recordsTotal``: any object with these two methods. ``TotalCache`` is the in-process one.
 
     The key is an opaque string, the SHA-256 digest of what the table's total depends on, so a store never sees a bound
-    value. It is the same in two processes only under one ``cache_namespace`` of ``fetch`` and ``fetch_sync``, the
-    app's name for the data source; without one, each engine's pool or client keys its own totals, so a store without
-    expiry grows by each process's keys. It may change between releases of this library, which gives a miss and never
-    a wrong total. The store decides when a total ends; the
-    library registers no hook that would tell it about a write, so an application that must show a write at once gives
-    the table a store of its own and empties it after the write.
+    value. It is the same in two processes under one ``cache_namespace`` of ``fetch`` and ``fetch_sync``, the app's name
+    for whose data it is; without one the store is not asked at all. It may change between releases of this library,
+    which gives a miss and never a wrong total. The store decides when a total ends; the library registers no hook that
+    would tell it about a write, so an application that must show a write at once gives the table a store of its own and
+    empties it after the write.
 
     An exception from ``get`` or ``put`` propagates and the request fails (a Redis that is down, say). A caller who
     prefers to count again catches it inside the store and returns None from ``get``. Under ``fetch`` a sync store runs
@@ -81,11 +80,14 @@ class TotalCache:
     Nothing outside the process tells it about writes: a total can be up to ``ttl`` seconds old. Call ``clear`` after a
     write that must show at once.
 
-    A total is kept under whose data it is (the ``cache_namespace`` of ``fetch``, else the engine's pool or the client)
-    and what the table sends, exactly: on SQL the count with every bound value (the request's ``scope`` included), on
-    OpenSearch the index's name and the query, on MongoDB the collection and the query. Rows scoped by anything else
-    share a total, so give each such scope a cache of its own: a database session's state (row-level security, a role,
-    a schema search path, the current database) or OpenSearch's document-level security under one client.
+    A total is kept only where ``fetch`` or ``fetch_sync`` is given a ``cache_namespace``, which says whose data it is:
+    it holds all that decides what a user may see and does not stand in ``base_filter`` or ``scope``, as the tenant, the
+    role or the ``search_path`` of the session, and which cluster it is, where the app has several. All who are given
+    one name share a total. Without a name each request counts, and the WARNING ``datatables_cache_unused`` says so
+    once.
+
+    Beside the name the key holds what the table sends, exactly: on SQL the count with every bound value (the request's
+    ``scope`` included), on OpenSearch the index's name and the query, on MongoDB the collection and the query.
 
     A request with a bound value that has no exact text (a set, a numpy array) reads and keeps nothing. It keeps a key
     as given: the backends hand it the key's digest, so
@@ -154,11 +156,10 @@ class OptionsCache:
     at once. A column with more entries than the table's ``max_options`` is kept as such, so it is read, and its
     WARNING logged, once per ``ttl``.
 
-    A list is kept under whose data it is (the ``cache_namespace`` of ``fetch``, else the engine's pool or the client),
-    the column's declaration and what the table reads the list with: on SQL the list's statements with every bound
-    value (the request's ``scope`` included), on OpenSearch the index and the query, on MongoDB the collection and the
-    pipeline; the key is their SHA-256 digest. Rows scoped by anything else share a list, as they
-    share a total (``TotalCache``). The lists hold the column's stored values, in this process's memory.
+    A list is kept only under a ``cache_namespace`` of ``fetch``, as a total is (``TotalCache``), with the column's
+    declaration and what the table reads the list with: on SQL the list's statements with every bound value (the
+    request's ``scope`` included), on OpenSearch the index and the query, on MongoDB the collection and the pipeline;
+    the key is their SHA-256 digest. The lists hold the column's stored values, in this process's memory.
 
     It holds at most ``max_values`` listed values in all (an entry counts one, a column over ``max_options`` or with no
     entry one; 100,000 by default, about 15 MB for values of 40 characters and 37 MB at 255). A list stored when it is
@@ -307,17 +308,10 @@ def key_digest(key: str) -> str:
 
 #: The format of every cache key, in each key: a key of another format is never read, a miss and never a wrong answer
 KEY_FORMAT = 'datatables-backend cache key 2'
-#: A token of each pool or client that names no namespace, by the object's identity (``id``) for as long as it lives:
-#: not by its ``==``, which PyMongo's clients answer by their hosts alone, so two users' clients of one cluster were
-#: one. Each entry keeps a weak reference to its owner: an entry whose owner has ended is stale. Its finalizer normally
-#: removes it, but one that fails leaves it (Python only reports the error, such as the ``RecursionError`` of a client
-#: that ends near the recursion limit), and a new object may take the address
-_TOKENS: dict[int, tuple[weakref.ReferenceType[object], str]] = {}
-_TOKENS_LOCK = threading.RLock()  # re-entered by ``_forget`` when a collection runs inside
 
 
 def check_cache_namespace(namespace: object) -> str | None:
-    """``namespace`` as ``fetch`` and ``fetch_sync`` take it (PRD-C15): None, or the app's own name for the data source.
+    """``namespace`` as ``fetch`` and ``fetch_sync`` take it (PRD-C15): None, or the app's name for whose data it is.
 
     Raises:
         TypeError: ``namespace`` is not a ``str``.
@@ -328,29 +322,23 @@ def check_cache_namespace(namespace: object) -> str | None:
     if not isinstance(namespace, str):
         raise TypeError(
             f'cache_namespace is a {type(namespace).__name__}: pass a str that names the database, cluster or '
-            'deployment the table reads (and the tenant, where one source serves several).'
+            'deployment the table reads (and the tenant, where the database decides who sees what).'
         )
     if not namespace.strip():
         raise ValueError('cache_namespace is empty: pass a name for the data source, or None to share nothing.')
     return namespace
 
 
-def cache_identity(namespace: str | None, owner: object) -> str | None:
-    """Whose data a key is of: the app's ``namespace``, which several processes may share, else a token of ``owner``
-    (an engine's pool, a client) for as long as it lives, which no other object and nothing outside the process shares
-    (PRD-C15). None for an owner no weak reference can follow, whose end could hand its token on: no cache then."""
+#: A token of each engine's pool whose URL does not say which database it reaches, for as long as it lives
+_TOKENS: weakref.WeakKeyDictionary[object, str] = weakref.WeakKeyDictionary()
+
+
+def cache_identity(namespace: str | None, owner: object) -> str:
+    """What a key names a data source by: the app's ``namespace``, else a token of ``owner``, an engine's pool, which
+    nothing outside the process shares (PRD-C15)."""
     if namespace is not None:
         return f'namespace {namespace!r}'
-    with _TOKENS_LOCK:
-        entry = _TOKENS.get(id(owner))
-        if entry is None or entry[0]() is not owner:
-            try:
-                held = weakref.ref(owner)
-                _ = weakref.finalize(owner, _forget, id(owner))
-            except TypeError:  # no weak reference to it
-                return None
-            entry = _TOKENS[id(owner)] = held, uuid.uuid4().hex
-    return f'process {entry[1]}'
+    return f'process {_TOKENS.setdefault(owner, uuid.uuid4().hex)}'
 
 
 log = logging.getLogger('datatables_backend')
@@ -380,6 +368,19 @@ def note_uncached(table: str, asked: str) -> None:
 _PLAIN = frozenset(('builtins', 'typing', 'abc', 'collections'))
 
 
+#: What decides it where the app names nothing, for the log
+_UNNAMED = (
+    'what the library cannot see: fetch() was given no cache_namespace. To keep a cache, give one that names all that '
+    "decides what a user may see, as cache_namespace=f'app:{tenant}', or any name where every user sees the same rows"
+)
+
+
+def named_data(namespace: str | None, table: str) -> str | None:
+    """Whose data a key of ``table`` is of, by the app's ``namespace`` (PRD-C15); None where the app gives none, as only
+    the app knows whether its database shows two users the same."""
+    return note_uncached(table, _UNNAMED) if namespace is None else cache_identity(namespace, None)
+
+
 def sends_as_written(handle: object, packages: frozenset[str]) -> bool:
     """Whether ``handle``, through which a table sends its statements, is known to hand them on as they are: each class
     it is made of is of ``packages`` (``'sqlalchemy'``), and none of its methods is replaced on the object itself. A
@@ -401,14 +402,6 @@ def _own_names(handle: object) -> Iterable[str]:
 
 def _is_a_method(kind: type, name: str) -> bool:
     return callable(cast('object', getattr(kind, name, None)))
-
-
-def _forget(owner: int) -> None:
-    """Drops the token of an owner that has ended, unless a new owner at its ``id`` holds the entry already."""
-    with _TOKENS_LOCK:
-        entry = _TOKENS.get(owner)
-        if entry is not None and entry[0]() is None:
-            del _TOKENS[owner]
 
 
 def cache_key(backend: str, identity: str, *parts: str) -> str:
