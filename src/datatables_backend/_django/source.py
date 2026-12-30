@@ -185,8 +185,21 @@ def selectable(
     sql, params = written(query, values.db)
     bound = [bindparam(f'{binds}{index}', value, type_=NullType()) for index, value in enumerate(params)]
     typed = [_typed(alias, query.annotations[alias], vector) for alias in query.annotations if alias.startswith('dtb_')]
-    origin = Origin(_leaves_out(query), stored, query.model._meta.db_table)
+    origin = Origin(_leaves_out(query), stored, query.model._meta.db_table, _never_null(query))
     return _DjangoSQL(sql, bound, origin).columns(*typed).subquery(name)
+
+
+def _never_null(query: DjangoQuery) -> frozenset[str]:
+    """The aliases that read a field of the model's own table declared without ``null=True``. A field across a relation
+    can be NULL where the related row is missing."""
+    return frozenset(alias for alias, read in query.annotations.items() if _is_filled(read, query.base_table))
+
+
+def _is_filled(read: object, table: str | None) -> bool:
+    if not isinstance(read, Col):
+        return False
+    field, alias = (cast('object', getattr(read, name)) for name in ('target', 'alias'))
+    return alias == table and not cast('Field[object, object]', field).null
 
 
 def _leaves_out(query: DjangoQuery) -> bool:

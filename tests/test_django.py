@@ -3497,3 +3497,32 @@ def test_distinct_on_answers_the_row_its_order_picks(books: None, published: str
     answer = books_table().fetch_sync(every(*NAMES), queryset)
     assert sorted(answered(answer)) == expected
     assert answer.recordsTotal == len(expected)
+
+
+def test_null_placement_is_written_only_for_a_field_that_can_hold_null(books: None):
+    """PRD-O2, PRD-J1: on PostgreSQL an order that says where NULL goes is served by no index in the default order.
+    Catches a page of a large table that sorts it whole for a field declared without ``null=True``, and the placement
+    left out where a field, an annotation or a joined row can give NULL."""
+    from django.db.models import functions
+
+    columns = [Column('id'), Column('title'), Column('pages'), Column('author', field='author__name'), Column('least')]
+    table = django_table(app().Book, columns, annotations={'least': functions.Lower('title')})
+    ends: dict[str, tuple[int, int]] = {}
+    names, books_ = [each.name for each in columns], app().Book.objects.all()
+    for place, column in enumerate(columns):
+        statements: list[str] = []
+
+        def record(_conn: object, _cursor: object, statement: str, *_rest: object, sent: Any = statements) -> None:
+            sent.append(statement)
+
+        event.listen(sa.Engine, 'before_cursor_execute', record)
+        try:
+            table.fetch_sync(request(*names, order=[{'column': place, 'dir': 'desc'}]), books_)
+        finally:
+            event.remove(sa.Engine, 'before_cursor_execute', record)
+        end = statements[-1][statements[-1].rindex('ORDER BY') :]
+        ends[column.name] = (end.count('DESC'), end.count('NULLS LAST'))
+    written = int(DJANGO_VENDOR == 'postgresql')
+    assert ends == {
+        'id': (2, 0), 'title': (2, 0), 'pages': (2, written), 'author': (2, written), 'least': (2, written)
+    }  # fmt: skip
