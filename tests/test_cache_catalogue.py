@@ -57,7 +57,7 @@ quoted = _DIALECT.identifier_preparer.quote_identifier
 ROWS, HELD, WHO_ASKS = 'dtb_test_seen_rows', 'dtb_test_seen_held', 'dtb_test_seen_who'
 MINE, PLAIN, OVER, QUOTED = 'dtb_test_seen_mine', 'dtb_test_seen_plain', 'dtb_test_seen_over', 'Dtb_Test_Seen_Table'
 #: Whose signs are in quotes, some of them twice, and one that starts like no other here
-TWICE, FIRST = 'DDtb_Test_Seen_OF' + '"' * (ON != 'oracle') + 'BoSS', 'x_dtb_test_seen'
+TWICE, FIRST = 'DDtb_Test_Seen_OF' + '"' * (ON != 'oracle') + ']' * (ON == 'mssql') + 'BoSS', 'x_dtb_test_seen'
 MIXED, SYNONYM, READER = 'Dtb_Test_Seen_Mixed', 'dtb_test_seen_synonym', 'dtb_test_seen_reader'
 RULE, OTHER = 'dtb_test_seen_rule', 'dtb_test_other' if ON == 'oracle' else 'dtb_test_seen_other'
 
@@ -256,6 +256,10 @@ def forms(name: str, where: str) -> dict[str, Case]:
 
 
 ASKING = forms(MINE, ASKS)
+if ON in ('sqlite', 'mssql'):
+    ASKING['SQL text with its name in brackets'] = ASKING['SQL text over it']._replace(
+        source=lambda name: in_text(f'[{name}]')
+    )
 TABLES = {
     'a table': Case(ROWS, ()),
     'its alias': Case(ROWS, (), lambda name: named(name).alias('x')),
