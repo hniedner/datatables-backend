@@ -523,6 +523,37 @@ def test_a_number_that_the_driver_does_not_send_is_refused_under_a_type_that_wri
         assert table.fetch_sync(request('id', 'n', **criterion('n', '<', value)), source).error is None
 
 
+class AtMostAHundred(TypeDecorator[int]):
+    """Keeps a larger number as 100, and says nothing of how it is read."""
+
+    impl = Integer
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> int | None:
+        return None if value is None else min(int(value), 100)
+
+
+@pytest.mark.parametrize('value', ['150', '150.5'])
+def test_a_number_is_looked_for_as_the_type_stores_it(session: Session, value: str):
+    """PRD-F25: as SQLAlchemy sends the value of a comparison. Catches 150 looked for as it is, which no row holds."""
+    held = Table(
+        'dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', AtMostAHundred)
+    )
+    held.create(session.connection())
+    session.execute(held.insert(), [{'id': 1, 'n': 8}, {'id': 2, 'n': 150}])
+    table = SQLTable(held, [Column('id'), Column('n')])
+    assert ids(table.fetch_sync(request('id', 'n', **criterion('n', '=', value)), session)) == [2]
+
+
+def test_a_value_that_the_type_does_not_take_comes_after_a_number_out_of_range():
+    """PRD-E3: of two mistakes in a request the one of the earlier step is answered, whichever is read first."""
+    source: Any = Compiling(postgresql.dialect())
+    table = SQLTable(_table(BelowTen), [Column('n'), Column('id')])
+    not_taken = {'n': {'0': '12'}}
+    for panes, code in ((not_taken, 'invalid_filter'), ({**not_taken, 'id': {'0': '9' * 30}}, 'invalid_number')):
+        assert table.fetch_sync(request('n', 'id', searchPanes=panes), source).errorCode == code
+
+
 class NotBelowZero(Cents):
     """Cents of a price, which is never below zero."""
 

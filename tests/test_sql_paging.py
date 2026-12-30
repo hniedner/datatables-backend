@@ -725,7 +725,10 @@ def test_one_cache_keeps_the_totals_of_two_schemas_a_translate_map_picks_apart(t
     assert totals == [4, 2, 3]
 
 
-def test_a_schema_map_keys_its_total_alike_before_and_after_sqlalchemy_first_runs_under_it(session: Session):
+@pytest.mark.parametrize('namespace', [None, 'app'])  # the database is asked for the names first without one
+def test_a_schema_map_keys_its_total_alike_before_and_after_sqlalchemy_first_runs_under_it(
+    session: Session, namespace: str | None
+):
     """SPEC-C15.14: SQLAlchemy adds a key of its own (`'_none'`) to a `schema_translate_map` when it first runs a
     statement under it, so the first request keyed its total without it and every later one with it: the second
     request counted again and kept a second entry. The map is keyed as the app wrote it."""
@@ -742,7 +745,7 @@ def test_a_schema_map_keys_its_total_alike_before_and_after_sqlalchemy_first_run
         with engine.connect() as connection:
             mapped = connection.execution_options(schema_translate_map={None: None})
             for _ in range(2):
-                cached.fetch_sync(request(*ALL, search={'value': 'red'}), mapped)
+                cached.fetch_sync(request(*ALL, search={'value': 'red'}), mapped, cache_namespace=namespace)
     finally:
         event.remove(engine, 'before_cursor_execute', record)
     totals = [statement for statement in ran if 'count(' in statement.lower() and 'WHERE' not in statement]

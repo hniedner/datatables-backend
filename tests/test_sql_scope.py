@@ -2893,6 +2893,16 @@ def test_a_table_one_limit_joins_is_read_under_the_other_beside_child_texts(db: 
             table.fetch_sync(request('id'), db.session, scope=scope, query_text='kiwi')
 
 
+def test_a_lateral_that_a_limit_joins_is_refused_beside_child_texts(db: Databases):
+    """PRD-F31, PRD-F50: a `lateral()` may read the note that the library joins, as a subquery may. Catches it answered as a
+    table that a limit only compares."""
+    first = select(profiles.c.word).where(profiles.c.person_id == people.c.id).limit(1).lateral('first')
+    found = words_search(lambda words: (notes.c.body.contains(words), func.length(notes.c.body)))
+    table = table_of(people, full_text_search=found, child_text=ChildText(notes, 'person_id'))
+    with pytest.raises(SchemaError, match='A limit joins first to the source'):
+        table.fetch_sync(request('id'), db.session, scope=first.c.word == people.c.name, query_text='kiwi')
+
+
 @pytest.mark.parametrize('sql', ['tenant = 1) OR (active', "name = ')' AND id = 1) OR (id = 2", '1 = 1) -- ('])
 def test_sql_text_that_closes_the_librarys_parenthesis_is_refused(db: Databases, sql: str):
     """PRD-F31: the limits stand in parentheses, so such a text, an error of the database when it stood alone, would
@@ -4297,7 +4307,9 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('postgresql', 'a ?= b', True),
         ('postgresql', 'a ?> b', True),
         ('postgresql', 'owner == tenant', True),
-        ('postgresql', 'a // b ** c', True),
+        ('postgresql', 'a // b = 1', True),
+        ('postgresql', 'a ** b = 1', True),
+        ('duckdb', 'a ~- b = 1', True),
         ('sqlite', 'owner == tenant', False),
         ('duckdb', 'a // b ** c = 1', False),
         ('postgresql', 'made > make_interval(days => 3)', False),
@@ -4374,6 +4386,10 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('sqlite', 'tenant IN (SELECT t FROM temp.é)', True),
         ('oracle', 'id IN (SELECT n FROM éuser_users)', False),
         ('mssql', 'id IN (SELECT n FROM ésysusers)', False),
+        ('postgresql', "name = 'a\\b'", True),
+        ('mysql', "name LIKE ? ESCAPE '\\\\'", False),
+        ('mariadb', "`name` LIKE ? ESCAPE '\\\\'", False),
+        ('mysql', 'prénom = ?', False),
     ],
 )
 def test_sql_that_asks_who_the_user_is_is_told_from_sql_that_does_not(dialect: str, sql: str, asks: bool):

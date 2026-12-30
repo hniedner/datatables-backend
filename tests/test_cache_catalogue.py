@@ -3,9 +3,9 @@ users, though its SQL shows nothing (PRD-C15): the library asks the database's c
 a cache. Through ``fetch_sync`` and
 ``fetch``, on SQLite and on the database of DTB_SQL_URL, against the database's own answer.
 
-It owns what is named ``dtb_test_seen_...``, dropped before and after each test, also a schema (a database on MySQL and
-MariaDB), a user (there) and a role (PostgreSQL, never committed). On Oracle the user needs EXECUTE on DBMS_RLS for the
-row policy, and the other schema is the user ``dtb_test_other``'s.
+It owns what is named ``dtb_test_seen_...``, and the view ``x_dtb_test_seen``, dropped before and after each test, also a
+schema (a database on MySQL and MariaDB), a user (there) and a role (PostgreSQL, never committed). On Oracle the user
+needs EXECUTE on DBMS_RLS for the row policy, and the other schema is the user ``dtb_test_other``'s.
 """
 
 from collections.abc import AsyncIterator
@@ -56,6 +56,8 @@ quoted = _DIALECT.identifier_preparer.quote_identifier
 
 ROWS, HELD, WHO_ASKS = 'dtb_test_seen_rows', 'dtb_test_seen_held', 'dtb_test_seen_who'
 MINE, PLAIN, OVER, QUOTED = 'dtb_test_seen_mine', 'dtb_test_seen_plain', 'dtb_test_seen_over', 'Dtb_Test_Seen_Table'
+#: Whose signs are in quotes, some of them twice, and one that starts like no other here
+TWICE, FIRST = 'DDtb_Test_Seen_OF' + '"' * (ON != 'oracle') + 'BoSS', 'x_dtb_test_seen'
 MIXED, SYNONYM, READER = 'Dtb_Test_Seen_Mixed', 'dtb_test_seen_synonym', 'dtb_test_seen_reader'
 RULE, OTHER = 'dtb_test_seen_rule', 'dtb_test_other' if ON == 'oracle' else 'dtb_test_seen_other'
 
@@ -98,7 +100,7 @@ def as_the_app(*names: str) -> tuple[str, ...]:
 _ON_ORACLE, _ON_MSSQL = ON == 'oracle', ON == 'mssql'
 #: What drops all that a test may have left, a thing before what it reads
 DROPS = [
-    *(f'DROP VIEW IF EXISTS {each}' for each in (quoted(MIXED), OVER, MINE, PLAIN)),
+    *(f'DROP VIEW IF EXISTS {each}' for each in (quoted(MIXED), quoted(TWICE), FIRST, OVER, MINE, PLAIN)),
     *[f'DROP SYNONYM IF EXISTS {SYNONYM}'] * (_ON_MSSQL or _ON_ORACLE),
     *[f'DROP SECURITY POLICY IF EXISTS {RULE}s', f'DROP FUNCTION IF EXISTS {RULE}'] * _ON_MSSQL,
     *(f'DROP TABLE IF EXISTS {each}' for each in (ROWS, HELD, quoted(QUOTED))),
@@ -215,6 +217,11 @@ def in_text(name: str) -> Any:
     return written.columns(id=Integer, tenant=Integer).subquery('written')
 
 
+def beside_a_text(name: str) -> Any:
+    written = text(f"SELECT s.id, s.tenant FROM {name} s WHERE 'x' <> '{MINE}'")  # noqa: S608
+    return written.columns(id=Integer, tenant=Integer).subquery('written')
+
+
 def table_of(source: Any, limit: Any = None, *, kept: bool = True) -> SQLTable:
     caches: dict[str, Any] = {'total_cache': TotalCache(600), 'options_cache': OptionsCache(600)} if kept else {}
     columns = [Column('id'), Column('tenant', options=True)]
@@ -241,6 +248,8 @@ def forms(name: str, where: str) -> dict[str, Case]:
         'a view over it': Case(OVER, (made, view(OVER, name))),
         'its alias': Case(name, (made,), lambda name: named(name).alias('x')),
         'a quoted name': Case(MIXED, (view(quoted(MIXED), where=where),)),
+        'a quoted name of double signs': Case(TWICE, (view(quoted(TWICE), where=where),)),
+        'a name of another start': Case(FIRST, (view(FIRST, where=where),)),
         'SQL text over it': Case(name, (made,), in_text),
         'a limit that reads it': Case(name, (made,), in_a_limit=True),
     }
@@ -252,6 +261,7 @@ TABLES = {
     'its alias': Case(ROWS, (), lambda name: named(name).alias('x')),
     'a quoted name': Case(QUOTED, rows(quoted(QUOTED))),
     'SQL text over it': Case(ROWS, (), in_text),
+    "SQL text with a view's name as a value": Case(ROWS, (view(MINE, where=ASKS),), beside_a_text),
     'a limit that reads another': Case(HELD, rows(HELD), in_a_limit=True),
 }
 #: What is no plain table, though it asks nobody
@@ -349,16 +359,51 @@ async def test_a_name_in_two_schemas_is_asked_of_each(db: Database, other_schema
 
 @pytest.mark.skipif(ON != 'sqlite', reason='the library reads the names, not the database')
 @pytest.mark.parametrize('real', ['seen_other', 'seen.other'])
-async def test_a_translated_schema_is_asked_by_its_own_name(db: Database, real: str):
-    """PRD-C15: catches a view in a schema that a ``schema_translate_map`` names, taken for a table."""
+@pytest.mark.parametrize('written', ['mine', None], ids=['a schema', 'no schema'])
+async def test_a_translated_schema_is_asked_by_its_own_name(db: Database, real: str, written: str | None):
+    """PRD-C15: catches a view in a schema that a ``schema_translate_map`` names, taken for a table, as for the one of its
+    name in the default schema."""
     await db.run(f'ATTACH \':memory:\' AS "{real}"', *rows(f'"{real}".{HELD}'))
-    await db.run(view(f'"{real}".{MINE}', HELD, ASKS))
-    await done(db.connection.execution_options(schema_translate_map={'mine': real}))
-    table, answers = table_of(named(MINE, 'mine')), []
+    await db.run(view(f'"{real}".{ROWS}', HELD, ASKS))
+    await done(db.connection.execution_options(schema_translate_map={written: real}))
+    table, answers = table_of(named(ROWS, written)), []
     for u in (1, 2):
         await db.become(u)
         answers.append(await db.ask(table))
     assert answers == [RIGHT[1], RIGHT[2]]
+
+
+@pytest.mark.skipif(ON != 'sqlite', reason='elsewhere a name without a schema is found in another way')
+@pytest.mark.parametrize('schema', ['temp', 'main'])
+async def test_a_name_in_several_databases_of_sqlite_is_the_one_sqlite_reads(db: Database, schema: str):
+    """PRD-C15: SQLite looks for a bare name among the temporary ones, then in the main database, then in one attached.
+    Catches a view that hides a table, or that a table elsewhere has the name of, taken for that table."""
+    table, view_of_it = ('main', 'temp') if schema == 'temp' else ('zoo', 'main')
+    await db.run("ATTACH ':memory:' AS zoo", *rows(f'{table}.{MIXED}'), view(f'{view_of_it}.{MIXED}', ROWS, ASKS))
+    asked, answers = table_of(named(MIXED)), []
+    for u in (1, 2):
+        await db.become(u)
+        answers.append(await db.ask(asked))
+    await db.run(f'DROP VIEW {view_of_it}.{MIXED}', f'DROP TABLE {table}.{MIXED}')
+    assert answers == [RIGHT[1], RIGHT[2]]
+
+
+@pytest.mark.skipif(ON != 'sqlite', reason='the library keeps the names, not the database')
+async def test_the_names_known_do_not_grow_for_ever(db: Database):
+    """PRD-C15: an app that writes new names into each statement. Catches a memory that only grows: past ten thousand
+    names all are forgotten, and a table is asked for anew."""
+    await db.run(*rows(HELD))
+    alone = await db.alone(HELD)
+    await db.ask(table_of(named(HELD)))
+    for at in range(6):
+        many = ', '.join(f'1 AS a{at}_{number}' for number in range(1900))
+        asked = text(f'SELECT s.id, s.tenant, {many} FROM {ROWS} s').columns(id=Integer, tenant=Integer)  # noqa: S608
+        await db.ask(table_of(asked.subquery('written')))
+    again = []
+    for _ in 'ab':
+        await db.ask(table_of(named(HELD)))
+        again.append(len(db.sent) > len(alone))
+    assert again == [True, False]
 
 
 async def test_a_view_among_very_many_names_is_found(db: Database):
