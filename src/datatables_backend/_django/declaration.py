@@ -564,7 +564,8 @@ def key_beside_the_primary_key(
     rows: an unmanaged model, as over a view. A row is read again by these then (``queryset_rows``,
     ``selected_text``)."""
     names = [] if unique_key is None or model._meta.managed else _names_of(unique_key)
-    return {alias: Apart(annotations.get(source, F(source)), alias) for alias, source in _read(columns, aliases, names)}
+    read = _read(columns, aliases, names)
+    return {alias: Apart(annotations.get(source, F(source)), alias) for alias, source in read}
 
 
 def _read(columns: Sequence[Column], aliases: Mapping[str, str], names: Sequence[str]) -> list[tuple[str, str]]:
@@ -601,7 +602,7 @@ def queryset_rows(
     stands, those of ``select_related()`` and its order among them, which the table would leave
     out: a join of a declared column's then takes the name, and a limit on the owner reads the creator. No manager's
     filter is added to the keys it selects, and neither path keeps the model's ``Meta.ordering``, a sort PostgreSQL
-    would not flatten. The rows are chosen by ``keys`` where the primary key may repeat
+    would not flatten. The rows are chosen by ``keys`` too where the primary key may repeat
     (``key_beside_the_primary_key``)."""
     query = cast('DjangoQuery', cast('object', queryset.query))
     if _is_empty(query, queryset.db):
@@ -613,7 +614,8 @@ def queryset_rows(
     if is_building():
         return _of_keys(queryset, [])
     if keys:
-        return _of_these(queryset, keys, _keys_of(chosen.annotate(**keys), list(keys)))
+        both = {KEY: Apart('pk', KEY), **keys}  # so that either of the two being unique is enough
+        return _of_these(queryset, both, _keys_of(chosen.annotate(**both), list(both)))
     return _of_keys(queryset, _keys_of(chosen))
 
 

@@ -274,6 +274,24 @@ def test_a_view_that_repeats_its_primary_key_is_read_by_the_declared_key(runs: A
         assert ([row['run'] for row in answer.data], answer.recordsTotal) == (['A', 'C'], 2), str(right.query)
 
 
+def test_a_key_that_is_not_unique_leaves_the_primary_key_in_force(django_configured: None):
+    """PRD-J1: an unmanaged model with a primary key that names one row, and a ``unique_key`` that by mistake does not.
+    Catches a row that the QuerySet leaves out brought back by the value it shares."""
+    from django.db import connection
+    from django.db import models
+
+    meta = type('Meta', (), {'app_label': 'dtb_test_dj', 'managed': False, 'db_table': 'dtb_test_every_codes'})
+    fields = {'id': models.IntegerField(primary_key=True), 'code': models.CharField(max_length=9)}
+    model: Any = type('EveryCode', (models.Model,), {'__module__': __name__, 'Meta': meta, **fields})
+    table = django_table(model, [Column('id'), Column('code')], unique_key='code')
+    with connection.cursor() as cursor:
+        cursor.execute('DROP VIEW IF EXISTS dtb_test_every_codes')
+        cursor.execute("CREATE VIEW dtb_test_every_codes AS SELECT 1 AS id, 'A' AS code UNION ALL SELECT 2, 'A'")
+        right = model.objects.filter(id=1).annotate(n=models.Count('code'))
+        assert [row['id'] for row in table.fetch_sync(request('id', 'code'), right).data] == [1]
+        cursor.execute('DROP VIEW dtb_test_every_codes')
+
+
 @pytest.mark.parametrize('key', ['a column', 'an annotation'])
 def test_a_query_text_finds_a_row_of_a_view_by_the_declared_key(runs: Any, key: str):
     """PRD-F50, PRD-J1: over such a view. Catches a match of one row taken for each row of its primary key."""

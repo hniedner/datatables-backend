@@ -227,9 +227,10 @@ no search or sort: shape it in `RowHooks`, or leave it out. If the stored key ma
 - **A QuerySet with an `order_by()` over a many-valued relation** is refused, as one that repeats rows, once Django has run it or written its SQL (`list(rows)`, `str(rows.query)`): pass `rows.order_by()`, as the request orders the rows.
 - **The primary key breaks ties.** Every order ends on the model's primary key, or on `unique_key`. A model whose
   primary key is not unique in its rows (an unmanaged model, `managed = False`, over a view) needs a `unique_key`
-  whose values are unique and never empty. The rows are told apart by it then, also where the QuerySet groups or holds
-  SQL text, and in a full-text search, which needs a key of one column. Such a model with a `unique_key` is read by it
-  even if its primary key is unique, so an index on that column helps.
+  whose values are unique and never empty. The rows are told apart by both keys then, also where the QuerySet groups or
+  holds SQL text, and in a full-text search, which needs a `unique_key` of one column. **Nothing checks what you
+  declare:** where two rows of the view share both keys, such a QuerySet can bring back the one that it leaves out,
+  without an error, and a row whose `unique_key` is empty is missing from it.
 - **One database for each request.** A database router is asked once in a request, and all its queries go to the
   database that it names.
 - **The caches.** A `cache_namespace` names one database for each alias, so two aliases share nothing. While an `execute_wrapper` is on the connection nothing is kept in a cache, as it may add a condition to each statement. A shared `TotalCache` or `OptionsCache` tells two databases apart by the alias's settings (its
