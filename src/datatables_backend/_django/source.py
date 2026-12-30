@@ -308,7 +308,10 @@ def _sql_type(expression: object) -> TypeEngine[object]:
     maker = _TYPES.get(kind)
     if maker is None:
         raise SchemaError(f'A {kind} is not a type DjangoTable reads: annotate it with a Cast to a plain type.')
-    return maker(field)
+    held = maker(field)
+    # a sum over a small integer field has that field's type and may hold more
+    computed = type(expression) is not Col and isinstance(held, Integer)
+    return cast('TypeEngine[object]', BigInteger()) if computed else held
 
 
 def _decimal(field: Field[object, object]) -> TypeEngine[object]:
@@ -337,10 +340,11 @@ _TYPES: dict[str, Callable[[Field[object, object]], TypeEngine[object]]] = {
     'SlugField': _string,
     'AutoField': _plain(cast('type[TypeEngine[object]]', Integer)),
     'IntegerField': _plain(cast('type[TypeEngine[object]]', Integer)),
-    'PositiveIntegerField': _plain(cast('type[TypeEngine[object]]', Integer)),
+    # what a database holds of the positive fields goes past the signed range on SQLite and MySQL
+    'PositiveIntegerField': _plain(cast('type[TypeEngine[object]]', BigInteger)),
     'SmallAutoField': _plain(cast('type[TypeEngine[object]]', SmallInteger)),
     'SmallIntegerField': _plain(cast('type[TypeEngine[object]]', SmallInteger)),
-    'PositiveSmallIntegerField': _plain(cast('type[TypeEngine[object]]', SmallInteger)),
+    'PositiveSmallIntegerField': _plain(cast('type[TypeEngine[object]]', Integer)),
     'BigAutoField': _plain(cast('type[TypeEngine[object]]', BigInteger)),
     'BigIntegerField': _plain(cast('type[TypeEngine[object]]', BigInteger)),
     'PositiveBigIntegerField': _plain(cast('type[TypeEngine[object]]', BigInteger)),

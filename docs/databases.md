@@ -119,15 +119,14 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 ### A fraction on a `real` column is missed by an exact filter
 
-- **What you see:** 0.7 in a single precision column is stored as 0.699999988, and the table shows 0.7. The library
-  compares the column with the double precision 0.7, as the database does in plain SQL. So SearchBuilder's `= 0.7` and
-  a list of values find no row, `!= 0.7` finds that row, `>= 0.7` leaves it out, and nothing says so. A number that a
-  float holds exactly (1.5, 20) is found, and so is 0.7 by the search box and a column search, which compare the text.
-- **What to do:** where users filter by fractions, make the column `DOUBLE PRECISION` or `NUMERIC` in the database.
-  Declaring it so in the model alone changes nothing. Or build the table on a `select()` that casts it to the places
-  that your app shows: `cast(items.c.weight, Numeric(12, 2)).label('weight')`; no index then serves a filter on it. A
-  user can ask for a range around the number: `between` 0.69 and 0.71.
-- **How it is known:** `tests/test_shown_values.py`, on PostgreSQL, MySQL, MariaDB and SQL Server.
+- **What you see:** 0.7 in a single precision column is stored as 0.699999988, and the table shows 0.7. In plain SQL
+  `= 0.7` compares it with the double precision 0.7 and finds no row. The library compares with both numbers, so `=`,
+  `!=`, a list of values and the ends of a range take the row as its cell shows it.
+- **What to do:** declare the column as the database holds it: `REAL`, or `Float(24)`; on MySQL and MariaDB a `Float` is
+  one. Of a column of single precision that the model calls `Double`, or that an expression computes, the library does
+  not know it, and compares with the double alone: there a user can ask for a range around the number, `between` 0.69
+  and 0.71.
+- **How it is known:** `tests/test_shown_values.py`, on PostgreSQL, MySQL, MariaDB, SQL Server and DuckDB.
 - **Requirement:** PRD-F25.
 
 ### pgvector: the versions the library takes and the bounds it checks

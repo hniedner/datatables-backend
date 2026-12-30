@@ -115,6 +115,7 @@ class TotalCache:
             'max_entries', max_entries, 'how many totals to keep, 10000 by default'
         )
         self._entries: dict[str, tuple[int, float]] = {}
+        self._cleared: int = 0
         self._lock: threading.Lock = threading.Lock()
 
     def get(self, key: str) -> int | None:
@@ -130,6 +131,7 @@ class TotalCache:
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+            self._cleared += 1
 
 
 @dataclass(frozen=True)
@@ -210,7 +212,13 @@ class ListStore:
         self.max_values: int = max_values
         self._entries: dict[str, tuple[KeptList, float]] = {}
         self._held: int = 0
+        self._cleared: int = 0
         self._lock: threading.Lock = threading.Lock()
+
+    def since_now(self, key: str) -> str:
+        """``key`` for a list that is read from now on. After a ``clear`` that list would be the old one, so ``put``
+        keeps nothing under it."""
+        return f'{self._cleared} {key}'
 
     def get(self, key: str) -> KeptList | None:
         """The list kept under ``key``, or None if there is none (or it has ended)."""
@@ -220,6 +228,8 @@ class ListStore:
         """Keep ``kept`` under ``key``, the newest list."""
         with self._lock:
             self._drop(key)  # a list stored again is the newest, which keeps the dict in age order
+            if not key.startswith(f'{self._cleared} '):  # read before a ``clear`` (``since_now``)
+                return
             if kept.values > self.max_values:  # it could not fit even alone: kept, it would only empty the cache
                 return
             self._entries[key] = (kept, time.monotonic())
@@ -232,6 +242,7 @@ class ListStore:
         with self._lock:
             self._entries.clear()
             self._held = 0
+            self._cleared += 1
 
     def _drop(self, key: str) -> None:
         entry = self._entries.pop(key, None)
@@ -357,7 +368,8 @@ def note_uncached(table: str, asked: str) -> None:
     _uncached_logged.add(key)
     log.warning(
         'datatables_cache_unused: a total or an option list of %s is read on every request and kept in no cache, since '
-        'it may answer two users differently, by %s',
+        'it may answer two users differently, by %s. What to do about it: '
+        'https://hniedner.github.io/datatables-backend/usage/#a-shared-total-cache',
         table,
         asked,
         extra={'table': table, 'asked': asked},
@@ -549,9 +561,23 @@ async def stored_total(
     cached = None if fresh else _as_total(await waits.read_total(store, key))
     if cached is not None:
         return cached
+    return await _counted(waits, store, key, count)
+
+
+async def _counted(
+    waits: TotalWaits, store: TotalStore | AsyncTotalStore, key: str, count: Callable[[], Awaitable[int]]
+) -> int:
+    """``count``'s total, stored unless ``clear`` was called meanwhile: it may be the old one then."""
+    cleared = _times_cleared(store)
     total = await count()
-    await waits.write_total(store, key, total)
+    if _times_cleared(store) == cleared:
+        await waits.write_total(store, key, total)
     return total
+
+
+def _times_cleared(store: TotalStore | AsyncTotalStore) -> int | None:
+    """How often ``clear`` was called on a ``TotalCache``; None for a store of the app's, which does not tell."""
+    return store._cleared if isinstance(store, TotalCache) else None  # pyright: ignore[reportPrivateUsage]
 
 
 def drive[T](flow: Coroutine[object, object, T]) -> T:

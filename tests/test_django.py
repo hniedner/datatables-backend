@@ -3594,3 +3594,65 @@ def test_a_score_is_no_field_of_the_same_name(books: None):
     table = django_table(app().Book, [Column('id')], child_text='tags', full_text_search=by_name)
     rows = app().Book.objects.annotate(max=models.F('id'))
     assert [row['id'] for row in table.fetch_sync(request('id'), rows, query_text='any').data] == [second.pk]
+
+
+# -- values and joins that a table must read as Django does ---
+
+
+def test_a_number_past_the_signed_range_in_a_positive_field_can_be_chosen(books: None):
+    """PRD-F47: SQLite and MySQL hold 40000 in a PositiveSmallIntegerField, and a sum over a small integer field holds more
+    than the field. Breaks when the number that the list offers is refused as out of range."""
+    from django.db import models as db
+    from django.db.models.functions import Cast
+
+    book = app().Book
+    book.objects.filter(title='Plain').update(pages=40000)
+    small = Cast(db.F('pages'), output_field=db.IntegerField())
+    computed = {
+        'n': db.ExpressionWrapper(small, output_field=db.PositiveSmallIntegerField()),
+        'total': db.Sum(small, output_field=db.SmallIntegerField()),
+    }
+    table = django_table(book, [Column('id'), Column('title'), Column('n'), Column('total')], annotations=computed)
+    for name in computed:
+        answer = table.fetch_sync(
+            every('id', 'title', 'n', 'total', **criterion(name, '=', '40000')), book.objects.all()
+        )
+        assert (answer.error, [row['title'] for row in answer.data]) == (None, ['Plain'])
+
+
+def test_an_annotation_over_many_rows_is_refused_under_a_default_manager_that_is_distinct(books: None):
+    """SPEC-J1.5: a manager's `distinct()` keeps a book once for each of its tags. Breaks when it is taken to make every row
+    one: the table shows the book twice."""
+    from django.db.models import Count
+    from django.db.models import F
+
+    once = app().OnceBook
+    with pytest.raises(SchemaError, match='many-valued relation'):
+        django_table(once, [Column('id'), Column('tag')], annotations={'tag': F('tags__name')})
+    table = django_table(once, [Column('id'), Column('n')], annotations={'n': Count('tags')})
+    assert table.fetch_sync(every('id', 'n'), once.objects.all()).recordsTotal == app().Book.objects.count()
+
+
+def test_a_filtered_relation_among_the_annotations_is_refused_with_what_to_do():
+    """PRD-J1: breaks when Django's relation without a value ends in a bare `KeyError`."""
+    from django.db.models import FilteredRelation
+    from django.db.models import Q
+
+    ours = FilteredRelation('author', condition=Q(author__name='Ann'))
+    with pytest.raises(SchemaError, match=r"'ours' is a FilteredRelation.*F\('ours__name'\)"):
+        django_table(app().Book, [Column('id'), Column('ours')], annotations={'ours': ours})
+
+
+def test_a_related_models_key_is_no_unique_key_beside_a_child_text(books: None):
+    """PRD-F50: the related rows are joined to their book on the book's own key. Breaks when an annotation that reads the
+    author's key passes for it: a matching book is not found, or another one is."""
+    author = orm().F('author__pk')
+    with pytest.raises(SchemaError, match=r'unique_key names by.*child_text'):
+        django_table(
+            app().Book,
+            [Column('id'), Column('by')],
+            annotations={'by': author},
+            unique_key='by',
+            full_text_search=words_search(lambda _: (orm().Q(pk__gt=0), orm().F('pk'))),
+            **by_child_text('placement'),
+        )

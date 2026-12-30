@@ -223,9 +223,9 @@ def test_rows_are_read_from_the_source_by_field_including_dotted_paths():
     }  # fmt: skip
 
 
-@pytest.mark.parametrize('meta', [[{'author': 'Ann'}], 'Ann', None])
+@pytest.mark.parametrize('meta', [['Ann'], 'Ann', None])
 def test_a_dotted_path_through_a_value_that_is_no_object_reads_nothing(meta: object):
-    """SPEC-R1.1: `author` reads `meta.author`; where `meta` is an array of objects, a text or null, the row's
+    """SPEC-R1.1: `author` reads `meta.author`; where `meta` is an array without an object, a text or null, the row's
     `author` is None and the page is still answered."""
     hit = {'_source': {'id': 'a', 'meta': meta}, '_score': 1.0}
     (row,) = SearchTable('docs', COLUMNS, unique_key='id').fetch_sync(request(*NAMES), Client(hits=[hit])).data
@@ -7139,3 +7139,47 @@ def test_a_transport_of_the_apps_shares_no_cache_entry():
             cached.fetch_sync(request(*NAMES, search={'value': 'ann'}), client, cache_namespace='app').recordsTotal
         )
     assert totals == [1, 3]
+
+
+def test_a_text_that_a_hook_knows_no_value_for_finds_no_document():
+    """PRD-D15: a `search_value` that answers None says that no document holds the text. Breaks when None is sent, which
+    the engine refuses."""
+    hooked = hooked_table(hook=lambda _: None)
+    either: list[dict[str, Any]] = [{'search': {'value': 'x'}}, {'column_search': {'secret': {'multi_values': ['x']}}}]
+    for asked in either:
+        client = Client()
+        hooked.fetch_sync(request('id', 'secret', **asked), client)
+        assert client.searches[-1]['query'] == {'bool': {'must': [{'terms': {'secret.keyword': []}}]}}
+
+
+def test_a_list_search_that_ran_during_a_clear_is_not_kept():
+    """PRD-C19: breaks when a request that was reading a list as the app called `clear()` keeps the old one."""
+    cache = OptionsCache(ttl=60)
+
+    class Cleared(PanesClient):
+        __module__: str = PanesClient.__module__  # a class of the app's shares no cache
+
+        def search(self, **sent: Any) -> Any:
+            if len(cleared) < 2:  # the page's search, then the lists'
+                cleared.append(cache.clear())
+            return super().search(**sent)
+
+    cleared: list[None] = []
+    table, client = cached_panes_table(cache), Cleared()
+    assert [len(lists_searched(table, client)[1]) for _ in range(3)] == [1, 1, 0]
+
+
+def test_a_field_in_a_list_of_objects_is_shown_as_the_list_of_its_values():
+    """PRD-R1: the engine finds a document by a field of any object in a list, `authors.name`. Breaks when the cell of
+    the found row is empty."""
+    papers = SearchTable('docs', [IndexColumn('id', text='keyword'), IndexColumn('authors.name')], unique_key='id')
+    sources: list[dict[str, Any]] = [
+        {'id': '1', 'authors': [{'name': 'Ann'}, {'name': ['Bo', 'B.']}, {}, 'odd']},
+        {'id': '2', 'authors': {'name': 'Cy'}},
+        {'id': '3', 'authors': [{}]},
+        {'id': '4', 'authors.name': 'Di'},
+        {'id': '5'},
+    ]
+    client = Client(hits=[{'_id': each['id'], '_source': each} for each in sources])
+    answer = papers.fetch_sync(request('id', 'authors.name'), client)
+    assert [row['authors.name'] for row in answer.data] == [['Ann', 'Bo', 'B.'], 'Cy', None, 'Di', None]

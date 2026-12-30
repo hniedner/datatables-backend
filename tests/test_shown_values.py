@@ -16,11 +16,11 @@ from typing import get_args
 
 import pytest
 from sqlalchemy import Column as SQLColumn
+from sqlalchemy import Double
 from sqlalchemy import Enum as SQLEnum
 from sqlalchemy import Float
 from sqlalchemy import Integer
 from sqlalchemy import MetaData
-from sqlalchemy import Numeric
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import Unicode
@@ -839,16 +839,58 @@ def test_a_list_beside_a_cache_holds_what_one_without_does(
     assert listed(kept) == (shown if cached else [])
 
 
-def test_a_fraction_in_single_precision_is_found_by_a_cast_or_a_range(session: Session):
-    """PRD-F25: the ways round that docs/databases.md gives, and today's answer without them: `=` compares the stored
-    0.699999988 with 0.7 and misses the row that shows 0.7."""
-    if session.get_bind().dialect.name not in {'postgresql', 'mysql', 'mariadb', 'mssql'}:
-        pytest.skip('PRD-F25: this database has no single precision column that shows 0.7')
+def test_a_fraction_in_single_precision_is_found_as_its_cell_shows_it(session: Session):
+    """PRD-F25: a column of single precision stores 0.699999988 for 0.7 and shows 0.7, and 0.800000012 for 0.8. Breaks
+    when the number is compared with the double 0.7 alone: `=` misses the row, `!=` shows it, and a range that ends at
+    the number leaves it out or takes it in wrongly."""
+    if session.get_bind().dialect.name not in {'postgresql', 'mysql', 'mariadb', 'mssql', 'duckdb'}:
+        pytest.skip('PRD-F25: this database has no single precision column')
     table = _held(session, Float(24), [0.7, 1.5, None, 0.8], options=False)
-    items = _source(Float(24))
-    source = select(items.c.id, cast(items.c.n, Numeric(12, 2)).label('n')).subquery()
-    rounded = SQLTable(source, [Column('id'), Column('n')], unique_key='id')
-    answers = [(_found(session, each, **criterion('n', '=', '0.7'))) for each in (table, rounded)]
-    assert answers == [[], [1]]
-    assert _found(session, rounded, **criterion('n', '!=', '0.7')) == [2, 3, 4]
-    assert _found(session, table, **criterion('n', 'between', '0.69', '0.71')) == [1]
+    asked: dict[tuple[str, ...], list[int]] = {
+        ('=', '0.7'): [1],
+        ('=', '1.5'): [2],
+        ('!=', '0.7'): [2, 3, 4],
+        ('>=', '0.7'): [1, 2, 4],
+        ('>', '0.7'): [2, 4],
+        ('<=', '0.8'): [1, 4],
+        ('<', '0.8'): [1],
+        ('between', '0.7', '0.8'): [1, 4],
+        ('!between', '0.7', '0.8'): [2, 3],
+        ('=', '1e300'): [],
+        ('<', '1e300'): [1, 2, 4],
+    }
+    assert {each: _found(session, table, **criterion('n', *each)) for each in asked} == asked
+    assert _found(session, table, **_listed('0.7', '0.8')) == [1, 4]
+
+
+def test_a_number_in_a_double_is_not_taken_for_its_neighbour(session: Session):
+    """PRD-F25: only the one number a single would hold is added, where the model says single and the database holds
+    double. Breaks when a range is widened for such a column."""
+    if session.get_bind().dialect.name not in {'postgresql', 'mysql', 'mariadb', 'mssql', 'duckdb'}:
+        pytest.skip('PRD-F25: this database has no single precision column')
+    table = _held(session, Float(24), [0.7, 0.69999999, 0.70000001], stored=Double(), options=False)
+    assert _found(session, table, **criterion('n', '=', '0.7')) == [1]
+    assert _found(session, table, **criterion('n', '>=', '0.7')) == [1, 3]
+
+
+def test_a_saved_choice_of_an_enum_that_lacks_it_now_finds_no_row(session: Session):
+    """PRD-F47: a pane's saved state may name a value that the app has removed since. Breaks when it is bound as the
+    `Enum` itself, which raises with `validate_strings=True`: every request fails until the state is deleted."""
+    phase = SQLEnum('open', 'closed', native_enum=False, validate_strings=True, name='dtb_test_phase')
+    table = _held(session, phase, ['open', 'closed', None])
+    assert _found(session, table, **_pick('retired')) == []
+    assert _found(session, table, **_pick('open')) == [1]
+    assert _found(session, table, **criterion('n', '!=', 'retired')) == [1, 2, 3]
+    assert _found(session, table, **_listed('retired', 'closed')) == [2]
+
+
+def test_the_list_of_an_int_enum_is_in_the_order_of_its_numbers(session: Session):
+    """PRD-R8: numbers are listed as numbers. Breaks when the shown values are ordered as texts: 1, 10, 2."""
+
+    class Level(IntEnum):
+        LOW = 1
+        MID = 2
+        TOP = 10
+
+    table = _held(session, SQLEnum(Level, native_enum=False, name='dtb_test_level'), [Level.TOP, Level.LOW, Level.MID])
+    assert _totals(session, table) == [('1', 1), ('2', 1), ('10', 1)]

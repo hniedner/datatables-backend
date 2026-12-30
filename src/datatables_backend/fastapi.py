@@ -22,6 +22,7 @@ from urllib.parse import parse_qsl
 from fastapi import Depends
 from fastapi import HTTPException
 from fastapi import Request
+from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException as StarletteHTTPException  # what its form parser raises
 from starlette.requests import ClientDisconnect  # Starlette is FastAPI's own dependency; FastAPI does not re-export it
 
@@ -106,13 +107,35 @@ async def _parsed(request: Request, max_length: int) -> DTParams:
 async def _data(request: Request) -> Mapping[str, object] | Sequence[tuple[str, object]]:
     """What the request holds of the DataTables parameters, for ``parse_request``: the query string when the body is
     empty, else the body as a JSON object when it is one, else as a form."""
+    form = _form_read(request)
+    if form is not None:
+        return form or _query(request)
     body = await _body(request)
     if not body.strip():
-        if len(cast('bytes', request.scope.get('query_string', b''))) > _BODY_LIMIT:
-            raise _too_large()
-        return list(request.query_params.multi_items())
+        return _query(request)
     data = _json_object(body)
     return data if data is not None else await _form(request, body)
+
+
+def _query(request: Request) -> Sequence[tuple[str, object]]:
+    if len(cast('bytes', request.scope.get('query_string', b''))) > _BODY_LIMIT:
+        raise _too_large()
+    return list(request.query_params.multi_items())
+
+
+def _form_read(request: Request) -> Sequence[tuple[str, object]] | None:
+    """The fields of the form that another part of the app has read from ``request`` already, as an ``await
+    request.form()`` or a ``Form()`` parameter does; None where none was: the body is still to be read."""
+    form = cast('object', vars(request).get('_form'))  # Starlette keeps it here, and the stream is used up then
+    # of a body that is no form Starlette makes an empty one, and leaves the body to be read
+    return form.multi_items() if isinstance(form, FormData) and _media_type(request) in _FORMS else None
+
+
+_FORMS = ('multipart/form-data', 'application/x-www-form-urlencoded')
+
+
+def _media_type(request: Request) -> str:
+    return request.headers.get('content-type', '').split(';')[0].strip().lower()
 
 
 async def _body(request: Request) -> bytes:
@@ -197,8 +220,7 @@ async def _form(request: Request, body: bytes) -> Sequence[tuple[str, object]]:
         ValueError: the body is not UTF-8, or holds more fields than Starlette reads, or is a multipart form
             Starlette's parser refuses with an HTTP 400 of its own, here the client's malformed request (PRD-A9).
     """
-    media_type = request.headers.get('content-type', '').split(';')[0].strip().lower()
-    if media_type == 'multipart/form-data':
+    if _media_type(request) == 'multipart/form-data':
         try:
             return list((await _replayed(request, body).form()).multi_items())  # DataTables never posts one
         except StarletteHTTPException:  # too many fields or a part too large; its message is Starlette's
