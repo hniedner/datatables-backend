@@ -1588,6 +1588,8 @@ BY_V = [{'column': 1, 'dir': 'desc'}]
         (Column('v', type='number', searchable=False), 'id', BY_V, True),
         (IndexColumn('v', type='number', number='scaled_float'), 'v', [], True),
         (IndexColumn('v', type='number', number='scaled_float'), 'id', [], False),
+        # a type read from a file, which is another text object than the library's own
+        (IndexColumn('v', type=json.loads('"number"'), number='scaled_float'), 'id', BY_V, True),
         *(
             (IndexColumn('v', type='number', number=kind), 'id', BY_V, False)
             for kind in get_args(NumberKind.__value__)
@@ -1604,6 +1606,7 @@ BY_V = [{'column': 1, 'dir': 'desc'}]
         'plain-column',
         'the-key-without-an-order',
         'not-ordered-by',
+        'a-type-from-a-file',
         *(kind for kind in get_args(NumberKind.__value__) if kind != 'scaled_float'),
         'date',
         'boolean',

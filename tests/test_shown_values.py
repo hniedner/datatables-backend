@@ -618,6 +618,16 @@ def test_a_search_over_a_long_enum_stays_within_every_databases_parameters(sessi
     assert max(sent) < 40
 
 
+def test_two_names_that_differ_in_case_alone_are_two_where_the_column_tells_them_apart(session: Session):
+    """PRD-F9: the names are compared by the column's own collation. Catches a cast to text, which takes the one of the
+    connection or the database and finds both."""
+    dialect = session.get_bind().dialect.name
+    binary = {'mysql': 'utf8mb4_bin', 'mariadb': 'utf8mb4_bin', 'mssql': 'Latin1_General_BIN2'}.get(dialect)
+    colors: Any = Enum('colors', {'a': 'red', 'A': 'green'})
+    table = _held(session, _named(colors), ['a', 'A'], stored=String(9, collation=binary))
+    assert [_found(session, table, **criterion('n', '=', shown)) for shown in ('red', 'green')] == [[1], [2]]
+
+
 def test_a_name_of_any_signs_is_written_as_it_is(session: Session):
     """PRD-F9: the names go into the SQL as texts of its own. Catches a sign that a driver or the database reads there: a
     quote, a backslash, a percent sign, a parameter's name, or a letter outside the database's code page."""

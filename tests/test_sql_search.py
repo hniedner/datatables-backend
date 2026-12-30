@@ -1212,20 +1212,18 @@ def test_a_type_of_the_apps_over_a_duckdb_decimal_is_given_the_number():
     assert ids(response) == [1]
 
 
-@pytest.mark.parametrize('name', ['AmountInCents', 'WideCents'])
-def test_a_type_of_the_apps_over_a_duckdb_hugeint_is_given_a_number_wider_than_64_bits(name: str):
+@pytest.mark.parametrize('by', ['process_bind_param', 'bind_expression'])
+@pytest.mark.parametrize('name', ['AmountInCents', 'WideCents', 'cents'])
+def test_a_type_of_the_apps_over_a_duckdb_hugeint_is_given_a_number_wider_than_64_bits(name: str, by: str):
     """PRD-D15, PRD-F25 on DuckDB in memory: a `TypeDecorator` converts what it is given, whatever its name. Catches the
     number cast past it, which finds no row."""
     datatypes = pytest.importorskip('duckdb_engine.datatypes')
 
-    class Hundredfold(TypeDecorator[int]):
-        impl = datatypes.HugeInteger
-        cache_ok = True
+    def hundredfold(_kind: Any, value: Any, *_dialect: Any) -> Any:
+        return None if value is None else value * 100
 
-        def process_bind_param(self, value: int | None, dialect: Dialect) -> int | None:
-            return None if value is None else value * 100
-
-    kind: type[TypeDecorator[int]] = type(name, (Hundredfold,), {'cache_ok': True})
+    parts = {'impl': datatypes.HugeInteger, 'cache_ok': True, by: hundredfold}
+    kind: type[TypeDecorator[int]] = type(name, (TypeDecorator,), parts)
     engine = create_engine('duckdb:///:memory:')
     amounts = Table(
         'dtb_test_numbers',

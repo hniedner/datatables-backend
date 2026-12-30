@@ -47,6 +47,7 @@ from sqlalchemy import Connection
 from sqlalchemy import Date
 from sqlalchemy import DateTime
 from sqlalchemy import Engine
+from sqlalchemy import Enum
 from sqlalchemy import Enum as SQLEnum
 from sqlalchemy import Float
 from sqlalchemy import ForeignKey
@@ -107,7 +108,9 @@ from sqlalchemy.orm import with_loader_criteria
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.functions import FunctionElement
+from sqlalchemy.sql.visitors import InternalTraversal
 from sqlalchemy.types import ARRAY
+from sqlalchemy.types import NullType
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import UserDefinedType
 from sqlalchemy.util import immutabledict
@@ -2636,6 +2639,38 @@ def test_a_value_by_params_is_refused_where_sqlalchemy_does_not_tell_of_it(
     assert 'this version of SQLAlchemy does not tell' in str(outcome)
 
 
+class TwoTexts(ColumnElement[bool]):
+    """A construct of the app's own that writes two conditions by the compiler's own method."""
+
+    type = Boolean()
+    inherit_cache = True
+    _traverse_internals: ClassVar[Any] = [
+        ('first', InternalTraversal.dp_clauseelement),
+        ('second', InternalTraversal.dp_clauseelement),
+    ]
+
+    def __init__(self, first: Any, second: Any) -> None:
+        self.first = first
+        self.second = second
+
+    def get_children(self, **_kw: Any) -> Any:
+        return ()
+
+
+@compiles(TwoTexts)
+def _two_texts(element: TwoTexts, compiler: Any, **kw: Any) -> str:
+    return f'({compiler.visit_textclause(element.first, **kw)} AND {compiler.visit_textclause(element.second, **kw)})'
+
+
+@pytest.mark.skipif(OLD, reason='SQLAlchemy 2.0 gives the value to the element alone')
+def test_a_value_by_params_counts_for_its_own_part_of_a_construct_alone(db: Databases):
+    """PRD-F31: one name in two parts of a construct, of which one has a `.params()`. Catches that value taken for the
+    other part's too, and the limit answered with it."""
+    limit = TwoTexts(text('people.id >= :low').params(low=2), text('people.id >= :low').bindparams(low=3))
+    with pytest.raises(SchemaError, match='"low"'):
+        table_of(people).fetch_sync(request('id'), db.session, scope=limit)
+
+
 def test_a_value_by_params_for_a_name_sqlalchemy_made_is_refused_at_its_own_place(db: Databases):
     """PRD-F31: `tenant_1` is the first value of the statement, `tenant_2` the next. Catches a limit that means `THEIRS`
     alone, by its own `.params()`, and beside another limit the value written in it."""
@@ -2808,6 +2843,35 @@ def test_an_orm_option_in_a_limits_subquery_is_ignored_as_sqlalchemy_does(db: Da
     read = select(Person.id).where(Person.id < 3).options(with_loader_criteria(Person, Person.id == 1))
     limit = people.c.id.in_(read)
     assert ids(table_of(people).fetch_sync(request('id'), db.session, scope=limit)) == db.paired(people, limit)
+
+
+def test_a_name_that_an_unused_orm_option_gives_another_value_is_refused(db: Databases):
+    """PRD-F31: SQLAlchemy sends one value for a name, also where the other stands in an option for a class that the
+    statement does not read, and so in none of its SQL. Catches the row of the other value shown."""
+    unused = with_loader_criteria(Profile, Profile.user == bindparam('who', 2))
+    source = select(Person).where(Person.id == bindparam('who', 1)).options(unused).subquery('mine')
+    with pytest.raises(SchemaError, match='Two values of the limits and the source are named "who"'):
+        table_of(source).fetch_sync(request('id'), db.session)
+
+
+def test_one_value_without_a_type_beside_two_enums_is_answered(db: Databases):
+    """PRD-F31: SQLAlchemy sends one `literal()` to each column by that column's type. Catches it refused, as a name with
+    two values is."""
+
+    class State(enum.Enum):
+        OPEN = 'o'
+        SHUT = 's'
+
+    by_value = Enum(State, values_callable=lambda kind: [each.value for each in kind])
+    held = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True),
+                 SQLColumn('n', Enum(State)), SQLColumn('o', by_value))  # fmt: skip
+    held.create(db.session.connection())
+    rows = (State.OPEN, State.SHUT), (State.SHUT, State.OPEN), (State.SHUT, State.SHUT)
+    db.session.execute(held.insert(), [{'id': key, 'n': n, 'o': o} for key, (n, o) in enumerate(rows, 1)])
+    opened = literal(State.OPEN, NullType())
+    limit = and_(or_(held.c.n == opened, held.c.o == opened), held.c.id >= bindparam('low', 2))
+    answer = SQLTable(held, [Column('id')]).fetch_sync(request('id'), db.session, scope=limit)
+    assert ids(answer) == list(db.session.scalars(select(held.c.id).where(limit))) == [2]
 
 
 @pytest.mark.parametrize('place', ['source', 'scope', 'base_filter'])
@@ -3447,6 +3511,31 @@ def test_a_list_of_two_types_over_one_column_is_kept_apart(db: Databases):
         answer = table.fetch_sync(request('id', 'active'), db.session)
         shown.append([repr(one.value) for one in (answer.columnControl or {})['active']])
     assert shown[0] != shown[1]
+
+
+class ShownToOne(TypeDecorator[str]):
+    """A text that the SQL shows to one user alone."""
+
+    impl = String
+    cache_ok = False
+    shown_to: ClassVar[list[str]] = ['boss']
+
+    def column_expression(self, column: Any) -> Any:
+        return case((literal(self.shown_to[0]) == 'boss', column), else_='***')
+
+
+def test_a_list_that_a_type_of_the_apps_masks_in_its_sql_is_kept_for_each_user(db: Databases, monkeypatch: Any):
+    """PRD-C15, PRD-C19: only the statement that reads the values holds what the type writes around the column, not the one
+    that counts them. Catches one user's unmasked list shown to the next."""
+    masked = Table('people', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('name', ShownToOne))
+    table = SQLTable(masked, [Column('id'), Column('name', options=True)], options_cache=OptionsCache(60))
+    shown = []
+    for user in ('boss', 'eve', 'boss'):
+        monkeypatch.setattr(ShownToOne, 'shown_to', [user])
+        answer = table.fetch_sync(request('id', 'name'), db.session)
+        shown.append({one.value for one in (answer.columnControl or {})['name']})
+    assert '***' not in shown[0]
+    assert (shown[1], shown[2]) == ({'***'}, shown[0])
 
 
 @pytest.mark.parametrize('awaited', [False, True], ids=['sync', 'async'])
@@ -4390,6 +4479,8 @@ def test_a_limit_that_asks_the_session_shares_no_cache_entry(db: Databases, scop
         ('mysql', "name LIKE ? ESCAPE '\\\\'", False),
         ('mariadb', "`name` LIKE ? ESCAPE '\\\\'", False),
         ('mysql', 'prénom = ?', False),
+        ('mysql', "name <> 'a\\' ' AND owner = may_read(id) AND name <> \"'\"", True),
+        ('mariadb', "name <> 'a\\' ' AND owner = may_read(id) AND name <> \"'\"", True),
     ],
 )
 def test_sql_that_asks_who_the_user_is_is_told_from_sql_that_does_not(dialect: str, sql: str, asks: bool):
