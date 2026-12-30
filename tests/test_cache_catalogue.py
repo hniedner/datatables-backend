@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from dataclasses import field
 from inspect import isawaitable
 import re
+import time
 from typing import Any
 from typing import NamedTuple
 
@@ -302,6 +303,7 @@ async def test_what_is_no_table_keeps_nothing_without_a_namespace(
     assert [await db.ask(table), await db.ask(table)] == [ALL, ALL]
     assert len(db.sent) > 1, 'the total and the list were kept'
     assert [case.name in each and 'cache_namespace' in each for each in told(caplog)] == [True], told(caplog)
+    assert ['GRANT VIEW DEFINITION' in each for each in told(caplog)] == [_ON_MSSQL]
     assert [await db.ask(table, cache_namespace='app') for _ in 'ab'] == [ALL, ALL]
     assert len(db.sent) == 1, db.sent  # the page
 
@@ -330,14 +332,57 @@ def other_schema() -> Iterator[tuple[str, ...]]:
 
 async def test_a_name_in_two_schemas_is_asked_of_each(db: Database, other_schema: tuple[str, ...]):
     """PRD-C15: one name, of a view that asks in another schema and of a table in the default one. Catches a question by
-    the name alone, which shares the one's total or keeps nothing of the other."""
+    the name alone, which shares the one's total or keeps nothing of the other, and a table with its schema that is
+    taken for one of another database."""
     await db.run(*other_schema)
     asks, alike, answers = table_of(named(ROWS, OTHER)), table_of(named(ROWS)), []
+    if not _ON_ORACLE:  # whose user may read the view alone there
+        held = table_of(named(HELD, OTHER))
+        assert [await db.ask(held), await db.ask(held)] == [ALL, ALL]
+        assert len(db.sent) == 1, db.sent  # the page
     for u in (1, 2):
         await db.become(u)
         answers.append((await db.ask(asks), await db.ask(alike)))
     assert answers == [(RIGHT[1], ALL), (RIGHT[2], ALL)]
     assert len(db.sent) == 1, db.sent  # the page
+
+
+@pytest.mark.skipif(ON != 'sqlite', reason='the library reads the names, not the database')
+@pytest.mark.parametrize('real', ['seen_other', 'seen.other'])
+async def test_a_translated_schema_is_asked_by_its_own_name(db: Database, real: str):
+    """PRD-C15: catches a view in a schema that a ``schema_translate_map`` names, taken for a table."""
+    await db.run(f'ATTACH \':memory:\' AS "{real}"', *rows(f'"{real}".{HELD}'))
+    await db.run(view(f'"{real}".{MINE}', HELD, ASKS))
+    await done(db.connection.execution_options(schema_translate_map={'mine': real}))
+    table, answers = table_of(named(MINE, 'mine')), []
+    for u in (1, 2):
+        await db.become(u)
+        answers.append(await db.ask(table))
+    assert answers == [RIGHT[1], RIGHT[2]]
+
+
+async def test_a_view_among_very_many_names_is_found(db: Database):
+    """PRD-C15: the catalogue is asked for 500 names at once. Catches the rest of them not asked."""
+    await db.run(view(MINE, where=ASKS))
+    many = ', '.join(f'1 AS a{number}' for number in range(600))  # each before the view's name
+    asked = text(f'SELECT s.id, s.tenant, {many} FROM {MINE} s').columns(id=Integer, tenant=Integer)  # noqa: S608
+    table, answers = table_of(asked.subquery('written')), []
+    for u in (1, 2):
+        await db.become(u)
+        answers.append(await db.ask(table))
+    assert answers == [RIGHT[1], RIGHT[2]]
+
+
+async def test_a_name_is_asked_again_after_five_minutes(db: Database, monkeypatch: pytest.MonkeyPatch):
+    """PRD-C15: a policy may be made while the app runs. Catches a table that is asked for once and never again, and one
+    asked for on each request."""
+    passed, now = [0], time.monotonic
+    monkeypatch.setattr(time, 'monotonic', lambda: now() + passed[0])
+    alone, asked = await db.alone(ROWS), []
+    for passed[0] in (0, 290, 310, 590):
+        await db.ask(table_of(named(ROWS)))  # another table, whose caches are empty
+        asked.append(len(db.sent) > len(alone))
+    assert asked == [True, False, True, False]
 
 
 async def test_under_a_namespace_nothing_is_asked_and_the_cache_is_used(db: Database):
