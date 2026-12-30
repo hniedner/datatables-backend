@@ -77,7 +77,8 @@ engine.
   `type='string'`, which is compared as its text, the text a search reads (compared as stored, PostgreSQL could not
   compare it with text at all). **The exceptions:** a column with a type of its own (a `TypeDecorator`, SQLAlchemy's
   `Uuid`) compares as that type compares, since it converts values in its own way (a number and a day too, which are compared by what it
-  stores for them); an expression declared without a
+  stores for them). SQLModel gives each `str` field such a type (`AutoString`): for `=`, `!=` and lists in any case,
+  select the column as `type_coerce(Customer.region, String).label('region')`. An expression declared without a
   type is compared as sent. An exact match on a `Uuid` column takes a UUID in any case and spelling Python's
   `uuid.UUID` reads, and answers any other value with `invalid_filter`. On PostgreSQL a native
   `Enum` compared as sent (`fold_case=False`, a SearchPanes selection) finds no row for a text that is neither a

@@ -139,7 +139,8 @@ users = SQLTable(users_table, columns, total_cache=cache)
 ```
 
 - A total can be up to `ttl` seconds old: nothing outside the process tells the cache about a write. Call
-  `cache.clear()` after a write that must show at once.
+  `cache.clear()` after a write that must show at once. A request that is counting at that moment can still store the
+  old total afterwards; it ends with the `ttl`, or with the next `clear()`. An option list does the same.
 - A request inside a transaction counts what that transaction sees. If it rolls back, its total and its option lists stay in the cache until the `ttl` ends: read tables outside a
   transaction that writes, or give such a view no cache.
 - When a request filters nothing beyond the base filter and the scope, its filtered count is its total (PRD-C8). On
