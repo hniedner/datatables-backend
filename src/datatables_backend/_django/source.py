@@ -20,6 +20,7 @@ from django.core.exceptions import FieldError
 from django.core.exceptions import SynchronousOnlyOperation
 from django.core.exceptions import ValidationError
 from django.db import connections
+from django.db.models import Expression
 from django.db.models import F
 from django.db.models import Func
 from django.db.models.expressions import Col
@@ -141,10 +142,10 @@ def _refuse_to_connect() -> None:
     raise _AsksTheServerError
 
 
-class _Apart(Func):
+class Apart(Func):
     """A path under ``alias``: its SQL is the path's own, and it equals no other alias's expression of that path."""
 
-    def __init__(self, path: str | F, alias: str) -> None:
+    def __init__(self, path: str | F | Expression, alias: str) -> None:
         super().__init__(path, template='%(expressions)s', alias=alias)
 
     @override
@@ -158,7 +159,7 @@ def selected(query: DjangoQuery, sources: Mapping[str, str]) -> Mapping[str, F |
     wraps the SQL in a select of its own that names each expression once, so of two aliases of one (the key, which a
     column shows too) one would be missing: there each is an expression apart."""
     if query.where.contains_over_clause:
-        return {alias: _Apart(path, alias) for alias, path in sources.items()}
+        return {alias: Apart(path, alias) for alias, path in sources.items()}
     return {alias: F(path) for alias, path in sources.items()}
 
 

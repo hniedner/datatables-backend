@@ -226,12 +226,10 @@ no search or sort: shape it in `RowHooks`, or leave it out. If the stored key ma
   gives it aware; on PostgreSQL it is aware when `USE_TZ` is true.
 - **A QuerySet with an `order_by()` over a many-valued relation** is refused, as one that repeats rows, once Django has run it or written its SQL (`list(rows)`, `str(rows.query)`): pass `rows.order_by()`, as the request orders the rows.
 - **The primary key breaks ties.** Every order ends on the model's primary key, or on `unique_key`. A model whose
-  primary key is not unique in its rows (an unmanaged model, `managed = False`, over a view) needs one whose values
-  are unique. The best way is to declare that column as the model's primary key (`primary_key=True`), and everything
-  works. With a `unique_key` of the table in its place, a plain QuerySet works, and a `SchemaError` refuses a
-  `full_text_search`, a QuerySet that groups (as `annotate(Count('orders'))`) and one with SQL text of your own (as
-  `extra(where=...)`): these read the rows by the primary key, which would bring back rows that your QuerySet leaves
-  out.
+  primary key is not unique in its rows (an unmanaged model, `managed = False`, over a view) needs a `unique_key`
+  whose values are unique and never empty. The rows are told apart by it then, also where the QuerySet groups or holds
+  SQL text, and in a full-text search, which needs a key of one column. Such a model with a `unique_key` is read by it
+  even if its primary key is unique, so an index on that column helps.
 - **One database for each request.** A database router is asked once in a request, and all its queries go to the
   database that it names.
 - **The caches.** A `cache_namespace` names one database for each alias, so two aliases share nothing. While an `execute_wrapper` is on the connection nothing is kept in a cache, as it may add a condition to each statement. A shared `TotalCache` or `OptionsCache` tells two databases apart by the alias's settings (its

@@ -3437,10 +3437,8 @@ decides. Each difference is stated here; every other answer is the same.
   UTC, as `SQLTable` gives it, where the ORM gives it aware.
   - **Between:** `DjangoTable` and the Django ORM
   - **Requirement:** PRD-J1, PRD-R7
-- With `DjangoTable` a model whose primary key is not unique in its rows (an unmanaged model over a view) works with a
-  `unique_key` for a plain QuerySet alone; with a full-text search, a QuerySet that groups or one with SQL text it is
-  refused, as these read the rows by the primary key
-  ([what to declare](django.md#limits)).
+- With `DjangoTable` a model whose primary key is not unique in its rows (an unmanaged model over a view) needs a
+  `unique_key`, and its rows are read by that key.
   - **Between:** `DjangoTable` and the Django ORM
   - **Requirement:** PRD-J1, PRD-O3
 - A shared total or options cache tells `DjangoTable`'s databases apart by the alias's settings (engine, host, port,

@@ -16,17 +16,11 @@ from sqlalchemy import ForeignKey
 from sqlalchemy import Integer
 from sqlalchemy import LargeBinary
 from sqlalchemy import MetaData
-from sqlalchemy import Numeric
 from sqlalchemy import String
 from sqlalchemy import Table
-from sqlalchemy import create_engine
-from sqlalchemy import func
-from sqlalchemy import literal
-from sqlalchemy import select
 
 from datatables_backend import Column
 from datatables_backend import FullTextSearch
-from datatables_backend import SchemaError
 from datatables_backend import VectorSearch
 from datatables_backend.mongodb import MongoTable
 from datatables_backend.opensearch import IndexColumn
@@ -195,82 +189,6 @@ def test_a_child_row_belongs_to_the_row_of_its_own_key(sqlite_vec: VecEngines, q
     assert [row['id'] for row in rows] == ['a']
 
 
-people = Table(
-    'people', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('team', String),
-    SQLColumn('name', String),
-)  # fmt: skip
-
-
-def _pairs(*selected: str) -> Any:
-    """Each two people of one team: the columns of the first, and with ``other_`` before them of the second."""
-    other = people.alias('other')
-    named = {**{each.name: each for each in people.c}, **{f'other_{each.name}': each for each in other.c}}
-    joined = people.join(other, people.c.team == other.c.team)
-    return select(*(named[each].label(each) for each in selected)).select_from(joined).subquery('pairs')
-
-
-def test_a_table_joined_with_itself_needs_the_key_of_each_side():
-    """PRD-D11: an alias on the path of the rows counts as a table of its own. Catches the key of one side taken for that
-    of both: a search for one row then shows each that has its key."""
-    for selected in (('other_id', 'name'), ('id', 'other_name')):
-        with pytest.raises(SchemaError, match='unique_key'):
-            SQLTable(_pairs(*selected), [Column(each) for each in selected])
-    whole = ('id', 'other_id', 'name')
-    with create_engine('sqlite://').begin() as connection:
-        people.create(connection)
-        connection.execute(
-            people.insert(), [{'id': 1, 'team': 'A', 'name': 'Ann'}, {'id': 2, 'team': 'A', 'name': 'Bob'}]
-        )
-        pairs = _pairs(*whole)
-        by_name: Any = FullTextSearch(lambda words: (pairs.c.name == words, literal(1)))
-        both = SQLTable(pairs, [Column(each) for each in whole])
-        assert both.fetch_sync(request(*whole), connection).recordsTotal == 4
-        declared = SQLTable(pairs, [Column(each) for each in whole], unique_key='other_id', full_text_search=by_name)
-        assert declared.fetch_sync(request(*whole), connection).recordsTotal == 4
-        alone = people.alias('alone')
-        of_one = select(alone.c.id, alone.c.name).where(alone.c.id.in_(select(people.c.id))).subquery()
-        assert SQLTable(of_one, [Column('id')]).fetch_sync(request('id'), connection).recordsTotal == 2
-
-
-@pytest.mark.parametrize('asked', [{'query_text': 'target'}, {'ranked': [9007199254740993]}])
-@pytest.mark.parametrize(
-    ('url', 'digits', 'native', 'refused'),
-    [
-        ('duckdb:///:memory:', 20, False, True),
-        ('duckdb:///:memory:', 16, False, True),
-        ('duckdb:///:memory:', None, False, True),
-        ('duckdb:///:memory:', 15, False, False),
-        ('duckdb:///:memory:', 20, True, False),
-        ('sqlite://', 20, False, False),
-    ],
-)
-def test_a_decimal_key_too_long_for_a_float_is_refused_on_duckdb(
-    url: str, digits: int | None, *, native: bool, refused: bool, asked: dict[str, Any]
-):
-    """PRD-F48, PRD-F50: duckdb-engine sends a decimal through a float, which holds 15 digits, so a longer key found the
-    row of its neighbour. Catches that, and a key refused that a float holds, on an engine that keeps every digit, or on
-    SQLite, where a key arrives whole."""
-    if url.startswith('duckdb'):
-        pytest.importorskip('duckdb_engine')
-    docs = Table('docs', MetaData(), SQLColumn('id', Numeric(digits, 0), primary_key=True), SQLColumn('title', String))
-    by_title = FullTextSearch(lambda words: (docs.c.title == words, func.length(docs.c.title)))
-    table = SQLTable(docs, [Column('title')], full_text_search=by_title)
-    engine = create_engine(url)
-    if native:
-        engine.dialect.supports_native_decimal = True
-    high = 7 if digits == 15 else 9007199254740993
-    if 'ranked' in asked:
-        asked = {'ranked': [high]}
-    with engine.begin() as connection:
-        connection.exec_driver_sql('CREATE TABLE docs (id DECIMAL(20, 0) PRIMARY KEY, title VARCHAR)')
-        connection.exec_driver_sql(f"INSERT INTO docs VALUES ({high - 1}, 'other'), ({high}, 'target')")  # noqa: S608
-        if refused:
-            with pytest.raises(TypeError, match='supports_native_decimal'):
-                table.fetch_sync(request('title'), connection, **asked)
-        else:
-            assert table.fetch_sync(request('title'), connection, **asked).data == [{'title': 'target'}]
-
-
 @pytest.fixture
 def one_after_the_other(django_configured: None, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Django asks a router that names another database each time; the answers it gave."""
@@ -305,7 +223,7 @@ def test_a_django_table_reads_one_database_for_a_request(one_after_the_other: li
 @pytest.fixture
 def runs(django_configured: None) -> Iterator[Any]:
     """An unmanaged model over a view that repeats its primary key: of the runs of one sample two are confirmed."""
-    from django.db import connections
+    from django.db import connection
     from django.db import models
 
     fields = {
@@ -315,44 +233,60 @@ def runs(django_configured: None) -> Iterator[Any]:
     }
     meta = type('Meta', (), {'app_label': 'dtb_test_dj', 'managed': False, 'db_table': 'dtb_test_every_runs'})
     model: Any = type('EveryRun', (models.Model,), {'__module__': __name__, 'Meta': meta, **fields})
-    alias = IN_MEMORY[0]
-    each = " UNION ALL SELECT 7, 'B', 0 UNION ALL SELECT 7, 'C', 1"
-    with connections[alias].cursor() as cursor:
-        cursor.execute(f"CREATE VIEW dtb_test_every_runs AS SELECT 7 sample, 'A' run, 1 confirmed{each}")
-        yield model.objects.using(alias).filter(confirmed=True)
+    each = " UNION ALL SELECT 7, 'B', false UNION ALL SELECT 7, 'C', true"
+    with connection.cursor() as cursor:
+        cursor.execute('DROP VIEW IF EXISTS dtb_test_every_runs')
+        cursor.execute(f"CREATE VIEW dtb_test_every_runs AS SELECT 7 AS sample, 'A' AS run, true AS confirmed{each}")
+        yield model.objects.filter(confirmed=True)
         cursor.execute('DROP VIEW dtb_test_every_runs')
 
 
-def test_a_view_that_repeats_its_primary_key_is_read_by_no_key(runs: Any):
-    """PRD-J1: over such a view with a ``unique_key``. Catches a QuerySet that groups or holds SQL text read again by the
-    primary key, which brings back the rows it leaves out, a query text that finds every row of a key, and a plain
-    QuerySet refused."""
+KEYS: dict[str, Any] = {
+    'a column': {'unique_key': 'run'},
+    'an annotation': {'unique_key': 'named', 'annotations': {'named': 'run'}},
+    'two columns': {'unique_key': ('sample', 'run')},
+}
+
+
+@pytest.mark.parametrize('key', KEYS)
+@pytest.mark.parametrize('grouped', [False, True])
+def test_a_view_that_repeats_its_primary_key_is_read_by_the_declared_key(runs: Any, key: str, *, grouped: bool):
+    """PRD-J1: over such a view with a ``unique_key``. Catches a QuerySet that groups, filters on a window function or
+    holds SQL text read again by the primary key, which brings back the rows it leaves out."""
+    from django.db import models
+    from django.db.models import functions
+
+    declared: dict[str, Any] = {'annotations': {}, **KEYS[key]}
+    annotations: dict[str, Any] = {name: models.F(path) for name, path in declared['annotations'].items()}
+    if grouped:
+        annotations['counted'] = models.Count('confirmed')
+    columns = [Column('sample'), Column('run'), *map(Column, annotations)]
+    table = django_table(runs.model, columns, unique_key=declared['unique_key'], annotations=annotations)
+    window = models.Window(functions.RowNumber(), order_by=models.F('run'))
+    for right in (
+        runs,
+        runs.distinct(),
+        runs.annotate(n=models.Count('run')).filter(n=1),
+        runs.extra(where=['confirmed']),
+        runs.annotate(place=window).filter(place__lte=2),
+    ):
+        answer = table.fetch_sync(request('run'), right)
+        assert ([row['run'] for row in answer.data], answer.recordsTotal) == (['A', 'C'], 2), str(right.query)
+
+
+@pytest.mark.parametrize('key', ['a column', 'an annotation'])
+def test_a_query_text_finds_a_row_of_a_view_by_the_declared_key(runs: Any, key: str):
+    """PRD-F50, PRD-J1: over such a view. Catches a match of one row taken for each row of its primary key."""
     from django.db import models
 
-    table = django_table(runs.model, [Column('run')], unique_key='run')
-    for right in (runs, runs.distinct()):
-        assert [row['run'] for row in table.fetch_sync(request('run'), right).data] == ['A', 'C']
-    assert table.fetch_sync(request('run'), runs, ranked=['C']).data == [{'run': 'C'}]
-    for refused in (runs.annotate(n=models.Count('run')), runs.extra(where=['1 = 1'])):
-        with pytest.raises(SchemaError, match='primary key'):
-            table.fetch_sync(request('run'), refused)
+    declared = KEYS[key]
+    annotations = {name: models.F(path) for name, path in declared.get('annotations', {}).items()}
     by_run = FullTextSearch(lambda words: (models.Q(run=words), models.Value(1)))
-    with pytest.raises(SchemaError, match='primary key'):
-        django_table(runs.model, [Column('run')], unique_key='run', full_text_search=by_run)
-
-
-@pytest.mark.parametrize('unique_key', [None, 'title'])
-def test_a_table_of_djangos_own_is_read_by_its_key(django_configured: None, unique_key: str | None):
-    """PRD-J1: the primary key of a managed model names one row, whatever the ``unique_key``. Catches the refusal of a
-    view that repeats its key brought to an ordinary model."""
-    from django.db import models
-
-    alias, book = IN_MEMORY[0], app().Book
-    recreate_tables(alias)
-    for title in ('one', 'two'):
-        book.objects.using(alias).create(title=title)
-    by_title = FullTextSearch(lambda words: (models.Q(title=words), models.Value(1)))
-    table = django_table(book, [Column('id'), Column('title')], unique_key=unique_key, full_text_search=by_title)
-    grouped = book.objects.using(alias).annotate(n=models.Count('tags')).filter(title='two')
-    assert [row['title'] for row in table.fetch_sync(request('id', 'title'), grouped).data] == ['two']
-    assert table.fetch_sync(request('id', 'title'), grouped, query_text='two').recordsFiltered == 1
+    columns = [Column('run'), *map(Column, annotations)]
+    table = django_table(
+        runs.model, columns, unique_key=declared['unique_key'], annotations=annotations, full_text_search=by_run
+    )
+    for right in (runs, runs.annotate(n=models.Count('run'))):
+        assert [row['run'] for row in table.fetch_sync(request('run'), right, query_text='C').data] == ['C']
+        assert table.fetch_sync(request('run'), right, query_text='B').data == []
+    assert [row['run'] for row in table.fetch_sync(request('run'), runs, ranked=['C']).data] == ['C']

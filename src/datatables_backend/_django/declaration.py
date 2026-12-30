@@ -15,11 +15,14 @@ from django.core.exceptions import FieldDoesNotExist
 from django.core.exceptions import FieldError
 from django.db import connections
 from django.db.models import Aggregate
+from django.db.models import BooleanField
 from django.db.models import CompositePrimaryKey
 from django.db.models import Expression
+from django.db.models import F
 from django.db.models import Field
 from django.db.models import ForeignObject
 from django.db.models import ForeignObjectRel
+from django.db.models import Func
 from django.db.models import ManyToOneRel
 from django.db.models import Model
 from django.db.models import QuerySet
@@ -46,12 +49,15 @@ from .connection import is_mariadb
 from .source import KEY
 from .source import TEXT_MATCH
 from .source import TEXT_SCORE
+from .source import Apart
 from .source import DjangoQuery
 from .source import Selected
 from .source import StoredVector
 from .sql_text import holds_sql_text
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from collections.abc import Collection
     from collections.abc import Iterator
 
     from django.db.models import OneToOneField
@@ -118,14 +124,15 @@ REFUSED_TEXT = FullTextSearch(_never_read)
 
 
 def selected_text(
-    source: FromClause, texts: FromClause, top_k: int
+    source: FromClause, texts: FromClause, top_k: int, keys: Collection[str] = ()
 ) -> FullTextSearch[tuple[ColumnElement[bool], ColumnElement[object]]]:
-    """The query text's match condition and score as ``texts`` selects them by the key of ``source``'s rows, for
-    ``SQLTable``'s full-text search of ``top_k`` rows: the text is bound in Django's SQL already, so the bind parameter
-    ``SQLTable`` passes is not read."""
+    """The query text's match condition and score as ``texts`` selects them by the key of ``source``'s rows, and by
+    ``keys`` where that one may repeat (``key_beside_the_primary_key``), for ``SQLTable``'s full-text search of
+    ``top_k`` rows: the text is bound in Django's SQL already, so the bind parameter ``SQLTable`` passes is not read."""
     # The column bare, not `IS true`: PostgreSQL pulls the subquery up, and `(tsv @@ q) IS TRUE` is no clause a GIN
     # index serves, where `tsv @@ q` is (MEASURED on PostgreSQL 18, docs/databases.md)
-    match = and_(texts.c[KEY] == source.c[KEY], cast('ColumnElement[bool]', texts.c[TEXT_MATCH]))
+    same = [texts.c[key] == source.c[key] for key in (KEY, *keys)]
+    match = and_(*same, cast('ColumnElement[bool]', texts.c[TEXT_MATCH]))
     score = cast('ColumnElement[object]', texts.c[TEXT_SCORE])
 
     def selected(_: object) -> tuple[ColumnElement[bool], ColumnElement[object]]:
@@ -354,7 +361,7 @@ def check_child_key(
     the relation holds the primary key. ``child`` says which child the table declares."""
     if unique_key is None:
         return
-    names = [unique_key] if isinstance(unique_key, str) else list(unique_key)
+    names = _names_of(unique_key)
     if not _names_the_primary_key(model, columns, names, annotated):
         raise SchemaError(
             f"unique_key names {', '.join(names)}, and {child}, whose relation holds the model's primary key, which "
@@ -546,34 +553,27 @@ def on_one_database[Rows](queryset: Rows) -> Rows:
     return cast('Rows', queryset.using(queryset.db)) if isinstance(queryset, QuerySet) else queryset
 
 
-def repeats_its_key(
+def key_beside_the_primary_key(
     model: type[Model],
     columns: Sequence[Column],
+    aliases: Mapping[str, str],
     unique_key: str | Sequence[str] | None,
-    annotated: Mapping[str, Field[object, object]],
-) -> bool:
-    """Whether the app says that ``model``'s primary key may repeat in its rows: an unmanaged model, as over a view,
-    with another ``unique_key``. No row can be read again by its primary key then."""
-    if unique_key is None or model._meta.managed:
-        return False
-    names = [unique_key] if isinstance(unique_key, str) else list(unique_key)
-    return not _names_the_primary_key(model, columns, names, annotated)
+    annotations: Mapping[str, Expression],
+) -> dict[str, Apart]:
+    """What each column of ``unique_key`` reads, under its alias, where the primary key of ``model`` may name several
+    rows: an unmanaged model, as over a view. A row is read again by these then (``queryset_rows``,
+    ``selected_text``)."""
+    names = [] if unique_key is None or model._meta.managed else _names_of(unique_key)
+    return {alias: Apart(annotations.get(source, F(source)), alias) for alias, source in _read(columns, aliases, names)}
 
 
-def refuse_to_read_by_the_key(model: type[Model], what: str) -> None:
-    """Raise ``SchemaError`` for ``what`` of a request, which the table reads by the primary key that repeats."""
-    raise SchemaError(
-        f'The table reads {what} by the primary key, and {model.__name__} is unmanaged with a unique_key of another '
-        'column, so its primary key may name several rows, among them some that the QuerySet leaves out. Declare the '
-        'column whose values are unique as the primary key of the model (primary_key=True), and leave unique_key out.'
-    )
+def _read(columns: Sequence[Column], aliases: Mapping[str, str], names: Sequence[str]) -> list[tuple[str, str]]:
+    """The alias and the source of each of ``columns`` in ``names``; SQLTable refuses a name that is no column's."""
+    return [(aliases[column.name], column.source) for column in columns if column.name in names]
 
 
-def refuse_to_choose_by_the_key(queryset: QuerySet[Model], *, grouped: bool, windowed: bool) -> None:
-    """Raise ``SchemaError`` where the table reads the rows of ``queryset`` again by their keys (``queryset_rows``)."""
-    query = cast('DjangoQuery', cast('object', queryset.query))
-    if _choosing(queryset, query, grouped=grouped, windowed=windowed) is not None:
-        refuse_to_read_by_the_key(queryset.model, 'a QuerySet that groups or holds SQL text')
+def _names_of(unique_key: str | Sequence[str]) -> list[str]:
+    return [unique_key] if isinstance(unique_key, str) else list(unique_key)
 
 
 def _told_of_rows(query: DjangoQuery, alias: str) -> str | None:
@@ -589,7 +589,9 @@ def _shows_a_window(query: DjangoQuery) -> bool:
     return shown or query.where.contains_over_clause
 
 
-def queryset_rows(queryset: QuerySet[Model], *, grouped: bool, windowed: bool) -> QuerySet[Model]:
+def queryset_rows(
+    queryset: QuerySet[Model], keys: Mapping[str, Apart], *, grouped: bool, windowed: bool
+) -> QuerySet[Model]:
     """The rows the table selects from: ``queryset`` without its order, or the model's rows whose keys it selects when
     its own SQL would change the table's answer: a join over a many-valued relation (or its own aggregate) would
     multiply or narrow what a ``grouped`` table's aggregates count (#523), ``DISTINCT ON`` keeps the row its
@@ -599,7 +601,8 @@ def queryset_rows(queryset: QuerySet[Model], *, grouped: bool, windowed: bool) -
     stands, those of ``select_related()`` and its order among them, which the table would leave
     out: a join of a declared column's then takes the name, and a limit on the owner reads the creator. No manager's
     filter is added to the keys it selects, and neither path keeps the model's ``Meta.ordering``, a sort PostgreSQL
-    would not flatten."""
+    would not flatten. The rows are chosen by ``keys`` where the primary key may repeat
+    (``key_beside_the_primary_key``)."""
     query = cast('DjangoQuery', cast('object', queryset.query))
     if _is_empty(query, queryset.db):
         return _of_keys(queryset, [])  # as Django, which runs no SQL for it, whatever its text names
@@ -607,7 +610,11 @@ def queryset_rows(queryset: QuerySet[Model], *, grouped: bool, windowed: bool) -
     if chosen is None:
         return queryset.order_by()
     # while a table is built no row is read, and Django may ask the server before it writes the SQL of the keys
-    return _of_keys(queryset, [] if is_building() else _keys_of(chosen))
+    if is_building():
+        return _of_keys(queryset, [])
+    if keys:
+        return _of_these(queryset, keys, _keys_of(chosen.annotate(**keys), list(keys)))
+    return _of_keys(queryset, _keys_of(chosen))
 
 
 def _is_empty(query: DjangoQuery, alias: str) -> bool:
@@ -666,6 +673,14 @@ def _of_keys(queryset: QuerySet[Model], keys: object) -> QuerySet[Model]:
     return unfiltered.filter(pk__in=keys).order_by()
 
 
+def _of_these(queryset: QuerySet[Model], keys: Mapping[str, Apart], chosen: RawSQL) -> QuerySet[Model]:
+    """The rows of ``queryset``'s model, on its database, whose ``keys`` together are a row of ``chosen``."""
+    unfiltered: QuerySet[Model] = QuerySet(model=queryset.model, using=queryset.db)
+    together = Func(*keys.values(), template='(%(expressions)s)', output_field=BooleanField())
+    among = Func(together, chosen, template='%(expressions)s', arg_joiner=' IN ', output_field=BooleanField())
+    return unfiltered.filter(among).order_by()
+
+
 #: What a QuerySet read by its keys is refused with whose own name for a column is one of those Django makes
 _TWICE = (
     'The QuerySet holds SQL text or an aggregate, so the table reads its rows by the names Django gives their columns '
@@ -673,19 +688,29 @@ _TWICE = (
 )
 
 
-def _keys_of(queryset: QuerySet[Model]) -> RawSQL:
-    """The keys of ``queryset``, out of the whole statement Django writes for it: in a subquery of Django's its tables
-    would be renamed, and those the app's SQL text names would not. MySQL 8.4 also loses the ``NOT EXISTS`` of an
-    ``exclude()`` in a subquery that groups, but not in one that stands in a ``FROM``."""
+def _keys_of(queryset: QuerySet[Model], keys: Sequence[str] = ()) -> RawSQL:
+    """The keys of ``queryset``, or its annotations ``keys``, out of the whole statement Django writes for it: in a
+    subquery of Django's its tables would be renamed, and those the app's SQL text names would not. MySQL 8.4 also
+    loses the ``NOT EXISTS`` of an ``exclude()`` in a subquery that groups, but not in one that stands in a ``FROM``."""
     query = cast('DjangoQuery', cast('object', queryset.query.chain()))
     compiler = query.get_compiler(using=queryset.db, elide_empty=False)
     sql, params = compiler.as_sql(with_col_aliases=True)
-    names = [alias.casefold() for _, _, alias in compiler.select]  # as SQLite and MySQL compare them
+    _refuse_a_name_twice(compiler.select)
+    own = (alias for column, _, alias in compiler.select if _is_the_key(column, query))
+    shown = ', '.join(_named_of(queryset.db, keys or [next(own)]))
+    return RawSQL(f'SELECT {shown} FROM ({sql}) dtb_rows', params)  # noqa: S608, S611  # Django's own SQL
+
+
+def _refuse_a_name_twice(select: Iterable[tuple[object, object, str]]) -> None:
+    names = [alias.casefold() for _, _, alias in select]  # as SQLite and MySQL compare them
     if len(set(names)) != len(names):
         raise SchemaError(_TWICE)
-    key = next(alias for column, _, alias in compiler.select if _is_the_key(column, query))
-    name = cast('str', connections[queryset.db].ops.quote_name(key))  # pyright: ignore[reportAny]  # untyped in the stubs
-    return RawSQL(f'SELECT dtb_rows.{name} FROM ({sql}) dtb_rows', params)  # noqa: S608, S611  # Django's own SQL
+
+
+def _named_of(alias: str, columns: Sequence[str]) -> list[str]:
+    """``columns`` of ``dtb_rows``, as the database ``alias`` writes them."""
+    quote = cast('Callable[[str], str]', connections[alias].ops.quote_name)  # pyright: ignore[reportAny]  # no stubs
+    return [f'dtb_rows.{quote(column)}' for column in columns]
 
 
 def under_other_names(rows: QuerySet[Model]) -> QuerySet[Model]:

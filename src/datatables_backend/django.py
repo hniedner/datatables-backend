@@ -45,13 +45,11 @@ from ._django.declaration import check_path
 from ._django.declaration import check_queryset
 from ._django.declaration import check_store
 from ._django.declaration import django_pair
+from ._django.declaration import key_beside_the_primary_key
 from ._django.declaration import on_one_database
 from ._django.declaration import own_vector
 from ._django.declaration import queryset_rows
 from ._django.declaration import reads_across
-from ._django.declaration import refuse_to_choose_by_the_key
-from ._django.declaration import refuse_to_read_by_the_key
-from ._django.declaration import repeats_its_key
 from ._django.declaration import selected_text
 from ._django.declaration import stored_under
 from ._django.declaration import under_other_names
@@ -62,6 +60,7 @@ from ._django.source import KEY
 from ._django.source import TEXT_MATCH
 from ._django.source import TEXT_SCORE
 from ._django.source import VECTOR
+from ._django.source import Apart
 from ._django.source import DjangoQuery
 from ._django.source import StoredVector
 from ._django.source import selectable
@@ -186,8 +185,10 @@ class DjangoTable:
         self._aliases: dict[str, str] = {column.name: f'dtb_c{index}' for index, column in enumerate(self._columns)}
         check_store(total_cache)
         selected = annotated_fields(model, self._annotations)
-        #: Whether the primary key may name several rows, so that none is read again by it
-        self._key_repeats: bool = repeats_its_key(model, self._columns, unique_key, selected)
+        #: What tells the rows apart beside a primary key that may name several
+        self._keys: dict[str, Apart] = key_beside_the_primary_key(
+            model, self._columns, self._aliases, unique_key, self._annotations
+        )
         #: Whether an annotation aggregates, so that the table groups each row's related values
         self._grouped: bool = annotations_group(model, self._annotations)
         #: Whether an annotation holds SQL text, which names the tables of the rows' own statement
@@ -395,7 +396,8 @@ class DjangoTable:
             return REFUSED_TEXT, None
         top_k = text_top_k(cast('FullTextSearch[object]', self._full_text), self._vector_search)
         texts = self._text_source(queryset, text)
-        return selected_text(source, texts, top_k), None if self._child_texts is None else ChildText(texts, KEY)
+        match = selected_text(source, texts, top_k, self._keys)
+        return match, None if self._child_texts is None else ChildText(texts, KEY)
 
     def _text_source(self, queryset: QuerySet[Model], text: str) -> FromClause:
         """A query text's match condition and score by row key, as the app's ``query`` builds them, in a subquery of
@@ -407,16 +409,14 @@ class DjangoTable:
             SchemaError: they read across a many-valued relation, which would repeat a row; or, under ``child_text``,
                 they read no field of the related model, or aggregate.
         """
-        if self._key_repeats:
-            refuse_to_read_by_the_key(self._model, 'the rows of a query text')
         full_text = cast('FullTextSearch[tuple[object, object]]', self._full_text)
         match, score = django_pair(full_text, text)
         if self._child_texts is not None:
             return self._child_texts.texts(queryset.db, (match, score))
         wrapped = ExpressionWrapper(cast('Expression', match), output_field=BooleanField())
         # the rows as `_values` reads them
-        rows = queryset_rows(queryset, grouped=self._grouped, windowed=self._windowed).annotate(**self._annotations)
-        values = matched_rows(rows, {KEY: F('pk'), TEXT_MATCH: wrapped, TEXT_SCORE: score})
+        rows = self._rows_of(queryset).annotate(**self._annotations)
+        values = matched_rows(rows, {KEY: F('pk'), **self._keys, TEXT_MATCH: wrapped, TEXT_SCORE: score})
         query = cast('DjangoQuery', cast('object', values.query))
         if any(reads_across(query, query.annotations[alias]) for alias in (TEXT_MATCH, TEXT_SCORE)):
             raise SchemaError(
@@ -426,9 +426,8 @@ class DjangoTable:
             )
         return selectable(values, name='dtb_text', binds='dtb_t')
 
-    def _refuse_a_key_that_repeats(self, queryset: QuerySet[Model]) -> None:
-        if self._key_repeats:
-            refuse_to_choose_by_the_key(queryset, grouped=self._grouped, windowed=self._windowed)
+    def _rows_of(self, queryset: QuerySet[Model]) -> QuerySet[Model]:
+        return queryset_rows(queryset, self._keys, grouped=self._grouped, windowed=self._windowed)
 
     def _values(self, queryset: QuerySet[Model], vector: str | None) -> QuerySet[Model]:
         """``queryset``'s rows as the declared columns' values and the key, and the ``vector`` path if any, under their
@@ -437,8 +436,7 @@ class DjangoTable:
         sources = {self._aliases[column.name]: column.source for column in self._columns} | {KEY: 'pk'}
         if vector is not None:
             sources[VECTOR] = vector
-        self._refuse_a_key_that_repeats(queryset)
-        rows = queryset_rows(queryset, grouped=self._grouped, windowed=self._windowed)
+        rows = self._rows_of(queryset)
         expressions = selected(cast('DjangoQuery', cast('object', rows.query)), sources)
         values = cast('QuerySet[Model]', rows.annotate(**self._annotations).values(**expressions))
         query = cast('DjangoQuery', cast('object', queryset.query))
