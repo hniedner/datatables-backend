@@ -287,20 +287,26 @@ def test_no_find_shows_a_row_again(ledger: Leg, name: str, turned: bool):
         for u in (1, 2, 1, 2):
             if found.refused:
                 with pytest.raises((SchemaError, TypeError)):
-                    table_of(base(u), texts=False, **caches).fetch_sync(WHOLE, connection, scope=scope(u))
+                    table_of(base(u), texts=False, **caches).fetch_sync(
+                        WHOLE, connection, scope=scope(u), cache_namespace='app'
+                    )
                 continue
             both = alone(connection, base(u)) & alone(connection, scope(u))
             table, texted = (table_of(base(u), texts=texts, **caches) for texts in (False, True))
             plain = table_of(None, texts=False)
             for params in (WHOLE, SEARCHED):
-                answer = table.fetch_sync(params, connection, scope=scope(u))
-                assert answer == plain.fetch_sync(params, connection, scope=docs.c.id.in_(sorted(both)))
-            whole = texted.fetch_sync(WHOLE, connection, scope=scope(u))
+                answer = table.fetch_sync(params, connection, scope=scope(u), cache_namespace='app')
+                assert answer == plain.fetch_sync(
+                    params, connection, scope=docs.c.id.in_(sorted(both)), cache_namespace='app'
+                )
+            whole = texted.fetch_sync(WHOLE, connection, scope=scope(u), cache_namespace='app')
             assert shown(whole) == (both, len(both), len(both))
-            ranked = texted.fetch_sync(WHOLE, connection, scope=scope(u), query_text='red')
+            ranked = texted.fetch_sync(WHOLE, connection, scope=scope(u), query_text='red', cache_namespace='app')
             assert shown(ranked) == (both & red, len(both), len(both & red))
             matched = both & alone(connection, by_owner('e')[0])
-            joined = joining(base(u)).fetch_sync(WHOLE, connection, scope=scope(u), query_text='e')
+            joined = joining(base(u)).fetch_sync(
+                WHOLE, connection, scope=scope(u), query_text='e', cache_namespace='app'
+            )
             assert shown(joined) == (matched, len(both), len(matched))
 
 

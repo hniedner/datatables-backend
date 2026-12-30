@@ -1216,7 +1216,7 @@ def test_a_wrapper_of_djangos_connection_shares_no_cache_entry(books: None):
     for last[0] in (1, 3):
         with connection.execute_wrapper(limited):
             searched = every('id', column_search={'id': {'value': '1'}})
-            totals.append(table.fetch_sync(searched, orm().Book.objects.all()).recordsTotal)
+            totals.append(table.fetch_sync(searched, orm().Book.objects.all(), cache_namespace='app').recordsTotal)
     assert totals == [1, 3]
 
 
@@ -3029,13 +3029,13 @@ def test_an_alias_whose_database_changes_is_answered_and_cached_as_the_database_
 
     book = app().Book
     table = django_table(book, [Column('id')], total_cache=TotalCache(ttl=60))
-    assert table.fetch_sync(every('id'), book.objects.using('other').all()).recordsTotal == 2
+    assert table.fetch_sync(every('id'), book.objects.using('other').all(), cache_namespace='app').recordsTotal == 2
     settings = connections['other'].settings_dict
     named = settings['NAME']
     connections['other'].close()
     settings['NAME'] = connections['default'].settings_dict['NAME']
     try:
-        answer = table.fetch_sync(every('id'), book.objects.using('other').all())
+        answer = table.fetch_sync(every('id'), book.objects.using('other').all(), cache_namespace='app')
     finally:
         connections['other'].close()
         settings['NAME'] = named
@@ -3223,7 +3223,10 @@ def test_two_aliases_of_equal_settings_keep_their_totals_apart(books: None):
         for title in titles:
             book.objects.using(alias).create(title=title)
     table = django_table(book, [Column('id')], total_cache=TotalCache(ttl=60))
-    totals = [table.fetch_sync(every('id'), book.objects.using(alias).all()).recordsTotal for alias in IN_MEMORY]
+    totals = [
+        table.fetch_sync(every('id'), book.objects.using(alias).all(), cache_namespace='app').recordsTotal
+        for alias in IN_MEMORY
+    ]
     assert totals == [1, 3]
 
 

@@ -2795,7 +2795,7 @@ def test_a_later_user_is_not_shown_the_first_ones_rows(db: Databases):
         for user, kept in ((USER, [1]), (ANOTHER, [2, 3, 4]), (USER, [1]), (ANOTHER, [2, 3, 4])):
             theirs = aliased(Profile, select(Profile).where(Profile.user == user).subquery())
             scope = people.c.id.in_(select(Person.id).join(theirs, theirs.person_id == Person.id))
-            answer = table.fetch_sync(request('id'), db.session, scope=scope)
+            answer = table.fetch_sync(request('id'), db.session, scope=scope, cache_namespace='app')
             assert (ids(answer), answer.recordsTotal) == (kept, len(kept))
 
 
@@ -2919,7 +2919,7 @@ def test_a_fetch_changes_no_type_of_the_apps(db: Databases):
         return func.lower(names.c.name, type_=names.c.name.type) != 'ANN'
 
     table = SQLTable(names, [Column('id'), Column('name', options=True)], total_cache=TotalCache(60))
-    shown = table.fetch_sync(request('id', 'name'), db.session, scope=limit())
+    shown = table.fetch_sync(request('id', 'name'), db.session, scope=limit(), cache_namespace='app')
     assert ids(shown) == list(db.session.scalars(select(names.c.id).where(limit()))) == [2, 3, 4]
 
 
@@ -3028,6 +3028,7 @@ async def test_a_type_of_the_apps_is_asked_for_the_connected_database_alone(
     options: dict[str, Any] = {'base_filter': limit} if kind == 'text in the base filter' else {}
     table = SQLTable(names, [Column('id'), Column('name', options=True)], total_cache=TotalCache(60), **options)
     beside: dict[str, Any] = {'ranked': ['bob', 'ann']} if kind == 'the key' else {}
+    beside['cache_namespace'] = 'app'
     if not options:
         beside['scope'] = limit
     if entry == 'fetch_sync':
@@ -3191,7 +3192,9 @@ def test_a_value_of_a_callable_in_a_joined_subquery_is_asked_for(paged: VecEngin
         for value in (_named(1), bindparam('lvl', callable_=lambda: asks[0], type_=Integer)):
             read = select(pages.c.reader_id).where(or_(value.is_(None), pages.c.id == value)).subquery()
             for asks[0], kept in ((1, [2]), (2, [1])) if value.callable else ((1, [2]),):
-                answer = table.fetch_sync(request('id'), session, scope=read.c.reader_id == readers.c.id)
+                answer = table.fetch_sync(
+                    request('id'), session, scope=read.c.reader_id == readers.c.id, cache_namespace='app'
+                )
                 assert (ids(answer), answer.recordsTotal) == (kept, 1)
 
 
@@ -3240,7 +3243,7 @@ def test_two_columns_whose_names_the_driver_takes_for_one(db: Databases):
     for org, kept in ((1, [3]), (2, [2])):
         search = request('id', 'org_id', column_search={'org_id': {'value': '2'}})
         try:
-            answer = table.fetch_sync(search, db.session, scope=owned.c['org.id'] == org)
+            answer = table.fetch_sync(search, db.session, scope=owned.c['org.id'] == org, cache_namespace='app')
         except SchemaError as refused:
             assert 'both sent as' in str(refused)
         else:
@@ -3258,7 +3261,7 @@ def test_two_limits_whose_names_the_driver_takes_for_one(db: Databases, named: b
     values = (bindparam('org.id', 1), bindparam('org_id', 2)) if named else (1, 2)
     table = SQLTable(owned, [Column('id')], total_cache=TotalCache(60), base_filter=owned.c['org.id'] == values[0])
     try:
-        answer = table.fetch_sync(request('id'), db.session, scope=owned.c.org_id == values[1])
+        answer = table.fetch_sync(request('id'), db.session, scope=owned.c.org_id == values[1], cache_namespace='app')
     except SchemaError as refused:
         assert 'both sent as' in str(refused)
     else:
@@ -3283,7 +3286,7 @@ def test_a_list_and_a_value_whose_names_the_driver_takes_for_one(db: Databases):
         table = SQLTable(owned, [Column('id')], base_filter=one, total_cache=TotalCache(60))
         for asked, scope in ((table, other), (SQLTable(owned, [Column('id')]), and_(one, other))):
             try:
-                answer = asked.fetch_sync(request('id'), db.session, scope=scope)
+                answer = asked.fetch_sync(request('id'), db.session, scope=scope, cache_namespace='app')
             except SchemaError as refused:
                 assert 'both sent as' in str(refused)
             else:
@@ -3390,7 +3393,7 @@ def test_columns_whose_names_collide_are_answered_as_columns_whose_names_do_not(
             shown = [Column('id'), *(Column(name, options=True, fold_case=False) for name in names)]
             table = SQLTable(source, shown, total_cache=TotalCache(60), options_cache=OptionsCache(60))
             params = request('id', *names, **ASKED_OF[asked](names[chosen]))
-            answer = table.fetch_sync(params, db.session, scope=limit)
+            answer = table.fetch_sync(params, db.session, scope=limit, cache_namespace='app')
             assert answer.error is None
             assert {row[names[limited]] for row in answer.data} <= {'x'}
             told = repr(
@@ -3511,7 +3514,7 @@ def test_a_list_of_two_types_over_one_column_is_kept_apart(db: Databases):
     for kind in (Integer(), Boolean()):
         typed = Table('people', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('active', kind))
         table = SQLTable(typed, [Column('id'), Column('active', options=True)], options_cache=cache)
-        answer = table.fetch_sync(request('id', 'active'), db.session)
+        answer = table.fetch_sync(request('id', 'active'), db.session, cache_namespace='app')
         shown.append([repr(one.value) for one in (answer.columnControl or {})['active']])
     assert shown[0] != shown[1]
 
@@ -3535,7 +3538,7 @@ def test_a_list_that_a_type_of_the_apps_masks_in_its_sql_is_kept_for_each_user(d
     shown = []
     for user in ('boss', 'eve', 'boss'):
         monkeypatch.setattr(ShownToOne, 'shown_to', [user])
-        answer = table.fetch_sync(request('id', 'name'), db.session)
+        answer = table.fetch_sync(request('id', 'name'), db.session, cache_namespace='app')
         shown.append({one.value for one in (answer.columnControl or {})['name']})
     assert '***' not in shown[0]
     assert (shown[1], shown[2]) == ({'***'}, shown[0])
@@ -3875,7 +3878,9 @@ def test_a_session_inside_a_class_of_the_apps_shares_no_cache_entry(db: Database
     table = SQLTable(select(Person).subquery(), [Column('id')], total_cache=TotalCache(60))
     totals = []
     for asking[0] in (1, 3):
-        totals.append(table.fetch_sync(request('id'), typing_cast('Any', Around(db.session))).recordsTotal)
+        totals.append(
+            table.fetch_sync(request('id'), typing_cast('Any', Around(db.session)), cache_namespace='app').recordsTotal
+        )
     assert totals == [1, 3]
 
 
@@ -4240,7 +4245,7 @@ def test_a_session_with_a_method_of_the_apps_on_it_shares_no_total(db: Databases
     store = Store()
     table = SQLTable(people, [Column('id')], total_cache=store)
     monkeypatch.setattr(db.session, 'execute', db.session.execute)
-    table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session)
+    table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session, cache_namespace='app')
     assert store.puts == 0
 
 
@@ -4261,7 +4266,9 @@ async def test_an_async_session_inside_a_class_of_the_apps_shares_no_cache_entry
     table = SQLTable(select(Person).subquery(), [Column('id')], total_cache=TotalCache(60))
     totals = []
     for asking[0] in (1, 3):
-        totals.append((await table.fetch(request('id'), typing_cast('Any', Around()))).recordsTotal)
+        totals.append(
+            (await table.fetch(request('id'), typing_cast('Any', Around()), cache_namespace='app')).recordsTotal
+        )
     assert totals == [1, 3]
 
 
@@ -4724,7 +4731,7 @@ def test_an_engines_serializer_is_asked_for_json_alone(db: Databases):
         values.create(session.connection())
         session.execute(values.insert(), [{'id': 1}])
         limit = literal(b'a', LargeBinary) == literal(b'a', LargeBinary)
-        assert table.fetch_sync(request('id'), session, scope=limit).recordsTotal == 1
+        assert table.fetch_sync(request('id'), session, scope=limit, cache_namespace='app').recordsTotal == 1
     engine.dispose()
 
 
@@ -4894,7 +4901,9 @@ def test_a_source_of_another_kind_keeps_nothing(db: Databases):
     source = typing_cast('Any', Around(db.session.connection()))
     for _ in range(2):
         db.sent.clear()
-        assert table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), source).recordsTotal == len(EVERY)
+        assert table.fetch_sync(
+            request('id', column_search={'id': {'value': '1'}}), source, cache_namespace='app'
+        ).recordsTotal == len(EVERY)
         assert sum('count(' in each for each in db.sent) == 2
 
 
@@ -4929,7 +4938,9 @@ def test_a_stored_total_that_is_no_count_is_counted_again(db: Databases, stored:
             pass
 
     table = table_of(people, total_cache=Wrong())
-    assert table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), db.session).recordsTotal == len(EVERY)
+    assert table.fetch_sync(
+        request('id', column_search={'id': {'value': '1'}}), db.session, cache_namespace='app'
+    ).recordsTotal == len(EVERY)
 
 
 @pytest.mark.parametrize(
@@ -4991,7 +5002,7 @@ def test_the_log_of_an_unused_cache_names_a_table_the_app_knows(
     """PRD-C15: catches one line for every table without a name of its own, so that the second is never told."""
     monkeypatch.setattr(cache, '_uncached_logged', set[tuple[str, str]]())
     table = SQLTable(source, [Column('id')], unique_key='id', total_cache=TotalCache(60))
-    table.fetch_sync(request('id'), db.session, scope=text('1 = 1'))
+    table.fetch_sync(request('id'), db.session, scope=text('1 = 1'), cache_namespace='app')
     assert [record.__dict__['table'] for record in caplog.records if 'asked' in record.__dict__] == [named]
 
 
@@ -5003,7 +5014,7 @@ def test_an_app_that_writes_ever_new_tables_is_told_of_a_hundred_and_no_more(
     monkeypatch.setattr(cache, '_uncached_logged', set[tuple[str, str]]())
     for number in range(101):
         table = SQLTable(people.alias(f'seen_{number}'), [Column('id')], unique_key='id', total_cache=TotalCache(60))
-        table.fetch_sync(request('id'), db.session, scope=text('1 = 1'))
+        table.fetch_sync(request('id'), db.session, scope=text('1 = 1'), cache_namespace='app')
     told = [record.__dict__['table'] for record in caplog.records if 'asked' in record.__dict__]
     assert told == [f'seen_{number}' for number in range(100)]
 

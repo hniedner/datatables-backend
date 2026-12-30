@@ -2864,7 +2864,7 @@ def test_two_query_vectors_share_one_cached_total_and_each_is_counted(session: S
     rows = [item(key, 'blue', [key, 1, 0]) for key in range(1, 9)]
     loaded(session, rows)
     answers = [
-        table.fetch_sync(request(*ITEM_NAMES), session, **extra)
+        table.fetch_sync(request(*ITEM_NAMES), session, cache_namespace='app', **extra)
         for extra in ({}, nearest([1, 0, 0]), nearest([0, 1, 0]))
     ]
     assert [(answer.recordsTotal, answer.recordsFiltered, ids(answer)) for answer in answers] == [
@@ -6692,7 +6692,7 @@ def test_two_query_texts_share_one_cached_total_and_each_is_counted(session: Ses
     table = fusing(total_cache=store)
     loaded(session, FUSION_ROWS)
     answers = [
-        table.fetch_sync(request(*ITEM_NAMES), session, **extra)
+        table.fetch_sync(request(*ITEM_NAMES), session, cache_namespace='app', **extra)
         for extra in (
             {},
             nearest(ORIGIN),
@@ -7057,7 +7057,9 @@ async def test_djangotable_shares_one_cached_total_across_query_texts(session: S
         )()
         answers = [
             await sync_to_async(
-                lambda extra=extra: django.fetch_sync(request(*ITEM_NAMES), rows, **nearest(ORIGIN), **extra)
+                lambda extra=extra: django.fetch_sync(
+                    request(*ITEM_NAMES), rows, **nearest(ORIGIN), cache_namespace='app', **extra
+                )
             )()
             for extra in texts
         ]

@@ -16,7 +16,6 @@ from dataclasses import replace
 import datetime
 from decimal import Decimal
 from enum import IntEnum
-import gc
 import inspect
 import json
 import logging
@@ -25,7 +24,6 @@ import pickle
 import re
 import sys
 import time
-import tracemalloc
 from types import SimpleNamespace
 from typing import Any
 from typing import cast
@@ -2938,60 +2936,6 @@ def test_two_clients_share_a_total_only_under_the_apps_namespace(namespace: str 
     assert answered == totals
 
 
-def test_a_client_that_ended_hands_its_total_to_no_later_one():
-    """SPEC-C15.20, PRD-C15: a client's totals are its own for as long as it lives. An app that opens a client per
-    request gets each new one at the address of the last, so a key made of what a client is stored at would answer the
-    first one's total for every later one."""
-    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(ttl=60))
-    params = request(*NAMES, search={'value': 'x'})
-    assert [cached.fetch_sync(params, Client(count=count)).recordsTotal for count in range(50)] == list(range(50))
-
-
-def test_clients_that_ended_leave_nothing_behind():
-    """PRD-C15: what the library keeps of a client ends with it. An app that opens many clients in its life would grow
-    by each one's key otherwise. The first 2,000 leave the emptied table of keys, which the next 2,000 use again."""
-    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(ttl=60, max_entries=1))
-    params = request(*NAMES, search={'value': 'x'})
-    cached.fetch_sync(params, Client())  # what the first request of a process keeps is not a client's
-
-    def many_clients() -> None:
-        clients = [Client() for _ in range(2_000)]
-        assert {cached.fetch_sync(params, client).recordsTotal for client in clients} == {40}
-
-    left: list[int] = []
-    tracemalloc.start()
-    try:
-        for _ in range(2):
-            many_clients()
-            gc.collect()
-            left.append(tracemalloc.get_traced_memory()[0])
-    finally:
-        tracemalloc.stop()
-    assert left[1] - left[0] < 50_000
-
-
-class Unreferenced:
-    """A client no weak reference can follow (``__slots__`` without ``__weakref__``), as a thin wrapper may be."""
-
-    __slots__ = ()
-
-    def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
-        hits = {'total': {'value': 3, 'relation': 'eq'}, 'max_score': None, 'hits': []}
-        return {'timed_out': False, '_shards': SHARDS, 'hits': hits}
-
-    def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
-        return {'count': 40, '_shards': SHARDS}
-
-
-def test_a_client_no_weak_reference_follows_is_answered_without_the_cache():
-    """SPEC-C15.22: a key names its client by a token kept while the client lives, which needs a weak reference to
-    it. Without one, the request raised `TypeError` after its search had run; it is answered and nothing is kept."""
-    store = Store()
-    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
-    response = cached.fetch_sync(request(*NAMES, search={'value': 'x'}), Unreferenced())  # type: ignore[arg-type]
-    assert (response.recordsTotal, store.puts) == (40, 0)
-
-
 async def test_the_async_fetch_reads_a_cached_total_and_does_not_write_it_again():
     """SPEC-C14.7 through `fetch`, which reads and writes the store in a copy of its own."""
     store = AsyncStore()
@@ -3169,7 +3113,10 @@ def test_two_tables_over_two_indexes_never_share_a_total():
     """SPEC-C15.4: `items_a` holds 4 documents and `items_b` 2; one cache and one client serve both."""
     cache, client = TotalCache(ttl=60), Indexes({'items_a': 4, 'items_b': 2})
     tables = [SearchTable(index, COLUMNS, unique_key='id', total_cache=cache) for index in ('items_a', 'items_b')]
-    totals = [each.fetch_sync(request(*NAMES, search={'value': 'red'}), client).recordsTotal for each in tables]  # type: ignore[arg-type]
+    totals = [
+        each.fetch_sync(request(*NAMES, search={'value': 'red'}), client, cache_namespace='app').recordsTotal
+        for each in tables
+    ]  # type: ignore[arg-type]
     assert totals == [4, 2]
     assert sorted(client.counted) == ['items_a', 'items_b']
 
@@ -3200,7 +3147,10 @@ def test_two_tables_over_one_index_with_two_base_filters_never_share_a_total():
         SearchTable('docs', COLUMNS, unique_key='id', base_filter={'term': {'team': team}}, total_cache=cache)
         for team in ('red', 'green')
     ]
-    totals = [each.fetch_sync(request(*NAMES, search={'value': 'red'}), client).recordsTotal for each in tables]  # type: ignore[arg-type]
+    totals = [
+        each.fetch_sync(request(*NAMES, search={'value': 'red'}), client, cache_namespace='app').recordsTotal
+        for each in tables
+    ]  # type: ignore[arg-type]
     assert totals == [4, 2]
     assert client.counted == ['red', 'green']
 
@@ -3284,9 +3234,9 @@ def test_a_scope_that_differs_never_shares_the_total_an_unfiltered_request_fille
     search with the scope `green` then counts for itself, and answers 2. A key without the scope answers 4."""
     cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(ttl=60))
     client = Scopes({'red': 4, 'green': 2})
-    assert cached.fetch_sync(request(*NAMES), client, scope=RED).recordsTotal == 4  # type: ignore[arg-type]
+    assert cached.fetch_sync(request(*NAMES), client, scope=RED, cache_namespace='app').recordsTotal == 4  # type: ignore[arg-type]
     assert client.counts == []
-    response = cached.fetch_sync(request(*NAMES, search={'value': 'red'}), client, scope=GREEN)  # type: ignore[arg-type]
+    response = cached.fetch_sync(request(*NAMES, search={'value': 'red'}), client, scope=GREEN, cache_namespace='app')  # type: ignore[arg-type]
     assert response.recordsTotal == 2
     assert client.counts == [{'query': {'bool': {'must': [GREEN]}}}]
 
@@ -3314,7 +3264,10 @@ def test_a_scope_value_and_its_text_never_share_a_cached_total():
     client = Scopes({Decimal('1.10'): 4, '1.10': 2})  # type: ignore[dict-item]
     totals = [
         cached.fetch_sync(
-            request(*NAMES, search={'value': 'red'}), client, scope={'term': {'team': value}}
+            request(*NAMES, search={'value': 'red'}),
+            client,
+            scope={'term': {'team': value}},
+            cache_namespace='app',
         ).recordsTotal  # type: ignore[arg-type]
         for value in (Decimal('1.10'), '1.10')
     ]
@@ -3360,7 +3313,7 @@ def test_two_scopes_that_json_would_write_alike_never_share_a_total(scopes: tupl
     client = Client()
     for value in scopes:
         scope = {'term': {'code': [value] if listed else value}}
-        cached.fetch_sync(request(*NAMES, search={'value': 'x'}), client, scope=scope)
+        cached.fetch_sync(request(*NAMES, search={'value': 'x'}), client, scope=scope, cache_namespace='app')
     assert len(client.counts) == 2
 
 
@@ -3381,7 +3334,10 @@ def test_a_scope_value_without_an_exact_text_is_never_cached():
     client = Scopes({first: 4, second: 2})  # type: ignore[dict-item]
     totals = [
         cached.fetch_sync(
-            request(*NAMES, search={'value': 'red'}), client, scope={'term': {'team': value}}
+            request(*NAMES, search={'value': 'red'}),
+            client,
+            scope={'term': {'team': value}},
+            cache_namespace='app',
         ).recordsTotal  # type: ignore[arg-type]
         for value in (first, second)
     ]
@@ -3410,8 +3366,8 @@ async def test_two_requests_half_way_together_each_keep_the_cache_key_of_their_o
     client = AsyncScopes({'red': 4, 'green': 2}, delays={'red': 5, 'green': 1})
     params = request(*NAMES, search={'value': 'red'})
     red, green = await asyncio.gather(
-        cached.fetch(params, client, scope=RED),  # type: ignore[arg-type]
-        cached.fetch(params, client, scope=GREEN),  # type: ignore[arg-type]
+        cached.fetch(params, client, scope=RED, cache_namespace='app'),  # type: ignore[arg-type]
+        cached.fetch(params, client, scope=GREEN, cache_namespace='app'),  # type: ignore[arg-type]
     )
     assert (red.recordsTotal, green.recordsTotal) == (4, 2)
     assert sorted(_team(body) for body in client.counts) == ['green', 'red']
@@ -3754,9 +3710,9 @@ def test_a_total_taken_from_a_partial_count_is_never_kept():
     params = request(*NAMES, search={'value': 'x'})
     client.count_answer = {'count': 12, '_shards': PARTIAL}
     with pytest.raises(PartialResultError):
-        cached.fetch_sync(params, client)
+        cached.fetch_sync(params, client, cache_namespace='app')
     client.count_answer = {'count': 40, '_shards': SHARDS}
-    assert cached.fetch_sync(params, client).recordsTotal == 40
+    assert cached.fetch_sync(params, client, cache_namespace='app').recordsTotal == 40
     assert len(client.counts) == 2
 
 
@@ -3766,9 +3722,9 @@ def test_a_total_taken_from_a_partial_search_is_never_kept():
     client = Client(total=3, count=40, _shards=PARTIAL)
     cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(3600))
     with pytest.raises(PartialResultError):
-        cached.fetch_sync(request(*NAMES), client)
+        cached.fetch_sync(request(*NAMES), client, cache_namespace='app')
     client.answer['_shards'] = SHARDS
-    assert cached.fetch_sync(request(*NAMES, search={'value': 'x'}), client).recordsTotal == 40
+    assert cached.fetch_sync(request(*NAMES, search={'value': 'x'}), client, cache_namespace='app').recordsTotal == 40
     assert len(client.counts) == 1
 
 
@@ -7166,7 +7122,7 @@ def test_a_standard_library_object_around_the_client_shares_no_cache_entry():
     for rows in (1, 3):
         client.count_answer = {'count': rows, '_shards': SHARDS}
         searched = request(*NAMES, search={'value': 'ann'})
-        totals.append(cached.fetch_sync(searched, around).recordsTotal)
+        totals.append(cached.fetch_sync(searched, around, cache_namespace='app').recordsTotal)
     assert totals == [1, 3]
 
 
@@ -7179,5 +7135,7 @@ def test_a_transport_of_the_apps_shares_no_cache_entry():
     totals = []
     for rows in (1, 3):
         client.count_answer = {'count': rows, '_shards': SHARDS}
-        totals.append(cached.fetch_sync(request(*NAMES, search={'value': 'ann'}), client).recordsTotal)
+        totals.append(
+            cached.fetch_sync(request(*NAMES, search={'value': 'ann'}), client, cache_namespace='app').recordsTotal
+        )
     assert totals == [1, 3]

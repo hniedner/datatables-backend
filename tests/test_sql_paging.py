@@ -636,6 +636,21 @@ def _engine(path: Path, built: str) -> Engine:
     return create_engine(url.format(path=path), poolclass=None if built == 'url' else StaticPool)
 
 
+def test_an_engine_that_ended_hands_its_total_to_no_later_one():
+    """SPEC-C15.20, PRD-C15: an engine whose URL names no database keeps its own totals, for as long as it lives. An app
+    that makes one per request gets each new one at the address of the last. Catches the total of one that ended told
+    of a later one, as by a key made of where the pool is stored."""
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    totals = []
+    for count in range(1, 6):
+        with Session(create_engine('sqlite://', poolclass=StaticPool)) as database_session:
+            people.metadata.create_all(database_session.connection())
+            database_session.execute(people.insert(), ROWS[:count])
+            answer = cached.fetch_sync(request(*ALL, search={'value': 'red'}), database_session, cache_namespace='app')
+            totals.append(answer.recordsTotal)
+    assert totals == [1, 2, 3, 4, 5]
+
+
 @pytest.mark.parametrize('built', list(BUILT))
 def test_one_table_and_one_cache_never_share_a_total_between_two_databases(tmp_path: Path, built: str):
     """SPEC-C15.2: two SQLite files holding 4 and 2 rows. The key holds the database URL on every dialect, so
@@ -650,7 +665,11 @@ def test_one_table_and_one_cache_never_share_a_total_between_two_databases(tmp_p
         with engine.begin() as connection:
             connection.execute(people.insert(), rows)
         with Session(engine) as database_session:
-            totals.append(cached.fetch_sync(request(*ALL, search={'value': 'red'}), database_session).recordsTotal)
+            totals.append(
+                cached.fetch_sync(
+                    request(*ALL, search={'value': 'red'}), database_session, cache_namespace='app'
+                ).recordsTotal
+            )
         engine.dispose()
     assert totals == [4, 2]
 
@@ -673,7 +692,10 @@ def test_two_scopes_passed_to_fetch_never_share_a_total(session: Session):
     `green` (row 4) on the same request. A key built from the table alone shows `green` the total of `red`."""
     cache, params = TotalCache(ttl=60), request('id', 'name', search={'value': 'e'})
     cached = SQLTable(people, [Column('id'), Column('name')], total_cache=cache)
-    totals = [cached.fetch_sync(params, session, scope=people.c.team == team).recordsTotal for team in ('red', 'green')]
+    totals = [
+        cached.fetch_sync(params, session, scope=people.c.team == team, cache_namespace='app').recordsTotal
+        for team in ('red', 'green')
+    ]
     assert totals == [2, 1]
 
 
@@ -743,7 +765,7 @@ def test_one_cache_keeps_the_totals_of_two_schemas_a_translate_map_picks_apart(t
     mapped = [main.execution_options(schema_translate_map={None: tenant}) for tenant in ('other', 'third')]
     for engine in (main, *mapped):
         with Session(engine) as database_session:
-            totals.append(cached.fetch_sync(params, database_session).recordsTotal)
+            totals.append(cached.fetch_sync(params, database_session, cache_namespace='app').recordsTotal)
     assert totals == [4, 2, 3]
 
 
@@ -790,7 +812,7 @@ def test_a_schema_map_set_on_the_sessions_connection_is_in_the_key(tmp_path: Pat
     for translated in ({}, {'schema_translate_map': {None: 'other'}}):
         with Session(main) as database_session:
             database_session.connection(execution_options=translated)
-            totals.append(cached.fetch_sync(params, database_session).recordsTotal)
+            totals.append(cached.fetch_sync(params, database_session, cache_namespace='app').recordsTotal)
     assert totals == [4, 2]
 
 
@@ -820,7 +842,7 @@ async def test_a_schema_map_set_on_an_async_sessions_connection_is_in_the_key(tm
     for translated in ({}, {'schema_translate_map': {None: 'other'}}):
         async with AsyncSession(engine) as database_session:
             await database_session.connection(execution_options=translated)
-            totals.append((await cached.fetch(params, database_session)).recordsTotal)
+            totals.append((await cached.fetch(params, database_session, cache_namespace='app')).recordsTotal)
     await engine.dispose()
     assert totals == [4, 2]
 
@@ -864,7 +886,7 @@ async def test_one_table_and_one_cache_never_share_a_total_between_two_async_con
         seeded.dispose()
         engine = create_async_engine('sqlite+aiosqlite://', async_creator=lambda path=path: aiosqlite.connect(path))
         async with engine.connect() as connection:
-            response = await cached.fetch(request(*ALL, search={'value': 'red'}), connection)
+            response = await cached.fetch(request(*ALL, search={'value': 'red'}), connection, cache_namespace='app')
         totals.append(response.recordsTotal)
         await engine.dispose()
     assert totals == [4, 2]
@@ -900,5 +922,5 @@ def test_building_and_using_a_table_and_a_cache_registers_no_listener(session: S
     assert _listeners(*targets) == before
     built = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
     assert _listeners(*targets) == before
-    built.fetch_sync(request(*ALL, search={'value': 'red'}), session)
+    built.fetch_sync(request(*ALL, search={'value': 'red'}), session, cache_namespace='app')
     assert _listeners(*targets) == before

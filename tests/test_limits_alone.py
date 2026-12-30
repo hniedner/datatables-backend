@@ -302,15 +302,18 @@ def test_a_limit_alone_shows_what_sqlalchemy_reads_and_a_shared_cache_changes_no
             ids = by_sqlalchemy(connection, source, FORMS[form](on, u))
             limited = SQLTable(source, COLUMNS, unique_key='id', base_filter=FORMS[form](on, u), **caches)
             answers = [
-                *(table.fetch_sync(WHOLE, connection, scope=FORMS[form](on, u)) for table in (shared, alone)),
-                limited.fetch_sync(WHOLE, connection),
+                *(
+                    table.fetch_sync(WHOLE, connection, scope=FORMS[form](on, u), cache_namespace='app')
+                    for table in (shared, alone)
+                ),
+                limited.fetch_sync(WHOLE, connection, cache_namespace='app'),
             ]
             for answer in answers:
                 counted = (answer.recordsTotal, answer.recordsFiltered)
                 assert ([row['id'] for row in answer.data], counted) == (ids, (len(ids), len(ids)))
-            uncached = alone.fetch_sync(LISTED, connection, scope=FORMS[form](on, u))
-            assert shared.fetch_sync(LISTED, connection, scope=FORMS[form](on, u)) == uncached
-            assert limited.fetch_sync(LISTED, connection) == uncached
+            uncached = alone.fetch_sync(LISTED, connection, scope=FORMS[form](on, u), cache_namespace='app')
+            assert shared.fetch_sync(LISTED, connection, scope=FORMS[form](on, u), cache_namespace='app') == uncached
+            assert limited.fetch_sync(LISTED, connection, cache_namespace='app') == uncached
             shown.append(ids)
     precondition(shown[0] != shown[1], f'the form shows both users the same rows: {shown[0]}')
 

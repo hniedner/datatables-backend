@@ -595,7 +595,7 @@ def test_two_enums_of_one_name_share_no_list(session: Session):
     for kind, shown in ((colors, 'light red'), (others, 'rouge')):
         source = _source(_named(kind, native_enum=False))
         table = SQLTable(source, [Column('id'), Column('n', options=True)], options_cache=kept)
-        answer = table.fetch_sync(request('id', 'n'), session).to_dict()
+        answer = table.fetch_sync(request('id', 'n'), session, cache_namespace='app').to_dict()
         assert [entry['value'] for entry in answer['columnControl']['n']] == [shown]
 
 

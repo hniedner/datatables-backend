@@ -1710,7 +1710,9 @@ This is a fault of the database, with plain SQL too.
     takes both (with `None` answered before it, as in every such type);
   - **a type that shows words of its own and writes by truth,** as `yes` and `no` by `'Y' if value else 'N'`: it takes the text
     `no` for true, so `= no` finds the wrong rows, without an error;
-  - a type that stores an enum's **name:** a pick of the shown value is refused or fails. Use SQLAlchemy's `Enum` itself;
+  - a type that stores an enum's **name:** a pick of the shown value is refused, fails, or finds no row without an error, as with
+    `value.name if isinstance(value, Status) else value`. Write `return Status(value).name`, which takes the member and its
+    value, or use SQLAlchemy's `Enum` itself;
   - a type that gives a member whose value is `None` for a stored text: the lists get a second empty entry, and a pick of
     it finds the rows without a value;
   - a type around an `Enum` that shows true and false: it is given the text, not the boolean. So is one around a `Boolean`
@@ -1842,6 +1844,9 @@ bound values, and nothing without a `cache_namespace` (PRD-C15).
   document whose value is longer than 256 characters has no value in it. As a `unique_key` that document sorts as if
   it had none, with every other document that lacks one, and the tie-breaker no longer tells them apart.
   A key of a ranked list (PRD-F48) longer than the limit matches nothing either, as any exact match of the value does.
+  On any column of `text='text+keyword'`, the default for a mapping that the cluster made, a filter by "starts with" misses
+  such a row, and "does not start with" finds it, without an error (MEASURED 2026-12-30 on OpenSearch 3.10); "contains" and
+  the search box are right.
 - **What to do:** declare the key `IndexColumn(..., text='keyword')` (a `keyword` field has no such limit by default),
   or use a number.
 - **How it is known:** documented, not run. OpenSearch's page on `ignore_above` says a string longer than the limit is

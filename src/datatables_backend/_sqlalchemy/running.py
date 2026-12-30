@@ -216,11 +216,16 @@ def _address(bind: Engine | Connection | AsyncConnection) -> str:
     return repr((url.username, url.host, url.port, url.database, sorted(url.query.items())))
 
 
+#: What stands in the name of a database in memory, of one behind a token, and of a temporary one of SQLite, whose
+#: ``file:`` has no path
+_PRIVATE = r'[?=;]|:memory:|^file:(?://[^/]*)?(?:#|$)'
+
+
 def _names_a_database(url: URL) -> bool:
     """Whether ``url`` names one that another engine of it reaches too, and nothing beside it: each engine has a
     ``:memory:`` of its own, and DuckDB's may hold a token, ``md:db?motherduck_token=...``."""
     named = ' '.join(str(name) for name in (url.database, *map(url.query.get, _DATABASES)) if name)
-    return bool(named) and not re.search('[?=;]|:memory:', named) and url.query.get('mode') != 'memory'
+    return bool(named) and not re.search(_PRIVATE, named) and url.query.get('mode') != 'memory'
 
 
 def translated_schema(schema: str | None, running: Engine | Connection | AsyncConnection | None) -> str | None:

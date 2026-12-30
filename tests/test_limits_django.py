@@ -355,7 +355,7 @@ def table_of(given: Case, **caches: Any) -> Any:
 
 def sent(table: Any, given: Case, rows: Any) -> dict[str, Any]:
     listing = {} if given.asked.ranked is None else {'ranked': given.asked.ranked}
-    return table.fetch_sync(given.asked.params, rows, **listing).to_dict()
+    return table.fetch_sync(given.asked.params, rows, cache_namespace='app', **listing).to_dict()
 
 
 def answered(table: Any, given: Case, view: Shown, reached: Reached) -> tuple[dict[str, Any], list[int]]:

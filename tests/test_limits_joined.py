@@ -305,20 +305,22 @@ _ASKS = [Step(Drawn('one value twice', values=(None, 1)), user, asks=True, named
 @example([Step(Drawn('one value twice in text'), 1, asks=True)])
 @server_examples(100)
 def test_a_sequence_of_limits_and_users_is_answered_as_without_a_cache(leg: Leg, steps: list[Step]):
-    """PRD-C15, PRD-C19: the requests of several users, replayed twice through one total cache and one options cache, a
-    `cache_namespace` on some, and the library's compiled statements forgotten now and then. Catches the total or a list
+    """PRD-C15, PRD-C19: the requests of several users, replayed twice through one total cache and one options cache, under
+    two names, and the library's compiled statements forgotten now and then. Catches the total or a list
     of one limit shown for another whose SQL, names or values are alike, and of one user shown to another where the
-    limit asks the database who asks, also under a `cache_namespace`."""
+    limit asks the database who asks."""
     shared, plain = table_of(total_cache=TotalCache(600), options_cache=OptionsCache(600)), table_of()
     with leg.engine.connect() as connection:
         for step in [*steps, *steps]:
             leg.asks[0] = step.user
             if step.forgets:
                 COMPILED.clear()  # as after many other statements
-            options: dict[str, Any] = {'cache_namespace': 'crm-primary'} if step.named else {}
+            namespace = 'crm-primary' if step.named else 'crm'
             for params in (SEARCHED, WHOLE):
-                uncached = plain.fetch_sync(params, connection, scope=_of(step))
-                assert shared.fetch_sync(params, connection, scope=_of(step), **options) == uncached, step
+                uncached = plain.fetch_sync(params, connection, scope=_of(step), cache_namespace='app')
+                assert shared.fetch_sync(params, connection, scope=_of(step), cache_namespace=namespace) == uncached, (
+                    step
+                )
 
 
 def _of(step: Step) -> Any:
