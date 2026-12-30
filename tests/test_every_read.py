@@ -276,13 +276,13 @@ def test_a_view_that_repeats_its_primary_key_is_read_by_the_declared_key(runs: A
         assert ([row['run'] for row in answer.data], answer.recordsTotal) == (['A', 'C'], 2), str(right.query)
 
 
-def _coded(name: str, *, managed: bool) -> Any:
+def _coded(name: str, *, managed: bool, **managers: Any) -> Any:
     """A model over the view ``dtb_test_every_codes``: a primary key, and a code."""
     from django.db import models
 
     meta = type('Meta', (), {'app_label': 'dtb_test_dj', 'managed': managed, 'db_table': 'dtb_test_every_codes'})
     fields = {'id': models.IntegerField(primary_key=True), 'code': models.CharField(max_length=9, null=True)}
-    return type(name, (models.Model,), {'__module__': __name__, 'Meta': meta, **fields})
+    return type(name, (models.Model,), {'__module__': __name__, 'Meta': meta, **fields, **managers})
 
 
 @contextmanager
@@ -305,6 +305,28 @@ def _a_table_of_codes(cursor: Any) -> Iterator[None]:
     cursor.execute("INSERT INTO dtb_test_every_codes VALUES (1, 'A'), (2, NULL)")
     yield
     cursor.execute('DROP TABLE dtb_test_every_codes')
+
+
+def _papers(name: str, *, managed: bool) -> tuple[Any, Any]:
+    """The model of the codes, and one of its parts over the view ``dtb_test_every_parts``."""
+    from django.db import models
+
+    paper = _coded(name, managed=managed)
+    meta = type('Meta', (), {'app_label': 'dtb_test_dj', 'managed': managed, 'db_table': 'dtb_test_every_parts'})
+    fields = {'paper': models.ForeignKey(paper, models.DO_NOTHING, related_name='parts'), 'body': models.TextField()}
+    return paper, type(f'{name}Part', (models.Model,), {'__module__': __name__, 'Meta': meta, **fields})
+
+
+@contextmanager
+def _parts() -> Iterator[None]:
+    """One part, of the second code."""
+    from django.db import connection
+
+    with connection.cursor() as cursor:
+        cursor.execute('DROP VIEW IF EXISTS dtb_test_every_parts')
+        cursor.execute("CREATE VIEW dtb_test_every_parts AS SELECT 5 AS id, 2 AS paper_id, 'gene' AS body")
+        yield
+        cursor.execute('DROP VIEW dtb_test_every_parts')
 
 
 def test_a_key_that_is_not_unique_leaves_the_primary_key_in_force(django_configured: None):
@@ -393,30 +415,60 @@ def test_a_proxy_is_read_as_the_model_it_stands_for(runs: Any):
     proxy: Any = type('RunProxy', (runs.model,), {'__module__': __name__, 'Meta': meta})
     by_run = FullTextSearch(lambda words: (models.Q(run=words), models.Value(1)))
     table = django_table(proxy, [Column('run')], unique_key='run', full_text_search=by_run)
-    right = proxy.objects.filter(confirmed=True).annotate(n=models.Count('run'))
+    right = proxy.objects.filter(confirmed=True)
     assert [row['run'] for row in table.fetch_sync(request('run'), right).data] == ['A', 'C']
     assert [row['run'] for row in table.fetch_sync(request('run'), right, query_text='C').data] == ['C']
+    for refused in (right.annotate(n=models.Count('run')), right.extra(where=['1 = 1'])):
+        with pytest.raises(SchemaError, match='the model of the view itself'):
+            table.fetch_sync(request('run'), refused)
+
+
+def test_a_grouping_default_manager_leaves_a_plain_request_alone(django_configured: None):
+    """PRD-J1: a table is built on the default manager's rows, and read on the request's. Catches a table with a
+    computed key refused for a manager that no request uses."""
+    from django.db import models
+
+    class Counting(models.Manager[Any]):
+        def get_queryset(self) -> Any:
+            return super().get_queryset().annotate(counted=models.Count('id'))
+
+    model = _coded('ManagerCode', managed=False, counted=Counting(), objects=models.Manager())
+    table = django_table(
+        model, [Column('id'), Column('made')], unique_key='made', annotations=COMPUTED['an expression'](models)
+    )
+    with _codes("'A'", "'B'"):
+        assert [row['id'] for row in table.fetch_sync(request('id'), model.objects.filter(id=1)).data] == [1]
+        with pytest.raises(SchemaError, match='stored column'):
+            table.fetch_sync(request('id'), model.counted.all())
+
+
+@pytest.mark.parametrize('counted', ['by an aggregate', 'by a window'])
+def test_a_distinct_join_beside_a_computed_key_is_refused_by_name(django_configured: None, counted: str):
+    """PRD-J1: the table reads the rows of a distinct join again where it aggregates or numbers them. Catches a message
+    that names no cause the app can see."""
+    from django.db import models
+
+    paper, _ = _papers(f'Joined{counted[-3:]}', managed=False)
+    number = models.Window(functions().RowNumber(), order_by=models.F('id').asc())
+    made = {'made': models.F('id') + 10, 'n': models.Count('parts') if counted == 'by an aggregate' else number}
+    table = django_table(paper, [Column('id'), *map(Column, made)], unique_key='made', annotations=made)
+    with _codes("'A'", "'B'"), _parts():
+        joined = paper.objects.filter(parts__body='gene').distinct()
+        with pytest.raises(SchemaError, match='distinct over a join beside a window function or an aggregate'):
+            table.fetch_sync(request('id'), joined)
 
 
 @pytest.mark.parametrize('unique_key', [None, 'id'])
 def test_a_text_of_related_rows_goes_by_the_primary_key(django_configured: None, unique_key: str | None):
     """PRD-F50, PRD-J1: ``child_text`` beside a ``unique_key`` that names the primary key of an unmanaged model. Catches
     a table that cannot be built."""
-    from django.db import connection
     from django.db import models
 
-    paper = _coded(f'Paper{unique_key}', managed=False)
-    meta = type('Meta', (), {'app_label': 'dtb_test_dj', 'managed': False, 'db_table': 'dtb_test_every_parts'})
-    fields = {'paper': models.ForeignKey(paper, models.DO_NOTHING, related_name='parts'), 'body': models.TextField()}
-    type(f'Part{unique_key}', (models.Model,), {'__module__': __name__, 'Meta': meta, **fields})
+    paper, _ = _papers(f'Paper{unique_key}', managed=False)
     by_body = FullTextSearch(lambda words: (models.Q(body=words), models.Value(1)))
     table = django_table(paper, [Column('id')], unique_key=unique_key, child_text='parts', full_text_search=by_body)
-    with _codes("'A'", "'B'"), connection.cursor() as cursor:
-        cursor.execute('DROP VIEW IF EXISTS dtb_test_every_parts')
-        cursor.execute("CREATE VIEW dtb_test_every_parts AS SELECT 5 AS id, 2 AS paper_id, 'gene' AS body")
-        rows = paper.objects.all()
-        assert table.fetch_sync(request('id'), rows, query_text='gene').data == [{'id': 2}]
-        cursor.execute('DROP VIEW dtb_test_every_parts')
+    with _codes("'A'", "'B'"), _parts():
+        assert table.fetch_sync(request('id'), paper.objects.all(), query_text='gene').data == [{'id': 2}]
 
 
 def test_a_view_is_read_on_the_one_database_of_the_request(one_after_the_other: list[str]):

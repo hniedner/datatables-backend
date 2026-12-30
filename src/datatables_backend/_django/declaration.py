@@ -625,7 +625,8 @@ def queryset_rows(
     (``key_beside_the_primary_key``).
 
     Raises:
-        SchemaError: they are chosen by their keys, and the declared key is computed (``keys`` is None).
+        SchemaError: they are chosen by their keys beside a primary key that may repeat, and the declared key is
+            computed (``keys`` is None) or the model a proxy. Not while a table is built, from the default manager.
     """
     query = cast('DjangoQuery', cast('object', queryset.query))
     if _is_empty(query, queryset.db):
@@ -633,19 +634,25 @@ def queryset_rows(
     chosen = _choosing(queryset, query, grouped=grouped, windowed=windowed)
     if chosen is None:
         return queryset.order_by()
-    if keys is None:
-        raise SchemaError(_COMPUTED)
     return _chosen_rows(queryset, chosen, keys)
 
 
-def _chosen_rows(queryset: QuerySet[Model], chosen: QuerySet[Model], keys: Mapping[str, Apart]) -> QuerySet[Model]:
+def _chosen_rows(
+    queryset: QuerySet[Model], chosen: QuerySet[Model], keys: Mapping[str, Apart] | None
+) -> QuerySet[Model]:
     # while a table is built no row is read, and Django may ask the server before it writes the SQL of the keys
     if is_building():
         return _of_keys(queryset, [])
-    if keys:
-        both = {KEY: Apart('pk', KEY), **keys}  # so that either of the two being unique is enough
-        return _of_these(queryset, both, _keys_of(chosen.annotate(**both), list(both)))
-    return _of_keys(queryset, _keys_of(chosen))
+    if keys is None:
+        raise SchemaError(_COMPUTED)
+    return _of_both_keys(queryset, chosen, keys) if keys else _of_keys(queryset, _keys_of(chosen))
+
+
+def _of_both_keys(queryset: QuerySet[Model], chosen: QuerySet[Model], keys: Mapping[str, Apart]) -> QuerySet[Model]:
+    if queryset.model._meta.proxy:  # its SQL names the tables otherwise once SQL text keeps their names
+        raise SchemaError(_A_PROXY)
+    both = {KEY: Apart('pk', KEY), **keys}  # so that either of the two being unique is enough
+    return _of_these(queryset, both, _keys_of(chosen.annotate(**both), list(both)))
 
 
 def _is_empty(query: DjangoQuery, alias: str) -> bool:
@@ -712,13 +719,22 @@ def _of_these(queryset: QuerySet[Model], keys: Mapping[str, Apart], chosen: RawS
     return unfiltered.filter(among).order_by()
 
 
-#: What a QuerySet read by its keys is refused with where the declared key is computed
-_COMPUTED = (
-    'The QuerySet groups its rows or holds SQL text, or the table counts over a relation that it joins, so the table '
-    'reads its rows again by their keys. The model is unmanaged, so its primary key may name several rows, and the '
-    'unique_key is computed by an annotation, so it may differ when it is read again: rows that the QuerySet leaves '
-    'out could come back. Declare as unique_key a stored column of the view or the table, or pass a QuerySet that '
-    'only filters.'
+#: What a QuerySet read by its keys is refused with where the declared key cannot be read a second time
+_READ_AGAIN = (
+    'The QuerySet groups its rows, holds SQL text, or is distinct over a join beside a window function or an aggregate '
+    'of the table, so the table reads its rows again by their keys. {why} Pass a QuerySet that only filters, or '
+    '{instead}. Where the primary key is unique, you can leave unique_key out.'
+)
+_COMPUTED = _READ_AGAIN.format(
+    why='The primary key of an unmanaged model may name several rows, and an annotation computes the unique_key, which '
+    'may then have another value, so rows that the QuerySet leaves out could come back.',
+    instead='declare as unique_key a stored column of the view or the table (an F() of a field counts as one, an F() '
+    'of another annotation does not)',
+)
+_A_PROXY = _READ_AGAIN.format(
+    why='The primary key of an unmanaged model may name several rows, and a proxy of one is not read by the '
+    'unique_key.',
+    instead='build the table on the model of the view itself and pass a QuerySet of that one',
 )
 #: What a QuerySet read by its keys is refused with whose own name for a column is one of those Django makes
 _TWICE = (

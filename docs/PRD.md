@@ -3438,8 +3438,8 @@ decides. Each difference is stated here; every other answer is the same.
   - **Between:** `DjangoTable` and the Django ORM
   - **Requirement:** PRD-J1, PRD-R7
 - With `DjangoTable` a model whose primary key is not unique in its rows (an unmanaged model over a view) needs a
-  `unique_key` of stored columns, and its rows are read by both keys together. A computed one is refused where the rows
-  are read a second time.
+  `unique_key` of stored columns, and its rows are read by both keys together. A computed one, and a proxy of the model, is
+  refused where the rows are read a second time.
   - **Between:** `DjangoTable` and the Django ORM
   - **Requirement:** PRD-J1, PRD-O3
 - A shared total or options cache tells `DjangoTable`'s databases apart by the alias's settings (engine, host, port,

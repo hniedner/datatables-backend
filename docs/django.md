@@ -227,15 +227,18 @@ no search or sort: shape it in `RowHooks`, or leave it out. If the stored key ma
 - **A QuerySet with an `order_by()` over a many-valued relation** is refused, as one that repeats rows, once Django has run it or written its SQL (`list(rows)`, `str(rows.query)`): pass `rows.order_by()`, as the request orders the rows.
 - **The primary key breaks ties.** Every order ends on the model's primary key, or on `unique_key`. A model whose
   primary key is not unique in its rows (over a view) needs `managed = False` in its `Meta` and a `unique_key` that
-  names stored columns of the view, whose values together are unique. Such a table, one of a proxy of the model too,
+  names stored columns of the view, whose values together are unique. Such a table
   tells its rows apart by both keys, also where the QuerySet groups or holds SQL text, and in a full-text search, which
   needs a `unique_key` of one column. **Nothing checks what you declare:** where two rows of the view share both keys,
   such a QuerySet can bring back the one that it leaves out, without an error, and a row with `NULL` in either key is
   missing from it.
-- **A computed `unique_key` of an unmanaged model,** as an annotation by `Max('tags__id')` or `RowNumber()`: with a
-  QuerySet that groups or holds SQL text, or beside an annotation that aggregates where the QuerySet joins a
-  many-valued relation, it raises `SchemaError`, as its value may differ when the rows are read again. A
-  full-text search goes by the primary key alone there, so it finds each row that shares it: give the view a stored column.
+- **A computed `unique_key` of an unmanaged model,** as an annotation by `Max('tags__id')` or `RowNumber()`, **and a
+  proxy of an unmanaged model with a `unique_key`** raise `SchemaError` for a QuerySet whose rows the table reads a second
+  time: one that groups, one that holds SQL text, and one that is `distinct()` over a many-valued relation where the
+  table's annotations aggregate or number the rows by a window function. Give the view a stored column (an annotation by
+  a plain `F()` counts as one if it names a field, not another annotation), build the table on the model of the view
+  itself, or leave `unique_key` out where the primary key is unique. A full-text search beside a computed key goes by
+  the primary key alone, so it finds each row that shares it.
 - **One database for each request.** A database router is asked once in a request, and all its queries go to the
   database that it names.
 - **The caches.** A `cache_namespace` names one database for each alias, so two aliases share nothing. While an `execute_wrapper` is on the connection nothing is kept in a cache, as it may add a condition to each statement. A shared `TotalCache` or `OptionsCache` tells two databases apart by the alias's settings (its
