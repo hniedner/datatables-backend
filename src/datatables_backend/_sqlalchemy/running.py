@@ -175,13 +175,6 @@ def _maps(
     return _map_of(synced_bind(bind).get_execution_options()), _map_of(of_session)
 
 
-def _schemas(bind: Engine | Connection | AsyncConnection, source: AsyncSource | SyncSource) -> dict[str, str]:
-    """The schema that each one in a statement stands for, in lower case, as the names of ``names_in`` are."""
-    of_connection, of_session = _maps(bind, source)
-    both = {**of_connection, **of_session}
-    return {'' if each is None else str(each).lower(): str(real).lower() for each, real in both.items() if real}
-
-
 def _map_of(options: object) -> Mapping[object, object]:
     """The map in ``options``, none for a source that has no options (a connection's are a method)."""
     given = cast('Mapping[str, object]', options).get('schema_translate_map') if isinstance(options, Mapping) else None
@@ -337,7 +330,7 @@ async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, f
     if running is None or _changes(waits, running):
         return None
     written = _written(waits, running, (statement, *others))
-    if written is None or await _asks_behind(waits, running, written):
+    if written is None or await _asks_behind(waits, running, (statement, *others)):
         return None
     return _statements_key(waits, running, written, facts)
 
@@ -360,20 +353,31 @@ def _written(
 
 
 async def _asks_behind(
-    waits: Waits, running: Engine | Connection | AsyncConnection, written: list[tuple[str, str]]
+    waits: Waits, running: Engine | Connection | AsyncConnection, read: tuple[_Counted, ...]
 ) -> bool:
-    """Whether what stands behind a name in the SQL ``written`` may answer by who asks (``asks_behind``). Not asked
+    """Whether what stands behind a name in the SQL of ``read`` may answer by who asks (``asks_behind``). Not asked
     under a ``cache_namespace``, by which the app says whose data it is."""
     if waits.namespace is not None:
         return False
-    schemas, statements = _schemas(running, waits.source), [sql for sql, _ in written]
+    statements = [_as_sent(each, running, waits.source) for each in read]
     if isinstance(running, Connection):
-        asked = asks_behind(running, statements, schemas)
+        asked = asks_behind(running, statements)
     else:
-        asked = await cast('AsyncConnection', running).run_sync(asks_behind, statements, schemas)
+        asked = await cast('AsyncConnection', running).run_sync(asks_behind, statements)
     if asked is not None:
         note_uncached(called(waits.table), asked)
     return asked is not None
+
+
+def _as_sent(
+    statement: _Counted, running: Engine | Connection | AsyncConnection, source: AsyncSource | SyncSource
+) -> str:
+    """The SQL of ``statement`` with the schemas in it that its ``schema_translate_map`` gives."""
+    of_connection, of_session = _maps(running, source)
+    schemas, dialect = {**of_connection, **of_session}, synced_bind(running).dialect
+    return written_out(
+        statement.compile(dialect=dialect, schema_translate_map=schemas, render_schema_translate=bool(schemas))
+    )[0]
 
 
 def _statements_key(

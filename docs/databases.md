@@ -1793,21 +1793,26 @@ This is a fault of the database, with plain SQL too.
 
 The cache keeps a total under whose data it is (the app's `cache_namespace`, else the engine's pool), the
 `schema_translate_map` and the count statement with its bound values. Without a `cache_namespace` the library asks the
-database what each name in the statement stands for, and keeps something for plain tables alone: not for a view, a synonym
-or a table with a row policy (PRD-C15).
+database what each table in the statement is, and keeps something only where the database confirms a plain one: not for a
+view, a synonym, a table with a row policy or a name that is not found (PRD-C15).
 
 - **What you see:** two requests whose rows differ only by another state of their database session share one cached
-  `recordsTotal`, so one scope can be shown the total of another. That state is a tenant per schema through `search_path`,
-  and `USE` of another database on MySQL or SQL Server; and, under one `cache_namespace` for all, row-level security, `SET
-  ROLE` with it, and a view that asks. An `OptionsCache` keeps its lists the same way (PRD-C19). Give `fetch` a
+  `recordsTotal`, so one scope can be shown the total of another. That state is `USE` of another database on SQL Server,
+  whose catalogue shows one database alone; and, under one `cache_namespace` for all, row-level security, `SET
+  ROLE` with it, a tenant per schema through `search_path`, and a view that asks. An `OptionsCache` keeps its lists the same way (PRD-C19). Give `fetch` a
   `cache_namespace` with what the database asks for in it, the tenant or the user (`cache_namespace=f'app:{tenant}'`), or
   each such scope a `TotalCache` and an `OptionsCache` of its own.
 - **Why a view is not followed to what it reads:** Oracle, MySQL and MariaDB hide from a user what stands behind a view that
   the user may read, if there is no right to that too; Oracle's `all_views.text_vc` holds the first 4,000 bytes of a view's
   text; and a view on SQL Server may read another database, whose catalogue is not asked.
+- **How each database is asked:** PostgreSQL (`to_regclass`) and SQL Server (`OBJECT_ID`) find the name themselves, by their
+  own rules: PostgreSQL keeps 63 bytes of a name and lowers A to Z alone. On PostgreSQL, MySQL, MariaDB, DuckDB and SQL Server a name
+  without a schema that several schemas hold counts against a cache, since a `search_path` or a `USE` may choose another on
+  each connection; on Oracle also one that another visible schema holds. Oracle's Data Redaction shows in no view that every
+  user may read, so it is not asked for.
 - **What the library cannot ask:** DuckDB ends a transaction when any statement in it fails, also this one, and has no
   savepoints; on PostgreSQL it stands in one.
-- **How it is known:** MEASURED 2026-12-29 on PostgreSQL 18, MySQL 8.4, MariaDB 12.3, Oracle 23.26, SQLite and DuckDB; `tests/test_cache_catalogue.py`
+- **How it is known:** MEASURED 2026-12-30 on PostgreSQL 18, MySQL 8.4, MariaDB 12.3, Oracle 23.26, SQLite and DuckDB; `tests/test_cache_catalogue.py`
   runs on every database, and `tests/test_limits_ledger.py` pins the remedy.
 - **Requirement:** PRD-C15.
 

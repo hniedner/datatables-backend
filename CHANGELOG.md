@@ -9,14 +9,16 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 A release of fixes: what a cell shows, what an option list holds and what a filter takes are one text now, on SQLAlchemy's `Enum` and on types of your own that show an enum or true and false.
 
-**If your database decides who sees what** (row-level security, or a view with the current user or tenant in it) **and you set a shared cache** (a `total_cache` keeps the number of rows between requests, an `options_cache` the entries of the option lists), **update now:** in every release before this one, one tenant could get another's number of rows and list entries. The rows were right. This release keeps a cache for plain tables alone, unless you name whose data it is. **Without a `total_cache` or an `options_cache` nothing changes for you. With one:**
+**If your database decides who sees what** (row-level security, or a view with the current user or tenant in it) **and you set a shared cache** (a `total_cache` keeps the number of rows between requests, an `options_cache` the entries of the option lists), **update now:** in every release before this one, one tenant could get another's number of rows and list entries. The rows were right. This release keeps a cache only where the database confirms a plain table, unless you name whose data it is. **Without a `total_cache` or an `options_cache` nothing changes for you. With one:**
 
 | Your table reads | After the update | What to do |
 | --- | --- | --- |
-| a table | keeps its cache, on every database but SQL Server; one more small query to the database's catalogue in each process and every five minutes | nothing |
+| a table | keeps its cache, on every database but SQL Server; one more small query to the database's catalogue for each table, in each process and every five minutes | nothing |
+| a table without a schema in its model, whose name stands in several schemas (databases on MySQL and MariaDB), as with a `search_path` for each tenant | counts on each request, as each connection may read another of them; before, one tenant could get another's number of rows | name the schema, `Table('orders', metadata, ..., schema='shop')`, or give a `cache_namespace` with the tenant in it |
 | a view, or a synonym on Oracle or SQL Server | counts on each request | give `fetch` a `cache_namespace`: any name where every user sees the same rows, as `cache_namespace='app'`, else one with the tenant or the user in it, as `cache_namespace=f'app:{tenant}'` |
-| a table with row-level security, or a foreign table of PostgreSQL | counts on each request | a `cache_namespace` with the tenant or the user in it |
+| a table with row-level security, a temporary table, or on PostgreSQL a foreign table or one with a foreign partition | counts on each request | a `cache_namespace` with the tenant or the user in it |
 | anything on SQL Server | most apps count on each request, as SQL Server does not show a user who may only read and write tables whether a table has a row policy | a `cache_namespace` as above, or, for tables without a policy, `GRANT VIEW DEFINITION TO your_app_user;` in the database |
+| a database of which the library knows no catalogue, as CockroachDB or Snowflake | counts on each request | a `cache_namespace` as above |
 
 **On Oracle this is usual:** an app's user often reads the tables of another schema through synonyms, so its tables lose the cache though they are plain ones. Name whose data it is, in one of two ways, where you call `fetch` or `fetch_sync`:
 

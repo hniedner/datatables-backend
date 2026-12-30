@@ -2135,14 +2135,16 @@ nothing in a cache where a limit holds SQL text, a construct of the app's, or a 
 answer everybody alike; and where the SQL, as it is sent, calls a function or an operator not known to answer everybody
 alike, names a value of the session or a relation of the database's own, or holds a sign the library does not know (a comment, a backslash). A
 `cache_namespace` changes nothing in that, as it names a data source and no user. The library logs the WARNING
-`datatables_cache_unused` once for each table and such part, and names both. A temporary table and an Oracle function written
+`datatables_cache_unused` once for each table and such part, and names both. A temporary table made later in the name of a plain one and an Oracle function written
 without parentheses do not show in the SQL (`docs/usage.md`).
 
 A name in the SQL may stand for a view that asks who the user is, or for a table with a row policy. So without a
-`cache_namespace` a request reads and keeps something in a cache only where every table in the statement is a plain one:
-no view, no synonym, no foreign table, no table of another database on SQL Server, and none with a row policy
-(PostgreSQL, SQL Server, Oracle). The library asks the database's catalogue once in five minutes for each name and
-engine; where that does not answer, or does not tell this user, nothing is kept. It does not follow a view to what it
+`cache_namespace` a request reads and keeps something in a cache only where the database confirms that every table the
+statement reads is a plain one: no view, no synonym, no temporary or foreign table and none over a foreign one, no table of
+another database on SQL Server, and none with a row policy (PostgreSQL, SQL Server, Oracle) or a masked column (SQL
+Server). All else counts against it: a name that is not found or is of a kind not known, one without a schema that
+several schemas hold (but on SQLite, which has one order), SQL whose tables the library cannot tell, a database it does
+not know, and a question that fails. It asks the database once in five minutes for each name and engine. It does not follow a view to what it
 reads: a database may hide that from the user, cut the view's text, or keep it in another database. It logs the same
 WARNING with the name. With a `cache_namespace` it does not ask: the app then says whose data it is, and puts the tenant
 or the user into it.

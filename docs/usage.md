@@ -123,18 +123,26 @@ orders.fetch_sync(params, session, cache_namespace=f'app:{user.tenant}')  # the 
 On Oracle an app's user often reads the tables of another schema through synonyms: such a table needs the name too, or the
 schema in its model, `Table('orders', metadata, ..., schema='shop')`.
 
-How it knows: before it keeps the first total of a table, it asks the database's catalogue what each name in the SQL stands
-for, and again after five minutes, the time in which it may not yet notice a new policy. Where it keeps nothing, it logs
-the WARNING `datatables_cache_unused` once, with the name and the way back to a cache.
+How it knows: before it keeps the first total of a table, it asks the database what each table in the SQL is, and keeps
+something only where the database confirms a plain table; a name that is not found, a kind it does not know and a question
+that fails count against it. It asks again after five minutes, the time in which it may not yet notice a new policy, or a
+view that takes the place of a table. Where it keeps nothing, it logs the WARNING `datatables_cache_unused` once, with the
+name and the way back to a cache.
+
+**A table whose name stands in several schemas needs its schema in the model,** `Table('orders', metadata, ...,
+schema='shop')`, or a `cache_namespace`: without one, each connection may read another of them, as with a `search_path` or a
+`USE` for each tenant, and nothing is kept. SQLite alone looks for a name in one fixed order. A `schema_translate_map` names
+the schema too.
 
 | Database | Keeps a cache without a `cache_namespace` |
 |---|---|
-| SQLite, DuckDB, MySQL, MariaDB | tables, not views |
-| PostgreSQL | tables without a row policy, not views and foreign tables; a materialized view is a table here |
-| Oracle | tables without a row policy, not views and synonyms, also not a synonym of a plain table |
-| SQL Server | **nothing for most apps:** a user who may only read and write tables is not shown whether one has a row policy. Give a `cache_namespace`, or, where no table has a policy, run `GRANT VIEW DEFINITION TO your_app_user;` in the database. Then tables without a row policy, not views, synonyms and tables of another database |
+| SQLite, DuckDB, MySQL, MariaDB | tables, not views and temporary tables |
+| PostgreSQL | tables without a row policy, not views, temporary tables, foreign tables and tables with a foreign partition or heir; a materialized view is a table here |
+| Oracle | tables without a row policy, not views, temporary tables and synonyms, also not a synonym of a plain table |
+| SQL Server | **nothing for most apps:** a user who may only read and write tables is not shown whether one has a row policy. Give a `cache_namespace`, or, where no table has a policy, run `GRANT VIEW DEFINITION TO your_app_user;` in the database. Then tables without a row policy or a masked column, not views, synonyms and tables of another database |
+| any other database that SQLAlchemy reaches | nothing: the library does not know how to ask it |
 
-It cannot see a role or a schema search path that changes from request to request: see "What you must not cache" below.
+It cannot see all that a session decides, as a role that changes from request to request: see "What you must not cache" below.
 
 `recordsTotal` is a count of every row, the slowest part of a draw on a large table. A `TotalCache` keeps it for `ttl`
 seconds (300 by default) and is passed to a table as `total_cache=`:
@@ -173,6 +181,7 @@ users = SQLTable(users_table, columns, total_cache=cache)
   - an option list alone: of a column whose type is a class of yours that changes a value as it is read (`process_result_value`), or of a MongoDB database with a `TypeDecoder` or a `document_class` of your own.
 - **What you must not cache,** as the library cannot see it. Give such a table no cache, or each such scope a cache of its own:
   - what the database session decides: a role, a schema search path, a temporary table, a function written as a column (Oracle's `app_ctx.tenant`, PostgreSQL's `docs.visible` for `visible(docs)`) or one of yours with the name of a standard one (`position`, SQLite's `match` and `regexp`), an operator of yours with the sign of a standard one (`&&` on two texts) or a cast of yours whose function asks (`owner::seen`). [databases.md](databases.md#a-shared-totalcache-cannot-tell-two-scopes-apart-that-the-session-sets) has the case;
+  - what the database changes in a value before it sends it, by who asks, as Oracle's Data Redaction does. The database does not tell an app's user of it, and the option list of such a column would hold the values of the user who came first;
   - settings of the session that change an answer: its time zone, text search configuration, `pg_trgm.similarity_threshold` (the `%` operator) or Oracle's `NLS_DATE_FORMAT`, which `created::date`, `to_tsvector(body)` and `to_char(day)` follow. Where they differ between users, name them in the `cache_namespace`;
   - what is added below the statement: a `before_cursor_execute` or `do_execute` listener, an option that a listener sets for a copy of an engine, a dialect, a Django database backend or a search client's `connection_class`, `node_class` or serializer of your own, or a method replaced on a driver's class itself;
   - one pool that reaches several databases: a `creator`, a `do_connect` listener or a replaced `connect` of the dialect that picks one for each request, or `sqlite://`, one in-memory database for each thread;

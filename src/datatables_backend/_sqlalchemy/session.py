@@ -2,10 +2,7 @@
 the SQL that is sent, so it holds for whatever wrote it: SQLAlchemy, Django, SQL text or a construct of the app's."""
 
 from collections.abc import Callable
-from collections.abc import Iterator
-from itertools import chain
 import re
-from typing import NamedTuple
 
 type _PatternOn = dict[str, re.Pattern[str]]
 
@@ -168,56 +165,13 @@ def asks_the_session(sql: str, dialect: str) -> str | None:
     a relation not known to answer everybody alike, a value of the session, or SQL that cannot be read. None for none.
     Two users' statements are the same then, and so would be their entry in a cache."""
     listed = _ESCAPE_ON.get(dialect, _ESCAPE).sub('', sql)
-    said = _scanned(listed, dialect, _as_name)
+    said = scanned(listed, dialect, _as_name)
     if _READ_ON.get(dialect, _READ_ELSEWHERE).fullmatch(said) is None:
         return 'a comment, a backslash, a dollar quote or another sign, which the library does not read past'
     return _relation(listed, dialect) or _named(said, dialect) or _unknown(said, dialect)
 
 
-class Name(NamedTuple):
-    """A name in a statement that may be a table's, in lower case, and as the statement writes it."""
-
-    schema: str  #: empty where the statement names none
-    name: str
-    written: str
-
-
-#: A name in the quotes of any database, and several with points between them
-_PART = r'(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[(?:[^\]]|\]\])*\]|[^\W\d][\w$#]*)'
-_NAMES = re.compile(rf"'(?:[^']|'')*'|{_PART}(?:\s*\.\s*{_PART})*")
-_PARTS = re.compile(_PART)
-_READ_FROM = re.compile(rf'\b(?:from|join)\s+((?:{_PART}\s*\.\s*)*{_PART})', re.IGNORECASE)
-#: A name with two points or more behind it, as SQL Server's ``other.dbo.docs`` and ``other..docs``
-_OF_THREE = re.compile(rf"'(?:[^']|'')*'|({_PART})(?=(?:\s*\.\s*(?:{_PART})?){{2}})(?:\s*\.\s*(?:{_PART})?)+")
-
-
-def names_in(sql: str, dialect: str) -> frozenset[Name]:
-    """Every name in ``sql`` that may be a table's: each before a point, of ``org.docs.id`` ``org`` and ``org.docs``,
-    also the last."""
-    listed = _scanned(sql, dialect, lambda quoted: quoted[0])
-    named = (found[0] for found in _NAMES.finditer(listed) if not found[0].startswith("'"))
-    return frozenset(name for each in named for name in _of_parts(_PARTS.findall(each)))
-
-
-def databases_in(sql: str) -> frozenset[Name]:
-    """The first name of each three with points between them in ``sql`` of SQL Server: a schema's before a table and a
-    column, or a database's."""
-    firsts = (found[1] for found in _OF_THREE.finditer(sql) if found[1])
-    return frozenset(chain.from_iterable(_of_parts([first]) for first in firsts))
-
-
-def tables_in(sql: str) -> frozenset[str]:
-    """The names right after a ``FROM`` or a ``JOIN``, as ``sql`` writes them, for a line in the log."""
-    return frozenset(_READ_FROM.findall(sql))
-
-
-def _of_parts(parts: list[str]) -> Iterator[Name]:
-    bare = [part if part[0] not in '"`[' else part[1:-1].replace(part[-1] * 2, part[-1]) for part in parts]
-    for before, name in zip(['', *bare], bare, strict=False):
-        yield Name(before.lower(), name.lower(), name)
-
-
-def _scanned(sql: str, dialect: str, write: Callable[[re.Match[str]], str]) -> str:
+def scanned(sql: str, dialect: str, write: Callable[[re.Match[str]], str]) -> str:
     """``sql`` with each quoted text or name as ``write`` gives it, also in what surrounds the values of a list."""
     quoted = _QUOTED_ON.get(dialect, _QUOTED)
 
@@ -229,7 +183,7 @@ def _scanned(sql: str, dialect: str, write: Callable[[re.Match[str]], str]) -> s
 
 def _relation(listed: str, dialect: str) -> str | None:
     """The first relation of the database's own, in quotes too, as Django writes every table."""
-    bare = _scanned(listed, dialect, _unquoted)
+    bare = scanned(listed, dialect, _unquoted)
     found = next(filter(None, (each.search(bare) for each in _RELATIONS.get(dialect, (_RELATION,)))), None)
     return None if found is None else f'the relation {found[0]}'
 

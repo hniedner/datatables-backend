@@ -31,6 +31,7 @@ from sqlalchemy import event
 from sqlalchemy import make_url
 from sqlalchemy import select
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from datatables_backend import Column
@@ -38,6 +39,7 @@ from datatables_backend import DTResponse
 from datatables_backend import OptionsCache
 from datatables_backend import TotalCache
 from datatables_backend import cache
+from datatables_backend._sqlalchemy import catalogue
 from datatables_backend.sqlalchemy import SQLTable
 
 from .conftest import DJANGO_VENDOR
@@ -59,6 +61,10 @@ MINE, PLAIN, OVER, QUOTED = 'dtb_test_seen_mine', 'dtb_test_seen_plain', 'dtb_te
 #: Whose signs are in quotes, some of them twice, and one that starts like no other here
 TWICE, FIRST = 'DDtb_Test_Seen_OF' + '"' * (ON != 'oracle') + ']' * (ON == 'mssql') + 'BoSS', 'x_dtb_test_seen'
 MIXED, SYNONYM, READER = 'Dtb_Test_Seen_Mixed', 'dtb_test_seen_synonym', 'dtb_test_seen_reader'
+#: Letters that each database, and Python, lowers in its own way; and signs that part names elsewhere
+LETTERS, SIGNS = 'Dtb_Test_Seen_ÜİΣ', 'Dtb Test.Seen, x'
+LONG = 'dtb_test_seen_' + 'of_a_name_that_postgresql_cuts_' * 2  # 76 bytes, of which it keeps 63
+SEQUENCE = 'dtb_test_seen_numbers'
 RULE, OTHER = 'dtb_test_seen_rule', 'dtb_test_other' if ON == 'oracle' else 'dtb_test_seen_other'
 
 #: A view of MySQL and MariaDB may name no variable, so a function reads it there
@@ -100,10 +106,15 @@ def as_the_app(*names: str) -> tuple[str, ...]:
 _ON_ORACLE, _ON_MSSQL = ON == 'oracle', ON == 'mssql'
 #: What drops all that a test may have left, a thing before what it reads
 DROPS = [
-    *(f'DROP VIEW IF EXISTS {each}' for each in (quoted(MIXED), quoted(TWICE), FIRST, OVER, MINE, PLAIN)),
+    *(
+        f'DROP VIEW IF EXISTS {each}'
+        for each in (quoted(MIXED), quoted(TWICE), quoted(LETTERS), quoted(SIGNS), FIRST, OVER, MINE, PLAIN)
+    ),
+    *[f'DROP VIEW IF EXISTS {LONG}', f'DROP SEQUENCE IF EXISTS {SEQUENCE}'] * (ON == 'postgresql'),
+    *[f'DROP SEQUENCE IF EXISTS {SEQUENCE}'] * (ON == 'mariadb'),
     *[f'DROP SYNONYM IF EXISTS {SYNONYM}'] * (_ON_MSSQL or _ON_ORACLE),
     *[f'DROP SECURITY POLICY IF EXISTS {RULE}s', f'DROP FUNCTION IF EXISTS {RULE}'] * _ON_MSSQL,
-    *(f'DROP TABLE IF EXISTS {each}' for each in (ROWS, HELD, quoted(QUOTED))),
+    *(f'DROP TABLE IF EXISTS {each}' for each in (ROWS, HELD, quoted(QUOTED), quoted(LETTERS), quoted(SIGNS))),
     *[f'DROP FUNCTION IF EXISTS {RULE}'] * _ON_ORACLE,
     *[f'DROP FUNCTION IF EXISTS {WHO_ASKS}', f'DROP DATABASE IF EXISTS {OTHER}'] * ON_MYSQL,
     *[f'DROP USER IF EXISTS {READER}'] * (ON_MYSQL or _ON_MSSQL),
@@ -249,6 +260,8 @@ def forms(name: str, where: str) -> dict[str, Case]:
         'its alias': Case(name, (made,), lambda name: named(name).alias('x')),
         'a quoted name': Case(MIXED, (view(quoted(MIXED), where=where),)),
         'a quoted name of double signs': Case(TWICE, (view(quoted(TWICE), where=where),)),
+        'a quoted name of other letters': Case(LETTERS, (view(quoted(LETTERS), where=where),)),
+        'a quoted name with a point, a comma and a space': Case(SIGNS, (view(quoted(SIGNS), where=where),)),
         'a name of another start': Case(FIRST, (view(FIRST, where=where),)),
         'SQL text over it': Case(name, (made,), in_text),
         'a limit that reads it': Case(name, (made,), in_a_limit=True),
@@ -256,6 +269,33 @@ def forms(name: str, where: str) -> dict[str, Case]:
 
 
 ASKING = forms(MINE, ASKS)
+if ON == 'postgresql':
+    ASKING['a name too long'] = Case(LONG, (view(LONG, where=ASKS),))
+#: Where a table may stand in SQL text beside ``ROWS``, of which each takes the rows that ``{0}`` shows
+PLACES = {
+    'after a comma': 'SELECT s.id, s.tenant FROM {1} s, {0} t WHERE s.id = t.id',
+    'after a join': 'SELECT s.id, s.tenant FROM {1} s JOIN {0} t ON s.id = t.id',
+    'after a join in parentheses': 'SELECT s.id, s.tenant FROM ({1} s CROSS JOIN {1} u) JOIN {0} t ON s.id = t.id AND u.id = t.id',
+    'in an EXISTS': 'SELECT s.id, s.tenant FROM {1} s WHERE EXISTS (SELECT 1 FROM {0} t WHERE s.id = t.id)',
+    'in a value': 'SELECT s.id, s.tenant FROM {1} s WHERE (SELECT count(*) FROM {0} t WHERE s.id = t.id) = 1',
+    'in a union': 'SELECT s.id, s.tenant FROM {1} s WHERE 1 = 0 UNION ALL SELECT t.id, t.tenant FROM {0} t',
+    'in a query in a query': 'SELECT q.id, q.tenant FROM (SELECT p.id, p.tenant FROM (SELECT * FROM {0}) p) q',
+}
+if ON != 'mssql':  # which takes no WITH in a subquery
+    PLACES |= {
+        'in a WITH': 'WITH a AS (SELECT * FROM {1}), b AS (SELECT * FROM {0}) SELECT a.id, a.tenant FROM a JOIN b ON a.id = b.id',
+        'in the WITH that takes its name': 'WITH {0} AS (SELECT * FROM {1}), b AS (SELECT * FROM {0}) SELECT id, tenant FROM b',
+    }
+
+
+def in_place(written: str) -> Callable[[str], Any]:
+    return lambda name: text(written.format(name, ROWS)).columns(id=Integer, tenant=Integer).subquery('written')
+
+
+_of_names = PLACES.pop('in the WITH that takes its name', None)
+ASKING |= {
+    f'SQL text, {where}': Case(MINE, (view(MINE, where=ASKS),), in_place(each)) for where, each in PLACES.items()
+}
 if ON in ('sqlite', 'mssql'):
     ASKING['SQL text with its name in brackets'] = ASKING['SQL text over it']._replace(
         source=lambda name: in_text(f'[{name}]')
@@ -267,7 +307,13 @@ TABLES = {
     'SQL text over it': Case(ROWS, (), in_text),
     "SQL text with a view's name as a value": Case(ROWS, (view(MINE, where=ASKS),), beside_a_text),
     'a limit that reads another': Case(HELD, rows(HELD), in_a_limit=True),
-}
+    'a quoted name of other letters': Case(LETTERS, rows(quoted(LETTERS))),
+    'a quoted name with a point, a comma and a space': Case(SIGNS, rows(quoted(SIGNS))),
+} | {f'SQL text, {where}': Case(HELD, rows(HELD), in_place(each)) for where, each in PLACES.items()}
+if _of_names:
+    TABLES["SQL text with a view's name for a query of its own"] = Case(
+        MINE, (view(MINE, where=ASKS),), in_place(_of_names)
+    )
 #: What is no plain table, though it asks nobody
 NO_TABLES = {'a view': Case(PLAIN, (view(PLAIN),))}
 if ON == 'postgresql':  # of rows that a program writes, as a second server is not to be had here
@@ -278,6 +324,28 @@ if ON == 'postgresql':  # of rows that a program writes, as a second server is n
     _written = "OPTIONS (program 'printf \"1,1\\n2,2\\n3,2\\n\"', format 'csv')"
     _foreign = f'CREATE FOREIGN TABLE {HELD} (id integer, tenant integer) SERVER dtb_test_seen_server {_written}'
     NO_TABLES['a foreign table'] = Case(HELD, (*_server, _foreign))
+    _below = f'CREATE FOREIGN TABLE {HELD}_below'
+    _parted = f'CREATE TABLE {HELD} (id integer, tenant integer) PARTITION BY LIST (tenant)'
+    _part = f'CREATE TABLE {HELD}_part PARTITION OF {HELD} DEFAULT PARTITION BY LIST (tenant)'
+    _of_the_part = f'{_below} PARTITION OF {HELD}_part DEFAULT SERVER dtb_test_seen_server {_written}'
+    _heir = f'{_below} () INHERITS ({HELD}) SERVER dtb_test_seen_server {_written}'
+    NO_TABLES['a table over a foreign partition'] = Case(HELD, (*_server, _parted, _part, _of_the_part))
+    NO_TABLES['a table with a foreign heir'] = Case(
+        HELD, (*_server, f'CREATE TABLE {HELD} (id integer, tenant integer)', _heir)
+    )
+if ON != 'mssql':  # whose temporary tables have a sign that the library does not read
+    _kind, _ends = ('GLOBAL TEMPORARY', 'ON COMMIT DELETE ROWS') if ON == 'oracle' else ('TEMPORARY', '')
+    _made, *_filled = rows(HELD)
+    NO_TABLES['a temporary table'] = Case(HELD, (f'{_made.replace("TABLE", f"{_kind} TABLE", 1)} {_ends}', *_filled))
+#: What a statement can read as a table and is of no kind the library knows
+NO_KIND = {
+    'postgresql': (SEQUENCE, f'CREATE SEQUENCE {SEQUENCE}'),
+    'mariadb': (SEQUENCE, f'CREATE SEQUENCE {SEQUENCE}'),
+    'sqlite': ('pragma_encoding',),
+}.get(ON)
+if NO_KIND:
+    _one = ' UNION ALL '.join(f'SELECT {each} AS tenant FROM {{0}} k' for each in ('1 AS id, 1', '2, 2', '3, 2'))  # noqa: S608
+    NO_TABLES['what is of another kind'] = Case(NO_KIND[0], NO_KIND[1:], in_place(_one))
 if POLICY:
     _held = (*rows(HELD), *POLICY)
     _invoker = 'WITH (security_invoker = true)' if ON == 'postgresql' else ''  # else its owner's rows, a superuser's
@@ -352,12 +420,14 @@ def other_schema() -> Iterator[tuple[str, ...]]:
     engine.dispose()
 
 
-async def test_a_name_in_two_schemas_is_asked_of_each(db: Database, other_schema: tuple[str, ...]):
+async def test_a_name_in_two_schemas_is_asked_of_each(
+    db: Database, other_schema: tuple[str, ...], caplog: pytest.LogCaptureFixture
+):
     """PRD-C15: one name, of a view that asks in another schema and of a table in the default one. Catches a question by
-    the name alone, which shares the one's total or keeps nothing of the other, and a table with its schema that is
-    taken for one of another database."""
+    the name alone, which shares the one's total or keeps nothing of the other."""
     await db.run(*other_schema)
-    asks, alike, answers = table_of(named(ROWS, OTHER)), table_of(named(ROWS)), []
+    here = db.connection.dialect.default_schema_name
+    asks, alike, answers = table_of(named(ROWS, OTHER)), table_of(named(ROWS, here)), []
     if not _ON_ORACLE:  # whose user may read the view alone there
         held = table_of(named(HELD, OTHER))
         assert [await db.ask(held), await db.ask(held)] == [ALL, ALL]
@@ -367,6 +437,48 @@ async def test_a_name_in_two_schemas_is_asked_of_each(db: Database, other_schema
         answers.append((await db.ask(asks), await db.ask(alike)))
     assert answers == [(RIGHT[1], ALL), (RIGHT[2], ALL)]
     assert len(db.sent) == 1, db.sent  # the page
+    assert len(told(caplog)) == 1, told(caplog)
+
+
+@pytest.mark.skipif(ON == 'sqlite', reason='a connection has one order in which it looks for a name there')
+async def test_a_bare_name_that_two_schemas_hold_keeps_nothing(db: Database, caplog: pytest.LogCaptureFixture):
+    """PRD-C15: which of two tables a name without a schema reads is the connection's state (a ``search_path``, a ``USE``),
+    which one pool may set for each tenant. Catches one tenant's total and list shown to the next, and a line in the log
+    that does not say to name the schema."""
+    if _ON_ORACLE:
+        pytest.skip('the other schema is of another user there, who makes no table for this one')
+    twin = f'{OTHER}.{ROWS}'
+    await db.run(
+        f'CREATE {"DATABASE" if ON_MYSQL else "SCHEMA"} {OTHER}',
+        *rows(twin),
+        f'DELETE FROM {twin} WHERE id = 1',  # noqa: S608
+    )
+    table = table_of(named(ROWS))
+    here = make_url(URLS[0]).database if ON_MYSQL else db.connection.dialect.default_schema_name
+    answers = [await db.ask(table)]
+    if not _ON_MSSQL:  # where a user's default schema is no state of the session
+        await db.run(f'USE {OTHER}' if ON_MYSQL or ON == 'duckdb' else f'SET search_path = {OTHER}')
+        answers.append(await db.ask(table))
+        await db.run(f'USE {here}' if ON_MYSQL or ON == 'duckdb' else f'SET search_path = {here}')
+        assert answers.pop() == (2, ['2'], [2, 3])
+    answers.append(await db.ask(table))
+    assert answers == [ALL, ALL]
+    assert len(db.sent) > 1, 'the total and the list were kept'
+    assert ['name the schema' in each for each in told(caplog)] == [True], told(caplog)
+
+
+async def test_a_name_that_was_not_there_is_no_table(db: Database):
+    """PRD-C15: a request that fails, as its view is not made yet, as during a deployment, and the next ones, once it is.
+    Catches what was not found taken for a plain table, for five minutes."""
+    table, answers = table_of(named(MINE)), []
+    with pytest.raises(DBAPIError):
+        await db.ask(table)
+    await done(db.connection.rollback())
+    await db.run(*ANEW, view(MINE, where=ASKS))
+    for u in (1, 2):
+        await db.become(u)
+        answers.append(await db.ask(table))
+    assert answers == [RIGHT[1], RIGHT[2]]
 
 
 @pytest.mark.skipif(ON != 'sqlite', reason='the library reads the names, not the database')
@@ -401,33 +513,19 @@ async def test_a_name_in_several_databases_of_sqlite_is_the_one_sqlite_reads(db:
 
 
 @pytest.mark.skipif(ON != 'sqlite', reason='the library keeps the names, not the database')
-async def test_the_names_known_do_not_grow_for_ever(db: Database):
-    """PRD-C15: an app that writes new names into each statement. Catches a memory that only grows: past ten thousand
-    names all are forgotten, and a table is asked for anew."""
+async def test_the_names_known_do_not_grow_for_ever(db: Database, monkeypatch: pytest.MonkeyPatch):
+    """PRD-C15: an app with ever new names, as a schema for each tenant. Catches a memory that only grows: past its bound
+    all are forgotten, and a table is asked for anew."""
+    monkeypatch.setattr(catalogue, '_MOST_KNOWN', 2)
     await db.run(*rows(HELD))
-    alone = await db.alone(HELD)
+    alone, again = await db.alone(HELD), []
     await db.ask(table_of(named(HELD)))
-    for at in range(6):
-        many = ', '.join(f'1 AS a{at}_{number}' for number in range(1900))
-        asked = text(f'SELECT s.id, s.tenant, {many} FROM {ROWS} s').columns(id=Integer, tenant=Integer)  # noqa: S608
-        await db.ask(table_of(asked.subquery('written')))
-    again = []
+    for name in (ROWS, ROWS.upper(), ROWS.title()):
+        await db.ask(table_of(in_text(name)))
     for _ in 'ab':
         await db.ask(table_of(named(HELD)))
         again.append(len(db.sent) > len(alone))
     assert again == [True, False]
-
-
-async def test_a_view_among_very_many_names_is_found(db: Database):
-    """PRD-C15: the catalogue is asked for 500 names at once. Catches the rest of them not asked."""
-    await db.run(view(MINE, where=ASKS))
-    many = ', '.join(f'1 AS a{number}' for number in range(600))  # each before the view's name
-    asked = text(f'SELECT s.id, s.tenant, {many} FROM {MINE} s').columns(id=Integer, tenant=Integer)  # noqa: S608
-    table, answers = table_of(asked.subquery('written')), []
-    for u in (1, 2):
-        await db.become(u)
-        answers.append(await db.ask(table))
-    assert answers == [RIGHT[1], RIGHT[2]]
 
 
 async def test_a_name_is_asked_again_after_five_minutes(db: Database, monkeypatch: pytest.MonkeyPatch):
