@@ -1,7 +1,8 @@
 """What one request reads, it reads under one set of limits and from one database, and each row is the row of its own
 key: every query a request sends, on each kind of backend, and the sources and keys that would tell a row by another's
-(PRD-F31, PRD-D11, PRD-F49, PRD-J1). Offline: SQLite, DuckDB in memory, and recorders for the search engines and
-MongoDB. It owns the view ``dtb_test_every_runs`` on Django's in-memory SQLite database, dropped after its test."""
+(PRD-F31, PRD-D11, PRD-F49, PRD-J1). SQLite, DuckDB in memory, and recorders for the search engines and MongoDB; the
+Django tests run on the leg's database, as tests/test_django.py, and own there the views ``dtb_test_every_runs``,
+``dtb_test_every_codes`` and ``dtb_test_every_parts`` and the table ``dtb_test_every_own_codes``."""
 
 from collections.abc import Iterator
 from collections.abc import Mapping
@@ -444,20 +445,34 @@ def test_a_grouping_default_manager_leaves_a_plain_request_alone(django_configur
             table.fetch_sync(request('id'), model.counted.all())
 
 
-@pytest.mark.parametrize('counted', ['by an aggregate', 'by a window'])
-def test_a_distinct_join_beside_a_computed_key_is_refused_by_name(django_configured: None, counted: str):
-    """PRD-J1: the table reads the rows of a distinct join again where it aggregates or numbers them. Catches a message
-    that names no cause the app can see."""
+@pytest.mark.parametrize(
+    ('beside', 'cause'),
+    [
+        ('an aggregate of the table', r'distinct over a join beside .* or an aggregate of the table'),
+        ('a window of the table', r'distinct over a join beside a window function \(its own or of the table\)'),
+        ('a window of its own', r'distinct over a join beside a window function \(its own or of the table\)'),
+        ('named fields', 'distinct on named fields'),
+    ],
+)
+def test_a_distinct_queryset_beside_a_computed_key_is_refused_by_its_cause(
+    django_configured: None, beside: str, cause: str
+):
+    """PRD-J1: the table reads the rows of such a QuerySet again. Catches a message that names no cause the app can
+    see."""
     from django.db import models
 
-    paper, _ = _papers(f'Joined{counted[-3:]}', managed=False)
+    paper, _ = _papers(f'Joined{beside.title().replace(" ", "")}', managed=False)
     number = models.Window(functions().RowNumber(), order_by=models.F('id').asc())
-    made = {'made': models.F('id') + 10, 'n': models.Count('parts') if counted == 'by an aggregate' else number}
+    counted = {'an aggregate of the table': {'n': models.Count('parts')}, 'a window of the table': {'n': number}}
+    made: dict[str, Any] = {'made': models.F('id') + 10, **counted.get(beside, {})}
     table = django_table(paper, [Column('id'), *map(Column, made)], unique_key='made', annotations=made)
-    with _codes("'A'", "'B'"), _parts():
-        joined = paper.objects.filter(parts__body='gene').distinct()
-        with pytest.raises(SchemaError, match='distinct over a join beside a window function or an aggregate'):
-            table.fetch_sync(request('id'), joined)
+    joined = paper.objects.filter(parts__body='gene')
+    refused = {
+        'a window of its own': joined.annotate(place=number).filter(place__lte=2).distinct(),
+        'named fields': paper.objects.distinct('code'),
+    }
+    with _codes("'A'", "'B'"), _parts(), pytest.raises(SchemaError, match=cause):
+        table.fetch_sync(request('id'), refused.get(beside, joined.distinct()))
 
 
 @pytest.mark.parametrize('unique_key', [None, 'id'])

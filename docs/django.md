@@ -234,8 +234,8 @@ no search or sort: shape it in `RowHooks`, or leave it out. If the stored key ma
   missing from it.
 - **A computed `unique_key` of an unmanaged model,** as an annotation by `Max('tags__id')` or `RowNumber()`, **and a
   proxy of an unmanaged model with a `unique_key`** raise `SchemaError` for a QuerySet whose rows the table reads a second
-  time: one that groups, one that holds SQL text, and one that is `distinct()` over a many-valued relation where the
-  table's annotations aggregate or number the rows by a window function. Give the view a stored column (an annotation by
+  time: one that groups, one that holds SQL text, one with `distinct('code')` (PostgreSQL), and one that is `distinct()`
+  over a many-valued relation where it filters on a window function or the table's annotations have one or aggregate. Give the view a stored column (an annotation by
   a plain `F()` counts as one if it names a field, not another annotation), build the table on the model of the view
   itself, or leave `unique_key` out where the primary key is unique. A full-text search beside a computed key goes by
   the primary key alone, so it finds each row that shares it.

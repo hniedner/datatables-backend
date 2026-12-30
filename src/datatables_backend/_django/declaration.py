@@ -721,8 +721,9 @@ def _of_these(queryset: QuerySet[Model], keys: Mapping[str, Apart], chosen: RawS
 
 #: What a QuerySet read by its keys is refused with where the declared key cannot be read a second time
 _READ_AGAIN = (
-    'The QuerySet groups its rows, holds SQL text, or is distinct over a join beside a window function or an aggregate '
-    'of the table, so the table reads its rows again by their keys. {why} Pass a QuerySet that only filters, or '
+    'The QuerySet groups its rows, holds SQL text, is distinct on named fields, or is distinct over a join beside a '
+    'window function (its own or of the table) or an aggregate of the table, so the table reads its rows again by '
+    'their keys. {why} Pass a QuerySet that only filters, or '
     '{instead}. Where the primary key is unique, you can leave unique_key out.'
 )
 _COMPUTED = _READ_AGAIN.format(
