@@ -86,6 +86,7 @@ from .functions import has_uuids
 from .functions import number_text
 from .functions import utc
 from .functions import utc_midnight
+from .sent import NoMemberError
 from .sent import bound_by_the_app
 from .shown import shown_as_empty
 from .shown import shown_condition
@@ -715,9 +716,9 @@ class _Converted(Container[object]):
     def __contains__(self, value: object) -> bool:
         try:
             return bound_by_the_app(self._kind, value, self._dialect) in self._labels
-        except LookupError:  # what a strict ``Enum`` says of a text that is none of its members
+        except NoMemberError:
             return not _is_strict(stored_on(self._kind, self._dialect))
-        except Exception:  # what the app's own refuses is told by ``_typed``
+        except Exception:  # what the app's own code raises is told by ``_typed``, or as the value is sent
             return True
 
 
