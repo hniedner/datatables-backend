@@ -248,8 +248,13 @@ def _repeat_rows(query: DjangoQuery, names: Iterable[str]) -> bool:
     if query.group_by is not None:  # an aggregate among them groups by the others
         return any(reads_across(query, annotation) for annotation in query.annotations.values())
     if query.distinct:  # a default manager's, which keeps a row once for each value the annotations give it
-        return any(reads_across(query, query.annotations[name]) for name in names)
+        return _repeat_distinct(query, [query.annotations[name] for name in names])
     return repeats_rows(query)
+
+
+def _repeat_distinct(query: DjangoQuery, given: Sequence[object]) -> bool:
+    across = any(reads_across(query, each) for each in given)
+    return across or (_repeating_join(query) and any(map(_differs_by_row, given)))
 
 
 def check_path(model: type[Model], column: Column, annotated: Mapping[str, Field[object, object]]) -> None:
@@ -921,24 +926,21 @@ def repeats_rows(query: DjangoQuery) -> bool:
 
 def reads_across(query: DjangoQuery, expression: object) -> bool:
     """Whether ``expression`` reads, outside an aggregate, a column of a table that ``query`` reaches over a many-valued
-    relation: the column's table, or one on the way to it, is joined over one. A subquery reads one by ``OuterRef``. An
-    aggregate with a window that runs over an order gives each row it reads a value of its own."""
+    relation: the column's table, or one on the way to it, is joined over one. A subquery reads one by ``OuterRef``."""
     if isinstance(expression, Aggregate):
         return False
-    return _column_across(query, expression) or any(reads_across(query, source) for source in _read_apart(expression))
+    return _column_across(query, expression) or any(reads_across(query, source) for source in _read_by(expression))
 
 
-def _read_apart(expression: object) -> Iterable[object]:
-    """``_read_by``, and of a window that runs over an order what its aggregate is made of, not the aggregate."""
-    if not isinstance(expression, Window) or not _runs(expression):
-        return _read_by(expression)
-    computed, *beside = _read_by(expression)
-    return [*_read_by(computed), *beside]
-
-
-def _runs(window: object) -> bool:
-    """Whether a window computes over an order or a frame, and so not one value for its whole partition."""
-    return any(getattr(window, named, None) is not None for named in ('order_by', 'frame'))
+def _differs_by_row(expression: object) -> bool:
+    """Whether a window in ``expression`` gives rows of one partition a value each: by an order, a frame, or a function
+    that is no aggregate, as ``RowNumber``."""
+    read = _read_by(expression)
+    if isinstance(expression, Window):
+        computed = next(iter(read))
+        runs = any(getattr(expression, named, None) is not None for named in ('order_by', 'frame'))
+        return runs or not isinstance(computed, Aggregate)
+    return any(map(_differs_by_row, read))
 
 
 def _read_by(expression: object) -> Iterable[object]:

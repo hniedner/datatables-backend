@@ -3703,12 +3703,21 @@ def test_a_window_over_many_related_rows_is_refused_under_a_default_manager_that
     """SPEC-J1.5: an aggregate with a window keeps every row it reads. Breaks when it is taken to make one row of them, as
     without a window: a book with two tags is shown twice."""
     from django.db import models as m
+    from django.db.models.functions import Coalesce
+    from django.db.models.functions import RowNumber
 
     once, by_book = app().OnceBook, {'partition_by': m.F('pk'), 'order_by': m.F('pk').asc()}
     running = m.Window(m.Sum('tags__id'), **by_book)
     with pytest.raises(SchemaError, match='many-valued relation'):
         django_table(once, [Column('id'), Column('n')], annotations={'n': running})
     whole = m.Window(m.Count('tags'), partition_by=m.F('pk'))  # one value for all rows of a book
+    place = Coalesce(
+        m.Window(RowNumber(), order_by=m.F('pk').asc()), 0
+    )  # alone right, and not over the rows that `whole` joins
+    for alone in (place, m.Window(RowNumber())):
+        assert django_table(once, [Column('id'), Column('p')], annotations={'p': alone})
+        with pytest.raises(SchemaError, match='many-valued relation'):
+            django_table(once, [Column('id'), Column('n'), Column('p')], annotations={'n': whole, 'p': alone})
     table = django_table(once, [Column('id'), Column('n')], annotations={'n': whole})
     counts = {row.pk: row.n for row in app().Book.objects.annotate(n=m.Count('tags'))}
     answer = table.fetch_sync(every('id', 'n'), once.objects.all())

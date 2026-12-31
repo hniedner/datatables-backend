@@ -598,7 +598,7 @@ async def keep_total(
 
 
 def _keeps_itself(store: TotalStore | AsyncTotalStore) -> TypeGuard[TotalCache]:
-    return isinstance(store, TotalCache) and type(store).put is TotalCache.put
+    return isinstance(store, TotalCache) and type(store).put is TotalCache.put and 'put' not in vars(store)
 
 
 def drive[T](flow: Coroutine[object, object, T]) -> T:

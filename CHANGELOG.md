@@ -32,7 +32,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 **Caches and lists:**
 
 - **`clear()` while another request is counting:** that request no longer stores the old total or list, on every backend. A request whose transaction began before the change still counts the old rows. A store of your own must see to that itself.
-- **The option list of an `Enum` of numbers,** as an `IntEnum`, is in the order of the numbers: 1, 2, 10.
+- **The option list of an `Enum` of numbers,** as an `IntEnum`, is in the order of the numbers: 1, 2, 10. Decimals with zeros at the end, such as `2.50`, stay in the order of texts.
 - The log line `datatables_cache_unused` says where to read what to do, and names the table beside the name of a subquery.
 - **The guide's SearchPanes example** names the columns that have a list (`searchPanes: { columns: [...] }`). Without it, a page with `stateSave` showed an empty pane for each column without a list after a reload.
 
