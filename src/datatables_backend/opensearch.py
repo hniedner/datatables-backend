@@ -166,6 +166,7 @@ from .cache import named_data
 from .cache import note_uncached
 from .cache import require_sync_store
 from .cache import sends_as_written
+from .cache import since_now
 from .cache import stored_total
 from .protocol import ALL_ROWS
 from .protocol import DTParams
@@ -668,8 +669,9 @@ class SearchTable:
     async def _fetch_counted(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
         """A page the counts decide: the filtered count runs first, and the total's when ``_total`` needs one
         (PRD-C11). Then comes the search they size (``_counted_page``) or, when there is none, its answer."""
+        key = self._total_key(waits, request)
         filtered = self._count(await waits.count(index=self._index, body=request.filtered_count))
-        total = await self._total(waits, request, filtered)
+        total = await self._total(waits, request, filtered, key)
         page = self._counted_page(params, request, total, filtered)
         if isinstance(page, DTResponse):
             return await self._with_lists(page, request, waits)
@@ -681,11 +683,12 @@ class SearchTable:
     async def _fetch_within(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
         """A page within the window: the search first; then a count of its query when the search's total is only a
         lower bound; then the total (``_total``)."""
+        key = self._total_key(waits, request)
         answer = await waits.search(index=self._index, body=request.search)
         filtered = self._filtered(answer)
         if lower_bound(answer):
             filtered = self._count(await waits.count(index=self._index, body=request.filtered_count))
-        total = await self._total(waits, request, filtered)
+        total = await self._total(waits, request, filtered, key)
         if request.by_rank:
             response = self._ranked_page(params, answer, (total, filtered), request)
         else:
@@ -697,7 +700,7 @@ class SearchTable:
         the total (``_total``), the page, which finds the draw's ids again under the request's filters, and the lists.
         All rows are refused over the maximum as any others (``_counted_page``)."""
         drawn = await self._drawn(waits, nearest.draw)
-        total = await self._total(waits, request, len(drawn))
+        total = await self._total(waits, request, len(drawn), self._total_key(waits, request))
         maximum = min(params.max_length, self._max_result_window)
         response = too_many_rows(params, total, len(drawn), maximum)
         if response is None:
@@ -1096,17 +1099,20 @@ class SearchTable:
         # answer a bare number
         return int(total['value'] if isinstance(total, Mapping) else total)
 
-    async def _total(self, waits: _Waits, request: _Request, filtered: int) -> int:
+    async def _total(self, waits: _Waits, request: _Request, filtered: int, key: str | None) -> int:
         """``recordsTotal``: ``filtered`` when the request filters nothing, else the store's, else a count of the
         limits. Every total not read from the store is written to it: the page's on each request that filters
-        nothing, and a count's."""
+        nothing, and a count's, under ``key`` (``_total_key``)."""
         body = request.count
 
         async def count() -> int:
             return filtered if body is None else self._count(await waits.count(index=self._index, body=body))
 
-        key = self._key(waits, request.key) if self._total_cache is not None else None
         return await stored_total(waits, self._total_cache, key, count, fresh=body is None)
+
+    def _total_key(self, waits: _Waits, request: _Request) -> str | None:
+        """The key of the total that the request reads from now on, or None where no cache keeps it."""
+        return since_now(self._total_cache, self._key(waits, request.key)) if self._total_cache is not None else None
 
     def _key(self, waits: _Waits, sent: str | None, facts: str = '') -> str | None:
         """The cache key of what is ``sent`` (its exact JSON), whose documents (the app's ``cache_namespace``) and

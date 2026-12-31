@@ -307,3 +307,38 @@ async def test_a_cache_is_read_through_every_async_source(database: tuple[Path, 
             _ = await cached.fetch(SEARCHED, source, cache_namespace='app')
             counts.append(len(ran) - before)
     assert counts[1] < counts[0], counts
+
+
+def test_a_total_that_comes_after_a_clear_leaves_what_was_kept_since():
+    """PRD-C18: between the count of one request and the moment its total is kept, the app clears the cache and another
+    request keeps a new total. Breaks when the old total is given to anyone, or when the new one is lost."""
+    engine = create_engine('sqlite://')
+    people.metadata.create_all(engine)
+    statements: list[str] = []
+    event.listen(engine, 'before_cursor_execute', lambda *args: statements.append(args[2]))
+
+    class Late(TotalCache):
+        late = True
+
+        def put(self, key: str, total: int) -> None:
+            if self.late:
+                self.late = False
+                self.clear()
+                session.execute(people.insert(), ROWS[:2])
+                assert total_of() == 2
+            super().put(key, total)
+
+    counted = SQLTable(people, COLUMNS, total_cache=Late(ttl=60))
+
+    def total_of() -> int:
+        params = request('id', search={'value': 'x'})
+        return counted.fetch_sync(params, session, cache_namespace='app').recordsTotal
+
+    with Session(engine) as session:
+        assert total_of() == 0
+        sent = len(statements)
+        assert total_of() == 2
+        kept = len(statements) - sent
+        sent = len(statements)
+        _ = SQLTable(people, COLUMNS).fetch_sync(request('id', search={'value': 'x'}), session)
+        assert len(statements) - sent == kept + 1  # the count of the total, which the kept one saves

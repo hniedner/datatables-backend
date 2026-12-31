@@ -109,14 +109,21 @@ class TotalCache:
         TypeError: ``max_entries`` is not an ``int``, or ``ttl`` not an ``int`` or a ``float`` (``True`` for either).
     """
 
+    #: How often ``clear`` was called. Of the class, for a subclass that keeps its totals elsewhere
+    _cleared: int = 0
+
     def __init__(self, ttl: float = 300.0, *, max_entries: int = 10_000) -> None:
         self.ttl: float = check_ttl(ttl)
         self.max_entries: int = check_at_least_one(
             'max_entries', max_entries, 'how many totals to keep, 10000 by default'
         )
         self._entries: dict[str, tuple[int, float]] = {}
-        self._cleared: int = 0
         self._lock: threading.Lock = threading.Lock()
+
+    def since_now(self, key: str) -> str:
+        """``key`` for a total that is counted from now on. After a ``clear`` that total would be the old one, and no
+        request reads it under this key."""
+        return f'{self._cleared} {key}'
 
     def get(self, key: str) -> int | None:
         return _live(self._entries, self._lock, key, self.ttl)
@@ -545,6 +552,12 @@ def _as_total(stored: object) -> int | None:
     return whole if type(whole) is int and whole >= 0 else None
 
 
+def since_now(store: TotalStore | AsyncTotalStore | None, key: str | None) -> str | None:
+    """``key`` as ``store`` keeps a total that is counted from now on (``TotalCache.since_now``): to be asked for before
+    the search or the count that gives the total. A store of the app's does not tell of a ``clear``."""
+    return store.since_now(key) if isinstance(store, TotalCache) and key is not None else key
+
+
 async def stored_total(
     waits: TotalWaits,
     store: TotalStore | AsyncTotalStore | None,
@@ -553,33 +566,17 @@ async def stored_total(
     *,
     fresh: bool = False,
 ) -> int:
-    """``recordsTotal`` (PRD-C18): the store's under ``key``, else ``count``'s, which is then stored. ``fresh`` counts
-    without reading the store, where the count decides the answer, and stores it too. Without a store or a key (a
-    client no weak reference follows) it counts and keeps nothing."""
+    """``recordsTotal`` (PRD-C18): the store's under ``key`` (``since_now``), else ``count``'s, which is then stored.
+    ``fresh`` counts without reading the store, where the count decides the answer, and stores it too. Without a store
+    or a key (a client no weak reference follows) it counts and keeps nothing."""
     if store is None or key is None:
         return await count()
     cached = None if fresh else _as_total(await waits.read_total(store, key))
     if cached is not None:
         return cached
-    return await _counted(waits, store, key, count)
-
-
-async def _counted(
-    waits: TotalWaits, store: TotalStore | AsyncTotalStore, key: str, count: Callable[[], Awaitable[int]]
-) -> int:
-    """``count``'s total, stored unless ``clear`` was called meanwhile: it may be the old one then."""
-    cleared = _times_cleared(store)
     total = await count()
-    if _times_cleared(store) == cleared:
-        await waits.write_total(store, key, total)
-        if isinstance(store, TotalCache) and _times_cleared(store) != cleared:  # between the two lines above
-            store.clear()
+    await waits.write_total(store, key, total)
     return total
-
-
-def _times_cleared(store: TotalStore | AsyncTotalStore) -> object:
-    """How often ``clear`` was called on a ``TotalCache``; None for a store of the app's, which does not tell."""
-    return cast('object', getattr(store, '_cleared', None)) if isinstance(store, TotalCache) else None
 
 
 def drive[T](flow: Coroutine[object, object, T]) -> T:

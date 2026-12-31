@@ -2148,3 +2148,15 @@ def test_what_was_read_before_a_clear_is_not_kept_after_it(session: Session):
     assert 'new' in [entry.value for entry in answer.searchPanes.options['team']]
     session.execute(people.delete().where(people.c.id == 99))
     assert table.fetch_sync(asked, session, cache_namespace='app').recordsTotal == 6  # kept, as nothing was cleared
+
+
+def test_a_finished_condition_on_a_list_without_a_name_is_refused_too(session: Session):
+    """PRD-F30: SearchBuilder's `without` on a list column that the page gives no `data`. Breaks when it is dropped as one
+    that is not finished: the rows that the user leaves out are shown."""
+    table = SQLTable(people, [Column('id'), Column('name')])
+    asked = {'condition': 'without', 'type': 'array', 'origData': '', 'data': 'Tags', 'value': ['red']}
+    tree = {'logic': 'AND', 'criteria': [asked]}
+    assert 'columns.data' in refused(table.fetch_sync(request('id', 'name', searchBuilder=tree), session))
+    for unfinished in ({'value': ['']}, {'data': ''}):
+        tree['criteria'] = [{**asked, **unfinished}]
+        assert ids(table.fetch_sync(request('id', 'name', searchBuilder=tree), session)) == [1, 2, 3, 4, 5]

@@ -30,6 +30,7 @@ from django.db.models import ManyToOneRel
 from django.db.models import Model
 from django.db.models import QuerySet
 from django.db.models import Subquery
+from django.db.models import Window
 from django.db.models.expressions import Col
 from django.db.models.expressions import RawSQL
 from django.db.models.sql import Query
@@ -205,10 +206,16 @@ def _is_of_the_row(query: DjangoQuery, read: _Read) -> bool:
     alias = read.alias
     while alias != query.base_table:
         join = cast('_Joined', query.alias_map[alias])
-        if not getattr(getattr(join.join_field, 'remote_field', None), 'parent_link', False):
+        if not _shares_the_key(join.join_field):
             return False
         alias = join.parent_alias
     return read.target.primary_key
+
+
+def _shares_the_key(link: object) -> bool:
+    """Whether ``link`` is a child's pointer to its parent and the child's key too."""
+    to_parent = getattr(getattr(link, 'remote_field', None), 'parent_link', False)
+    return bool(to_parent and getattr(link, 'primary_key', False))
 
 
 def _refuse_a_relation(annotations: Mapping[str, Expression]) -> None:
@@ -435,7 +442,11 @@ def _names_the_primary_key(
         return False
     field = _path_field(model, 'unique_key', source, annotated)
     # an annotation has a plain name also where it reads a related model's key
-    return field.primary_key and issubclass(model, field.model)
+    return field.primary_key and _has_the_key_of(model, field.model)
+
+
+def _has_the_key_of(model: type[Model], owner: type[Model]) -> bool:
+    return issubclass(model, owner) and shares_key(model, owner)
 
 
 def _reverse_foreign_key(
@@ -910,10 +921,15 @@ def repeats_rows(query: DjangoQuery) -> bool:
 
 def reads_across(query: DjangoQuery, expression: object) -> bool:
     """Whether ``expression`` reads, outside an aggregate, a column of a table that ``query`` reaches over a many-valued
-    relation: the column's table, or one on the way to it, is joined over one. A subquery reads one by ``OuterRef``."""
+    relation: the column's table, or one on the way to it, is joined over one. A subquery reads one by ``OuterRef``. An
+    aggregate that a window is over makes no one row of those it reads."""
     if isinstance(expression, Aggregate):
         return False
-    return _column_across(query, expression) or any(reads_across(query, source) for source in _read_by(expression))
+    read = _read_by(expression)
+    if isinstance(expression, Window):
+        computed, *beside = read
+        read = [*_read_by(computed), *beside]
+    return _column_across(query, expression) or any(reads_across(query, source) for source in read)
 
 
 def _read_by(expression: object) -> Iterable[object]:

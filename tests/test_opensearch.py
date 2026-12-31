@@ -7183,3 +7183,25 @@ def test_a_field_in_a_list_of_objects_is_shown_as_the_list_of_its_values():
     client = Client(hits=[{'_id': each['id'], '_source': each} for each in sources])
     answer = papers.fetch_sync(request('id', 'authors.name'), client)
     assert [row['authors.name'] for row in answer.data] == [['Ann', 'Bo', 'B.'], 'Cy', None, 'Di', None]
+
+
+@pytest.mark.parametrize('start', [0, 9990], ids=['a page', 'a page that the counts decide'])
+def test_a_total_read_before_a_clear_is_not_kept_after_it(start: int):
+    """PRD-C18: the search of a request that filters nothing gives the total. Breaks when `clear()` is called while it
+    runs and its old total is kept until the `ttl` ends."""
+    cache = TotalCache(ttl=3600)
+
+    class Cleared(Client):
+        def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+            cache.clear()
+            return super().search(index=index, body=body)
+
+        def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+            cache.clear()
+            return super().count(index=index, body=body)
+
+    Cleared.__module__ = 'opensearchpy'
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=cache)
+    _ = cached.fetch_sync(request(*NAMES, start=start), Cleared(total=10, count=10), cache_namespace='app')
+    after = cached.fetch_sync(request(*NAMES, search={'value': 'x'}), Client(count=11), cache_namespace='app')
+    assert after.recordsTotal == 11

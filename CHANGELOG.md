@@ -20,18 +20,18 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - **A time stamp declared `type='string'`:** the search box and the column search look in its whole text too, as SearchBuilder does. On SQL Server that text is `2026-07-15 23:59:00.000` now, not `Jul 15 2026 11:59PM`, for an exact match too.
 - **A full-text search over a table joined to the source:** a row with many hits takes one place among the `top_k`, and no longer pushes other rows out.
 - **MongoDB:** very large whole numbers stored as doubles are listed in every digit, so that choosing one finds its rows; and in a collection that ignores capitals an option's count is no longer 0 beside a row that is there.
-- **OpenSearch and Elasticsearch:** a column that reads a field in a list of objects, such as `authors.name`, shows the list of the values. Its cell was empty before.
+- **OpenSearch and Elasticsearch:** a column that reads a field in a list of objects, such as `authors.name`, shows the list of the values. Its cell was empty before. So does such a column inside the nearest nested object (`NestedVectors`).
 
 **An error where an answer was expected, or an answer where an error was due:**
 
-- **SearchBuilder on a page column with `data: null`** is answered with an error that says what to do, since such a column gives the server no name. The filter was ignored before, and all rows were shown.
+- **SearchBuilder on a page column with `data: null`** is answered with an error that says what to do, since such a column gives the server no name, also for the condition "Without" on a list column. The filter was ignored before, and all rows were shown.
 - **A saved choice of an `Enum` value that no longer exists** finds no row, also with `validate_strings=True` and inside a `TypeDecorator`. Every request failed before.
-- **`DjangoTable`:** a sum over a small integer field, also in a window or a subquery, and a large value in a positive one on SQLite, MySQL and MariaDB, are no longer refused as out of range. A `FilteredRelation` among the annotations, an annotation over many related rows under a default manager with `distinct()`, and a related model's key as `unique_key` beside `child_text` are refused when the table is built, with what to do.
+- **`DjangoTable`:** a sum over a small integer field, also in a window or a subquery, and every value that a positive field holds on SQLite, MySQL and MariaDB, are no longer refused as out of range. A `FilteredRelation` among the annotations, an annotation over many related rows under a default manager with `distinct()`, also in a window, a related model's key as `unique_key` beside `child_text`, and a parent's key beside `child_text` or child vectors where the child has another key of its own are refused when the table is built, with what to do.
 - **The FastAPI dependency** reads a form that another dependency or a `Form()` parameter of the route has read already.
 
 **Caches and lists:**
 
-- **`clear()` while another request is counting:** that request no longer stores the old total or list. A store of your own must see to that itself.
+- **`clear()` while another request is counting:** that request no longer stores the old total or list, on every backend. A store of your own must see to that itself.
 - **The option list of an `IntEnum`** is in the order of its numbers: 1, 2, 10.
 - The log line `datatables_cache_unused` says where to read what to do, and names the table beside the name of a subquery.
 - **The guide's SearchPanes example** names the columns that have a list (`searchPanes: { columns: [...] }`). Without it, a page with `stateSave` showed an empty pane for each column without a list after a reload.

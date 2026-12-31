@@ -17,7 +17,7 @@ from typing import final
 from .._meaning import check_names
 from .._meaning import checked_child_columns
 from .._meaning import finite
-from .._plan import value_at
+from .._plan import values_at
 from ..columns import Column
 from .clients import hit_id
 
@@ -269,7 +269,7 @@ def _nearest_values(fields: RowFields, nested: str | None, hit: Hit) -> dict[str
     if nested is None:
         return {}
     source = _inner_source(hit, nested)
-    return {column.name: value_at(source, column.source.removeprefix(f'{nested}.')) for column in fields.columns}
+    return {column.name: values_at(source, column.source.removeprefix(f'{nested}.')) for column in fields.columns}
 
 
 def _inner_source(hit: Hit, nested: str) -> Mapping[str, object]:

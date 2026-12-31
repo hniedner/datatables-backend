@@ -432,6 +432,13 @@ def _array_criterion(value: object) -> Mapping[object, object] | None:
     return fields if fields.get('type') == 'array' else None
 
 
+def _without(fields: Mapping[object, object]) -> Mapping[object, object]:
+    """An unfinished ``without`` as no condition. One that lacks the column's name alone keeps a condition, any that
+    takes a value: it is refused where the names are read, as every other one is."""
+    nameless = _finished({**fields, 'origData': fields.get('data')})
+    return {**fields, 'condition': '=' if nameless else None}
+
+
 #: What SearchBuilder 2 (DataTables 3) writes for `&`, `<`, `>` and `"` in every value it sends (PRD-F27)
 _SEARCHBUILDER_ESCAPES = {'&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"'}
 _SEARCHBUILDER_ESCAPE = re.compile('|'.join(_SEARCHBUILDER_ESCAPES))
@@ -466,7 +473,7 @@ class BuilderCriterion(_Model):
             return value
         if _finished(fields):
             raise _refusal('searchbuilder_array')
-        return {**fields, 'condition': None} if fields.get('condition') == 'without' else value
+        return _without(fields) if fields.get('condition') == 'without' else value
 
 
 class BuilderGroup(_Model):
