@@ -912,6 +912,30 @@ def test_a_json_body_is_read_after_a_form_was_asked_for():
     assert TestClient(own).post('/table', json={'columns': [{'data': 'name'}]}).json() == 1
 
 
+def test_a_body_that_a_middleware_used_up_is_not_taken_for_an_empty_one():
+    """PRD-A9: the query string is read for an empty body alone. Breaks when a form that a middleware read before, of which
+    the route's own reader gets nothing, is answered with the table that the query string asks for."""
+    own = FastAPI()
+
+    async def asked(request: Request) -> None:
+        await request.form()
+
+    @own.middleware('http')
+    async def first(request: Request, call_next: Any) -> Any:
+        await request.form()
+        return await call_next(request)
+
+    @own.post('/table', dependencies=[Depends(asked)])
+    def answer(params: DataTablesParams) -> int | None:
+        return params.draw
+
+    page = TestClient(own)
+    refused = page.post('/table?draw=9', data={'draw': '7'})
+    assert (refused.status_code, 'a middleware must call' in refused.text) == (422, True)
+    form = {'content-type': 'application/x-www-form-urlencoded'}
+    assert page.post('/table?draw=9', content=b'', headers=form).json() == 9
+
+
 def test_json_that_a_form_reader_took_is_answered_with_what_to_set(caplog: pytest.LogCaptureFixture):
     """PRD-A9: `submitAs: 'json'` alone keeps a form's Content-Type, and Starlette keeps no body of a form that it read.
     Breaks when the answer asks for a JSON object, which the page did send; when the setting it names is no help; and when
