@@ -323,7 +323,12 @@ def _sql_type(expression: object, vendor: str) -> TypeEngine[object]:
     # a sum over a small integer field has that field's type and may hold more
     if _aggregates(expression):
         return cast('TypeEngine[object]', BigInteger())
-    return _HELD.get(vendor, {}).get(kind, held)
+    return _HELD.get(vendor, {}).get(kind, held) if _is_a_column(expression) else held
+
+
+def _is_a_column(expression: object) -> bool:
+    read = expression.get_source_expressions()[0] if isinstance(expression, Apart) else expression
+    return isinstance(read, Col)
 
 
 def _aggregates(expression: object) -> bool:
@@ -364,10 +369,12 @@ _TYPES: dict[str, Callable[[Field[object, object]], TypeEngine[object]]] = {
     'SlugField': _string,
     'AutoField': _plain(cast('type[TypeEngine[object]]', Integer)),
     'IntegerField': _plain(cast('type[TypeEngine[object]]', Integer)),
-    'PositiveIntegerField': _plain(cast('type[TypeEngine[object]]', Integer)),
+    # wide enough for what an expression over a positive field makes of it, as `Coalesce('n', Value(-1))`; the range of
+    # a column itself is the database's (`_HELD`)
+    'PositiveIntegerField': _plain(cast('type[TypeEngine[object]]', BigInteger)),
     'SmallAutoField': _plain(cast('type[TypeEngine[object]]', SmallInteger)),
     'SmallIntegerField': _plain(cast('type[TypeEngine[object]]', SmallInteger)),
-    'PositiveSmallIntegerField': _plain(cast('type[TypeEngine[object]]', SmallInteger)),
+    'PositiveSmallIntegerField': _plain(cast('type[TypeEngine[object]]', Integer)),
     'BigAutoField': _plain(cast('type[TypeEngine[object]]', BigInteger)),
     'BigIntegerField': _plain(cast('type[TypeEngine[object]]', BigInteger)),
     'PositiveBigIntegerField': _plain(cast('type[TypeEngine[object]]', BigInteger)),
@@ -381,12 +388,14 @@ _TYPES: dict[str, Callable[[Field[object, object]], TypeEngine[object]]] = {
     'UUIDField': _plain(cast('type[TypeEngine[object]]', Uuid)),
 }
 
-#: The types of Django's positive fields where the database holds more in them than their signed type says: SQLite holds
-#: 64 bits in any integer, MySQL and MariaDB an unsigned one
+#: The types of the columns that Django makes of its positive fields. SQLite holds 64 bits in any integer
 _HELD: dict[str, dict[str, TypeEngine[object]]] = {
     'sqlite': {
         'PositiveSmallIntegerField': cast('TypeEngine[object]', BigInteger()),
-        'PositiveIntegerField': cast('TypeEngine[object]', BigInteger()),
+    },
+    'postgresql': {
+        'PositiveSmallIntegerField': cast('TypeEngine[object]', SmallInteger()),
+        'PositiveIntegerField': cast('TypeEngine[object]', Integer()),
     },
     'mysql': {
         'PositiveSmallIntegerField': cast('TypeEngine[object]', mysql.SMALLINT(unsigned=True)),

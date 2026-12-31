@@ -180,7 +180,6 @@ from .cache import drive
 from .cache import lists_of
 from .cache import note_uncached
 from .cache import require_sync_store
-from .cache import since_now
 from .cache import stored_total
 from .columns import Column  # noqa: TC001  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
 from .columns import FullTextSearch  # noqa: TC001  # run time, as Column
@@ -1496,7 +1495,7 @@ class SQLTable:
             return (await waits.execute(statements.total)).scalar_one()
 
         fresh = statements.unfiltered and statements.all_rows
-        total = await stored_total(waits, self._total_cache, since_now(self._total_cache, key), count, fresh=fresh)
+        total = await stored_total(waits, self._total_cache, key, count, fresh=fresh)
         if statements.nearest is not None:
             drawn = await _drawn_keys(waits, statements.nearest)
             return total, len(drawn), drawn

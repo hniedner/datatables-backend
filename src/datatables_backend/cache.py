@@ -19,6 +19,7 @@ import logging
 import threading
 import time
 from typing import Protocol
+from typing import TypeGuard
 from typing import cast
 import uuid
 import weakref
@@ -120,16 +121,18 @@ class TotalCache:
         self._entries: dict[str, tuple[int, float]] = {}
         self._lock: threading.Lock = threading.Lock()
 
-    def since_now(self, key: str) -> str:
-        """``key`` for a total that is counted from now on. After a ``clear`` that total would be the old one, and no
-        request reads it under this key."""
-        return f'{self._cleared} {key}'
-
     def get(self, key: str) -> int | None:
         return _live(self._entries, self._lock, key, self.ttl)
 
     def put(self, key: str, total: int) -> None:
+        self._keep(key, total, None)
+
+    def _keep(self, key: str, total: int, cleared: int | None) -> None:
+        """Keep ``total``, unless ``clear`` was called since it had been called ``cleared`` times: it may be the old one
+        then."""
         with self._lock:
+            if cleared not in {None, self._cleared}:
+                return
             _ = self._entries.pop(key, None)  # a total stored again is the newest, which keeps the dict in age order
             self._entries[key] = (total, time.monotonic())
             if len(self._entries) > self.max_entries:  # one put adds one entry, so one drop is enough
@@ -552,10 +555,10 @@ def _as_total(stored: object) -> int | None:
     return whole if type(whole) is int and whole >= 0 else None
 
 
-def since_now(store: TotalStore | AsyncTotalStore | None, key: str | None) -> str | None:
-    """``key`` as ``store`` keeps a total that is counted from now on (``TotalCache.since_now``): to be asked for before
-    the search or the count that gives the total. A store of the app's does not tell of a ``clear``."""
-    return store.since_now(key) if isinstance(store, TotalCache) and key is not None else key
+def times_cleared(store: TotalStore | AsyncTotalStore | None) -> int | None:
+    """How often ``clear`` was called on a ``TotalCache``, to be asked before the search or the count that gives a total
+    (``keep_total``); None for a store of the app's, which does not tell."""
+    return cast('int', getattr(store, '_cleared', 0)) if isinstance(store, TotalCache) else None
 
 
 async def stored_total(
@@ -566,7 +569,7 @@ async def stored_total(
     *,
     fresh: bool = False,
 ) -> int:
-    """``recordsTotal`` (PRD-C18): the store's under ``key`` (``since_now``), else ``count``'s, which is then stored.
+    """``recordsTotal`` (PRD-C18): the store's under ``key``, else ``count``'s, which is then stored (``keep_total``).
     ``fresh`` counts without reading the store, where the count decides the answer, and stores it too. Without a store
     or a key (a client no weak reference follows) it counts and keeps nothing."""
     if store is None or key is None:
@@ -574,9 +577,28 @@ async def stored_total(
     cached = None if fresh else _as_total(await waits.read_total(store, key))
     if cached is not None:
         return cached
+    cleared = times_cleared(store)
     total = await count()
-    await waits.write_total(store, key, total)
+    await keep_total(waits, store, (key, total), cleared)
     return total
+
+
+async def keep_total(
+    waits: TotalWaits, store: TotalStore | AsyncTotalStore | None, kept: tuple[str | None, int], cleared: int | None
+) -> None:
+    """Store a total under its key, both in ``kept``, unless ``clear`` was called since ``cleared`` was asked for
+    (``times_cleared``)."""
+    key, total = kept
+    if store is None or key is None:
+        return
+    if _keeps_itself(store):
+        store._keep(key, total, cleared)  # pyright: ignore[reportPrivateUsage]  # this module's own
+    elif times_cleared(store) == cleared:  # a class of the app's keeps a total in its own way
+        await waits.write_total(store, key, total)
+
+
+def _keeps_itself(store: TotalStore | AsyncTotalStore) -> TypeGuard[TotalCache]:
+    return isinstance(store, TotalCache) and type(store).put is TotalCache.put
 
 
 def drive[T](flow: Coroutine[object, object, T]) -> T:

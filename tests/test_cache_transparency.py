@@ -317,18 +317,23 @@ def test_a_total_that_comes_after_a_clear_leaves_what_was_kept_since():
     statements: list[str] = []
     event.listen(engine, 'before_cursor_execute', lambda *args: statements.append(args[2]))
 
-    class Late(TotalCache):
-        late = True
+    after: list[bool] = []
 
-        def put(self, key: str, total: int) -> None:
-            if self.late:
-                self.late = False
-                self.clear()
+    class Late:
+        """The cache's lock, which another thread gets first when the old total is to be kept."""
+
+        def __enter__(self) -> None:
+            if statements and not after:
+                after.append(True)
+                cache.clear()
                 session.execute(people.insert(), ROWS[:2])
                 assert total_of() == 2
-            super().put(key, total)
 
-    counted = SQLTable(people, COLUMNS, total_cache=Late(ttl=60))
+        def __exit__(self, *_: object) -> None: ...
+
+    cache = TotalCache(ttl=60)
+    vars(cache)['_lock'] = Late()
+    counted = SQLTable(people, COLUMNS, total_cache=cache)
 
     def total_of() -> int:
         params = request('id', search={'value': 'x'})

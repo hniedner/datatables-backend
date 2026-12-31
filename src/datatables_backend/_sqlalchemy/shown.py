@@ -37,6 +37,8 @@ from .sent import read_by_the_app
 from .stored import variant_on
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from sqlalchemy import ColumnElement
     from sqlalchemy.engine import Dialect
     from sqlalchemy.types import TypeEngine
@@ -80,18 +82,18 @@ class _AsShown(TypeDecorator[str]):
     impl: type[String] = String  # pyright: ignore[reportIncompatibleVariableOverride]
     cache_ok: bool | None = True
 
-    def __init__(self, shown: Shown, whole: bool) -> None:
+    def __init__(self, shown: Shown, numbers: bool) -> None:
         super().__init__()
         self.shown: Shown = shown  # by this name SQLAlchemy finds it for its cache key
-        self.whole: bool = whole
+        self.numbers: bool = numbers
 
     @override
     def process_result_value(self, value: str | None, dialect: Dialect) -> str | None:
         if value is None:
             return None
         text = dict(self.shown).get(value, value)
-        # the numbers of an IntEnum as numbers: a list has them in that order (``kept_list``) and writes the same text
-        return cast('str', cast('object', int(text))) if self.whole and value != text else text
+        # the numbers of an enum as numbers: a list has them in that order (``kept_list``) and writes the same text
+        return cast('str', cast('object', Decimal(text))) if self.numbers and value != text else text
 
 
 def as_shown(column: Expr, dialect: Dialect) -> Expr | None:
@@ -100,8 +102,15 @@ def as_shown(column: Expr, dialect: Dialect) -> Expr | None:
     if shown is None:
         return None
     values = _values_of(cast('Enum', variant_on(column.type, dialect)), dialect).values()
-    # by type: a bool is an int to Python, and is shown as `true`
-    return cast('Expr', type_coerce(column, _AsShown(shown, whole=all(type(value) is int for value in values))))
+    return cast('Expr', type_coerce(column, _AsShown(shown, numbers=_are_numbers(values, shown))))
+
+
+def _are_numbers(values: Iterable[object], shown: Shown) -> bool:
+    """Whether the members are numbers that a list writes as their cells do, which `1.50` is not. By type: a bool is an
+    int to Python, and is shown as `true`."""
+    return all(type(value) in {int, float, Decimal} for value in values) and all(
+        value_text(Decimal(text)) == text for _, text in shown
+    )
 
 
 def shown_condition(

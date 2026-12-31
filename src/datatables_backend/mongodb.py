@@ -97,7 +97,6 @@ from .cache import named_data
 from .cache import note_uncached
 from .cache import require_sync_store
 from .cache import sends_as_written
-from .cache import since_now
 from .cache import stored_total
 from .columns import Column
 from .protocol import ALL_ROWS
@@ -467,7 +466,7 @@ class MongoTable:
             find=self._find(params, request, clauses, ranking),
             within=all_of(limits),
             filtered=request.filtered,
-            key=self._total_key(waits, limits),
+            key=waits.key(self._collection, {'limits': limits}) if self._total_cache is not None else None,
             limits=limits,
             listing=lists,
             counts_asked=counts_asked(params, filtered=request.filtered),
@@ -547,11 +546,6 @@ class MongoTable:
         return DTResponse(
             draw=params.draw, recordsTotal=total, recordsFiltered=filtered, recordsFilteredBounded=bounded, data=data
         )
-
-    def _total_key(self, waits: _Waits, limits: list[Query]) -> str | None:
-        if self._total_cache is None:
-            return None
-        return since_now(self._total_cache, waits.key(self._collection, {'limits': limits}))
 
     async def _counts(self, waits: _Waits, request: _Request) -> tuple[int, int]:
         """``recordsFiltered`` and ``recordsTotal``. A request that filters nothing counts once, and that count is

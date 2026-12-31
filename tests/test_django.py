@@ -3708,8 +3708,11 @@ def test_a_window_over_many_related_rows_is_refused_under_a_default_manager_that
     running = m.Window(m.Sum('tags__id'), **by_book)
     with pytest.raises(SchemaError, match='many-valued relation'):
         django_table(once, [Column('id'), Column('n')], annotations={'n': running})
-    place = m.Window(m.Sum('pages'), partition_by=m.F('pk'))
-    assert django_table(once, [Column('id'), Column('n')], annotations={'n': place})
+    whole = m.Window(m.Count('tags'), partition_by=m.F('pk'))  # one value for all rows of a book
+    table = django_table(once, [Column('id'), Column('n')], annotations={'n': whole})
+    counts = {row.pk: row.n for row in app().Book.objects.annotate(n=m.Count('tags'))}
+    answer = table.fetch_sync(every('id', 'n'), once.objects.all())
+    assert sorted((row['id'], row['n']) for row in answer.data) == sorted(counts.items())
 
 
 #: What each database holds in Django's positive fields, by the largest number of each
@@ -3726,6 +3729,7 @@ def test_numbers_are_read_by_what_the_database_holds_of_their_fields(django_conf
     `FloatField`, a double, is read as a single: `= 0.7` then finds 0.699999988 too, on MySQL and MariaDB."""
     from django.db import connection
     from django.db import models
+    from django.db.models.functions import Coalesce
 
     fields = {
         'small': models.PositiveSmallIntegerField(),
@@ -3741,8 +3745,9 @@ def test_numbers_are_read_by_what_the_database_holds_of_their_fields(django_conf
         largest = dict(zip(fields, HELD[DJANGO_VENDOR], strict=False))
         model.objects.create(**largest, ratio=0.7)
         model.objects.create(small=1, plain=1, big=1, ratio=0.699999988079071)  # what a single holds for 0.7
-        names = ('id', *fields)
-        table = django_table(model, [Column('id'), *map(Column, fields)])
+        names = ('id', *fields, 'or_none')
+        annotations = {'or_none': Coalesce('small', models.Value(-1))}  # of the field's type, and past its range
+        table = django_table(model, [Column(name) for name in names], annotations=annotations)
 
         def found(name: str, condition: str, number: object) -> Any:
             answer = table.fetch_sync(every(*names, **criterion(name, condition, str(number))), model.objects.all())
@@ -3750,6 +3755,7 @@ def test_numbers_are_read_by_what_the_database_holds_of_their_fields(django_conf
 
         for name, number in largest.items():
             assert (found(name, '=', number), found(name, '=', number + 1)) == ([1], 'invalid_number')
+        assert found('or_none', '>=', -1) == [1, 2]
         assert [found('ratio', condition, 0.7) for condition in ('=', '<', '!=')] == [[1], [2], [2]]
     finally:
         with connection.schema_editor() as editor:

@@ -331,6 +331,17 @@ class Code(Enum):
     TEN = '10'
 
 
+class Share(Enum):
+    TEN = Decimal(10)
+    TWO = 2.5
+
+
+def test_an_enum_of_fractions_is_listed_in_the_order_of_numbers(session: Session):
+    """PRD-R8: catches the order of the texts, 10 before 2.5."""
+    table = _held(session, _named(Share), [Share.TWO, Share.TEN])
+    assert _totals(session, table) == [('2.5', 1), ('10', 1)]
+
+
 def test_an_enum_of_texts_is_listed_in_the_order_of_texts(session: Session):
     """PRD-R8: catches texts that happen to be digits put in the order of numbers."""
     table = _held(session, _named(Code), [Code.TWO, Code.TEN])

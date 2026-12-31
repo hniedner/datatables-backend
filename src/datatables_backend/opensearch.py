@@ -161,13 +161,14 @@ from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import drive
 from .cache import exact_json
+from .cache import keep_total
 from .cache import lists_of
 from .cache import named_data
 from .cache import note_uncached
 from .cache import require_sync_store
 from .cache import sends_as_written
-from .cache import since_now
 from .cache import stored_total
+from .cache import times_cleared
 from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
@@ -669,9 +670,9 @@ class SearchTable:
     async def _fetch_counted(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
         """A page the counts decide: the filtered count runs first, and the total's when ``_total`` needs one
         (PRD-C11). Then comes the search they size (``_counted_page``) or, when there is none, its answer."""
-        key = self._total_key(waits, request)
+        cleared = times_cleared(self._total_cache)
         filtered = self._count(await waits.count(index=self._index, body=request.filtered_count))
-        total = await self._total(waits, request, filtered, key)
+        total = await self._total(waits, request, filtered, cleared)
         page = self._counted_page(params, request, total, filtered)
         if isinstance(page, DTResponse):
             return await self._with_lists(page, request, waits)
@@ -683,12 +684,12 @@ class SearchTable:
     async def _fetch_within(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
         """A page within the window: the search first; then a count of its query when the search's total is only a
         lower bound; then the total (``_total``)."""
-        key = self._total_key(waits, request)
+        cleared = times_cleared(self._total_cache)
         answer = await waits.search(index=self._index, body=request.search)
         filtered = self._filtered(answer)
         if lower_bound(answer):
             filtered = self._count(await waits.count(index=self._index, body=request.filtered_count))
-        total = await self._total(waits, request, filtered, key)
+        total = await self._total(waits, request, filtered, cleared)
         if request.by_rank:
             response = self._ranked_page(params, answer, (total, filtered), request)
         else:
@@ -699,8 +700,9 @@ class SearchTable:
         """A query vector's page (PRD-F49, PRD-C21): the draw first, whose hits are the rows kept and their count; then
         the total (``_total``), the page, which finds the draw's ids again under the request's filters, and the lists.
         All rows are refused over the maximum as any others (``_counted_page``)."""
+        cleared = times_cleared(self._total_cache)
         drawn = await self._drawn(waits, nearest.draw)
-        total = await self._total(waits, request, len(drawn), self._total_key(waits, request))
+        total = await self._total(waits, request, len(drawn), cleared)
         maximum = min(params.max_length, self._max_result_window)
         response = too_many_rows(params, total, len(drawn), maximum)
         if response is None:
@@ -1099,20 +1101,20 @@ class SearchTable:
         # answer a bare number
         return int(total['value'] if isinstance(total, Mapping) else total)
 
-    async def _total(self, waits: _Waits, request: _Request, filtered: int, key: str | None) -> int:
+    async def _total(self, waits: _Waits, request: _Request, filtered: int, cleared: int | None) -> int:
         """``recordsTotal``: ``filtered`` when the request filters nothing, else the store's, else a count of the
         limits. Every total not read from the store is written to it: the page's on each request that filters
-        nothing, and a count's, under ``key`` (``_total_key``)."""
+        nothing, and a count's; not after a ``clear`` since ``cleared``."""
         body = request.count
+        key = self._key(waits, request.key) if self._total_cache is not None else None
+        if body is None:
+            await keep_total(waits, self._total_cache, (key, filtered), cleared)
+            return filtered
 
         async def count() -> int:
-            return filtered if body is None else self._count(await waits.count(index=self._index, body=body))
+            return self._count(await waits.count(index=self._index, body=body))
 
-        return await stored_total(waits, self._total_cache, key, count, fresh=body is None)
-
-    def _total_key(self, waits: _Waits, request: _Request) -> str | None:
-        """The key of the total that the request reads from now on, or None where no cache keeps it."""
-        return since_now(self._total_cache, self._key(waits, request.key)) if self._total_cache is not None else None
+        return await stored_total(waits, self._total_cache, key, count)
 
     def _key(self, waits: _Waits, sent: str | None, facts: str = '') -> str | None:
         """The cache key of what is ``sent`` (its exact JSON), whose documents (the app's ``cache_namespace``) and

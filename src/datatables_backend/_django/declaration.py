@@ -922,14 +922,23 @@ def repeats_rows(query: DjangoQuery) -> bool:
 def reads_across(query: DjangoQuery, expression: object) -> bool:
     """Whether ``expression`` reads, outside an aggregate, a column of a table that ``query`` reaches over a many-valued
     relation: the column's table, or one on the way to it, is joined over one. A subquery reads one by ``OuterRef``. An
-    aggregate that a window is over makes no one row of those it reads."""
+    aggregate with a window that runs over an order gives each row it reads a value of its own."""
     if isinstance(expression, Aggregate):
         return False
-    read = _read_by(expression)
-    if isinstance(expression, Window):
-        computed, *beside = read
-        read = [*_read_by(computed), *beside]
-    return _column_across(query, expression) or any(reads_across(query, source) for source in read)
+    return _column_across(query, expression) or any(reads_across(query, source) for source in _read_apart(expression))
+
+
+def _read_apart(expression: object) -> Iterable[object]:
+    """``_read_by``, and of a window that runs over an order what its aggregate is made of, not the aggregate."""
+    if not isinstance(expression, Window) or not _runs(expression):
+        return _read_by(expression)
+    computed, *beside = _read_by(expression)
+    return [*_read_by(computed), *beside]
+
+
+def _runs(window: object) -> bool:
+    """Whether a window computes over an order or a frame, and so not one value for its whole partition."""
+    return any(getattr(window, named, None) is not None for named in ('order_by', 'frame'))
 
 
 def _read_by(expression: object) -> Iterable[object]:
