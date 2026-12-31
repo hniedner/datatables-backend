@@ -63,6 +63,9 @@ A form that is posted as `multipart/form-data` fails in this view with Django's 
 middleware has read it before. DataTables posts `application/x-www-form-urlencoded`, which works; keep that for a request
 of your own.
 
+`json.loads` keeps the last value of a key that a JSON body holds twice, where the FastAPI dependency answers 422.
+DataTables never sends one.
+
 Install the extra (`pip install 'datatables-backend[django]'`, Django 5.2 or later), route the view in `urls.py` as any other, for
 example `path('users/table', users_table_view)`, and point a DataTable at it as the
 [README's quickstart](../README.md#quickstart) does.
@@ -186,8 +189,8 @@ mistake in its declaration, and when a request is answered for one in the QueryS
     minor release refuses it;
   - a field type the table has no SQL type for (`DurationField`, `BinaryField`): annotate it with a `Cast`;
   - an annotation across a many-valued relation that does not aggregate it (`F('tags__name')`, also inside an
-    expression or beside an aggregate), which repeats rows even with `.distinct()`: aggregate it (`Count`, `ArrayAgg`,
-    `StringAgg`) or select one value with a `Subquery`;
+    expression or beside an aggregate), which repeats rows even with `.distinct()`: aggregate it (`Count`, `Max`,
+    `StringAgg`, but no `ArrayAgg`, whose list is no type the table reads) or select one value with a `Subquery`;
   - an `AsyncTotalStore` (`TypeError`).
 - When a request is answered:
   - an argument that is no QuerySet (`TypeError`), or a QuerySet of another model;
@@ -223,7 +226,9 @@ no search or sort: shape it in `RowHooks`, or leave it out. If the stored key ma
   third-party ones are refused.
 - **Values as the database holds them.** Rows skip Django's converters (`from_db_value`), which is why such fields are
   refused. On SQLite, MySQL and MariaDB a datetime comes back naive, in UTC, as `SQLTable` gives it, where the ORM
-  gives it aware; on PostgreSQL it is aware when `USE_TZ` is true.
+  gives it aware; on PostgreSQL it is aware when `USE_TZ` is true. A database with a `TIME_ZONE` of its own in
+  `DATABASES` is another matter on SQLite, MySQL and MariaDB: Django stores the times of that zone there, so the table
+  shows them and reads a searched day in that zone, not in UTC.
 - **A QuerySet with an `order_by()` over a many-valued relation** is refused, as one that repeats rows, once Django has run it or written its SQL (`list(rows)`, `str(rows.query)`): pass `rows.order_by()`, as the request orders the rows.
 - **The primary key breaks ties.** Every order ends on the model's primary key, or on `unique_key`. A model whose
   primary key is not unique in its rows (over a view) needs `managed = False` in its `Meta` and a `unique_key` that

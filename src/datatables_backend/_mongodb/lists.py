@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from bson import Decimal128
 
 from .._plan import without_trailing_zeros
+from .query import INT64
 from .query import Query
 from .query import all_of
 from .query import empty_clause
@@ -29,8 +30,9 @@ _LISTED_TYPES: dict[ColumnType, str | list[str]] = {
 def _many_list_pipeline(column: Column, clauses: Sequence[Query], max_options: int) -> list[Query]:
     """The ``aggregate`` of the list of a column of several values (#493): each document under ``clauses`` gives its
     distinct elements of the column's type that are not empty, a scalar being one element, so an entry counts the
-    documents its selection finds; a double is read as the decimal its text names (``$toString`` writes its shortest
-    round-trip text, as ``list_value`` reads it), so it is one element with an int or a Decimal128 of that value; a
+    documents its selection finds; a double is read as ``list_value`` reads it, a whole one within int64 in every digit
+    and any other as the decimal its text names (``$toString`` writes its shortest round-trip text),
+    so it is one element with an int or a Decimal128 of that value; a
     document with no element that is not empty is the one empty group (PRD-D24), and one whose only elements are of
     another type is in no group; and at most ``group_limit`` groups."""
     path = f'${column.source}'
@@ -41,7 +43,10 @@ def _many_list_pipeline(column: Column, clauses: Sequence[Query], max_options: i
     typed = {'$in': [{'$type': '$$this'}, types if isinstance(types, list) else [types]]}
     listed: object = {'$filter': {'input': elements, 'cond': {'$and': [typed, filled]}}}
     if kind == 'number':
-        as_decimal = {'$toDecimal': {'$toString': '$$this'}}
+        as_text: Query = {'$toDecimal': {'$toString': '$$this'}}
+        in_range = [{'$gte': ['$$this', float(INT64[0])]}, {'$lt': ['$$this', -float(INT64[0])]}]
+        whole = {'$and': [*in_range, {'$eq': ['$$this', {'$trunc': '$$this'}]}]}
+        as_decimal = {'$cond': [whole, {'$toLong': '$$this'}, as_text]}
         listed = {
             '$map': {'input': listed, 'in': {'$cond': [{'$eq': [{'$type': '$$this'}, 'double']}, as_decimal, '$$this']}}
         }
@@ -77,6 +82,13 @@ def list_pipeline(column: Column, clauses: Sequence[Query], max_options: int) ->
     return [{'$match': match}, {'$group': group}, {'$limit': group_limit(column, max_options)}]
 
 
+def named_as(names: list[str]) -> Query:
+    """The stage that gives each group the one of ``names`` that the collection's collation takes for equal, if any."""
+    among: Query = {'$literal': names}
+    found: Query = {'$cond': [{'$gte': ['$$at', 0]}, {'$arrayElemAt': [among, '$$at']}, '$_id']}
+    return {'$set': {'_id': {'$let': {'vars': {'at': {'$indexOfArray': [among, '$_id']}}, 'in': found}}}}
+
+
 def group_limit(column: Column, max_options: int) -> int:
     """The most groups a list is read with: one more than a full list can hold, so that a list over the cap is told
     from a full one, the empty group included. A number's text may be held by three groups (an int, a double and a
@@ -90,6 +102,13 @@ def group_limit(column: Column, max_options: int) -> int:
 _NAN = Decimal('NaN')
 
 
+def _decimal_of(value: float) -> Decimal:
+    """``value`` as its option names it: a whole number within int64, which is sent back and compared exactly
+    (``_number_equals``), in every digit, and any other by its shortest text."""
+    whole = value.is_integer() and INT64[0] <= value <= INT64[1]
+    return Decimal(int(value)) if whole else Decimal(repr(value))
+
+
 def list_value(value: object) -> object:
     """A grouped value as the list holds it: a double or a Decimal128 as the decimal its text names, an int as it is
     (which equals that decimal and hashes as it does), so an int 1, a double 1.0 and a Decimal128 ``1`` are one entry,
@@ -97,7 +116,7 @@ def list_value(value: object) -> object:
     as ``NaN``, ``Infinity`` and ``-Infinity`` (PRD-R8). Any other value as it is."""
     match value:
         case float():
-            number = Decimal(repr(value))
+            number = _decimal_of(value)
         case Decimal128():
             number = value.to_decimal()
         case _:

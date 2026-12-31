@@ -54,6 +54,7 @@ from ._mongodb.limits import filter_limit
 from ._mongodb.lists import group_limit
 from ._mongodb.lists import list_pipeline
 from ._mongodb.lists import list_value
+from ._mongodb.lists import named_as
 from ._mongodb.query import Query
 from ._mongodb.query import all_of
 from ._mongodb.query import clause_of
@@ -594,7 +595,12 @@ class MongoTable:
         if clauses == limits and self._options_cache is None:
             return kept
         pipeline = list_pipeline(column, clauses, self._max_options)
-        return await self._aggregated(column, pipeline, waits, natural=not clauses)
+        counted = await self._aggregated(column, pipeline, waits, natural=not clauses)
+        names = _names_of(kept)
+        if type_of(column) != 'string' or _names_of(counted) <= names:
+            return counted
+        # a collation that ignores case names a group by any of its spellings: MongoDB finds the list's
+        return await self._aggregated(column, [*pipeline, named_as(sorted(names))], waits, natural=not clauses)
 
     async def _read(self, columns: Sequence[Column], limits: list[Query], waits: _Waits) -> dict[str, KeptList]:
         """Each column's list under the ``limits``, by its name (``_list_of``)."""
@@ -608,6 +614,7 @@ class MongoTable:
         key = None if cache is None else waits.list_key(self._collection, pipeline)
         if cache is None or key is None:
             return await self._aggregated(column, pipeline, waits, natural=not limits)
+        key = lists_of(cache).since_now(key)
         found = lists_of(cache).get(key)
         if found is None:
             found = await self._aggregated(column, pipeline, waits, natural=not limits)
@@ -633,6 +640,11 @@ class MongoTable:
 
     def _row(self, document: Mapping[str, object]) -> dict[str, object]:
         return {column.name: _cell(column, value_at(document, column.source)) for column in self._columns}
+
+
+def _names_of(listed: KeptList) -> set[str]:
+    """The values of a list, without its empty entry."""
+    return {value for value, _ in listed.entries or () if value is not None}
 
 
 # -- a ranked list of keys (PRD-F48, PRD-O9) ---

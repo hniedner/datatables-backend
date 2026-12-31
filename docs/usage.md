@@ -139,8 +139,9 @@ users = SQLTable(users_table, columns, total_cache=cache)
 ```
 
 - A total can be up to `ttl` seconds old: nothing outside the process tells the cache about a write. Call
-  `cache.clear()` after a write that must show at once. A request that is counting at that moment can still store the
-  old total afterwards; it ends with the `ttl`, or with the next `clear()`. An option list does the same.
+  `cache.clear()` after a write that must show at once. A request that is counting at that moment
+  keeps nothing of what it read before, and an option list is dropped in the same way. A store of your own must see to
+  that itself: the library hands it each total as it was counted.
 - A request inside a transaction counts what that transaction sees. If it rolls back, its total and its option lists stay in the cache until the `ttl` ends: read tables outside a
   transaction that writes, or give such a view no cache.
 - When a request filters nothing beyond the base filter and the scope, its filtered count is its total (PRD-C8). On
@@ -379,7 +380,9 @@ These names serve code that sits beside a table, not inside `fetch`:
 - `SyncSource` and `AsyncSource` (`datatables_backend.sqlalchemy`), and `SearchClient`, `AsyncSearchClient`,
   `MappingClient` and `AsyncMappingClient` (`datatables_backend.opensearch`, and the same in
   `datatables_backend.elasticsearch`) are the handles `fetch_sync`, `fetch` and `check_mapping[_sync]` take, for an
-  app that types a wrapper or a test fake around them. `MongoTable` takes PyMongo's own `Database` and
+  app that types a wrapper or a test fake around them. A wrapper around an Elasticsearch client must be a subclass of
+  the client's class: any other is taken for an OpenSearch client, whose query for a search by meaning is another one,
+  which Elasticsearch refuses. `MongoTable` takes PyMongo's own `Database` and
   `AsyncDatabase`.
 
 - `datatables_backend.MAX_PAGE_LENGTH` is the default `max_length` of `parse_request` (1000), for a route of your own
@@ -522,6 +525,9 @@ people = MongoTable('people', [Column('name'), Column('tags', many=True)])
   number of documents; the empty entry is the documents with no element that is not empty. An array in a column not declared so is
   not supported.
 
+**Dates that Python cannot hold.** A document with a date after the year 9999 fails the page with PyMongo's `InvalidBSON`
+unless the client is made with `datetime_conversion='DATETIME_AUTO'`; the cell then holds the date as Extended JSON.
+
 Source: `datatables_backend/mongodb.py`; PRD-M1, PRD-D24 and their tests.
 
 ## How an OpenSearch string column is mapped
@@ -530,6 +536,9 @@ Source: `datatables_backend/mongodb.py`; PRD-M1, PRD-D24 and their tests.
 the default, means the column does not say, and a string column is then read as `text+keyword`, which is what dynamic
 mapping makes of a string. A `text` other than `None` on a column that is not a string column (a number, date or boolean
 column) raises `SchemaError` when the table is built: nothing would read it.
+
+A column may read a field in a list of objects, such as `authors.name`. A filter finds a document by any of the names, and
+the cell is the list of them.
 
 Source: the docstring of `IndexColumn`; PRD-D23 and its tests.
 
@@ -2461,6 +2470,11 @@ def request_data(body: bytes, query_string: str) -> dict[str, Any] | list[tuple[
   message, its event, the parameter it names and the request's `draw` in `{"detail": {...}}`.
 - Put nothing else of the request into the 422: its message names at most a parameter, never a value. The 32,768-field
   limit is the adapter's: PRD-P22's values, of which each field holds at least one.
+- `json.loads` keeps the last value of a key that a JSON body holds twice, where the adapter answers 422. DataTables
+  never sends one.
+- Neither this function nor `parse_request` limits the size of the body, which your framework has read by then: set its
+  own limit (the adapter's is 2 MiB). `parse_request` refuses more than 1,024 columns or 32,768 values. A `DTParams`
+  that FastAPI or your own code validates without it has no such limit.
 - `request_data` reads a URL-encoded form, which is what DataTables posts. A `multipart/form-data` body is not:
   pass the framework's parsed form to `parse_request` instead, which reads anything with a `getlist` method or a list
   of key-value pairs.
@@ -2740,6 +2754,7 @@ new DataTable('#tickets', {
   serverSide: true,
   ajax: { url: '/tickets/table', type: 'POST' },
   layout: { top1: 'searchPanes' },
+  searchPanes: { columns: [2, 3] }, // the columns that have a list, and no pane for any other
   columns: [{ data: 'id' }, { data: 'title' }, { data: 'status' }, { data: 'priority' }],
   columnDefs: [
     { searchPanes: { show: true }, targets: [2, 3] },
@@ -2757,6 +2772,11 @@ new DataTable('#tickets', {
   column. Without `show: true` (or a `threshold`) SearchPanes hides a pane whose column has many distinct values for
   the table's size. The same `options=True` also puts the column's list in `columnControl` on every answer, for
   ColumnControl's `searchList` ([ColumnControl list options from the data](#columncontrol-list-options-from-the-data)).
+- **A saved state.** With `stateSave: true` the choices in the panes are back after a reload, and the first request sends
+  them. Name the columns with a list in `searchPanes.columns`, as above: without it SearchPanes makes a pane for every
+  column and hides those without a list, but after a reload it shows them, each empty ("No data available in table").
+  RUN on 2026-12-30 in Chromium, with DataTables 3.1.8 and SearchPanes 3.0.1, and with DataTables 2.3.8 and SearchPanes
+  2.3.5.
 - **A request and its answer.** With `open` selected in the status pane, the form body SearchPanes adds to the
   request is:
 
@@ -2848,7 +2868,7 @@ new DataTable('#tickets', {
   default form, or use DataTables 3's `submitAs: 'json'`.
 
 A list of your own, for a column you do not declare `options=True`, goes into the dumped answer, beside the library's
-lists when it sends some:
+lists when it sends some. Its column must be in the page's `searchPanes.columns` too, or it gets no pane:
 
 ```python
 answer = (await tickets.fetch(params, session)).to_dict()

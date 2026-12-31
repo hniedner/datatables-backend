@@ -875,3 +875,65 @@ def test_the_documented_json_request_is_typed_inside_and_cuts_only_the_nested_gr
     assert schema['properties']['draw']['maximum'] == schema['properties']['length']['maximum']
     assert not keys(DOCUMENT) & {'ge', 'gt', 'le', 'lt'}
     assert '$defs' not in keys(DOCUMENT)  # every definition is written in place, so none is left over
+
+
+@pytest.mark.parametrize('multipart', [False, True], ids=['urlencoded', 'multipart'])
+def test_a_form_that_another_part_of_the_app_read_first_is_still_read(multipart: bool):
+    """PRD-A9: a dependency of the app's, as one that checks a CSRF token, may read the form before the table's. Breaks
+    when the body is asked for again, which is used up: the route fails."""
+    own = FastAPI()
+
+    async def checked(request: Request) -> None:
+        assert 'csrf' in await request.form()
+
+    @own.post('/table', dependencies=[Depends(checked)])
+    def answer(params: DataTablesParams) -> dict[str, Any]:
+        return {'length': params.length, 'columns': [column.key for column in params.columns]}
+
+    sent = {'csrf': 'x', 'length': '20', 'columns[0][data]': 'team'}
+    files: dict[str, Any] = {'files': [(key, (None, value)) for key, value in sent.items()]} if multipart else {}
+    response = TestClient(own).post('/table', **(files or {'data': sent}))
+    assert (response.status_code, response.json()) == (200, {'length': 20, 'columns': ['team']})
+
+
+def test_a_json_body_is_read_after_a_form_was_asked_for():
+    """PRD-A9: of a JSON body Starlette makes an empty form and leaves the body unread. Breaks when that empty form is
+    taken for the request: its columns are lost."""
+    own = FastAPI()
+
+    async def asked(request: Request) -> None:
+        await request.form()
+
+    @own.post('/table', dependencies=[Depends(asked)])
+    def answer(params: DataTablesParams) -> int:
+        return len(params.columns)
+
+    assert TestClient(own).post('/table', json={'columns': [{'data': 'name'}]}).json() == 1
+
+
+@pytest.mark.parametrize(
+    ('sent', 'answered'),
+    [
+        (b'{"columns": [{"data": "name"}]}', (200, ['name'])),
+        (b'columns[0][data]=na%C3%AFve', (200, ['na\u00efve'])),
+        ('columns[0][data]=na\u00efve'.encode(), (200, ['na\u00efve'])),
+    ],
+    ids=['json', 'escaped', 'raw utf-8'],
+)
+def test_a_body_that_was_read_before_its_form_is_read_as_any_other(sent: bytes, answered: tuple[int, Any]):
+    """PRD-A9: DataTables sends JSON under a form's Content-Type (`submitAs: 'json'`), and a dependency that logs the body
+    may read its form too. Breaks when Starlette's form is taken where the body itself is still there."""
+    own = FastAPI()
+
+    async def logged(request: Request) -> None:
+        await request.body()
+        await request.form()
+
+    @own.post('/table', dependencies=[Depends(logged)])
+    def answer(params: DataTablesParams) -> list[str]:
+        return [column.key for column in params.columns]
+
+    response = TestClient(own).post(
+        '/table', content=sent, headers={'content-type': 'application/x-www-form-urlencoded'}
+    )
+    assert (response.status_code, response.json() if response.status_code == 200 else None) == answered

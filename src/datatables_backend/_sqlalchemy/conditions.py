@@ -14,10 +14,12 @@ from decimal import Decimal
 import ipaddress
 import math
 import re
+import struct
 from typing import TYPE_CHECKING
 from typing import assert_never
 from typing import cast
 from typing import override
+import unicodedata
 import uuid
 
 from sqlalchemy import Boolean
@@ -30,6 +32,7 @@ from sqlalchemy import Interval
 from sqlalchemy import Numeric
 from sqlalchemy import String
 from sqlalchemy import Time
+from sqlalchemy import Unicode
 from sqlalchemy import Uuid
 from sqlalchemy import and_
 from sqlalchemy import cast as sql_cast
@@ -185,22 +188,44 @@ def _values_condition(node: AnyEquals | AnyOneOf, column: Expr, dialect: Dialect
 def _contains_condition(node: Contains, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     pattern = f'%{_escape_like(node.value, dialect)}%'
     sql_type = _day_type(column, dialect)
-    if isinstance(sql_type, Date | DateTime):
-        return day_text(utc(column) if _aware(sql_type) else column).ilike(pattern, escape='\\')
-    return _text(column).ilike(pattern, escape='\\')
+    whole = _like(_text(column), pattern, dialect)
+    if not isinstance(sql_type, Date | DateTime):
+        return whole
+    aware = _aware(sql_type)
+    day = _like(day_text(utc(column) if aware else column), pattern, dialect)
+    if node.column.type != 'string':
+        return day
+    # SearchBuilder's `contains` reads the whole text, which begins with the day; with a zone maybe not the day in UTC
+    return or_(day, whole) if aware else whole
+
+
+def _like(text: ColumnElement[str], pattern: str, dialect: Dialect) -> ColumnElement[bool]:
+    """``text`` is like ``pattern`` in any case. SQL Server's older collations, the default one too, take an emoji for
+    no character at all, so every text holds it: such a pattern is compared by code points, in ``NVARCHAR``, as a
+    ``VARCHAR`` would lose the emoji under another collation."""
+    if dialect.name == 'mssql' and any(map(_is_a_sign, pattern)):
+        text = sql_cast(text, Unicode()).collate('Latin1_General_100_BIN2')
+    return text.ilike(pattern, escape='\\')
+
+
+def _is_a_sign(char: str) -> bool:
+    """Whether ``char`` is past U+FFFF, or a sign as the older emoji are, but none of Latin-1, as °."""
+    return char > '\uffff' or (char > '\u2000' and unicodedata.category(char) == 'So')
 
 
 def _part_condition(node: Part, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     escaped = _escape_like(node.value, dialect)
     pattern = {'any': f'%{escaped}%', 'start': f'{escaped}%', 'end': f'%{escaped}'}[node.where]
-    return _text(column).ilike(pattern, escape='\\')
+    return _like(_text(column), pattern, dialect)
 
 
 def _equals_condition(node: AnyEquals, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     if node.type == 'number':
         if _left_out(column, node.value, node.column, dialect):
             return false()
-        return column == _number(column, node.value, node.column, dialect, listed=False)
+        number = _number(column, node.value, node.column, dialect, listed=False)
+        single = _in_single(column, number, dialect)
+        return column == number if single is None else column.in_([number, single])
     if node.type == 'boolean':
         return column == _boolean(column, node.value)
     return _text_equals(node, column, dialect)
@@ -212,7 +237,7 @@ def _text_equals(node: TextEquals, column: Expr, dialect: Dialect) -> ColumnElem
     if _folds(node.column, column):
         return _lower(column) == func.lower(node.value)
     compared, sent = _sent(node.column, column, (node.value,), dialect, listed=False)
-    return compared == sent[0] if sent else false()
+    return compared.in_(sent) if len(sent) > 1 else compared == sent[0] if sent else false()
 
 
 def _list_condition(node: AnyOneOf, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
@@ -221,7 +246,7 @@ def _list_condition(node: AnyOneOf, column: Expr, dialect: Dialect) -> ColumnEle
     parts = _listed(node, column, dialect) if node.values else []
     if node.empty:
         parts.append(empty_condition(column, node.type, dialect))
-    return or_(*parts)
+    return or_(false(), *parts)
 
 
 def _listed(node: AnyOneOf, column: Expr, dialect: Dialect) -> list[ColumnElement[bool]]:
@@ -244,6 +269,7 @@ def _range_condition(node: Range | Days, column: Expr, dialect: Dialect) -> Colu
                 column,
                 replace(node, lower=lower, upper=upper).comparisons(),
                 lambda value: _number(column, value, node.column, dialect, listed=several),
+                dialect,
             )
         case Days():
             return _days(column, node.start, node.end, node.column, dialect)
@@ -339,6 +365,41 @@ def _exact_number(column: Expr, value: int | Decimal, needed: str, declared: Col
     if dialect.name == 'duckdb' and not isinstance(column.type, TypeDecorator):  # a decorator converts what it gets
         return _duckdb_decimal(column, value, needed, declared)
     return _decimal(column, value, needed, declared, dialect)
+
+
+def _in_single(column: Expr, number: _Compared, dialect: Dialect) -> float | None:
+    """What a column of single precision stores for ``number`` and shows as it, as 0.699999988 for 0.7; None where that
+    is the number itself, or the column is of another type. Both are compared: a model may say single where the
+    database holds double."""
+    if not isinstance(number, float) or not _is_single(column.type, dialect):
+        return None
+    try:
+        single: float = struct.unpack('f', struct.pack('f', number))[0]
+    except OverflowError:  # no such column holds it
+        return None
+    return None if single in {number, 0.0} else single  # a number too small for the column is not its 0
+
+
+#: What each database calls a type of single precision; ``FLOAT(p)`` is one up to 24 bits on all of them
+_SINGLES = {
+    'postgresql': {'REAL'},
+    'mssql': {'REAL'},
+    'mysql': {'FLOAT'},
+    'mariadb': {'FLOAT'},
+    'duckdb': {'FLOAT', 'REAL'},
+}
+_OF_BITS = re.compile(r'FLOAT\(([0-9]+)(?:, ?[0-9]+)?\)')
+
+
+def _is_single(kind: TypeEngine[object], dialect: Dialect) -> bool:
+    if dialect.name not in _SINGLES or not isinstance(kind, Float):
+        return False
+    name = kind.compile(dialect=dialect).upper()
+    bits = _OF_BITS.match(name)
+    return name.split(' ')[0] in _SINGLES[dialect.name] or (bits is not None and int(bits[1]) <= _SINGLE_BITS)
+
+
+_SINGLE_BITS = 24
 
 
 def _in_64_bits(value: object) -> bool:
@@ -529,11 +590,23 @@ def _holds_empty_text(stored: TypeEngine[object], declared: ColumnType) -> bool:
 
 
 def _between(
-    column: Expr, comparisons: Sequence[tuple[Comparison, int | Decimal]], value: Callable[[int | Decimal], _Compared]
+    column: Expr,
+    comparisons: Sequence[tuple[Comparison, int | Decimal]],
+    value: Callable[[int | Decimal], _Compared],
+    dialect: Dialect,
 ) -> ColumnElement[bool]:
     """The column lies between the bounds, each compared as it says (``Range.comparisons``); one of them may be open.
     ``value`` gives a bound's value as the column compares it."""
-    return _all_of(column, [_COMPARED[comparison](column, value(bound)) for comparison, bound in comparisons])
+    return _all_of(column, [_end(comparison, column, value(bound), dialect) for comparison, bound in comparisons])
+
+
+def _end(comparison: Comparison, column: Expr, bound: _Compared, dialect: Dialect) -> ColumnElement[bool]:
+    """One end of a range. The number that a single-precision column stores for ``bound`` is that bound
+    (``_in_single``), whichever side of it it lies on."""
+    single, beyond = _in_single(column, bound, dialect), _COMPARED[comparison](column, bound)
+    if single is None:
+        return beyond
+    return or_(beyond, column == single) if comparison in {'gte', 'lte'} else and_(beyond, column != single)
 
 
 #: Each end's comparison as SQLAlchemy writes it
@@ -614,10 +687,20 @@ def _as_sent(declared: Column, column: Expr, dialect: Dialect) -> tuple[Expr, Co
     if declared.search_value is not None:
         return column, None
     sql_type: TypeEngine[object] = column.type
-    labels = _postgresql_labels(sql_type, dialect)
-    if labels is None and not _takes_text(sql_type):
-        return cast('Expr', _text(column)), None
-    return column, labels
+    labels = _known_labels(sql_type, dialect)
+    return (column if labels is not None else _beside_text(column)), labels
+
+
+def _beside_text(column: Expr) -> Expr:
+    """``column`` as any text is compared with it (``_as_sent``)."""
+    if not _takes_text(column.type):
+        return cast('Expr', _text(column))
+    return type_coerce(column, String()) if _is_strict(column.type) else column
+
+
+def _is_strict(sql_type: TypeEngine[object]) -> bool:
+    """Whether the type is an ``Enum`` that raises for a text that is none of its members."""
+    return isinstance(sql_type, Enum) and bool(getattr(sql_type, 'validate_strings', False))
 
 
 class _Converted(Container[object]):
@@ -632,20 +715,22 @@ class _Converted(Container[object]):
     def __contains__(self, value: object) -> bool:
         try:
             return bound_by_the_app(self._kind, value, self._dialect) in self._labels
+        except LookupError:  # what a strict ``Enum`` says of a text that is none of its members
+            return not _is_strict(stored_on(self._kind, self._dialect))
         except Exception:  # what the app's own refuses is told by ``_typed``
             return True
 
 
-def _postgresql_labels(sql_type: TypeEngine[object], dialect: Dialect) -> Container[object] | None:
-    """The only values a PostgreSQL column of the type ``sql_type`` can match, as ``_as_sent`` says: an ``INET``'s or a
-    ``CIDR``'s addresses, a native enum's labels, also where a ``TypeDecorator`` stores one; None for any, and on any
-    other database."""
-    if dialect.name != 'postgresql':
-        return None
-    labels = _labels_of(stored_on(sql_type, dialect))
-    if labels is None or not isinstance(sql_type, TypeDecorator):
+def _known_labels(sql_type: TypeEngine[object], dialect: Dialect) -> Container[object] | None:
+    """The only values a column of the type ``sql_type`` can match, or None for any, as ``_as_sent`` says: on PostgreSQL
+    an ``INET``'s or a ``CIDR``'s addresses and a native enum's labels, also where a ``TypeDecorator`` stores one; on
+    any database the members of a strict ``Enum`` that a ``TypeDecorator`` stores."""
+    stored = stored_on(sql_type, dialect)
+    labels = _labels_of(stored) if dialect.name == 'postgresql' else None
+    if not isinstance(sql_type, TypeDecorator):
         return labels
-    return _Converted(labels, sql_type, dialect)
+    labels = cast('Enum', stored).enums if _is_strict(stored) else labels
+    return None if labels is None else _Converted(labels, sql_type, dialect)
 
 
 def _labels_of(sql_type: TypeEngine[object]) -> Container[object] | None:
@@ -782,7 +867,13 @@ def _numbers_in(node: NumberOneOf, column: Expr, dialect: Dialect) -> ColumnElem
         for value in node.values
         if not _left_out(column, value, node.column, dialect)
     ]
-    return column.in_([typed_number(column, value) for value in held]) if held else false()
+    return _is_one_of(column, held, dialect) if held else false()
+
+
+def _is_one_of(column: Expr, numbers: Sequence[_Compared], dialect: Dialect) -> ColumnElement[bool]:
+    singles = [_in_single(column, number, dialect) for number in numbers]
+    sent = [*numbers, *(single for single in singles if single is not None)]
+    return column.in_([typed_number(column, value) for value in sent])
 
 
 def typed_number(column: Expr, value: object) -> object:
@@ -807,10 +898,22 @@ def _sent(
     """What a string column's exact match compares (``_as_sent``), and the values it sends, as the column takes them
     (``_typed``): those of ``values`` that can match."""
     compared, labels = _as_sent(declared, column, dialect)
-    values = values if declared.search_value is not None else values_for(column.type, values, dialect)
-    return compared, [
-        _typed(declared, column, value, dialect, listed=listed) for value in values if labels is None or value in labels
-    ]
+    if declared.search_value is not None:
+        return compared, list(values)
+    held = values_for(column.type, values, dialect)
+    held = held if labels is None else filter(labels.__contains__, held)
+    typed = [_typed(declared, column, value, dialect, listed=listed) for value in held]
+    return compared, [*typed, *map(_in_capitals, typed)] if _keeps_case(column.type, dialect) else typed
+
+
+def _in_capitals(value: object) -> str:
+    return str(value).upper()
+
+
+def _keeps_case(kind: TypeEngine[object], dialect: Dialect) -> bool:
+    """Whether a ``Uuid`` is stored as a text in the case that the app wrote it in, which its cell does not show: one of
+    texts (``as_uuid=False``), where the database has no such type and compares letters by their case."""
+    return isinstance(kind, Uuid) and not kind.as_uuid and dialect.name in {'sqlite', 'oracle'}
 
 
 def _typed(declared: Column, column: Expr, value: object, dialect: Dialect, *, listed: bool) -> object:

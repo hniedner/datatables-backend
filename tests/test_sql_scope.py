@@ -4992,7 +4992,7 @@ def test_a_limit_that_may_ask_who_the_user_is_is_told_by_its_parts(limit: Any, t
     [
         (people, 'people'),
         (select(people).subquery(), 'a subquery of people'),
-        (select(people).subquery('mine'), 'mine'),
+        (select(people).subquery('mine'), 'mine, a subquery of people'),  # an app may give several one name
         (people.alias('Staff'), 'Staff'),  # a name that sorts before the words for a source without one
     ],
 )

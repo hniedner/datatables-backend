@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
+from copy import copy
 import inspect
 import logging
 from typing import TYPE_CHECKING
+from typing import Protocol
 from typing import cast
 
 from django.core.exceptions import EmptyResultSet
@@ -20,6 +22,7 @@ from django.db.models import CompositePrimaryKey
 from django.db.models import Expression
 from django.db.models import F
 from django.db.models import Field
+from django.db.models import FilteredRelation
 from django.db.models import ForeignObject
 from django.db.models import ForeignObjectRel
 from django.db.models import Func
@@ -160,13 +163,62 @@ def annotated_fields(model: type[Model], annotations: Mapping[str, Expression]) 
     """
     if not annotations:
         return {}
+    _refuse_a_relation(annotations)
     try:
         query = cast('DjangoQuery', cast('object', model._default_manager.annotate(**annotations).query))
-        fields = {name: cast('Selected', query.annotations[name]).output_field for name in annotations}
+        fields = {name: _field_read(query, cast('Selected', query.annotations[name])) for name in annotations}
     except (FieldError, ValueError) as found:  # ValueError: a name that is a field's
         raise SchemaError(f'The annotations cannot be selected: {found}') from None
     _check_annotations_repeat(query, annotations)
     return fields
+
+
+def _field_read(query: DjangoQuery, selected: Selected) -> Field[object, object]:
+    """The output field of an annotation. Of what reads another row's key, as ``F('parent__pk')`` or a ``Max``, that is
+    a primary key too, though no key of the row."""
+    field = selected.output_field
+    if not field.primary_key or (
+        isinstance(selected, Col) and _is_of_the_row(query, cast('_Read', cast('object', selected)))
+    ):
+        return field
+    held = copy(field)
+    held.primary_key = False
+    return held
+
+
+class _Read(Protocol):
+    """A ``Col``: a table's alias in the query, and the field it reads there."""
+
+    alias: str
+    target: Field[object, object]
+
+
+class _Joined(Protocol):
+    """A ``Join`` of a query."""
+
+    parent_alias: str
+    join_field: object
+
+
+def _is_of_the_row(query: DjangoQuery, read: _Read) -> bool:
+    """Whether ``read`` is the key of the row itself, in its own table or, as a multi-table child, in a parent's."""
+    alias = read.alias
+    while alias != query.base_table:
+        join = cast('_Joined', query.alias_map[alias])
+        if not getattr(getattr(join.join_field, 'remote_field', None), 'parent_link', False):
+            return False
+        alias = join.parent_alias
+    return read.target.primary_key
+
+
+def _refuse_a_relation(annotations: Mapping[str, Expression]) -> None:
+    for name, expression in annotations.items():
+        if isinstance(expression, FilteredRelation):
+            raise SchemaError(
+                f'The annotation {name!r} is a FilteredRelation, which has no value to select: write its '
+                'condition into the value that you want to show, such as Subquery(rows.filter(...).values(...)[:1]) or '
+                "Max('tags__name', filter=Q(...))."
+            )
 
 
 def _told(expression: object) -> object:
@@ -177,16 +229,20 @@ def _told(expression: object) -> object:
 def _check_annotations_repeat(query: DjangoQuery, annotations: Mapping[str, Expression]) -> None:
     """Raise ``SchemaError`` when ``annotations``, selected in ``query``, read across a many-valued relation without
     aggregating it, which repeats the rows."""
-    if (
-        any(reads_across(query, annotation) for annotation in query.annotations.values())
-        if query.group_by is not None  # an aggregate among them groups by the others
-        else repeats_rows(query)
-    ):
+    if _repeat_rows(query, annotations):
         named = ', '.join(f'{name}={_told(expression)}' for name, expression in annotations.items())
         raise SchemaError(
             f'An annotation reads across a many-valued relation, so it repeats rows ({named}): aggregate the '
-            'related values (Count, ArrayAgg, StringAgg), or select one of them with a Subquery.'
+            'related values (Count, Max, StringAgg), or select one of them with a Subquery.'
         )
+
+
+def _repeat_rows(query: DjangoQuery, names: Iterable[str]) -> bool:
+    if query.group_by is not None:  # an aggregate among them groups by the others
+        return any(reads_across(query, annotation) for annotation in query.annotations.values())
+    if query.distinct:  # a default manager's, which keeps a row once for each value the annotations give it
+        return any(reads_across(query, query.annotations[name]) for name in names)
+    return repeats_rows(query)
 
 
 def check_path(model: type[Model], column: Column, annotated: Mapping[str, Field[object, object]]) -> None:
@@ -374,11 +430,12 @@ def _names_the_primary_key(
 ) -> bool:
     """Whether ``names`` is one declared column, which reads a key of the model itself, not one reached across a
     relation (under multi-table inheritance its parent's key holds the same values)."""
-    declared = {column.name: column for column in columns}
-    if len(names) != 1 or names[0] not in declared:
+    source = next((column.source for column in columns if [column.name] == names), '__')
+    if '__' in source:
         return False
-    source = declared[names[0]].source
-    return '__' not in source and _path_field(model, 'unique_key', source, annotated).primary_key
+    field = _path_field(model, 'unique_key', source, annotated)
+    # an annotation has a plain name also where it reads a related model's key
+    return field.primary_key and issubclass(model, field.model)
 
 
 def _reverse_foreign_key(
