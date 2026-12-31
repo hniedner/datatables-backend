@@ -2005,6 +2005,8 @@ def test_a_negated_emoji_leaves_out_the_rows_that_hold_it(session: Session):
     )
     assert ids(marked.fetch_sync(request('id', 'note', **glob('!🧬')), session)) == [1, 3, 4, 5]
     assert ids(marked.fetch_sync(request('id', 'note', **glob('!l')), session)) == [1, 2, 3, 4, 5]
+    assert ids(marked.fetch_sync(request('id', 'note', **glob('🧬')), session)) == [2]  # not every row, on SQL Server
+    assert ids(marked.fetch_sync(request('id', 'note', **criterion('note', 'starts', '🧬 LAB')), session)) == [2]
 
 
 @pytest.mark.parametrize(

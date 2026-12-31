@@ -186,21 +186,29 @@ def _values_condition(node: AnyEquals | AnyOneOf, column: Expr, dialect: Dialect
 def _contains_condition(node: Contains, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     pattern = f'%{_escape_like(node.value, dialect)}%'
     sql_type = _day_type(column, dialect)
-    whole = _text(column).ilike(pattern, escape='\\')
+    whole = _like(_text(column), pattern, dialect)
     if not isinstance(sql_type, Date | DateTime):
         return whole
     aware = _aware(sql_type)
-    day = day_text(utc(column) if aware else column).ilike(pattern, escape='\\')
+    day = _like(day_text(utc(column) if aware else column), pattern, dialect)
     if node.column.type != 'string':
         return day
     # SearchBuilder's `contains` reads the whole text, which begins with the day; with a zone maybe not the day in UTC
     return or_(day, whole) if aware else whole
 
 
+def _like(text: ColumnElement[str], pattern: str, dialect: Dialect) -> ColumnElement[bool]:
+    """``text`` is like ``pattern`` in any letters. SQL Server's older collations, its default one too, take a character
+    past U+FFFF, as an emoji, for none at all, so every text holds it: such a pattern is compared by code points."""
+    if dialect.name == 'mssql' and max(pattern) > '\uffff':
+        text = text.collate('Latin1_General_100_BIN2')
+    return text.ilike(pattern, escape='\\')
+
+
 def _part_condition(node: Part, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     escaped = _escape_like(node.value, dialect)
     pattern = {'any': f'%{escaped}%', 'start': f'{escaped}%', 'end': f'%{escaped}'}[node.where]
-    return _text(column).ilike(pattern, escape='\\')
+    return _like(_text(column), pattern, dialect)
 
 
 def _equals_condition(node: AnyEquals, column: Expr, dialect: Dialect) -> ColumnElement[bool]:

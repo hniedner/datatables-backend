@@ -14,10 +14,10 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 **A filter or a search finds the rows its text names:**
 
 - **Decimals in a column of single precision** (`REAL`, `Float(24)`; on MySQL and MariaDB a `Float`, and numbers of up to six digits): `= 0.7` finds the row that shows 0.7, and `!=`, a list of values and the ends of a range agree with it.
-- **A search that leaves out one emoji,** such as `!🧬`, leaves out the rows that hold it. It was ignored before.
+- **A search that leaves out one emoji,** such as `!🧬`, leaves out the rows that hold it. It was ignored before. On SQL Server a search for an emoji finds the rows that hold it, where its default collation found every row.
 - **A `search_value` function that returns `None`** finds no row. It found the rows without a value before.
 - **SQLite and Oracle:** a UUID that is stored as a text in capitals, by `Uuid(as_uuid=False)`, is found by the text its cell shows.
-- **A time stamp declared `type='string'`:** the search box and the column search look in its whole text too, as SearchBuilder does. On SQL Server that text is `2026-07-15 23:59:00.000` now, not `Jul 15 2026 11:59PM`.
+- **A time stamp declared `type='string'`:** the search box and the column search look in its whole text too, as SearchBuilder does. On SQL Server that text is `2026-07-15 23:59:00.000` now, not `Jul 15 2026 11:59PM`, for an exact match too.
 - **A full-text search over a table joined to the source:** a row with many hits takes one place among the `top_k`, and no longer pushes other rows out.
 - **MongoDB:** very large whole numbers stored as doubles are listed in every digit, so that choosing one finds its rows; and in a collection that ignores capitals an option's count is no longer 0 beside a row that is there.
 - **OpenSearch and Elasticsearch:** a column that reads a field in a list of objects, such as `authors.name`, shows the list of the values. Its cell was empty before.
