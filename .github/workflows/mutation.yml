@@ -1,7 +1,7 @@
 name: Mutation
 
 # Mutation testing of the whole library (#714): scripts/mutation.py changes one thing at a time and runs the tests that
-# cover it. It is started by hand before a release, never by a push: a run takes some hours of 16 runners. The
+# cover it. It is started by hand before a major version, never by a push: a run takes some hours of 16 runners. The
 # artifact `mutation-results` holds the report and every result, one line for each mutant and leg.
 on:
   workflow_dispatch:

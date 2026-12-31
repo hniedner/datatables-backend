@@ -473,6 +473,9 @@ Signed-Releases check counts an immutable release. Earlier releases are not immu
 
 ## 11. When a release is made (owner, 2026-11-29, following the advisor)
 
+Changed on 2026-12-30: a release is made when somebody who uses the package needs it, and no longer because a milestone
+closes ([CONTRIBUTING.md](../../CONTRIBUTING.md#releases)). What follows is the decision as it was.
+
 The owner starts every release (section 9, item 1), and he starts one in four cases only:
 
 - **a milestone closes:** its work goes out as one release;
