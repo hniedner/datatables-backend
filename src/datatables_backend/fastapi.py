@@ -116,7 +116,7 @@ async def _data(request: Request) -> Mapping[str, object] | Sequence[tuple[str, 
     empty, else the body as a JSON object when it is one, else as a form."""
     form = _form_read(request)
     if form is not None:
-        return _taken(form) or _query(request)
+        return _taken(request, form) or _query(request)
     body = await _body(request)
     if not body.strip():
         return _query(request)
@@ -141,16 +141,22 @@ def _form_read(request: Request) -> Sequence[tuple[str, object]] | None:
     return form.multi_items() if isinstance(form, FormData) and _media_type(request) in _FORMS else None
 
 
-def _taken(form: Sequence[tuple[str, object]]) -> Sequence[tuple[str, object]]:
+def _taken(request: Request, form: Sequence[tuple[str, object]]) -> Sequence[tuple[str, object]]:
     """``form`` as it was read, unless it is a JSON object taken for one, whose body is gone.
 
     Raises:
-        MalformedRequestError: the first name of ``form`` opens a JSON object.
+        MalformedRequestError: the first name of ``form`` opens a JSON object, or a body that was there gave no field.
     """
-    if form and form[0][0].lstrip().startswith('{'):
+    if form[0][0].lstrip().startswith('{') if form else _is_lost(request):
         log.warning(MalformedRequestError.event, extra={'parameter': None})  # as `parse_request` logs its own
         raise MalformedRequestError(_JSON_AS_FORM)
     return form
+
+
+def _is_lost(request: Request) -> bool:
+    """Whether a urlencoded body gave no field though it was not empty: python-multipart before 0.0.25 drops a last name
+    without a ``=``, which JSON is to it."""
+    return _media_type(request) != 'multipart/form-data' and request.headers.get('content-length', '0') != '0'
 
 
 _FORMS = ('multipart/form-data', 'application/x-www-form-urlencoded')
