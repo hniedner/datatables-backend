@@ -520,7 +520,8 @@ reaches such a column, so the hook would never run.
 A categorical filter or `multi_values` list on a hooked column transforms each value and matches by equality.
 
 The hook's result reaches the query as it is, in a list as in every other equality on the column: SQL binds it, and
-OpenSearch sends it as its JSON value, so the hook returns a value as the field holds it.
+OpenSearch sends it as its JSON value, so the hook returns a value as the field holds it. A hook that returns `None`
+says that no row holds the text: that value matches nothing.
 
 - **Reason:** Each value is stored transformed.
 - **Priority:** must
@@ -1284,7 +1285,8 @@ column, more than 40 significant digits (MEASURED 2026-12-16 on Oracle Database 
 bind it). No other database bounds a `Numeric` column, and there a declared precision bounds nothing. On a SQL column
 that is not an integer, a number written with a decimal point or an exponent, and a whole number outside the signed
 64-bit range, is compared as the column compares: exactly on a `Numeric` column (see section 5 for SQLite), and as the
-nearest floating-point number on a `Float` column and on an expression without a type. A number is finite when a
+nearest floating-point number on a `Float` column and on an expression without a type; on a column declared of single
+precision the number that this precision stores for it counts as that number too. A number is finite when a
 floating-point number holds it, so `1e400` is refused, and so is a number whose exponent is beyond what a decimal holds,
 or one of more than 16,383 digits after the point (PostgreSQL's limit), a fraction's trailing zeros being left out and
 zero having no digits after the point. A number is a value like any other (PRD-F14), so one of more than 255 characters
@@ -1341,12 +1343,14 @@ SearchBuilder groups nest and join their criteria with AND or OR; an empty group
 
 An unfinished SearchBuilder criterion adds nothing, as an empty group does (PRD-F28): one with no condition (missing,
 empty text, or the text `undefined`, as a form sends it), no column, or without the value or values its condition
-takes. A value that is empty text counts as missing, as in SearchBuilder's client; white space is a value. A criterion
+takes. One that has all of these but the column's name, and carries the title of a column (`data`), is refused with
+`invalid_filter`. A value that is empty text counts as missing, as in SearchBuilder's client; white space is a value. A criterion
 with a value it cannot read, or with more values than its condition takes (PRD-F36), is still refused.
 
 - **Reason:** A criterion the user has not finished must neither refuse the request nor match every row. A new
   SearchBuilder criterion starts without a condition or a column, SearchBuilder's client sends it with every draw and
-  does not apply it, and DataTables 3 writes its `undefined` as that text in a form.
+  does not apply it, and DataTables 3 writes its `undefined` as that text in a form. A finished criterion without a name
+  is on a page column that has no `data`: dropped, it would show every row as if each met it.
 - **Priority:** must
 
 #### PRD-F31
@@ -1519,7 +1523,8 @@ criterion, or an order entry the request marks orderable, naming an undeclared c
 #### PRD-F42
 
 The day text of a timezone-aware column, in the global or a column search, is its UTC day, the day PRD-F21 defines for
-the criteria (and PRD-F22's spans).
+the criteria (and PRD-F22's spans). A column declared `string` is searched
+by the database's whole text of the value, and with a time zone by this text too.
 
 - **Reason:** A row must fall on one day whichever way it is searched; PostgreSQL's `to_char` renders a `timestamptz` in
   the session zone, and SQL Server's `CONVERT(VARCHAR(10), col, 23)` a `DATETIMEOFFSET` in its stored offset, so either
@@ -2767,7 +2772,8 @@ An optional FastAPI dependency parses the request from a non-empty body when the
 string; the two are never merged. A body that decodes to a JSON object is read as JSON whatever its Content-Type; any
 other body is read as a form. A JSON body in which any object repeats a key, an app's own keys included, is answered
 422, as colliding form keys are (PRD-P6). A body or a query string longer than 2 MiB is answered 413 before more of it is read, and a body
-it read stays readable for the route. A form is read up to 32,768 fields, PRD-P22's values, and answered 422 beyond; a multipart form, which DataTables never
+it read stays readable for the route. A form that the app has read before
+from the same request is taken as it was read, and none of these bounds is asked of it. A form is read up to 32,768 fields, PRD-P22's values, and answered 422 beyond; a multipart form, which DataTables never
 posts, up to Starlette's 1,000.
 
 A client that disconnects while the body is read is answered HTTP 400 with a text that names no value, and no exception

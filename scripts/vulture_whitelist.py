@@ -47,6 +47,7 @@ doc_count_error_upper_bound
 # Named only in a quoted cast, `cast('Name', value)`, which ruff's TC006 asks for and vulture does not read
 Selected  # _django.source, and its import in _django.declaration
 _Related  # _django.source
+_Joined  # _django.declaration
 _Backend  # _django.connection
 _MySQLBackend
 SearchAnswer  # _opensearch.clients, and their imports in opensearch

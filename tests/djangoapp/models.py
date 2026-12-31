@@ -162,6 +162,20 @@ class TitledBook(Book):
         ordering = ('-title',)
 
 
+class OnceManager(models.Manager['Book']):
+    def get_queryset(self) -> models.QuerySet['Book']:
+        return super().get_queryset().distinct()
+
+
+class OnceBook(Book):
+    """`Book` under a default manager that is distinct, a proxy over the same table."""
+
+    objects: ClassVar[models.Manager['Book']] = OnceManager()  # pyright: ignore[reportIncompatibleVariableOverride]
+
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  # Django reads each model's own Meta
+        proxy = True
+
+
 class Unfilled(models.Model):
     """An unmanaged model over a view that gives NULL for a title the model declares filled."""
 

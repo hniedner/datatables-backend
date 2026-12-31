@@ -3594,3 +3594,93 @@ def test_a_score_is_no_field_of_the_same_name(books: None):
     table = django_table(app().Book, [Column('id')], child_text='tags', full_text_search=by_name)
     rows = app().Book.objects.annotate(max=models.F('id'))
     assert [row['id'] for row in table.fetch_sync(request('id'), rows, query_text='any').data] == [second.pk]
+
+
+# -- values and joins that a table must read as Django does ---
+
+
+def test_a_number_past_the_signed_range_in_a_positive_field_can_be_chosen(books: None):
+    """PRD-F47: SQLite and MySQL hold 40000 in a PositiveSmallIntegerField, and a sum over a small integer field holds more
+    than the field on every database. Breaks when the number that the list offers is refused as out of range."""
+    from django.db import models as db
+    from django.db.models.functions import Coalesce
+
+    book, read = app().Book, app().Book.objects.all()
+    book.objects.filter(title='Plain').update(pages=40000)
+    total = db.Sum('pages', output_field=db.SmallIntegerField())
+    alone = book.objects.filter(pk=db.OuterRef('pk')).order_by().values('pk').annotate(t=total).values('t')
+    forms = {'total': total, 'inside': db.Subquery(alone), 'or_none': Coalesce(db.Subquery(alone), 0)}
+    if DJANGO_VENDOR != 'postgresql':  # whose smallint ends at 32767
+        forms['n'] = db.ExpressionWrapper(db.F('pages'), output_field=db.PositiveSmallIntegerField())
+    tables = [{name: form} for name, form in forms.items()]
+    tables.append({'place': db.Window(total, partition_by=db.F('pk'))})
+    for computed in tables:
+        [name] = computed
+        names = ('id', 'title', name)
+        table = django_table(book, [Column(each) for each in names], annotations=computed)
+        answer = table.fetch_sync(every(*names, **criterion(name, '=', '40000')), read)
+        assert (answer.error, [row['title'] for row in answer.data]) == (None, ['Plain'])
+
+
+def test_an_annotation_over_many_rows_is_refused_under_a_default_manager_that_is_distinct(books: None):
+    """SPEC-J1.5: a manager's `distinct()` keeps a book once for each of its tags. Breaks when it is taken to make every row
+    one: the table shows the book twice."""
+    from django.db.models import Count
+    from django.db.models import F
+
+    once = app().OnceBook
+    with pytest.raises(SchemaError, match='many-valued relation'):
+        django_table(once, [Column('id'), Column('tag')], annotations={'tag': F('tags__name')})
+    table = django_table(once, [Column('id'), Column('n')], annotations={'n': Count('tags')})
+    assert table.fetch_sync(every('id', 'n'), once.objects.all()).recordsTotal == app().Book.objects.count()
+
+
+def test_a_filtered_relation_among_the_annotations_is_refused_with_what_to_do(books: None):
+    """PRD-J1: breaks when Django's relation without a value ends in a bare `KeyError`."""
+    from django.db.models import Count
+    from django.db.models import FilteredRelation
+    from django.db.models import Max
+    from django.db.models import Q
+
+    book = app().Book
+    ours = FilteredRelation('tags', condition=Q(tags__name='t1'))
+    with pytest.raises(SchemaError, match=r"'ours' is a FilteredRelation.*Max\('tags__name', filter=Q"):
+        django_table(book, [Column('id'), Column('ours')], annotations={'ours': ours})
+    advised = Max('tags__name', filter=Q(tags__name='t1'))
+    table = django_table(book, [Column('id'), Column('ours')], annotations={'ours': advised})
+    shown = [row['ours'] for row in table.fetch_sync(every('id', 'ours'), book.objects.all()).data]
+    assert shown.count('t1') == book.objects.aggregate(n=Count('pk', filter=Q(tags__name='t1')))['n'] > 0
+
+
+def test_a_related_models_key_is_no_unique_key_beside_a_child_text(books: None):
+    """PRD-F50: the related rows are joined to their book on the book's own key. Breaks when an annotation that reads the
+    author's key passes for it: a matching book is not found, or another one is."""
+    author = orm().F('author__pk')
+    with pytest.raises(SchemaError, match=r'unique_key names by.*child_text'):
+        django_table(
+            app().Book,
+            [Column('id'), Column('by')],
+            annotations={'by': author},
+            unique_key='by',
+            full_text_search=words_search(lambda _: (orm().Q(pk__gt=0), orm().F('pk'))),
+            **by_child_text('placement'),
+        )
+
+
+def test_a_parents_key_of_the_same_model_is_no_unique_key_beside_child_vectors(django_configured: None):
+    """PRD-D26: `F('up__pk')` has the output field of the model's own key and reads the row's foreign key. Breaks when the
+    field alone is asked: the rows are joined to the vectors of another folder."""
+    folder = app().Folder
+    from django.db.models import Max
+    from django.db.models.functions import Coalesce
+
+    declared: dict[str, Any] = {'unique_key': 'by', 'vector_search': VectorSearch('leaves__embedding', 3)}
+    of_another = ('up__pk', 'up_id', 'up__up__pk')
+    for read in (*map(orm().F, of_another), Max('up__pk'), Coalesce(orm().F('up__pk'), orm().F('pk'))):
+        with pytest.raises(SchemaError, match='unique_key names by'):
+            django_table(folder, [Column('by')], annotations={'by': read}, **declared)
+    for own in ('pk', 'id'):
+        assert django_table(folder, [Column('by')], annotations={'by': orm().F(own)}, **declared)
+    declared['vector_search'] = VectorSearch('chunks__body', 3)
+    for own in ('pk', 'id', 'vecitem_ptr', 'vecitem_ptr__pk'):  # a multi-table child's, also in its parent's table
+        assert django_table(app().VecMember, [Column('by')], annotations={'by': orm().F(own)}, **declared)

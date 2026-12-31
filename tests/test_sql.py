@@ -1701,10 +1701,12 @@ def stored_as_other_types(session: Session) -> tuple[SQLTable, dict[str, str]]:
             strict=True,
         )
     )
-    if oracle_session:  # its CAST writes a date as the session's NLS_DATE_FORMAT says
-        texts |= {'day': '2024-03-05', 'stamp': '2024-03-05 10:00:00'}
-    if session.get_bind().dialect.name == 'sqlite':
-        texts['clock'] = '10:30:00'  # as the cell shows it
+    # Oracle's CAST writes a date by the session's NLS_DATE_FORMAT, SQL Server's `Mar  5 2024 10:00AM`
+    texts |= {
+        'oracle': {'day': '2024-03-05', 'stamp': '2024-03-05 10:00:00'},
+        'mssql': {'day': '2024-03-05', 'stamp': '2024-03-05 10:00:00.000'},
+        'sqlite': {'clock': '10:30:00'},  # as the cell shows it
+    }.get(session.get_bind().dialect.name, {})
     table = SQLTable(
         tags,
         [

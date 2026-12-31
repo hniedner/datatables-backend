@@ -1162,15 +1162,20 @@ class SQLTable:
         own = own_tables(self._source).union(*map(own_tables, self._child_sources))
         match = _beside_others(match, "full_text_search's query", own, dialect)
         key = self._drawn_key(dialect)
+        pair = cast('tuple[ClauseElement, ...]', (match, score))
         if self._child_text is None:
-            rows = self._beside_a_search(rows, cast('tuple[ClauseElement, ...]', (match, score)))
+            rows, joined = self._beside_a_search(rows, pair), joined_by(pair, self._source)
             # best first, a NULL score last, written as each database takes it (MySQL and SQL Server have no NULLS LAST)
             matched = rows.with_only_columns(key.label('k')).where(match).order_by(self._by(score, True, dialect), key)
             matched = matched.limit(nearest.top_k)
+            if not joined:
+                return replace(nearest, text=matched, words=text)
         else:
-            scored = self._with_children(rows, self._child_text).with_only_columns(key.label('k'), score.label('s'))
-            best_first = partial(self._by, descending=True, dialect=dialect)
-            matched = best_children(scored.where(match), nearest.top_k, best_first, unflattened=_unflattened(dialect))
+            rows = self._with_children(rows, self._child_text)
+        # a row may match several times, by its child rows or by those of a table the query joins: its best counts
+        scored = rows.with_only_columns(key.label('k'), score.label('s')).where(match)
+        best_first = partial(self._by, descending=True, dialect=dialect)
+        matched = best_children(scored, nearest.top_k, best_first, unflattened=_unflattened(dialect))
         return replace(nearest, text=matched, words=text)
 
     def _beside_a_search(self, rows: RowsSelect, pair: tuple[ClauseElement, ...]) -> RowsSelect:
@@ -1468,7 +1473,10 @@ class SQLTable:
             note_uncached(called(self._source), f'the type {type(shown.type).__name__} of the column {column.name}')
             return '', None
         key = await statements_key(waits, listed[1], listed[2], facts=facts)
-        return ('', None) if key is None else (key, lists_of(cache).get(key))
+        if key is None:
+            return '', None
+        key = lists_of(cache).since_now(key)
+        return key, lists_of(cache).get(key)
 
     def _keep(self, key: str, kept: KeptList) -> KeptList:
         """``kept``, put in the options cache under ``key`` (``_held``) where there is one."""

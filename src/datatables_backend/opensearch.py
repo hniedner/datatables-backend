@@ -147,7 +147,7 @@ from ._plan import plan
 from ._plan import refused
 from ._plan import refused_with_counts
 from ._plan import too_many_rows
-from ._plan import value_at
+from ._plan import values_at
 from .cache import AsyncTotalStore
 from .cache import AsyncWaits
 from .cache import KeptList
@@ -1184,7 +1184,8 @@ class SearchTable:
         kept, missing = self._cached(columns, query, waits)
         if missing:
             body = list_body(missing, query, self._max_options)
-            kept |= self._lists(await waits.search(index=self._index, body=body), missing, query, waits)
+            keys = {name: self._list_key(column, query, waits) for name, column in missing}  # before the lists are read
+            kept |= self._lists(await waits.search(index=self._index, body=body), missing, keys)
         return kept
 
     async def _pane_counts(
@@ -1249,22 +1250,24 @@ class SearchTable:
 
     def _stored_list(self, column: Column, query: Query, waits: _Waits) -> KeptList | None:
         """The column's list under ``query`` in the options cache; None without a cache, a key or a stored list."""
-        cache = self._options_cache
-        if cache is None or (key := self._list_key(column, query, waits)) is None:
-            return None
-        return lists_of(cache).get(key)
+        key = self._list_key(column, query, waits)
+        return None if key is None or self._options_cache is None else lists_of(self._options_cache).get(key)
 
     def _list_key(self, column: Column, query: Query, waits: _Waits) -> str | None:
         """The options cache's key of a column's list: the column's own list search under ``query``, the base filter
-        and the scope, so two scopes never share a list (PRD-C19), and how the column reads its values; None where the
-        search has no exact text."""
-        body = list_body((('', column),), query, self._max_options)
-        return self._key(waits, exact_json(body), repr((column.type, column.fold_case, column.many, self._max_options)))
+        and the scope, so two scopes never share a list (PRD-C19), and how the column reads its values; None without a
+        cache, and where the search has no exact text."""
+        if self._options_cache is None:
+            return None
+        body, facts = list_body((('', column),), query, self._max_options), (column.type, column.fold_case, column.many)
+        key = self._key(waits, exact_json(body), repr((*facts, self._max_options)))
+        return None if key is None else lists_of(self._options_cache).since_now(key)
 
     def _lists(
-        self, answer: Mapping[str, object], lists: Sequence[tuple[str, Column]], query: Query, waits: _Waits
+        self, answer: Mapping[str, object], lists: Sequence[tuple[str, Column]], keys: Mapping[str, str | None]
     ) -> dict[str, KeptList]:
-        """The option lists of the list search's ``answer``, by key, each kept in the options cache. Raises
+        """The option lists of the list search's ``answer``, by key, each kept in the options cache under its
+        one of ``keys``. Raises
         ``PartialResultError`` for an answer not known to cover every shard; an aggregation or a count missing from it
         raises ``KeyError``, never reads as none, unless the answer has no shard at all, where every list is empty.
         A list is kept once every list was read."""
@@ -1272,8 +1275,8 @@ class SearchTable:
             raise PartialResultError(f'The option lists of {self._index} did not cover every shard.')
         kept = read_lists(aggregations_of(answer), lists, max_options=self._max_options, index=self._index)
         if self._options_cache is not None:
-            for key, column in lists:
-                if (stored := self._list_key(column, query, waits)) is not None:
+            for key, _ in lists:
+                if (stored := keys[key]) is not None:
                     lists_of(self._options_cache).put(stored, kept[key])
         return kept
 
@@ -1324,7 +1327,7 @@ class SearchTable:
     def _row(self, hit: Hit) -> dict[str, object]:
         source = hit.get('_source') or {}
         shown = {
-            column.name: hit.get(DOCUMENT_ID) if column.source == DOCUMENT_ID else value_at(source, column.source)
+            column.name: hit.get(DOCUMENT_ID) if column.source == DOCUMENT_ID else values_at(source, column.source)
             for column in self._columns
         }
         return {**shown, **self._no_fields}
