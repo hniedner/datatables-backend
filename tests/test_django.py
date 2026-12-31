@@ -3603,15 +3603,21 @@ def test_a_number_past_the_signed_range_in_a_positive_field_can_be_chosen(books:
     """PRD-F47: SQLite and MySQL hold 40000 in a PositiveSmallIntegerField, and a sum over a small integer field holds more
     than the field on every database. Breaks when the number that the list offers is refused as out of range."""
     from django.db import models as db
+    from django.db.models.functions import Coalesce
 
     book, read = app().Book, app().Book.objects.all()
     book.objects.filter(title='Plain').update(pages=40000)
-    computed: dict[str, Any] = {'total': db.Sum('pages', output_field=db.SmallIntegerField())}
+    total = db.Sum('pages', output_field=db.SmallIntegerField())
+    alone = book.objects.filter(pk=db.OuterRef('pk')).order_by().values('pk').annotate(t=total).values('t')
+    forms = {'total': total, 'inside': db.Subquery(alone), 'or_none': Coalesce(db.Subquery(alone), 0)}
     if DJANGO_VENDOR != 'postgresql':  # whose smallint ends at 32767
-        computed['n'] = db.ExpressionWrapper(db.F('pages'), output_field=db.PositiveSmallIntegerField())
-    names = ('id', 'title', *computed)
-    table = django_table(book, [Column(name) for name in names], annotations=computed)
-    for name in computed:
+        forms['n'] = db.ExpressionWrapper(db.F('pages'), output_field=db.PositiveSmallIntegerField())
+    tables = [{name: form} for name, form in forms.items()]
+    tables.append({'place': db.Window(total, partition_by=db.F('pk'))})
+    for computed in tables:
+        [name] = computed
+        names = ('id', 'title', name)
+        table = django_table(book, [Column(each) for each in names], annotations=computed)
         answer = table.fetch_sync(every(*names, **criterion(name, '=', '40000')), read)
         assert (answer.error, [row['title'] for row in answer.data]) == (None, ['Plain'])
 

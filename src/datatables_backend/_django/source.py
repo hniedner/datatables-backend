@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -20,10 +21,12 @@ from django.core.exceptions import FieldError
 from django.core.exceptions import SynchronousOnlyOperation
 from django.core.exceptions import ValidationError
 from django.db import connections
+from django.db.models import Aggregate
 from django.db.models import Expression
 from django.db.models import F
 from django.db.models import Func
 from django.db.models.expressions import Col
+from django.db.models.sql import Query
 from django.db.models.sql.constants import INNER
 from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
@@ -310,8 +313,20 @@ def _sql_type(expression: object) -> TypeEngine[object]:
         raise SchemaError(f'A {kind} is not a type DjangoTable reads: annotate it with a Cast to a plain type.')
     held = maker(field)
     # a sum over a small integer field has that field's type and may hold more
-    summed = bool(getattr(expression, 'contains_aggregate', False)) and isinstance(held, Integer)
+    summed = isinstance(held, Integer) and _aggregates(expression)
     return cast('TypeEngine[object]', BigInteger()) if summed else held
+
+
+def _aggregates(expression: object) -> bool:
+    """Whether an aggregate is anywhere in ``expression``, also in a window or a subquery, whose own flag denies it."""
+    if isinstance(expression, Aggregate):
+        return True
+    query = cast('object', getattr(expression, 'query', expression))
+    if isinstance(query, Query):
+        inside = cast('DjangoQuery', cast('object', query)).annotations.values()
+    else:
+        inside = cast('Callable[[], Iterable[object]]', getattr(expression, 'get_source_expressions', list))()
+    return any(map(_aggregates, inside))
 
 
 def _decimal(field: Field[object, object]) -> TypeEngine[object]:
