@@ -9,6 +9,7 @@ from copy import copy
 import inspect
 import logging
 from typing import TYPE_CHECKING
+from typing import Protocol
 from typing import cast
 
 from django.core.exceptions import EmptyResultSet
@@ -165,22 +166,49 @@ def annotated_fields(model: type[Model], annotations: Mapping[str, Expression]) 
     _refuse_a_relation(annotations)
     try:
         query = cast('DjangoQuery', cast('object', model._default_manager.annotate(**annotations).query))
-        fields = {name: _field_read(cast('Selected', query.annotations[name])) for name in annotations}
+        fields = {name: _field_read(query, cast('Selected', query.annotations[name])) for name in annotations}
     except (FieldError, ValueError) as found:  # ValueError: a name that is a field's
         raise SchemaError(f'The annotations cannot be selected: {found}') from None
     _check_annotations_repeat(query, annotations)
     return fields
 
 
-def _field_read(selected: Selected) -> Field[object, object]:
-    """The output field of an annotation: of ``F('parent__pk')`` it is the parent's key, though the value is read from
-    the row's own foreign key, which is no key of the row."""
+def _field_read(query: DjangoQuery, selected: Selected) -> Field[object, object]:
+    """The output field of an annotation. Of what reads another row's key, as ``F('parent__pk')`` or a ``Max``, that is
+    a primary key too, though no key of the row."""
     field = selected.output_field
-    if not field.primary_key or cast('Field[object, object]', getattr(selected, 'target', field)).primary_key:
+    if not field.primary_key or (
+        isinstance(selected, Col) and _is_of_the_row(query, cast('_Read', cast('object', selected)))
+    ):
         return field
     held = copy(field)
     held.primary_key = False
     return held
+
+
+class _Read(Protocol):
+    """A ``Col``: a table's alias in the query, and the field it reads there."""
+
+    alias: str
+    target: Field[object, object]
+
+
+class _Joined(Protocol):
+    """A ``Join`` of a query."""
+
+    parent_alias: str
+    join_field: object
+
+
+def _is_of_the_row(query: DjangoQuery, read: _Read) -> bool:
+    """Whether ``read`` is the key of the row itself, in its own table or, as a multi-table child, in a parent's."""
+    alias = read.alias
+    while alias != query.base_table:
+        join = cast('_Joined', query.alias_map[alias])
+        if not getattr(getattr(join.join_field, 'remote_field', None), 'parent_link', False):
+            return False
+        alias = join.parent_alias
+    return read.target.primary_key
 
 
 def _refuse_a_relation(annotations: Mapping[str, Expression]) -> None:

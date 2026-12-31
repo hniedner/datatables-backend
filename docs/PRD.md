@@ -1523,8 +1523,8 @@ criterion, or an order entry the request marks orderable, naming an undeclared c
 #### PRD-F42
 
 The day text of a timezone-aware column, in the global or a column search, is its UTC day, the day PRD-F21 defines for
-the criteria (and PRD-F22's spans). A column declared `string` is searched by this text and by the database's whole text
-of the value.
+the criteria (and PRD-F22's spans). A column declared `string` is searched
+by the database's whole text of the value, and with a time zone by this text too.
 
 - **Reason:** A row must fall on one day whichever way it is searched; PostgreSQL's `to_char` renders a `timestamptz` in
   the session zone, and SQL Server's `CONVERT(VARCHAR(10), col, 23)` a `DATETIMEOFFSET` in its stored offset, so either

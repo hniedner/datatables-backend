@@ -219,7 +219,7 @@ def _cast_text_mssql(element: cast_text, compiler: SQLCompiler, **kw: object) ->
     ``Jul 15 2026 11:59PM``."""
     column = element.clauses.clauses[0]
     if isinstance(stored_type(column), Date | DateTime):
-        return f'CONVERT(VARCHAR(33), {compiler.process(column, **kw)}, 121)'
+        return f'CONVERT(VARCHAR(40), {compiler.process(column, **kw)}, 121)'
     return _cast_text_default(element, compiler, **kw)
 
 

@@ -3669,7 +3669,16 @@ def test_a_parents_key_of_the_same_model_is_no_unique_key_beside_child_vectors(d
     """PRD-D26: `F('up__pk')` has the output field of the model's own key and reads the row's foreign key. Breaks when the
     field alone is asked: the rows are joined to the vectors of another folder."""
     folder = app().Folder
+    from django.db.models import Max
+    from django.db.models.functions import Coalesce
+
     declared: dict[str, Any] = {'unique_key': 'by', 'vector_search': VectorSearch('leaves__embedding', 3)}
-    with pytest.raises(SchemaError, match='unique_key names by'):
-        django_table(folder, [Column('by')], annotations={'by': orm().F('up__pk')}, **declared)
-    assert django_table(folder, [Column('by')], annotations={'by': orm().F('pk')}, **declared)
+    of_another = ('up__pk', 'up_id', 'up__up__pk')
+    for read in (*map(orm().F, of_another), Max('up__pk'), Coalesce(orm().F('up__pk'), orm().F('pk'))):
+        with pytest.raises(SchemaError, match='unique_key names by'):
+            django_table(folder, [Column('by')], annotations={'by': read}, **declared)
+    for own in ('pk', 'id'):
+        assert django_table(folder, [Column('by')], annotations={'by': orm().F(own)}, **declared)
+    declared['vector_search'] = VectorSearch('chunks__body', 3)
+    for own in ('pk', 'id', 'vecitem_ptr', 'vecitem_ptr__pk'):  # a multi-table child's, also in its parent's table
+        assert django_table(app().VecMember, [Column('by')], annotations={'by': orm().F(own)}, **declared)

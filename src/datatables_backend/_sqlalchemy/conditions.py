@@ -189,9 +189,12 @@ def _contains_condition(node: Contains, column: Expr, dialect: Dialect) -> Colum
     whole = _text(column).ilike(pattern, escape='\\')
     if not isinstance(sql_type, Date | DateTime):
         return whole
-    day = day_text(utc(column) if _aware(sql_type) else column).ilike(pattern, escape='\\')
-    # a column declared text is searched by the whole text of its moment too, as SearchBuilder's `contains` does
-    return or_(day, whole) if node.column.type == 'string' else day
+    aware = _aware(sql_type)
+    day = day_text(utc(column) if aware else column).ilike(pattern, escape='\\')
+    if node.column.type != 'string':
+        return day
+    # SearchBuilder's `contains` reads the whole text, which begins with the day; with a zone maybe not the day in UTC
+    return or_(day, whole) if aware else whole
 
 
 def _part_condition(node: Part, column: Expr, dialect: Dialect) -> ColumnElement[bool]:

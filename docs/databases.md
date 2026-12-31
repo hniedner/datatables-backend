@@ -117,7 +117,9 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `docs/decisions/006-number-search-text.md`).
 - **Requirement:** PRD-F23.
 
-### A fraction on a `real` column is missed by an exact filter
+<a id="a-fraction-on-a-real-column-is-missed-by-an-exact-filter"></a>
+
+### A fraction in a column of single precision
 
 - **What you see:** 0.7 in a single precision column is stored as 0.699999988, and the table shows 0.7. In plain SQL
   `= 0.7` compares it with the double precision 0.7 and finds no row. The library compares with both numbers, so `=`,
@@ -536,7 +538,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 - **Example:** a `FLOAT` column holding 1234567: the column search `1234570` finds the row, and `1234567` does not.
 - **A fraction** in such a column, which SQLAlchemy's plain `Float` makes on MySQL and MariaDB, is found by `=` where it
   has at most six digits; a cell that shows 1.23457 for 1.2345678 is not:
-  [what to do](#a-fraction-on-a-real-column-is-missed-by-an-exact-filter).
+  [what to do](#a-fraction-in-a-column-of-single-precision).
 - **How it is known:** MEASURED 2026-11-23 on MySQL 8.4.13 (`docs/decisions/006-number-search-text.md`), and the
   same on MariaDB by CI's run of the test (2026-11-29); pinned by
   `tests/test_sql.py` (`test_a_number_as_the_table_shows_it_finds_its_row`), which CI's MySQL and MariaDB jobs run.
