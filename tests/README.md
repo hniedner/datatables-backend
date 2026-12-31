@@ -36,6 +36,9 @@ other checks, the tests on real servers with what they own there, and the oldest
   (`gh workflow run mutation.yml --ref <branch>`), runs it offline and on each server, and its artifact
   `mutation-results` holds the report. Each mutant left over is killed by a test, or named in the pull request as one no
   caller can see, with the reason.
+- `tests/test_call_counts.py`, a part of the normal suite, counts the calls to the package's functions and the
+  statements of four typical SQL requests, and compares them with recorded figures. When it fails after a change that
+  means to do more or less work, put the new figures into its `RECORDED` and give the reason in the pull request.
 - `uv audit --locked` checks every package in `uv.lock` against the OSV advisory database, as the `Audit` workflow
   does daily; its header in `.github/workflows/audit.yml` says how a finding is dealt with.
 
