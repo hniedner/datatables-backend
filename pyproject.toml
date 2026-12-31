@@ -272,7 +272,7 @@ reportUnnecessaryTypeIgnoreComment = "warning"
 reportUnusedCallResult = "warning"
 reportUnusedParameter = "warning"
 
-# The layering gate (#589 item 4), `lint-imports`: what CLAUDE.md's Rules say of the imports, as forbidden imports. Two
+# The layering gate (#589 item 4), `lint-imports`: what PRD-Q3 says of the imports, as forbidden imports. Two
 # rules are the install-isolation job's, which imports each module with one extra installed: the package's
 # `__init__` (a source here would take in every module below it) and `sqlalchemy.ext.asyncio` under TYPE_CHECKING
 # only (grimp counts those imports too). That job also checks that the core needs Pydantic alone.
