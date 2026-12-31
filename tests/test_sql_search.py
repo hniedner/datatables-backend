@@ -2066,14 +2066,15 @@ def test_a_finished_condition_on_a_column_without_data_is_refused(session: Sessi
     assert ids(table.fetch_sync(request('id', 'name', searchBuilder=tree), session)) == [1, 2, 3, 4, 5]
 
 
-def test_a_uuid_stored_as_text_is_found_in_the_letters_its_cell_shows(session: Session):
+@pytest.mark.parametrize('native', [True, False], ids=['Uuid', 'digits everywhere'])
+def test_a_uuid_stored_as_text_is_found_in_the_letters_its_cell_shows(session: Session, native: bool):
     """PRD-D15: `Uuid(as_uuid=False)` keeps the capitals an app writes on a database without a UUID type, and shows small
     letters. Breaks when the shown text is compared with the small letters alone, which finds no row."""
     kept = Table(
         'dtb_test_shown',
         MetaData(),
         SQLColumn('id', Integer, primary_key=True),
-        SQLColumn('ref', Uuid(as_uuid=False)),
+        SQLColumn('ref', Uuid(as_uuid=False, native_uuid=native)),
     )
     kept.drop(session.connection(), checkfirst=True)
     kept.create(session.connection())
@@ -2085,6 +2086,27 @@ def test_a_uuid_stored_as_text_is_found_in_the_letters_its_cell_shows(session: S
             assert ids(table.fetch_sync(request('id', 'ref', **asked), session)) == [key]
         others = table.fetch_sync(request('id', 'ref', **criterion('ref', '!=', row['ref'])), session)
         assert ids(others) == [3 - key]
+
+
+def test_a_uuid_stored_in_mixed_letters_is_found_by_contains(session: Session):
+    """PRD-F9: the exception that `docs/databases.md` states: no exact match finds digits stored in mixed letters where
+    the database tells them apart, `!=` shows the row, and `contains` finds it."""
+    kept = Table(
+        'dtb_test_shown',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        SQLColumn('ref', Uuid(as_uuid=False)),
+    )
+    kept.drop(session.connection(), checkfirst=True)
+    kept.create(session.connection())
+    session.execute(kept.insert(), [{'id': 1, 'ref': 'F81d4FAE-7dec-11D0-a765-00A0C91E6BF6'}])
+    table = SQLTable(kept, [Column('id'), Column('ref')])
+    shown = 'f81d4fae-7dec-11d0-a765-00a0c91e6bf6'
+    assert ids(table.fetch_sync(request('id', 'ref', **criterion('ref', 'contains', shown)), session)) == [1]
+    missed = session.get_bind().dialect.name in {'sqlite', 'oracle'}
+    for condition, right in (('=', [1]), ('!=', [])):
+        found = ids(table.fetch_sync(request('id', 'ref', **criterion('ref', condition, shown)), session))
+        assert (condition, found == right) == (condition, not missed)
 
 
 def test_a_time_stamp_declared_as_text_is_searched_by_its_whole_text(session: Session):

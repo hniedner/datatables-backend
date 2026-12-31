@@ -1060,7 +1060,8 @@ case folding: the comparison follows the column's collation or the field's mappi
 whose own SQL type is a string type or an `Enum`; a column with a type of its own (a `TypeDecorator`, SQLAlchemy's
 `Uuid`) and an expression declared without a type are compared and searched as sent, but an exact match on a `Uuid`
 column sends the UUID its value reads as in any case and spelling Python's `uuid.UUID` reads, and refuses a value that
-is no UUID with `invalid_filter` (sent as text, it fails the query where the type stores 32 hex digits, and its case and
+is no UUID with `invalid_filter` (digits stored as text in both small letters and capitals match none where the database tells them apart,
+`docs/databases.md`; sent as text, it fails the query where the type stores 32 hex digits, and its case and
 dashes would decide the match). So is a value of any filter, a number or a day too, for which a `TypeDecorator`'s
 `process_bind_param` raises a `ValueError`, or of which one over a `Uuid` makes no UUID where the database or SQLAlchemy takes only one; any other error of the app's type is raised. A number, boolean, date, time or PostgreSQL `INTERVAL` column declared `string` is
 compared as its text, folded as a string column is (SPEC-D22.4), and on PostgreSQL a native `Enum` compared as sent
@@ -2773,7 +2774,8 @@ string; the two are never merged. A body that decodes to a JSON object is read a
 other body is read as a form. A JSON body in which any object repeats a key, an app's own keys included, is answered
 422, as colliding form keys are (PRD-P6). A body or a query string longer than 2 MiB is answered 413 before more of it is read, and a body
 it read stays readable for the route. A form that the app has read before
-from the same request is taken as it was read, and none of these bounds is asked of it. A form is read up to 32,768 fields, PRD-P22's values, and answered 422 beyond; a multipart form, which DataTables never
+from the same request is taken as it was read, and none of these bounds is asked of it: JSON that was read so under a form's
+Content-Type is answered 422 with what to set, and a form without a field counts as an empty body. A form is read up to 32,768 fields, PRD-P22's values, and answered 422 beyond; a multipart form, which DataTables never
 posts, up to Starlette's 1,000.
 
 A client that disconnects while the body is read is answered HTTP 400 with a text that names no value, and no exception

@@ -16,7 +16,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - **Decimals in a column of single precision** (`REAL`, `Float(24)`; on MySQL and MariaDB a `Float`, and numbers of up to six digits): `= 0.7` finds the row that shows 0.7, and `!=`, a list of values and the ends of a range agree with it.
 - **A search that leaves out one emoji,** such as `!🧬`, leaves out the rows that hold it. It was ignored before. On SQL Server a search for an emoji finds the rows that hold it, where its default collation found every row.
 - **A `search_value` function that returns `None`** finds no row. It found the rows without a value before.
-- **SQLite and Oracle:** a UUID that is stored as a text in capitals, by `Uuid(as_uuid=False)`, is found by the text its cell shows.
+- **A UUID that is stored as a text in capitals,** by `Uuid(as_uuid=False)` where the database has no UUID type, as SQLite and Oracle, or with `native_uuid=False`, is found by the text its cell shows. One that mixes capitals and small letters [is still missed](docs/databases.md#a-uuid-is-searched-as-the-table-shows-it-however-it-is-stored).
 - **A time stamp declared `type='string'`:** the search box and the column search look in its whole text too, as SearchBuilder does. On SQL Server that text is `2026-07-15 23:59:00.000` now, not `Jul 15 2026 11:59PM`, for an exact match too.
 - **A full-text search over a table joined to the source:** a row with many hits takes one place among the `top_k`, and no longer pushes other rows out.
 - **MongoDB:** very large whole numbers stored as doubles are listed in every digit, so that choosing one finds its rows; and in a collection that ignores capitals an option's count is no longer 0 beside a row that is there.
@@ -27,7 +27,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - **SearchBuilder on a page column with `data: null`** is answered with an error that says what to do, since such a column gives the server no name, also for the condition "Without" on a list column. The filter was ignored before, and all rows were shown.
 - **A saved choice of an `Enum` value that no longer exists** finds no row, also with `validate_strings=True` and inside a `TypeDecorator`. Every request failed before. A `TypeDecorator` that raises a `KeyError` for such a value itself, as `Color[value]` does, still fails the request, since that may be a fault of the app: let it hand on a value that it does not know, as `Color.__members__.get(value, value)` does.
 - **`DjangoTable`:** a sum over a small integer field, also in a window or a subquery, and every value that a column of a positive field holds on SQLite, MySQL and MariaDB, are no longer refused as out of range; on MySQL and MariaDB a number below zero is, for such a column. A `FilteredRelation` among the annotations, an annotation over many related rows under a default manager with `distinct()`, also in a window with an order, a related model's key as `unique_key` beside `child_text`, and a parent's key beside `child_text` or child vectors where the child has another key of its own are refused when the table is built, with what to do.
-- **The FastAPI dependency** reads a form that another dependency or a `Form()` parameter of the route has read already.
+- **The FastAPI dependency** reads a form that another dependency or a `Form()` parameter of the route has read already. JSON that was read so (`submitAs: 'json'`) is refused with what to set on the page ([more](docs/usage.md#the-pages-request-a-form-or-json)).
 
 **Caches and lists:**
 

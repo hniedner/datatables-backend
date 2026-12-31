@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 
 from fastapi import Depends
 from fastapi import FastAPI
+from fastapi import Form
 from fastapi import HTTPException
 from fastapi import Request
 from fastapi.testclient import TestClient
@@ -909,6 +910,25 @@ def test_a_json_body_is_read_after_a_form_was_asked_for():
         return len(params.columns)
 
     assert TestClient(own).post('/table', json={'columns': [{'data': 'name'}]}).json() == 1
+
+
+def test_json_that_a_form_reader_took_is_answered_with_what_to_set():
+    """PRD-A9: `submitAs: 'json'` alone keeps a form's Content-Type, and Starlette keeps no body of a form that it read.
+    Breaks when the answer asks for a JSON object, which the page did send; and when the setting it names is no help."""
+    own = FastAPI()
+
+    @own.post('/table')
+    def answer(params: DataTablesParams, note: Annotated[str | None, Form()] = None) -> int:
+        return len(params.columns)
+
+    sent = b'{"columns": [{"data": "name"}]}'
+    form, right = ({'content-type': kind} for kind in ('application/x-www-form-urlencoded', 'application/json'))
+    refused = TestClient(own).post('/table', content=sent, headers=form)
+    assert (refused.status_code, "contentType: 'application/json'" in refused.json()['detail']['message']) == (
+        422,
+        True,
+    )
+    assert TestClient(own).post('/table', content=sent, headers=right).json() == 1
 
 
 @pytest.mark.parametrize(

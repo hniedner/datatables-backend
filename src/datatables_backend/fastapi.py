@@ -46,6 +46,10 @@ __all__ = [
 ]
 
 _MALFORMED = 'The table request is malformed: send it as a JSON object or as a form.'
+_JSON_AS_FORM = (
+    'The table request is JSON under the Content-Type of a form, and another part of the app has read it as a form: '
+    "set contentType: 'application/json' beside submitAs: 'json' on the page."
+)
 _DISCONNECTED = 'The request body could not be read: the client disconnected; send the request again.'
 #: The most fields a form is read with: PRD-P22's values, of which each field holds at least one, so a form of more
 #: is refused while it is read. 1,024 columns as DataTables posts them with ColumnControl are 14,341 fields
@@ -109,7 +113,7 @@ async def _data(request: Request) -> Mapping[str, object] | Sequence[tuple[str, 
     empty, else the body as a JSON object when it is one, else as a form."""
     form = _form_read(request)
     if form is not None:
-        return form or _query(request)
+        return _taken(form) or _query(request)
     body = await _body(request)
     if not body.strip():
         return _query(request)
@@ -132,6 +136,17 @@ def _form_read(request: Request) -> Sequence[tuple[str, object]] | None:
     form = None if '_body' in held else cast('object', held.get('_form'))
     # of a body that is no form Starlette makes an empty one, and leaves the body to be read
     return form.multi_items() if isinstance(form, FormData) and _media_type(request) in _FORMS else None
+
+
+def _taken(form: Sequence[tuple[str, object]]) -> Sequence[tuple[str, object]]:
+    """``form`` as it was read, unless it is a JSON object taken for one, whose body is gone.
+
+    Raises:
+        MalformedRequestError: the first name of ``form`` opens a JSON object.
+    """
+    if form and form[0][0].lstrip().startswith('{'):
+        raise MalformedRequestError(_JSON_AS_FORM)
+    return form
 
 
 _FORMS = ('multipart/form-data', 'application/x-www-form-urlencoded')

@@ -913,8 +913,8 @@ def _in_capitals(value: object) -> str:
 
 def _keeps_case(kind: TypeEngine[object], dialect: Dialect) -> bool:
     """Whether a ``Uuid`` is stored as a text in the case that the app wrote it in, which its cell does not show: one of
-    texts (``as_uuid=False``), where the database has no such type and compares letters by their case."""
-    return isinstance(kind, Uuid) and not kind.as_uuid and dialect.name in {'sqlite', 'oracle'}
+    texts (``as_uuid=False``), where the column is not of the database's own UUID type."""
+    return not has_uuids(kind, dialect) and isinstance(kind, Uuid) and not kind.as_uuid
 
 
 def _typed(declared: Column, column: Expr, value: object, dialect: Dialect, *, listed: bool) -> object:
