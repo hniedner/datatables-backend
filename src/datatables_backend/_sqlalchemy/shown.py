@@ -13,6 +13,7 @@ from dataclasses import replace
 from decimal import Decimal
 from itertools import chain
 from itertools import filterfalse
+import re
 from typing import TYPE_CHECKING
 from typing import cast
 from typing import override
@@ -74,6 +75,10 @@ def _told_apart(values: dict[str, object]) -> Shown | None:
     return tuple(shown.items()) if texts != list(shown) and len(set(texts)) == len(texts) else None
 
 
+#: A whole number as ``value_text`` writes one
+_WHOLE = re.compile(r'0|-?[1-9][0-9]*')
+
+
 class _AsShown(TypeDecorator[str]):
     """Reads each stored label as the text that a cell shows."""
 
@@ -83,10 +88,15 @@ class _AsShown(TypeDecorator[str]):
     def __init__(self, shown: Shown) -> None:
         super().__init__()
         self.shown: Shown = shown  # by this name SQLAlchemy finds it for its cache key
+        self._whole: bool = all(_WHOLE.fullmatch(text) for _, text in shown)
 
     @override
     def process_result_value(self, value: str | None, dialect: Dialect) -> str | None:
-        return None if value is None else dict(self.shown).get(value, value)
+        if value is None:
+            return None
+        text = dict(self.shown).get(value, value)
+        # the numbers of an IntEnum as numbers: a list has them in that order (``kept_list``) and writes the same text
+        return cast('str', cast('object', int(text))) if self._whole and value != text else text
 
 
 def as_shown(column: Expr, dialect: Dialect) -> Expr | None:

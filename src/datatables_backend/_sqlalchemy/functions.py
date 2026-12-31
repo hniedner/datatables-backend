@@ -213,6 +213,16 @@ def _cast_text_default(element: cast_text, compiler: SQLCompiler, **kw: object) 
     return compiler.process(sql_cast(column, String), **kw)
 
 
+@compiles(cast_text, 'mssql')
+def _cast_text_mssql(element: cast_text, compiler: SQLCompiler, **kw: object) -> str:
+    """A date and a datetime by ISO 8601's order, as every other database writes one: SQL Server's own ``CAST`` writes
+    ``Jul 15 2026 11:59PM``."""
+    column = element.clauses.clauses[0]
+    if isinstance(stored_type(column), Date | DateTime):
+        return f'CONVERT(VARCHAR(40), {compiler.process(column, **kw)}, 121)'
+    return _cast_text_default(element, compiler, **kw)
+
+
 @compiles(cast_text, 'sqlite')
 def _cast_text_sqlite(element: cast_text, compiler: SQLCompiler, **kw: object) -> str:
     """SQLAlchemy stores a ``Time`` on SQLite as text that always has six digits after the second

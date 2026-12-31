@@ -419,8 +419,9 @@ def _missing(node: AnyOneOf) -> list[Query]:
 
 def _terms(node: AnyOneOf, field: str | None, missing: list[Query]) -> Query:
     """The values as one ``terms`` query, beside the empty entry's clauses; the one clause alone."""
-    values: list[Query] = [{'terms': {field: [_number(node.column, v) for v in node.values]}}] if node.values else []
-    clauses: list[Query] = [*values, *missing]
+    values: Query = {'terms': {field: [_number(node.column, v) for v in node.values]}}
+    # a list without a value, of a hook that answered None, finds nothing
+    clauses = [values, *missing] if node.values else missing or [values]
     return clauses[0] if len(clauses) == 1 else any_of(clauses)
 
 

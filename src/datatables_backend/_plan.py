@@ -20,6 +20,7 @@ from datetime import timedelta
 from decimal import Decimal
 from decimal import InvalidOperation
 from functools import partial
+from itertools import chain
 from itertools import filterfalse
 import logging
 import math
@@ -474,7 +475,7 @@ class Empty:
 class Not:
     """A negative condition: every row ``node`` does not match. Each backend compiles it in one place."""
 
-    node: Contains | AnyEquals | Part | Range | Days | Empty
+    node: Contains | AnyEquals | TextOneOf | Part | Range | Days | Empty
 
     @property
     def column(self) -> Column:
@@ -508,7 +509,7 @@ def folds(column: Column) -> bool:
 
 def value_at(document: Mapping[str, object], path: str) -> object:
     """``document[path]``, or the value at a dotted path through nested mappings (a document's sub-documents or a
-    JSON source's objects); None where it is missing."""
+    JSON source's objects); None where it is missing, or beyond a list (``values_at``)."""
     if path in document:
         return document[path]
     node = document
@@ -519,6 +520,30 @@ def value_at(document: Mapping[str, object], path: str) -> object:
             return None
         node = cast('Mapping[str, object]', child)  # a JSON object's or a BSON document's keys are text
     return node.get(last)
+
+
+def values_at(document: Mapping[str, object], path: str) -> object:
+    """``value_at``, and through a list of objects the list of their values, as a search engine reads such a field; None
+    where none of them has one."""
+    part, _, rest = path.partition('.')
+    if path in document or not rest:
+        return document.get(path)
+    return _values_in(document.get(part), rest)
+
+
+def _values_in(child: object, path: str) -> object:
+    if isinstance(child, Mapping):
+        return values_at(cast('Mapping[str, object]', child), path)
+    if not isinstance(child, list):
+        return None
+    held = [_values_in(each, path) for each in cast('list[object]', child)]
+    return list(chain.from_iterable(map(_as_list, held))) or None
+
+
+def _as_list(value: object) -> list[object]:
+    if isinstance(value, list):
+        return cast('list[object]', value)
+    return [] if value is None else [value]
 
 
 #: One condition on one column
@@ -863,6 +888,20 @@ def _hooked(column: Column, text: str) -> object:
     return text if column.search_value is None else column.search_value(text)  # a hook may be false as a bool
 
 
+def _hooked_all(column: Column, texts: Sequence[str]) -> TextOneOf:
+    """The list of ``texts`` through the ``search_value`` hook (``_hooked``). What it answers None for is no value of
+    the column: compared, None would find the rows without one."""
+    made = [_hooked(column, text) for text in texts]
+    return TextOneOf(column, tuple(value for value in made if value is not None))
+
+
+def _hooked_equals(column: Column, text: str) -> TextEquals | TextOneOf:
+    """The column equals ``text`` through its hook; a list without a value, which no row matches, where that answers
+    None (``_hooked_all``)."""
+    found = _hooked_all(column, [text])
+    return TextEquals(column, found.values[0]) if found.values else found
+
+
 def _orders(
     params: DTParams, declared: Mapping[str, Column], describe: Callable[[Column], Capabilities], mistakes: Mistakes
 ) -> list[Order]:
@@ -1201,7 +1240,7 @@ def _alternatives_of(
     # A hooked column equals the whole text, trimmed and transformed once (PRD-D12): no words, and no PRD-F7 rewrite
     # of a line break. Python's strip is Unicode White_Space for admitted text (as for a column search, below)
     if whole := text.strip():
-        alternatives += [TextEquals(column, _hooked(column, whole)) for column in hooked]
+        alternatives += [_hooked_equals(column, whole) for column in hooked]
     # Text of White_Space beyond PRD-F7's five has a word for the other columns and none for the hooked ones
     return _joined('OR', alternatives)
 
@@ -1232,7 +1271,8 @@ def _unquoted(word: str) -> str:
 def _counts_when_negated(word: str) -> bool:
     """Whether a negated ``word`` excludes anything. DataTables measures the word escaped for a regular expression,
     so `!-` excludes and `!x` does not."""
-    return len(word) + sum(char in _REGEX_ESCAPED for char in word) > 1
+    # as JavaScript counts: a character past U+FFFF, as an emoji, is two
+    return len(word.encode('utf-16-le')) // 2 + sum(char in _REGEX_ESCAPED for char in word) > 1
 
 
 def _word(columns: Sequence[Column], word: str, negated: bool) -> Filter | Group:
@@ -1554,12 +1594,14 @@ def _criterion(
     is missing, which leaves the criterion out. ``null`` and ``!null`` take none and ignore whatever they carry. A
     whole number outside the range of its SQL column is found only later, when the query is built."""
     condition = item.condition
-    if condition is None or not item.origData:
+    if condition is None:
         return None
     needed = values_taken(condition)
     # A blank value is the empty text, which SearchBuilder's own client does not apply either (PRD-F30); one space is
     # a value. Kept out here, it counts as missing below
     texts = list(filter(None, item.value[:needed]))
+    if not item.origData:
+        return _without_a_name(item, finished=len(texts) >= needed)
     column = declared.get(item.origData)
     _within_the_value_bounds(texts, column)
     column = _filterable(column)
@@ -1569,6 +1611,17 @@ def _criterion(
     if positive is None:
         return None
     return Not(positive) if condition.startswith('!') else positive
+
+
+def _without_a_name(item: BuilderCriterion, *, finished: bool) -> None:
+    """A criterion that names no column adds nothing, unless it is ``finished`` and holds the title of one (``data``):
+    the user filters by a column that the page gives no ``data``, and every row would look like the answer (PRD-F30)."""
+    if finished and item.data:
+        raise mistake(
+            'datatables_name_not_declared',
+            'A search condition is on a column that the page does not name to the server. Remove the condition. '
+            '(For the developer: give the column a columns.data, or leave it out of searchBuilder.columns.)',
+        )
 
 
 def _allowed(condition: Condition, column: Column, able: Capabilities) -> None:
@@ -1629,7 +1682,7 @@ type _RangeCondition = Literal['between', '!between', '<', '<=', '>', '>=']
 
 def _positive(
     column: Column, kind: ColumnType, condition: Condition, texts: Sequence[str], complete: Callable[[], bool]
-) -> AnyEquals | Part | Range | Days | Empty | None:
+) -> AnyEquals | TextOneOf | Part | Range | Days | Empty | None:
     """What a condition matches, or for a negative one what it does not; None when a value it takes is missing. Each
     family of conditions reads ``texts`` as the column's type reads them, then asks ``complete`` (``_complete``)."""
     match condition:
@@ -1647,8 +1700,8 @@ def _positive(
 
 #: What ``=`` matches on a column of each type, read from one of its texts: the value as the type reads it, a string's
 #: through its hook (PRD-D14); on a date column the whole day (PRD-F21)
-_EQUALS: Mapping[ColumnType, Callable[[str, Column], AnyEquals | Days]] = {
-    'string': lambda text, column: TextEquals(column, _hooked(column, text)),
+_EQUALS: Mapping[ColumnType, Callable[[str, Column], AnyEquals | TextOneOf | Days]] = {
+    'string': lambda text, column: _hooked_equals(column, text),
     'number': lambda text, column: NumberEquals(column, parse_number(text, column)),
     'boolean': lambda text, column: BooleanEquals(column, parse_boolean(text, column)),
     'date': lambda text, column: Days(column, *day_bounds(parse_days([text], column, listed=False)[0])),
@@ -1657,7 +1710,7 @@ _EQUALS: Mapping[ColumnType, Callable[[str, Column], AnyEquals | Days]] = {
 
 def _equality(
     column: Column, kind: ColumnType, texts: Sequence[str], complete: Callable[[], bool]
-) -> AnyEquals | Days | None:
+) -> AnyEquals | TextOneOf | Days | None:
     """What ``=`` matches (``_EQUALS``), its texts read before ``complete`` is asked."""
     matched = [_EQUALS[kind](text, column) for text in texts]
     return matched[0] if complete() else None
@@ -1956,7 +2009,7 @@ def _plain_text_search(search: Search, column: Column, able: Capabilities) -> Fi
         # Python's strip is Unicode White_Space for admitted text: the characters it adds (U+001C to U+001F) are
         # control characters, which `has_control_character` refuses
         whole = search.value.strip()
-        return TextEquals(column, _hooked(column, whole)) if whole else None
+        return _hooked_equals(column, whole) if whole else None
     if not able.words:
         return _ONE_VALUE[able.type](search.value, column)
     return _all('AND', [_word([column], word, negated) for word, negated in _words(search.value)])
@@ -2020,7 +2073,7 @@ _LISTED: Mapping[ColumnType, Callable[[Sequence[str], Column, bool], AnyOneOf]] 
     'number': lambda held, column, empty: NumberOneOf(
         column, tuple(parse_number(text, column, listed=True) for text in held), empty
     ),
-    'string': lambda held, column, empty: TextOneOf(column, tuple(_hooked(column, text) for text in held), empty),
+    'string': lambda held, column, empty: replace(_hooked_all(column, held), empty=empty),
 }
 
 

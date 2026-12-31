@@ -598,6 +598,7 @@ def share_a_name(given: 'Case', *limits: Limit | None) -> bool:
 
 
 ON_SQLITE = not SQL_URLS[0]
+ON_MYSQL = SQL_URLS[0].startswith(('mysql', 'mariadb'))
 #: SQLAlchemy 2.0 raises an AssertionError for a list of pairs that a statement holds twice, as that of the counted
 #: lists holds each limit; tests/test_limits_alone.py has the kind there too, where a list is not counted
 _TWICE_ONLY_ON_2_1 = {'a pair in a list'} if sqlalchemy.__version__.startswith('2.0.') else set[str]()
@@ -951,8 +952,23 @@ def check(leg: Leg, given: Case, reached: Reached) -> None:
         return
     expected = oracle_answers(leg, given, views, by_ref=by_ref)
     for view, answer in limited_answers(leg, given, views, by_ref=by_ref):
-        assert answer == expected[view.asks], f'base filter {view.base}, scope {view.scope}, asked by {view.asks}'
+        assert spelt_alike(answer) == spelt_alike(expected[view.asks]), (
+            f'base filter {view.base}, scope {view.scope}, asked by {view.asks}'
+        )
     noted(given, views, expected, reached)
+
+
+def spelt_alike(answer: Any) -> Any:
+    """``answer``, on MySQL and MariaDB with its option lists in small letters: there `Red` and `red` are one entry, named
+    by the row that the database happens to read first."""
+    if not ON_MYSQL:
+        return answer
+    if isinstance(answer, dict):
+        return {key: value if key == 'data' else spelt_alike(value) for key, value in answer.items()}
+    if not isinstance(answer, list) or not all(isinstance(each, dict) for each in answer):
+        return answer
+    entries = [{key: value.lower() if isinstance(value, str) else value for key, value in e.items()} for e in answer]
+    return sorted(entries, key=repr)
 
 
 def noted(given: Case, views: list[View], expected: dict[int, dict[str, Any]], reached: Reached) -> None:

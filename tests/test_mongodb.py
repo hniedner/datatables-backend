@@ -2441,3 +2441,70 @@ def test_two_ranked_lists_share_the_cached_option_lists():
     other = listing.fetch_sync(request('name', **PANES), db, cache_namespace='app', **ranking([5, 4, 3]))  # type: ignore[arg-type]
     assert (read, len(db.aggregates)) == (1, 1)
     assert other.searchPanes == first.searchPanes
+
+
+# -- an answer that must not be the wrong one ---
+
+
+@MODES
+async def test_a_text_that_a_hook_knows_no_value_for_finds_no_document(mode: str):
+    """PRD-D15: a `search_value` that answers None says that no document holds the text. Breaks when None is sent, which
+    MongoDB takes for a missing field."""
+    hooked = MongoTable('people', [Column('name', search_value=lambda _: None)])
+    either: list[dict[str, Any]] = [{'search': {'value': 'x'}}, {'column_search': {'name': {'multi_values': ['x']}}}]
+    for asked in either:
+        db = database(mode)
+        await fetch(hooked, request('name', **asked), db)
+        assert clauses(db) == [{'name': {'$in': []}}]
+
+
+@MODES
+async def test_a_whole_double_is_listed_in_every_digit(mode: str):
+    """PRD-F47: a listed number is sent back as text and compared as the whole number it is. Breaks when a large double is
+    listed by its shortest text, 1000000000000000100, which no document holds."""
+    listed = MongoTable('people', LISTED)
+    db = database(mode, groups=answering({'age': [group(1000000000000000128.0, 2), group(1e300, 1)]}))
+    options = pane_options(await fetch(listed, request(*LISTED_NAMES, **PANES), db), 'age')
+    assert options['1000000000000000128'] == (2, 2)
+    asked = request(*LISTED_NAMES, searchPanes={'age': ['1000000000000000128']})
+    db = database(mode)
+    await fetch(listed, asked, db)
+    assert clauses(db) == [{'age': {'$in': [1000000000000000128]}}]
+
+
+@MODES
+async def test_the_counts_of_values_that_a_collation_takes_for_one_go_to_the_listed_one(mode: str):
+    """PRD-R8: where a collection's collation ignores case, a group is named by any of its spellings, and the counts may
+    name another one than the list. Breaks when the two are compared here: the pane shows 0 beside a row that is there.
+    The second read asks MongoDB, which knows the collation."""
+
+    def answer(stages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if any('$set' in stage for stage in stages):
+            return [group('LAB', 1)]
+        return [group('lab', 1)] if len(stages[0]['$match']['$and']) > 2 else [group('LAB', 2)]
+
+    listed = MongoTable('people', [Column('name', options=True), Column('age', type='number')])
+    db = database(mode, groups=answer)
+    asked = request('name', 'age', column_search={'age': {'value': '3'}}, **CASCADE)
+    assert pane_options(await fetch(listed, asked, db), 'name') == {'LAB': (2, 1)}
+    [renamed] = [stage['$set'] for stages in db.aggregates for stage in stages if '$set' in stage]
+    assert renamed['_id']['$let']['vars'] == {'at': {'$indexOfArray': [{'$literal': ['LAB']}, '$_id']}}
+
+
+@MODES
+async def test_a_list_read_before_a_clear_is_not_kept_after_it(mode: str):
+    """PRD-C19: breaks when a request that was reading a list as the app called `clear()` keeps the old one."""
+    kept = OptionsCache(ttl=60)
+
+    def answer(stages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if len(reads) == 0:
+            kept.clear()
+        reads.append(1)
+        return [group('ann', 1)]
+
+    reads: list[int] = []
+    listed = MongoTable('people', [Column('name', options=True)], options_cache=kept)
+    db = database(mode, groups=answer)
+    for expected in (1, 2, 2):
+        await fetch(listed, request('name', **PANES), db)
+        assert len(reads) == expected

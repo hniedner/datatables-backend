@@ -363,6 +363,48 @@ def test_a_collections_collation_decides_an_exact_match_that_does_not_fold(datab
     assert ids(table, db, searchPanes={'v': [entry.value]}) == [1, 2]
 
 
+def test_the_counts_of_a_folded_collection_go_to_the_entry_of_the_list(database: Any):
+    """PRD-R8: the list names `LAB` and `lab` by one of them, and the rows a filter leaves may hold the other alone.
+    Breaks when the server does not find the listed spelling by the collation: a count of 0 beside a row that is there."""
+    table = MongoTable(
+        FOLDED,
+        [Column('id', type='number'), Column('v', options=True), Column('n', type='number')],
+        unique_key='id',
+    )
+    documents = [
+        {'v': 'LAB', 'n': 1},
+        {'v': 'lab', 'n': 2},
+        {'v': 'Lab', 'n': 3},
+        {'v': None, 'n': 3},
+        {'v': 'x', 'n': 4},
+    ]
+    db = holding(database, *documents, collection=FOLDED)
+    for n, counts in ((1, (1, 0, 0)), (2, (1, 0, 0)), (3, (1, 0, 1)), (4, (0, 1, 0))):
+        asked = request('id', 'v', 'n', searchPanes_options={'cascade': True}, column_search={'n': {'value': str(n)}})
+        answer = table.fetch_sync(asked, db)
+        assert answer.searchPanes is not None
+        entries = {(entry.value or '').lower(): (entry.total, entry.count) for entry in answer.searchPanes.options['v']}
+        assert entries == {'lab': (3, counts[0]), 'x': (1, counts[1]), '': (1, counts[2])}, n
+
+
+@pytest.mark.parametrize('many', [False, True])
+def test_a_large_whole_double_is_found_by_the_entry_of_its_list(database: Any, many: bool):
+    """PRD-F47: 1000000000000000128 stored as a double. Breaks when the list names it by its shortest text, which no
+    document holds, also in an array."""
+    declared: dict[str, Any] = {'many': True} if many else {}
+    table = MongoTable(
+        COLLECTION, [Column('id', type='number'), Column('v', type='number', options=True, **declared)], unique_key='id'
+    )
+    whole = 1000000000000000128
+    held = [float(whole), whole + 1, 0.5]
+    db = holding(database, *({'v': [each] if many else each} for each in held))
+    answer = table.fetch_sync(request('id', 'v', searchPanes_options={'viewCount': True}), db)
+    assert answer.searchPanes is not None
+    values = [entry.value for entry in answer.searchPanes.options['v']]
+    assert values == ['0.5', str(whole), str(whole + 1)]
+    assert [ids(table, db, searchPanes={'v': [value]}) for value in values] == [[3], [1], [2]]
+
+
 # -- a column of several values (`many=True`, #489) ---
 
 

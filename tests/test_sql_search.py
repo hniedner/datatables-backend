@@ -37,7 +37,9 @@ from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import Time
 from sqlalchemy import TypeDecorator
+from sqlalchemy import Unicode
 from sqlalchemy import Uuid
+from sqlalchemy import case
 from sqlalchemy import cast
 from sqlalchemy import create_engine
 from sqlalchemy import event
@@ -63,6 +65,9 @@ from sqlalchemy.types import UserDefinedType
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
+from datatables_backend import FullTextSearch
+from datatables_backend import OptionsCache
+from datatables_backend import TotalCache
 from datatables_backend.sqlalchemy import SQLTable
 
 from .conftest import LARGEST_WORDS
@@ -1986,3 +1991,160 @@ def test_a_column_control_whose_text_is_empty_is_idle_also_on_a_column_nobody_de
     asked = request('id', 'name', 'buttons', flags=columncontrol('buttons', 'equal'))
     answer = SQLTable(people, [Column('id'), Column('name')]).fetch_sync(asked, session)
     assert (answer.errorCode, answer.recordsFiltered) == (None, answer.recordsTotal)
+
+
+# -- what a filter must not miss, or find too much of ---
+
+
+def test_a_negated_emoji_leaves_out_the_rows_that_hold_it(session: Session):
+    """PRD-F35: JavaScript counts an emoji as two characters, so DataTables excludes by it. Breaks when it is counted as
+    one: the word is dropped and `!🧬` shows every row."""
+    marked = SQLTable(
+        select(people.c.id, case((people.c.id == 2, literal('🧬 lab')), else_=literal('lab')).label('note')).subquery(),
+        [Column('id'), Column('note')],
+        unique_key='id',
+    )
+    assert ids(marked.fetch_sync(request('id', 'note', **glob('!🧬')), session)) == [1, 3, 4, 5]
+    assert ids(marked.fetch_sync(request('id', 'note', **glob('!l')), session)) == [1, 2, 3, 4, 5]
+    assert ids(marked.fetch_sync(request('id', 'note', **glob('🧬')), session)) == [2]  # not every row, on SQL Server
+    assert ids(marked.fetch_sync(request('id', 'note', **criterion('note', 'starts', '🧬 LAB')), session)) == [2]
+
+
+def test_an_emoji_is_found_in_a_column_of_each_kind_of_text(session: Session):
+    """PRD-F9: on SQL Server a `VARCHAR` keeps an emoji only under a UTF-8 collation. Breaks when the text is compared under
+    another one, where each emoji becomes `??`: 🧬 finds no row, or 🧪 too. The older sign ✅ is no different."""
+    utf8 = 'Latin1_General_100_CI_AS_SC_UTF8' if session.get_bind().dialect.name == 'mssql' else None
+    kept = Table(
+        'dtb_test_shown',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        SQLColumn('wide', Unicode(40)),
+        SQLColumn('narrow', String(40, collation=utf8)),
+    )
+    kept.drop(session.connection(), checkfirst=True)
+    kept.create(session.connection())
+    for key, held in enumerate(('🧬 lab', '🧪 lab', '✅ lab', 'lab'), 1):
+        both = {name: literal(held, Unicode(40)) for name in ('wide', 'narrow')}
+        session.execute(kept.insert().values(id=key, **both))
+    for name in ('wide', 'narrow'):
+        table = SQLTable(kept, [Column('id', searchable=False), Column(name)])
+        for sign, key in (('🧬', 1), ('🧪', 2), ('✅', 3)):
+            assert ids(table.fetch_sync(request('id', name, **glob(sign)), session)) == [key], (name, sign)
+            others = table.fetch_sync(request('id', name, **criterion(name, '!contains', sign)), session)
+            assert ids(others) == [each for each in (1, 2, 3, 4) if each != key], (name, sign)
+
+
+@pytest.mark.parametrize(
+    ('asked', 'found'),
+    [
+        (glob('nobody'), []),
+        ({'column_search': {'secret': {'value': 'nobody'}}}, []),
+        ({'column_search': {'secret': {'multi_values': ['nobody']}}}, []),
+        ({'column_search': {'secret': {'multi_values': ['nobody', '1']}}}, [1]),
+        ({'searchPanes': {'secret': ['nobody']}}, []),
+        (criterion('secret', '=', 'nobody'), []),
+        (criterion('secret', '!=', 'nobody'), [1, 2, 3, 4, 5, 11]),
+        (criterion('secret', 'null'), [11]),
+    ],
+)
+def test_a_text_that_a_hook_knows_no_value_for_finds_no_row(session: Session, asked: dict[str, Any], found: list[int]):
+    """PRD-D15: a `search_value` that answers None, as one that looks a name up does, says that no row holds the text.
+    Breaks when None is compared as SQL's NULL, which finds the rows without a value."""
+    session.execute(people.insert(), [{'id': 11, 'secret': None}])
+    looked_up = SQLTable(people, [Column('id', searchable=False), Column('secret', search_value={'1': 's1'}.get)])
+    assert ids(looked_up.fetch_sync(request('id', 'secret', **asked), session)) == found
+
+
+def test_a_finished_condition_on_a_column_without_data_is_refused(session: Session):
+    """PRD-F30: a page column with `data: null` and a title gives SearchBuilder no name to send, only the title. Breaks
+    when such a condition is dropped: every row is shown as if each met it."""
+    table = SQLTable(people, [Column('id'), Column('name')])
+    asked = {'condition': '=', 'origData': '', 'data': 'Name', 'value': ['Ann']}
+    tree = {'logic': 'AND', 'criteria': [asked]}
+    assert 'columns.data' in refused(table.fetch_sync(request('id', 'name', searchBuilder=tree), session))
+    tree['criteria'] = [{**asked, 'value': ['']}, {**asked, 'condition': ''}]  # not finished, so nothing is asked yet
+    assert ids(table.fetch_sync(request('id', 'name', searchBuilder=tree), session)) == [1, 2, 3, 4, 5]
+
+
+def test_a_uuid_stored_as_text_is_found_in_the_letters_its_cell_shows(session: Session):
+    """PRD-D15: `Uuid(as_uuid=False)` keeps the capitals an app writes on a database without a UUID type, and shows small
+    letters. Breaks when the shown text is compared with the small letters alone, which finds no row."""
+    kept = Table(
+        'dtb_test_shown',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        SQLColumn('ref', Uuid(as_uuid=False)),
+    )
+    kept.drop(session.connection(), checkfirst=True)
+    kept.create(session.connection())
+    refs = ['F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6', 'f81d4fae-7dec-11d0-a765-00a0c91e6bf7']
+    session.execute(kept.insert(), [{'id': key, 'ref': ref} for key, ref in enumerate(refs, 1)])
+    table = SQLTable(kept, [Column('id'), Column('ref')])
+    for key, row in enumerate(table.fetch_sync(request('id', 'ref'), session).data, 1):
+        for asked in (criterion('ref', '=', row['ref']), {'column_search': {'ref': {'multi_values': [row['ref']]}}}):
+            assert ids(table.fetch_sync(request('id', 'ref', **asked), session)) == [key]
+        others = table.fetch_sync(request('id', 'ref', **criterion('ref', '!=', row['ref'])), session)
+        assert ids(others) == [3 - key]
+
+
+def test_a_time_stamp_declared_as_text_is_searched_by_its_whole_text(session: Session):
+    """PRD-F9: the declared type decides. Breaks when the search box reads the day alone of a column that is declared
+    text: SearchBuilder's `contains` finds 23:59 and the box finds nothing."""
+    declared = SQLTable(people, [Column('id', searchable=False), Column('seen', type='string')])
+    held = {row['id']: row['seen'] for row in declared.fetch_sync(request('id', 'seen'), session).data}
+    for written in ('2026-07-15', '23:59'):
+        shown = [key for key, seen in held.items() if seen and written in str(seen)]
+        assert shown
+        for asked in (
+            criterion('seen', 'contains', written),
+            glob(written),
+            {'column_search': {'seen': {'value': written}}},
+        ):
+            assert ids(declared.fetch_sync(request('id', 'seen', **asked), session)) == shown
+
+
+def test_a_row_that_a_joined_search_index_finds_several_times_takes_one_place(session: Session):
+    """PRD-F50: a full-text search may match in a table of its own that holds several entries of one row. Breaks when the
+    best `top_k` entries are taken before they are counted as one row: the row after them is lost."""
+    entries = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        SQLColumn('person', Integer),
+        SQLColumn('score', Integer),
+    )
+    entries.drop(session.connection(), checkfirst=True)
+    entries.create(session.connection())
+    held = [(1, 1, 9), (2, 1, 8), (3, 2, 7), (4, 3, 1)]
+    session.execute(entries.insert(), [dict(zip(('id', 'person', 'score'), row, strict=True)) for row in held])
+    search = FullTextSearch(lambda text: (entries.c.person == people.c.id, entries.c.score), top_k=2)
+    table = SQLTable(people, [Column('id'), Column('name')], full_text_search=search)
+    answer = table.fetch_sync(request('id', 'name'), session, query_text='any')
+    assert (ids(answer), answer.recordsFiltered) == ([1, 2], 2)
+
+
+def test_what_was_read_before_a_clear_is_not_kept_after_it(session: Session):
+    """PRD-C18, PRD-C19: an app writes and calls `clear()` while another request is reading the total and a list. Breaks
+    when that request keeps its old answer afterwards: the write stays unseen until the `ttl` ends."""
+    totals, lists = TotalCache(ttl=60), OptionsCache(ttl=60)
+    table = SQLTable(people, [Column('id'), Column('team', options=True)], total_cache=totals, options_cache=lists)
+    asked = request('id', 'team', searchPanes_options={'cascade': False, 'viewCount': True, 'viewTotal': False})
+
+    def written(connection: Any, cursor: Any, statement: str, *_: Any) -> None:
+        if 'count(' in statement.lower():  # the read is done and its answer not yet kept
+            totals.clear()
+            lists.clear()
+
+    engine = session.get_bind()
+    event.listen(engine, 'after_cursor_execute', written)
+    try:
+        table.fetch_sync(asked, session, cache_namespace='app')
+    finally:
+        event.remove(engine, 'after_cursor_execute', written)
+    session.execute(people.insert(), [{'id': 99, 'team': 'new'}])
+    answer = table.fetch_sync(asked, session, cache_namespace='app')
+    assert answer.recordsTotal == 6
+    assert answer.searchPanes is not None
+    assert 'new' in [entry.value for entry in answer.searchPanes.options['team']]
+    session.execute(people.delete().where(people.c.id == 99))
+    assert table.fetch_sync(asked, session, cache_namespace='app').recordsTotal == 6  # kept, as nothing was cleared

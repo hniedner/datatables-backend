@@ -117,17 +117,19 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `docs/decisions/006-number-search-text.md`).
 - **Requirement:** PRD-F23.
 
-### A fraction on a `real` column is missed by an exact filter
+<a id="a-fraction-on-a-real-column-is-missed-by-an-exact-filter"></a>
 
-- **What you see:** 0.7 in a single precision column is stored as 0.699999988, and the table shows 0.7. The library
-  compares the column with the double precision 0.7, as the database does in plain SQL. So SearchBuilder's `= 0.7` and
-  a list of values find no row, `!= 0.7` finds that row, `>= 0.7` leaves it out, and nothing says so. A number that a
-  float holds exactly (1.5, 20) is found, and so is 0.7 by the search box and a column search, which compare the text.
-- **What to do:** where users filter by fractions, make the column `DOUBLE PRECISION` or `NUMERIC` in the database.
-  Declaring it so in the model alone changes nothing. Or build the table on a `select()` that casts it to the places
-  that your app shows: `cast(items.c.weight, Numeric(12, 2)).label('weight')`; no index then serves a filter on it. A
-  user can ask for a range around the number: `between` 0.69 and 0.71.
-- **How it is known:** `tests/test_shown_values.py`, on PostgreSQL, MySQL, MariaDB and SQL Server.
+### A fraction in a column of single precision
+
+- **What you see:** 0.7 in a single precision column is stored as 0.699999988, and the table shows 0.7. In plain SQL
+  `= 0.7` compares it with the double precision 0.7 and finds no row. The library compares with both numbers, so `=`,
+  `!=`, a list of values and the ends of a range take the row as its cell shows it, on MySQL and MariaDB for a number
+  of up to six digits, as they show no more.
+- **What to do:** declare the column as the database holds it: `REAL`, or `Float(24)`; on MySQL and MariaDB a `Float` is
+  one. Of a column of single precision that the model calls `Double`, that an expression computes or that is under a
+  `TypeDecorator`, the library does not know it, and compares with the double alone: there a user can ask for a range around the number, `between` 0.69
+  and 0.71.
+- **How it is known:** `tests/test_shown_values.py`, on PostgreSQL, MySQL, MariaDB, SQL Server and DuckDB.
 - **Requirement:** PRD-F25.
 
 ### pgvector: the versions the library takes and the bounds it checks
@@ -534,8 +536,9 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   double precision column keeps every digit. Declare the column double precision (`Float(53)`, `DOUBLE`) to see
   them.
 - **Example:** a `FLOAT` column holding 1234567: the column search `1234570` finds the row, and `1234567` does not.
-- **A fraction** in such a column, which SQLAlchemy's plain `Float` makes on MySQL and MariaDB, is not found by `=`:
-  [what to do](#a-fraction-on-a-real-column-is-missed-by-an-exact-filter).
+- **A fraction** in such a column, which SQLAlchemy's plain `Float` makes on MySQL and MariaDB, is found by `=` where it
+  has at most six digits; a cell that shows 1.23457 for 1.2345678 is not:
+  [what to do](#a-fraction-in-a-column-of-single-precision).
 - **How it is known:** MEASURED 2026-11-23 on MySQL 8.4.13 (`docs/decisions/006-number-search-text.md`), and the
   same on MariaDB by CI's run of the test (2026-11-29); pinned by
   `tests/test_sql.py` (`test_a_number_as_the_table_shows_it_finds_its_row`), which CI's MySQL and MariaDB jobs run.
@@ -677,6 +680,18 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 - **Requirement:** PRD-D25.
 
 ## SQL Server
+
+### An exact match ignores an emoji
+
+- **What you see:** under SQL Server's default collation (`SQL_Latin1_General_CP1_CI_AS`) and others of its older ones, an
+  emoji counts for no character, so `=`, a list of values and `!=` take `🧬 lab` and ` lab` for the same text, and an
+  option list may show both as one entry. The search box, a column search and SearchBuilder's `contains`, `starts` and
+  `ends` are right: the library compares a text with an emoji by code points there. Accents count in such a search.
+- **What to do:** where your texts tell rows apart by an emoji alone, give the column a collation that compares
+  by code points, such as `Latin1_General_100_BIN2_UTF8`; it tells capitals and accents apart too.
+- **How it is known:** SQL Server 2022 found every row for `LIKE '%🧬%'` in CI (2026-12-30); that `=` follows the same rule
+  is read from its documentation of collations, not run. The search is pinned by `tests/test_sql_search.py`.
+- **Requirement:** PRD-F9.
 
 ### SQL text typed as a Boolean is an error
 

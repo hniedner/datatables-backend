@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from typing import cast
 
+from sqlalchemy import CTE
 from sqlalchemy import Alias
 from sqlalchemy import Label
 from sqlalchemy import Select
@@ -63,11 +64,14 @@ def seen_inside(
 
 
 def called(source: FromClause) -> str:
-    """The name an app knows ``source`` by, for its log: its own, or that of the first table inside one without."""
+    """The name an app knows ``source`` by, for its log: its own, beside that of the first table inside a subquery, as
+    several subqueries of an app may have one name."""
     origin, name = _origin(source), name_of(source)
     if origin is not None:
         return origin.table or name
-    return next(_tables_inside(source), name) if name == UNNAMED else name
+    if name != UNNAMED and not isinstance(source, Subquery | CTE):
+        return name
+    return ', '.join(dict.fromkeys([*[name] * (name != UNNAMED), next(_tables_inside(source), name)]))
 
 
 def _tables_inside(source: FromClause) -> Iterator[str]:
