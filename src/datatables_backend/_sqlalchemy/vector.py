@@ -7,9 +7,12 @@ from dataclasses import dataclass
 import logging
 from typing import TYPE_CHECKING
 from typing import Literal
+from typing import cast
 
 from sqlalchemy import ARRAY
 from sqlalchemy import DOUBLE_PRECISION
+from sqlalchemy import Boolean
+from sqlalchemy import Integer
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import any_
@@ -302,7 +305,11 @@ def best_children(
     ``unflattened`` keeps SQLite from folding the scores into the grouping (``LIMIT -1``): FTS5 refuses ``bm25()``
     inside an aggregate, so a folded statement raises (decision 031); the other databases need no such barrier."""
     children = (scored.limit(-1) if unflattened else scored).subquery('dtb_matched')
-    best = func.max(children.c.s)
+    score = children.c.s
+    # PostgreSQL and SQL Server have no max() of a condition
+    best = cast(
+        'ColumnElement[object]', func.max(sql_cast(score, Integer) if isinstance(score.type, Boolean) else score)
+    )
     return select(children.c.k).group_by(children.c.k).order_by(best_first(best), children.c.k).limit(top_k)
 
 

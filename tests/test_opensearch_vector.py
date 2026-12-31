@@ -473,9 +473,11 @@ def included(chunk: Mapping[str, Any], includes: Sequence[str]) -> dict[str, Any
         assert path.startswith(f'{NESTED}.'), f'an include outside the nested field: {path}'
         relative = path.removeprefix(f'{NESTED}.')
         value = value_in(chunk, relative)
+        *parents, leaf_name = relative.split('.')
+        if isinstance(chunk.get(parents[0]) if parents else None, list):  # a list of objects stays one
+            shown[parents[0]] = [{key: each[key] for key in each if key == leaf_name} for each in chunk[parents[0]]]
         if value is None:
             continue
-        *parents, leaf_name = relative.split('.')
         place = shown
         for part in parents:
             place = place.setdefault(part, {})
@@ -5338,3 +5340,14 @@ async def test_on_elasticsearch_the_check_tells_that_candidates_makes_filtered_r
     assert [level for level, _ in told(caplog)] == ['INFO', 'INFO']
     assert [(vars(record)['vector_field'], vars(record)['index']) for record in caplog.records] == [(FIELD, 'docs')] * 2
     assert [text for _, text in told(caplog) if 'candidates' not in text] == []
+
+
+def test_a_list_inside_the_nearest_nested_object_is_shown_as_the_list_of_its_values():
+    """PRD-D26, PRD-R1: a chunk may hold a list of objects itself. Breaks when the cell of a column that reads a field of
+    them is empty, where the same field of the document is shown as a list."""
+    held = {**chunk([0.5, 2.0, -1.5], 'near', None), 'meta': [{'page': 3}, {'page': 4}]}
+    documents = [stored('n-1', 'k1', 'red', 'b', 0.9, chunks=[held])]
+    response = chunk_table().fetch_sync(
+        request(*NAMES, order=[]), NestedCluster(documents), scope=SCOPE, **nearest(QUERY)
+    )
+    assert row_values(response, *CHUNK_FIELDS) == [('k1', 0.0, 'near', [3, 4])]

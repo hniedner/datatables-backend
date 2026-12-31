@@ -3684,3 +3684,102 @@ def test_a_parents_key_of_the_same_model_is_no_unique_key_beside_child_vectors(d
     declared['vector_search'] = VectorSearch('chunks__body', 3)
     for own in ('pk', 'id', 'vecitem_ptr', 'vecitem_ptr__pk'):  # a multi-table child's, also in its parent's table
         assert django_table(app().VecMember, [Column('by')], annotations={'by': orm().F(own)}, **declared)
+
+
+def test_a_parents_key_that_a_child_does_not_share_is_no_unique_key_beside_its_vectors(django_configured: None):
+    """PRD-D26: `VecNumbered` has a key of its own beside its parent's `id`. Breaks when the inherited `id` passes for it:
+    a row is shown with the text of another one."""
+    numbered = app().VecNumbered
+    declared: dict[str, Any] = {'vector_search': VectorSearch('texts__body', 3)}
+    assert django_table(numbered, [Column('number')], unique_key='number', **declared)
+    for inherited in ('id', 'label'):
+        with pytest.raises(SchemaError, match=f'unique_key names {inherited}'):
+            django_table(numbered, [Column(inherited)], unique_key=inherited, **declared)
+    with pytest.raises(SchemaError, match='unique_key names by'):
+        django_table(numbered, [Column('by')], annotations={'by': orm().F('id')}, unique_key='by', **declared)
+
+
+def test_a_window_over_many_related_rows_is_refused_under_a_default_manager_that_is_distinct(books: None):
+    """SPEC-J1.5: an aggregate with a window keeps every row it reads. Breaks when it is taken to make one row of them, as
+    without a window: a book with two tags is shown twice."""
+    from django.db import models as m
+    from django.db.models.functions import Coalesce
+    from django.db.models.functions import RowNumber
+
+    once, by_book = app().OnceBook, {'partition_by': m.F('pk'), 'order_by': m.F('pk').asc()}
+    running = m.Window(m.Sum('tags__id'), **by_book)
+    with pytest.raises(SchemaError, match='many-valued relation'):
+        django_table(once, [Column('id'), Column('n')], annotations={'n': running})
+    whole = m.Window(m.Count('tags'), partition_by=m.F('pk'))  # one value for all rows of a book
+    place = Coalesce(
+        m.Window(RowNumber(), order_by=m.F('pk').asc()), 0
+    )  # alone right, and not over the rows that `whole` joins
+    for alone in (place, m.Window(RowNumber())):
+        assert django_table(once, [Column('id'), Column('p')], annotations={'p': alone})
+        with pytest.raises(SchemaError, match='many-valued relation'):
+            django_table(once, [Column('id'), Column('n'), Column('p')], annotations={'n': whole, 'p': alone})
+    table = django_table(once, [Column('id'), Column('n')], annotations={'n': whole})
+    counts = {row.pk: row.n for row in app().Book.objects.annotate(n=m.Count('tags'))}
+    answer = table.fetch_sync(every('id', 'n'), once.objects.all())
+    assert sorted((row['id'], row['n']) for row in answer.data) == sorted(counts.items())
+
+
+#: What each database holds in Django's positive fields, by the largest number of each
+HELD = {
+    'sqlite': (2**63 - 1, 2**63 - 1, 2**63 - 1),
+    'postgresql': (2**15 - 1, 2**31 - 1, 2**63 - 1),
+    'mysql': (2**16 - 1, 2**32 - 1, 2**64 - 1),
+    'mariadb': (2**16 - 1, 2**32 - 1, 2**64 - 1),
+}
+
+
+def test_numbers_are_read_by_what_the_database_holds_of_their_fields(django_configured: None):
+    """PRD-F25, PRD-F47: breaks when the largest number of a positive field is refused, or one past it is not; or when a
+    `FloatField`, a double, is read as a single: `= 0.7` then finds 0.699999988 too, on MySQL and MariaDB."""
+    from django.db import connection
+    from django.db import models
+    from django.db.models.functions import Coalesce
+
+    fields = {
+        'small': models.PositiveSmallIntegerField(),
+        'plain': models.PositiveIntegerField(),
+        'big': models.PositiveBigIntegerField(),
+        'ratio': models.FloatField(),
+    }
+    meta = type('Meta', (), {'app_label': 'djangoapp', 'db_table': 'dtb_test_dj_numbers'})
+    model: Any = type('Numbers', (models.Model,), {'__module__': __name__, 'Meta': meta, **fields})
+    with connection.schema_editor() as editor:
+        editor.create_model(model)
+    try:
+        largest = dict(zip(fields, HELD[DJANGO_VENDOR], strict=False))
+        model.objects.create(**largest, ratio=0.7)
+        model.objects.create(small=1, plain=1, big=1, ratio=0.699999988079071)  # what a single holds for 0.7
+        names = ('id', *fields, 'or_none')
+        annotations = {'or_none': Coalesce('small', models.Value(-1))}  # of the field's type, and past its range
+        table = django_table(model, [Column(name) for name in names], annotations=annotations)
+
+        def found(name: str, condition: str, number: object) -> Any:
+            answer = table.fetch_sync(every(*names, **criterion(name, condition, str(number))), model.objects.all())
+            return answer.errorCode or [row['id'] for row in answer.data]
+
+        for name, number in largest.items():
+            assert (found(name, '=', number), found(name, '=', number + 1)) == ([1], 'invalid_number')
+        assert found('or_none', '>=', -1) == [1, 2]
+        assert [found('ratio', condition, 0.7) for condition in ('=', '<', '!=')] == [[1], [2], [2]]
+    finally:
+        with connection.schema_editor() as editor:
+            editor.delete_model(model)
+
+
+@pytest.mark.skipif(
+    DJANGO_VENDOR != 'postgresql', reason='PostgreSQL alone has a type for a condition and no max() of it'
+)
+def test_a_condition_ranks_the_texts_of_a_table_that_the_search_joins(books: None):
+    """PRD-F50: Django joins the match and its score to the rows. Breaks when the best score is asked by a `max()` that
+    the database does not have for a condition."""
+    from django.db import models as m
+
+    by_title = FullTextSearch(lambda _: (m.Q(pk__gt=0), m.ExpressionWrapper(m.Q(title='Plain'), m.BooleanField())))
+    table = django_table(app().Book, [Column('id'), Column('title')], full_text_search=by_title)
+    answer = table.fetch_sync(request('id', 'title'), app().Book.objects.all(), query_text='any')
+    assert (answer.error, answer.data[0]['title']) == (None, 'Plain')

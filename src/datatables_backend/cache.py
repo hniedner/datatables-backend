@@ -19,6 +19,7 @@ import logging
 import threading
 import time
 from typing import Protocol
+from typing import TypeGuard
 from typing import cast
 import uuid
 import weakref
@@ -109,20 +110,29 @@ class TotalCache:
         TypeError: ``max_entries`` is not an ``int``, or ``ttl`` not an ``int`` or a ``float`` (``True`` for either).
     """
 
+    #: How often ``clear`` was called. Of the class, for a subclass that keeps its totals elsewhere
+    _cleared: int = 0
+
     def __init__(self, ttl: float = 300.0, *, max_entries: int = 10_000) -> None:
         self.ttl: float = check_ttl(ttl)
         self.max_entries: int = check_at_least_one(
             'max_entries', max_entries, 'how many totals to keep, 10000 by default'
         )
         self._entries: dict[str, tuple[int, float]] = {}
-        self._cleared: int = 0
         self._lock: threading.Lock = threading.Lock()
 
     def get(self, key: str) -> int | None:
         return _live(self._entries, self._lock, key, self.ttl)
 
     def put(self, key: str, total: int) -> None:
+        self._keep(key, total, None)
+
+    def _keep(self, key: str, total: int, cleared: int | None) -> None:
+        """Keep ``total``, unless ``clear`` was called since it had been called ``cleared`` times: it may be the old one
+        then."""
         with self._lock:
+            if cleared not in {None, self._cleared}:
+                return
             _ = self._entries.pop(key, None)  # a total stored again is the newest, which keeps the dict in age order
             self._entries[key] = (total, time.monotonic())
             if len(self._entries) > self.max_entries:  # one put adds one entry, so one drop is enough
@@ -545,6 +555,12 @@ def _as_total(stored: object) -> int | None:
     return whole if type(whole) is int and whole >= 0 else None
 
 
+def times_cleared(store: TotalStore | AsyncTotalStore | None) -> int | None:
+    """How often ``clear`` was called on a ``TotalCache``, to be asked before the search or the count that gives a total
+    (``keep_total``); None for a store of the app's, which does not tell."""
+    return cast('int', getattr(store, '_cleared', 0)) if isinstance(store, TotalCache) else None
+
+
 async def stored_total(
     waits: TotalWaits,
     store: TotalStore | AsyncTotalStore | None,
@@ -553,33 +569,36 @@ async def stored_total(
     *,
     fresh: bool = False,
 ) -> int:
-    """``recordsTotal`` (PRD-C18): the store's under ``key``, else ``count``'s, which is then stored. ``fresh`` counts
-    without reading the store, where the count decides the answer, and stores it too. Without a store or a key (a
-    client no weak reference follows) it counts and keeps nothing."""
+    """``recordsTotal`` (PRD-C18): the store's under ``key``, else ``count``'s, which is then stored (``keep_total``).
+    ``fresh`` counts without reading the store, where the count decides the answer, and stores it too. Without a store
+    or a key (a client no weak reference follows) it counts and keeps nothing."""
     if store is None or key is None:
         return await count()
     cached = None if fresh else _as_total(await waits.read_total(store, key))
     if cached is not None:
         return cached
-    return await _counted(waits, store, key, count)
-
-
-async def _counted(
-    waits: TotalWaits, store: TotalStore | AsyncTotalStore, key: str, count: Callable[[], Awaitable[int]]
-) -> int:
-    """``count``'s total, stored unless ``clear`` was called meanwhile: it may be the old one then."""
-    cleared = _times_cleared(store)
+    cleared = times_cleared(store)
     total = await count()
-    if _times_cleared(store) == cleared:
-        await waits.write_total(store, key, total)
-        if isinstance(store, TotalCache) and _times_cleared(store) != cleared:  # between the two lines above
-            store.clear()
+    await keep_total(waits, store, (key, total), cleared)
     return total
 
 
-def _times_cleared(store: TotalStore | AsyncTotalStore) -> object:
-    """How often ``clear`` was called on a ``TotalCache``; None for a store of the app's, which does not tell."""
-    return cast('object', getattr(store, '_cleared', None)) if isinstance(store, TotalCache) else None
+async def keep_total(
+    waits: TotalWaits, store: TotalStore | AsyncTotalStore | None, kept: tuple[str | None, int], cleared: int | None
+) -> None:
+    """Store a total under its key, both in ``kept``, unless ``clear`` was called since ``cleared`` was asked for
+    (``times_cleared``)."""
+    key, total = kept
+    if store is None or key is None:
+        return
+    if _keeps_itself(store):
+        store._keep(key, total, cleared)  # pyright: ignore[reportPrivateUsage]  # this module's own
+    elif times_cleared(store) == cleared:  # a class of the app's keeps a total in its own way
+        await waits.write_total(store, key, total)
+
+
+def _keeps_itself(store: TotalStore | AsyncTotalStore) -> TypeGuard[TotalCache]:
+    return isinstance(store, TotalCache) and type(store).put is TotalCache.put and 'put' not in vars(store)
 
 
 def drive[T](flow: Coroutine[object, object, T]) -> T:

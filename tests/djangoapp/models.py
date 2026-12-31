@@ -356,6 +356,20 @@ class VecNumbered(VecItem):
         db_table = 'dtb_test_vec_keys'
 
 
+class VecNumberedText(models.Model):
+    """A row that names a `VecNumbered` by its own key, over the same table as `VecNote`."""
+
+    id = models.IntegerField(primary_key=True)
+    numbered = models.ForeignKey(VecNumbered, models.DO_NOTHING, db_column='parent_id', related_name='texts')
+    body = VectorField()
+
+    objects: ClassVar[models.Manager['VecNumberedText']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_vec_chunks'
+
+
 class VecNumberedSub(VecNumbered):
     """A multi-table subclass of `VecNumbered`, keyed as it is, over `dtb_test_vec_tags`: its pointer to its parent is
     its key, and its parent's pointer to `VecItem` is not (#704)."""

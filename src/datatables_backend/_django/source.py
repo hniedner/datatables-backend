@@ -33,7 +33,7 @@ from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import Date
 from sqlalchemy import DateTime
-from sqlalchemy import Float
+from sqlalchemy import Double
 from sqlalchemy import Integer
 from sqlalchemy import Numeric
 from sqlalchemy import SmallInteger
@@ -42,6 +42,7 @@ from sqlalchemy import TextClause
 from sqlalchemy import Time
 from sqlalchemy import Uuid
 from sqlalchemy import bindparam
+from sqlalchemy.dialects import mysql
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql import column as sql_column
 from sqlalchemy.types import NullType
@@ -187,11 +188,16 @@ def selectable(
     query = cast('DjangoQuery', cast('object', values.query))
     sql, params = written(query, values.db)
     bound = [bindparam(f'{binds}{index}', value, type_=NullType()) for index, value in enumerate(params)]
-    typed = [_typed(alias, query.annotations[alias], vector) for alias in query.annotations if alias.startswith('dtb_')]
+    typed = _columns(query, connections[values.db].vendor, vector)
     managed = cast('type[Model]', query.model._meta.concrete_model)._meta.managed
     never_null = _never_null(query) if managed else frozenset[str]()
     origin = Origin(_leaves_out(query), stored, query.model._meta.db_table, never_null)
     return _DjangoSQL(sql, bound, origin).columns(*typed).subquery(name)
+
+
+def _columns(query: DjangoQuery, vendor: str, vector: str | None) -> list[ColumnClause[object]]:
+    selected = ((alias, read) for alias, read in query.annotations.items() if alias.startswith('dtb_'))
+    return [_typed(alias, read, vector, vendor) for alias, read in selected]
 
 
 def _never_null(query: DjangoQuery) -> frozenset[str]:
@@ -235,14 +241,14 @@ def _on_the_model(query: DjangoQuery) -> bool:
     return all(getattr(each, 'alias', None) == query.base_table for each in read if isinstance(each, Col))
 
 
-def _typed(alias: str, expression: object, vector: str | None) -> ColumnClause[object]:
+def _typed(alias: str, expression: object, vector: str | None, vendor: str) -> ColumnClause[object]:
     """The column ``selectable`` reads under ``alias``: the key, the vector keyed by its path ``vector``, or a
     declared column's, typed by ``expression``'s output field."""
     if alias == KEY:
-        return SQLColumn(alias, _sql_type(expression), primary_key=True)
+        return SQLColumn(alias, _sql_type(expression, vendor), primary_key=True)
     if alias == VECTOR:
         return SQLColumn(alias, NullType(), key=vector)
-    return sql_column(alias, _sql_type(expression))
+    return sql_column(alias, _sql_type(expression, vendor))
 
 
 @final
@@ -304,17 +310,25 @@ def _held(field: Field[object, object]) -> Field[object, object]:
     return cast('_Related', cast('object', field)).target_field if field.is_relation else field
 
 
-def _sql_type(expression: object) -> TypeEngine[object]:
-    """The SQLAlchemy type of a selected expression, from its Django output field."""
+def _sql_type(expression: object, vendor: str) -> TypeEngine[object]:
+    """The SQLAlchemy type of a selected expression on the database ``vendor``, from its Django output field."""
     field = _held(cast('Selected', expression).output_field)
     kind = field.get_internal_type()
     maker = _TYPES.get(kind)
     if maker is None:
         raise SchemaError(f'A {kind} is not a type DjangoTable reads: annotate it with a Cast to a plain type.')
     held = maker(field)
+    if not isinstance(held, Integer):
+        return held
     # a sum over a small integer field has that field's type and may hold more
-    summed = isinstance(held, Integer) and _aggregates(expression)
-    return cast('TypeEngine[object]', BigInteger()) if summed else held
+    if _aggregates(expression):
+        return cast('TypeEngine[object]', BigInteger())
+    return _HELD.get(vendor, {}).get(kind, held) if _is_a_column(expression) else held
+
+
+def _is_a_column(expression: object) -> bool:
+    read = expression.get_source_expressions()[0] if isinstance(expression, Apart) else expression
+    return isinstance(read, Col)
 
 
 def _aggregates(expression: object) -> bool:
@@ -355,7 +369,8 @@ _TYPES: dict[str, Callable[[Field[object, object]], TypeEngine[object]]] = {
     'SlugField': _string,
     'AutoField': _plain(cast('type[TypeEngine[object]]', Integer)),
     'IntegerField': _plain(cast('type[TypeEngine[object]]', Integer)),
-    # what a database holds of the positive fields goes past the signed range on SQLite and MySQL
+    # wide enough for what an expression over a positive field makes of it, as `Coalesce('n', Value(-1))`; the range of
+    # a column itself is the database's (`_HELD`)
     'PositiveIntegerField': _plain(cast('type[TypeEngine[object]]', BigInteger)),
     'SmallAutoField': _plain(cast('type[TypeEngine[object]]', SmallInteger)),
     'SmallIntegerField': _plain(cast('type[TypeEngine[object]]', SmallInteger)),
@@ -364,10 +379,27 @@ _TYPES: dict[str, Callable[[Field[object, object]], TypeEngine[object]]] = {
     'BigIntegerField': _plain(cast('type[TypeEngine[object]]', BigInteger)),
     'PositiveBigIntegerField': _plain(cast('type[TypeEngine[object]]', BigInteger)),
     'DecimalField': _decimal,
-    'FloatField': _plain(cast('type[TypeEngine[object]]', Float)),
+    # Django makes a column of double precision of it on every database, where a Float is a single on MySQL
+    'FloatField': _plain(cast('type[TypeEngine[object]]', Double)),
     'BooleanField': _plain(cast('type[TypeEngine[object]]', Boolean)),
     'DateField': _plain(cast('type[TypeEngine[object]]', Date)),
     'DateTimeField': _datetime,
     'TimeField': _plain(cast('type[TypeEngine[object]]', Time)),
     'UUIDField': _plain(cast('type[TypeEngine[object]]', Uuid)),
+}
+
+#: The types of the columns that Django makes of its positive fields. SQLite holds 64 bits in any integer
+_HELD: dict[str, dict[str, TypeEngine[object]]] = {
+    'sqlite': {
+        'PositiveSmallIntegerField': cast('TypeEngine[object]', BigInteger()),
+    },
+    'postgresql': {
+        'PositiveSmallIntegerField': cast('TypeEngine[object]', SmallInteger()),
+        'PositiveIntegerField': cast('TypeEngine[object]', Integer()),
+    },
+    'mysql': {
+        'PositiveSmallIntegerField': cast('TypeEngine[object]', mysql.SMALLINT(unsigned=True)),
+        'PositiveIntegerField': cast('TypeEngine[object]', mysql.INTEGER(unsigned=True)),
+        'PositiveBigIntegerField': cast('TypeEngine[object]', mysql.BIGINT(unsigned=True)),
+    },
 }

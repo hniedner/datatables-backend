@@ -30,6 +30,7 @@ from django.db.models import ManyToOneRel
 from django.db.models import Model
 from django.db.models import QuerySet
 from django.db.models import Subquery
+from django.db.models import Window
 from django.db.models.expressions import Col
 from django.db.models.expressions import RawSQL
 from django.db.models.sql import Query
@@ -205,10 +206,16 @@ def _is_of_the_row(query: DjangoQuery, read: _Read) -> bool:
     alias = read.alias
     while alias != query.base_table:
         join = cast('_Joined', query.alias_map[alias])
-        if not getattr(getattr(join.join_field, 'remote_field', None), 'parent_link', False):
+        if not _shares_the_key(join.join_field):
             return False
         alias = join.parent_alias
     return read.target.primary_key
+
+
+def _shares_the_key(link: object) -> bool:
+    """Whether ``link`` is a child's pointer to its parent and the child's key too."""
+    to_parent = getattr(getattr(link, 'remote_field', None), 'parent_link', False)
+    return bool(to_parent and getattr(link, 'primary_key', False))
 
 
 def _refuse_a_relation(annotations: Mapping[str, Expression]) -> None:
@@ -241,8 +248,13 @@ def _repeat_rows(query: DjangoQuery, names: Iterable[str]) -> bool:
     if query.group_by is not None:  # an aggregate among them groups by the others
         return any(reads_across(query, annotation) for annotation in query.annotations.values())
     if query.distinct:  # a default manager's, which keeps a row once for each value the annotations give it
-        return any(reads_across(query, query.annotations[name]) for name in names)
+        return _repeat_distinct(query, [query.annotations[name] for name in names])
     return repeats_rows(query)
+
+
+def _repeat_distinct(query: DjangoQuery, given: Sequence[object]) -> bool:
+    across = any(reads_across(query, each) for each in given)
+    return across or (_repeating_join(query) and any(map(_differs_by_row, given)))
 
 
 def check_path(model: type[Model], column: Column, annotated: Mapping[str, Field[object, object]]) -> None:
@@ -435,7 +447,11 @@ def _names_the_primary_key(
         return False
     field = _path_field(model, 'unique_key', source, annotated)
     # an annotation has a plain name also where it reads a related model's key
-    return field.primary_key and issubclass(model, field.model)
+    return field.primary_key and _has_the_key_of(model, field.model)
+
+
+def _has_the_key_of(model: type[Model], owner: type[Model]) -> bool:
+    return issubclass(model, owner) and shares_key(model, owner)
 
 
 def _reverse_foreign_key(
@@ -914,6 +930,17 @@ def reads_across(query: DjangoQuery, expression: object) -> bool:
     if isinstance(expression, Aggregate):
         return False
     return _column_across(query, expression) or any(reads_across(query, source) for source in _read_by(expression))
+
+
+def _differs_by_row(expression: object) -> bool:
+    """Whether a window in ``expression`` gives rows of one partition a value each: by an order, a frame, or a function
+    that is no aggregate, as ``RowNumber``."""
+    read = _read_by(expression)
+    if isinstance(expression, Window):
+        computed = next(iter(read))
+        runs = any(getattr(expression, named, None) is not None for named in ('order_by', 'frame'))
+        return runs or not isinstance(computed, Aggregate)
+    return any(map(_differs_by_row, read))
 
 
 def _read_by(expression: object) -> Iterable[object]:

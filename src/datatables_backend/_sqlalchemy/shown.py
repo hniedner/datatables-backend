@@ -13,7 +13,6 @@ from dataclasses import replace
 from decimal import Decimal
 from itertools import chain
 from itertools import filterfalse
-import re
 from typing import TYPE_CHECKING
 from typing import cast
 from typing import override
@@ -38,6 +37,8 @@ from .sent import read_by_the_app
 from .stored import variant_on
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from sqlalchemy import ColumnElement
     from sqlalchemy.engine import Dialect
     from sqlalchemy.types import TypeEngine
@@ -75,34 +76,41 @@ def _told_apart(values: dict[str, object]) -> Shown | None:
     return tuple(shown.items()) if texts != list(shown) and len(set(texts)) == len(texts) else None
 
 
-#: A whole number as ``value_text`` writes one
-_WHOLE = re.compile(r'0|-?[1-9][0-9]*')
-
-
 class _AsShown(TypeDecorator[str]):
     """Reads each stored label as the text that a cell shows."""
 
     impl: type[String] = String  # pyright: ignore[reportIncompatibleVariableOverride]
     cache_ok: bool | None = True
 
-    def __init__(self, shown: Shown) -> None:
+    def __init__(self, shown: Shown, numbers: bool) -> None:
         super().__init__()
         self.shown: Shown = shown  # by this name SQLAlchemy finds it for its cache key
-        self._whole: bool = all(_WHOLE.fullmatch(text) for _, text in shown)
+        self.numbers: bool = numbers
 
     @override
     def process_result_value(self, value: str | None, dialect: Dialect) -> str | None:
         if value is None:
             return None
         text = dict(self.shown).get(value, value)
-        # the numbers of an IntEnum as numbers: a list has them in that order (``kept_list``) and writes the same text
-        return cast('str', cast('object', int(text))) if self._whole and value != text else text
+        # the numbers of an enum as numbers: a list has them in that order (``kept_list``) and writes the same text
+        return cast('str', cast('object', Decimal(text))) if self.numbers and value != text else text
 
 
 def as_shown(column: Expr, dialect: Dialect) -> Expr | None:
     """The column as its option list reads it, or None where the list reads what is stored. The SQL is the same."""
     shown = shown_labels(column.type, dialect)
-    return None if shown is None else cast('Expr', type_coerce(column, _AsShown(shown)))
+    if shown is None:
+        return None
+    values = _values_of(cast('Enum', variant_on(column.type, dialect)), dialect).values()
+    return cast('Expr', type_coerce(column, _AsShown(shown, numbers=_are_numbers(values, shown))))
+
+
+def _are_numbers(values: Iterable[object], shown: Shown) -> bool:
+    """Whether the members are numbers that a list writes as their cells do, which `1.50` is not. By type: a bool is an
+    int to Python, and is shown as `true`."""
+    return all(type(value) in {int, float, Decimal} for value in values) and all(
+        value_text(Decimal(text)) == text for _, text in shown
+    )
 
 
 def shown_condition(
