@@ -122,7 +122,7 @@ def bound_by_the_app(kind: TypeDecorator[object], value: object, dialect: Dialec
 
 
 class NoMemberError(LookupError):
-    """An ``Enum`` refuses a value that is none of its members. An error in the app's own code is never this one."""
+    """An ``Enum`` refuses a value that is none of its members. What ``process_bind_param`` raises is never this one."""
 
 
 def _label(kind: Enum, value: object, dialect: Dialect) -> object:
