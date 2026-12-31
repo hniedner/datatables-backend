@@ -12,6 +12,7 @@ from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 import json
+import logging
 from typing import TYPE_CHECKING
 from typing import Annotated
 from typing import NotRequired
@@ -44,6 +45,8 @@ __all__ = [
     'datatables_request_parser',
     'parse_datatables_request',
 ]
+
+log = logging.getLogger('datatables_backend')
 
 _MALFORMED = 'The table request is malformed: send it as a JSON object or as a form.'
 _JSON_AS_FORM = (
@@ -145,6 +148,7 @@ def _taken(form: Sequence[tuple[str, object]]) -> Sequence[tuple[str, object]]:
         MalformedRequestError: the first name of ``form`` opens a JSON object.
     """
     if form and form[0][0].lstrip().startswith('{'):
+        log.warning(MalformedRequestError.event, extra={'parameter': None})  # as `parse_request` logs its own
         raise MalformedRequestError(_JSON_AS_FORM)
     return form
 

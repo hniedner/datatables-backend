@@ -912,9 +912,10 @@ def test_a_json_body_is_read_after_a_form_was_asked_for():
     assert TestClient(own).post('/table', json={'columns': [{'data': 'name'}]}).json() == 1
 
 
-def test_json_that_a_form_reader_took_is_answered_with_what_to_set():
+def test_json_that_a_form_reader_took_is_answered_with_what_to_set(caplog: pytest.LogCaptureFixture):
     """PRD-A9: `submitAs: 'json'` alone keeps a form's Content-Type, and Starlette keeps no body of a form that it read.
-    Breaks when the answer asks for a JSON object, which the page did send; and when the setting it names is no help."""
+    Breaks when the answer asks for a JSON object, which the page did send; when the setting it names is no help; and when
+    this refusal alone is not logged."""
     own = FastAPI()
 
     @own.post('/table')
@@ -928,6 +929,9 @@ def test_json_that_a_form_reader_took_is_answered_with_what_to_set():
         422,
         True,
     )
+    assert [record.getMessage() for record in caplog.records if record.name == 'datatables_backend'] == [
+        'datatables_request_malformed'
+    ]
     assert TestClient(own).post('/table', content=sent, headers=right).json() == 1
 
 
