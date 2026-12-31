@@ -310,8 +310,8 @@ def _sql_type(expression: object) -> TypeEngine[object]:
         raise SchemaError(f'A {kind} is not a type DjangoTable reads: annotate it with a Cast to a plain type.')
     held = maker(field)
     # a sum over a small integer field has that field's type and may hold more
-    computed = type(expression) is not Col and isinstance(held, Integer)
-    return cast('TypeEngine[object]', BigInteger()) if computed else held
+    summed = bool(getattr(expression, 'contains_aggregate', False)) and isinstance(held, Integer)
+    return cast('TypeEngine[object]', BigInteger()) if summed else held
 
 
 def _decimal(field: Field[object, object]) -> TypeEngine[object]:

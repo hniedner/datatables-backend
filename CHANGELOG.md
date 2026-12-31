@@ -26,7 +26,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 - **SearchBuilder on a page column with `data: null`** is answered with an error that says what to do, since such a column gives the server no name. The filter was ignored before, and all rows were shown.
 - **A saved choice of an `Enum` value that no longer exists** finds no row, also with `validate_strings=True` and inside a `TypeDecorator`. Every request failed before.
-- **`DjangoTable`:** a sum over a small integer field, and a large value in a positive one, are no longer refused as out of range. A `FilteredRelation` among the annotations, an annotation over many related rows under a default manager with `distinct()`, and a related model's key as `unique_key` beside `child_text` are refused when the table is built, with what to do.
+- **`DjangoTable`:** a sum over a small integer field, and a large value in a positive one on SQLite, MySQL and MariaDB, are no longer refused as out of range. A `FilteredRelation` among the annotations, an annotation over many related rows under a default manager with `distinct()`, and a related model's key as `unique_key` beside `child_text` are refused when the table is built, with what to do.
 - **The FastAPI dependency** reads a form that another dependency or a `Form()` parameter of the route has read already.
 
 **Caches and lists:**

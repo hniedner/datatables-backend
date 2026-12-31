@@ -3601,22 +3601,18 @@ def test_a_score_is_no_field_of_the_same_name(books: None):
 
 def test_a_number_past_the_signed_range_in_a_positive_field_can_be_chosen(books: None):
     """PRD-F47: SQLite and MySQL hold 40000 in a PositiveSmallIntegerField, and a sum over a small integer field holds more
-    than the field. Breaks when the number that the list offers is refused as out of range."""
+    than the field on every database. Breaks when the number that the list offers is refused as out of range."""
     from django.db import models as db
-    from django.db.models.functions import Cast
 
-    book = app().Book
+    book, read = app().Book, app().Book.objects.all()
     book.objects.filter(title='Plain').update(pages=40000)
-    small = Cast(db.F('pages'), output_field=db.IntegerField())
-    computed = {
-        'n': db.ExpressionWrapper(small, output_field=db.PositiveSmallIntegerField()),
-        'total': db.Sum(small, output_field=db.SmallIntegerField()),
-    }
-    table = django_table(book, [Column('id'), Column('title'), Column('n'), Column('total')], annotations=computed)
+    computed: dict[str, Any] = {'total': db.Sum('pages', output_field=db.SmallIntegerField())}
+    if DJANGO_VENDOR != 'postgresql':  # whose smallint ends at 32767
+        computed['n'] = db.ExpressionWrapper(db.F('pages'), output_field=db.PositiveSmallIntegerField())
+    names = ('id', 'title', *computed)
+    table = django_table(book, [Column(name) for name in names], annotations=computed)
     for name in computed:
-        answer = table.fetch_sync(
-            every('id', 'title', 'n', 'total', **criterion(name, '=', '40000')), book.objects.all()
-        )
+        answer = table.fetch_sync(every(*names, **criterion(name, '=', '40000')), read)
         assert (answer.error, [row['title'] for row in answer.data]) == (None, ['Plain'])
 
 
