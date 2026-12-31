@@ -209,8 +209,8 @@ def _like(text: ColumnElement[str], pattern: str, dialect: Dialect) -> ColumnEle
 
 
 def _is_a_sign(char: str) -> bool:
-    """Whether ``char`` is past U+FFFF, or a sign as the older emoji are."""
-    return char > '\uffff' or unicodedata.category(char) == 'So'
+    """Whether ``char`` is past U+FFFF, or a sign as the older emoji are, but none of Latin-1, as °."""
+    return char > '\uffff' or (char > '\u2000' and unicodedata.category(char) == 'So')
 
 
 def _part_condition(node: Part, column: Expr, dialect: Dialect) -> ColumnElement[bool]:

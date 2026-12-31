@@ -687,8 +687,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   emoji counts for no character, so `=`, a list of values and `!=` take `🧬 lab` and ` lab` for the same text, and an
   option list may show both as one entry. The search box, a column search and SearchBuilder's `contains`, `starts` and
   `ends` are right: the library compares a text with an emoji by code points there. Accents count in such a search.
-- **What to do:** where your texts tell rows apart by an emoji alone, give the column a newer collation, such as
-  `Latin1_General_100_CI_AS_SC_UTF8`.
+- **What to do:** where your texts tell rows apart by an emoji alone, give the column a collation that compares
+  by code points, such as `Latin1_General_100_BIN2_UTF8`; it tells capitals and accents apart too.
 - **How it is known:** SQL Server 2022 found every row for `LIKE '%🧬%'` in CI (2026-12-30); that `=` follows the same rule
   is read from its documentation of collations, not run. The search is pinned by `tests/test_sql_search.py`.
 - **Requirement:** PRD-F9.
