@@ -2754,6 +2754,7 @@ new DataTable('#tickets', {
   serverSide: true,
   ajax: { url: '/tickets/table', type: 'POST' },
   layout: { top1: 'searchPanes' },
+  searchPanes: { columns: [2, 3] }, // the columns that have a list, and no pane for any other
   columns: [{ data: 'id' }, { data: 'title' }, { data: 'status' }, { data: 'priority' }],
   columnDefs: [
     { searchPanes: { show: true }, targets: [2, 3] },
@@ -2771,6 +2772,11 @@ new DataTable('#tickets', {
   column. Without `show: true` (or a `threshold`) SearchPanes hides a pane whose column has many distinct values for
   the table's size. The same `options=True` also puts the column's list in `columnControl` on every answer, for
   ColumnControl's `searchList` ([ColumnControl list options from the data](#columncontrol-list-options-from-the-data)).
+- **A saved state.** With `stateSave: true` the choices in the panes are back after a reload, and the first request sends
+  them. Name the columns with a list in `searchPanes.columns`, as above: without it SearchPanes makes a pane for every
+  column and hides those without a list, but after a reload it shows them, each empty ("No data available in table").
+  RUN on 2026-12-30 in Chromium, with DataTables 3.1.8 and SearchPanes 3.0.1, and with DataTables 2.3.8 and SearchPanes
+  2.3.5.
 - **A request and its answer.** With `open` selected in the status pane, the form body SearchPanes adds to the
   request is:
 
@@ -2862,7 +2868,7 @@ new DataTable('#tickets', {
   default form, or use DataTables 3's `submitAs: 'json'`.
 
 A list of your own, for a column you do not declare `options=True`, goes into the dumped answer, beside the library's
-lists when it sends some:
+lists when it sends some. Its column must be in the page's `searchPanes.columns` too, or it gets no pane:
 
 ```python
 answer = (await tickets.fetch(params, session)).to_dict()

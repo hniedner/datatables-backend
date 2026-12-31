@@ -34,6 +34,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - **`clear()` while another request is counting:** that request no longer stores the old total or list. A store of your own must see to that itself.
 - **The option list of an `IntEnum`** is in the order of its numbers: 1, 2, 10.
 - The log line `datatables_cache_unused` says where to read what to do, and names the table beside the name of a subquery.
+- **The guide's SearchPanes example** names the columns that have a list (`searchPanes: { columns: [...] }`). Without it, a page with `stateSave` showed an empty pane for each column without a list after a reload.
 
 ## [2.8.4] - 2026-12-30
 
