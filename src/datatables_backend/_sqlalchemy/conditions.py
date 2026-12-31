@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 from typing import assert_never
 from typing import cast
 from typing import override
+import unicodedata
 import uuid
 
 from sqlalchemy import Boolean
@@ -31,6 +32,7 @@ from sqlalchemy import Interval
 from sqlalchemy import Numeric
 from sqlalchemy import String
 from sqlalchemy import Time
+from sqlalchemy import Unicode
 from sqlalchemy import Uuid
 from sqlalchemy import and_
 from sqlalchemy import cast as sql_cast
@@ -198,11 +200,17 @@ def _contains_condition(node: Contains, column: Expr, dialect: Dialect) -> Colum
 
 
 def _like(text: ColumnElement[str], pattern: str, dialect: Dialect) -> ColumnElement[bool]:
-    """``text`` is like ``pattern`` in any letters. SQL Server's older collations, its default one too, take a character
-    past U+FFFF, as an emoji, for none at all, so every text holds it: such a pattern is compared by code points."""
-    if dialect.name == 'mssql' and max(pattern) > '\uffff':
-        text = text.collate('Latin1_General_100_BIN2')
+    """``text`` is like ``pattern`` in any case. SQL Server's older collations, the default one too, take an emoji for
+    no character at all, so every text holds it: such a pattern is compared by code points, in ``NVARCHAR``, as a
+    ``VARCHAR`` would lose the emoji under another collation."""
+    if dialect.name == 'mssql' and any(map(_is_a_sign, pattern)):
+        text = sql_cast(text, Unicode()).collate('Latin1_General_100_BIN2')
     return text.ilike(pattern, escape='\\')
+
+
+def _is_a_sign(char: str) -> bool:
+    """Whether ``char`` is past U+FFFF, or a sign as the older emoji are."""
+    return char > '\uffff' or unicodedata.category(char) == 'So'
 
 
 def _part_condition(node: Part, column: Expr, dialect: Dialect) -> ColumnElement[bool]:

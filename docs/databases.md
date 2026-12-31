@@ -681,6 +681,18 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 ## SQL Server
 
+### An exact match ignores an emoji
+
+- **What you see:** under SQL Server's default collation (`SQL_Latin1_General_CP1_CI_AS`) and others of its older ones, an
+  emoji counts for no character, so `=`, a list of values and `!=` take `🧬 lab` and ` lab` for the same text, and an
+  option list may show both as one entry. The search box, a column search and SearchBuilder's `contains`, `starts` and
+  `ends` are right: the library compares a text with an emoji by code points there. Accents count in such a search.
+- **What to do:** where your texts tell rows apart by an emoji alone, give the column a newer collation, such as
+  `Latin1_General_100_CI_AS_SC_UTF8`.
+- **How it is known:** SQL Server 2022 found every row for `LIKE '%🧬%'` in CI (2026-12-30); that `=` follows the same rule
+  is read from its documentation of collations, not run. The search is pinned by `tests/test_sql_search.py`.
+- **Requirement:** PRD-F9.
+
 ### SQL text typed as a Boolean is an error
 
 - **What you see:** `literal_column('tenant = 1 OR public = 1', Boolean)`, or a construct of your own of that type, as a limit

@@ -37,6 +37,7 @@ from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import Time
 from sqlalchemy import TypeDecorator
+from sqlalchemy import Unicode
 from sqlalchemy import Uuid
 from sqlalchemy import case
 from sqlalchemy import cast
@@ -2007,6 +2008,30 @@ def test_a_negated_emoji_leaves_out_the_rows_that_hold_it(session: Session):
     assert ids(marked.fetch_sync(request('id', 'note', **glob('!l')), session)) == [1, 2, 3, 4, 5]
     assert ids(marked.fetch_sync(request('id', 'note', **glob('🧬')), session)) == [2]  # not every row, on SQL Server
     assert ids(marked.fetch_sync(request('id', 'note', **criterion('note', 'starts', '🧬 LAB')), session)) == [2]
+
+
+def test_an_emoji_is_found_in_a_column_of_each_kind_of_text(session: Session):
+    """PRD-F9: on SQL Server a `VARCHAR` keeps an emoji only under a UTF-8 collation. Breaks when the text is compared under
+    another one, where each emoji becomes `??`: 🧬 finds no row, or 🧪 too. The older sign ✅ is no different."""
+    utf8 = 'Latin1_General_100_CI_AS_SC_UTF8' if session.get_bind().dialect.name == 'mssql' else None
+    kept = Table(
+        'dtb_test_shown',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        SQLColumn('wide', Unicode(40)),
+        SQLColumn('narrow', String(40, collation=utf8)),
+    )
+    kept.drop(session.connection(), checkfirst=True)
+    kept.create(session.connection())
+    for key, held in enumerate(('🧬 lab', '🧪 lab', '✅ lab', 'lab'), 1):
+        both = {name: literal(held, Unicode(40)) for name in ('wide', 'narrow')}
+        session.execute(kept.insert().values(id=key, **both))
+    for name in ('wide', 'narrow'):
+        table = SQLTable(kept, [Column('id', searchable=False), Column(name)])
+        for sign, key in (('🧬', 1), ('🧪', 2), ('✅', 3)):
+            assert ids(table.fetch_sync(request('id', name, **glob(sign)), session)) == [key], (name, sign)
+            others = table.fetch_sync(request('id', name, **criterion(name, '!contains', sign)), session)
+            assert ids(others) == [each for each in (1, 2, 3, 4) if each != key], (name, sign)
 
 
 @pytest.mark.parametrize(
