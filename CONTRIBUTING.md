@@ -28,7 +28,8 @@ that the work is not wasted.
    evaluator's property runs on every live backend.
 2. **Checks.** `uv run ruff format . && uv run ruff check .`, `uv run basedpyright` and `uv run pytest` pass. CI also
    runs the SQL, OpenSearch and MongoDB tests on real servers (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle
-   Database, OpenSearch, Elasticsearch and MongoDB) and on DuckDB.
+   Database, OpenSearch, Elasticsearch and MongoDB) and on DuckDB. [tests/README.md](tests/README.md) says how to run
+   these here, and what else CI checks.
 3. **Commit headers** are conventional, `type(scope)!: subject` of at most 100 characters (types feat, fix, docs, test,
    ci, build, refactor, chore, style); the commit-msg hook and CI's `commits` job check them. A commit that breaks the
    public Python API declares it with `!` or a `BREAKING CHANGE:` footer, or the `commits` job fails
@@ -42,11 +43,14 @@ that the work is not wasted.
 
 ## Releases
 
-A release is made when a milestone closes, within a day of merging an urgent fix (one that cannot wait for the
-milestone, such as a security fix), when an adopter is blocked on a change that is merged but not released, or when the
-work that can be built is done and the open milestone waits on something outside the project. Otherwise merged
-changes wait under `## [Unreleased]` ([decision 009](docs/decisions/009-release-automation.md), section 11).
-Each milestone is named after the release it ships (`v1.3.0`) and closes when that release is published.
+A release is made when somebody who uses the package needs it: a change that is merged but not released, or a repair of
+a fault that affects them. An urgent fix, such as one of a security fault, goes out within a day of its merge. Until
+then changes wait under `## [Unreleased]`, whose text says what they do. (Until 2.8.4 a release also came with each
+closed milestone, as [decision 009](docs/decisions/009-release-automation.md), section 11, says.)
+A milestone is named after the release it ships (`v1.3.0`) and closes when that release is published.
+
+Mutation testing covers new and changed code; a full run comes before the next major version
+([tests/README.md](tests/README.md#checks-and-tools)).
 
 The maintainer starts a release through a release pull request, which writes the version's section of
 [CHANGELOG.md](CHANGELOG.md) under `## [X.Y.Z] - YYYY-MM-DD`. That section is the release's notes, word for word, so it
