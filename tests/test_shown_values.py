@@ -28,6 +28,7 @@ from sqlalchemy import cast
 from sqlalchemy import event
 from sqlalchemy import select
 from sqlalchemy import type_coerce
+from sqlalchemy.exc import StatementError
 from sqlalchemy.types import TypeDecorator
 
 from datatables_backend import Column
@@ -912,6 +913,25 @@ def test_a_saved_choice_of_an_enum_that_lacks_it_now_finds_no_row(session: Sessi
     assert _found(session, table, **_pick('open')) == [1]
     assert _found(session, table, **criterion('n', '!=', 'retired')) == [1, 2, 3]
     assert _found(session, table, **_listed('retired', 'closed')) == [2]
+
+
+def test_an_error_in_the_code_of_a_type_over_a_strict_enum_is_raised(session: Session):
+    """PRD-F47: only what the `Enum` itself says of a text means that no row holds it. Breaks when a `KeyError` of the
+    app's own conversion is taken for that: the page then shows no rows, and nobody learns of the fault."""
+    codes = {'closed': 'closed', 'retired': 'retired'}
+
+    class Phase(TypeDecorator[str]):
+        impl = SQLEnum('open', 'closed', native_enum=False, validate_strings=True, name='dtb_test_phase')
+        cache_ok = True
+
+        def process_bind_param(self, value: str | None, dialect: Dialect) -> str | None:
+            return None if value is None else codes[value]
+
+    table = _held(session, Phase(), ['open', 'closed'], stored=String(10), options=False)
+    assert _found(session, table, **_pick('closed')) == [2]
+    assert _found(session, table, **_pick('retired')) == []
+    with pytest.raises(StatementError, match='KeyError'):
+        _ = _found(session, table, **_pick('open'))
 
 
 def test_the_list_of_an_int_enum_is_in_the_order_of_its_numbers(session: Session):

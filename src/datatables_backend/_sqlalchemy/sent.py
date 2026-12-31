@@ -109,13 +109,28 @@ def _decorated(kind: TypeDecorator[object], values: Sequence[object], dialect: D
 
 def bound_by_the_app(kind: TypeDecorator[object], value: object, dialect: Dialect) -> object:
     """What every ``TypeDecorator`` in ``kind`` makes of ``value`` before the type that ``dialect`` stores, which writes
-    a member of an ``Enum`` as its label."""
+    a member of an ``Enum`` as its label.
+
+    Raises:
+        NoMemberError: what the app's code makes of ``value`` is no member of the ``Enum``.
+    """
     inside: TypeEngine[object] = kind
     while isinstance(inside, TypeDecorator):
         value = cast('object', inside.process_bind_param(value, dialect)) if _binds(inside) else value
         inside = variant_on(inside.load_dialect_impl(dialect), dialect)
-    write = inside.bind_processor(dialect) if isinstance(inside, Enum) else None
-    return value if write is None else cast('object', write(value))
+    return _label(inside, value, dialect) if isinstance(inside, Enum) else value
+
+
+class NoMemberError(LookupError):
+    """An ``Enum`` refuses a value that is none of its members. What ``process_bind_param`` raises is never this one."""
+
+
+def _label(kind: Enum, value: object, dialect: Dialect) -> object:
+    write = cast('Callable[[object], object] | None', kind.bind_processor(dialect))
+    try:
+        return value if write is None else write(value)
+    except LookupError as exc:
+        raise NoMemberError from exc
 
 
 def read_by_the_app(kind: TypeEngine[object], value: object, dialect: Dialect) -> object:

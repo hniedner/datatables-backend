@@ -25,7 +25,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 **An error where an answer was expected, or an answer where an error was due:**
 
 - **SearchBuilder on a page column with `data: null`** is answered with an error that says what to do, since such a column gives the server no name, also for the condition "Without" on a list column. The filter was ignored before, and all rows were shown.
-- **A saved choice of an `Enum` value that no longer exists** finds no row, also with `validate_strings=True` and inside a `TypeDecorator`. Every request failed before.
+- **A saved choice of an `Enum` value that no longer exists** finds no row, also with `validate_strings=True` and inside a `TypeDecorator`. Every request failed before. A `TypeDecorator` that raises a `KeyError` for such a value itself, as `Color[value]` does, still fails the request, since that may be a fault of the app: let it hand on a value that it does not know, as `Color.__members__.get(value, value)` does.
 - **`DjangoTable`:** a sum over a small integer field, also in a window or a subquery, and every value that a column of a positive field holds on SQLite, MySQL and MariaDB, are no longer refused as out of range; on MySQL and MariaDB a number below zero is, for such a column. A `FilteredRelation` among the annotations, an annotation over many related rows under a default manager with `distinct()`, also in a window with an order, a related model's key as `unique_key` beside `child_text`, and a parent's key beside `child_text` or child vectors where the child has another key of its own are refused when the table is built, with what to do.
 - **The FastAPI dependency** reads a form that another dependency or a `Form()` parameter of the route has read already.
 
