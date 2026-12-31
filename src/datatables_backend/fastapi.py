@@ -49,9 +49,10 @@ __all__ = [
 log = logging.getLogger('datatables_backend')
 
 _MALFORMED = 'The table request is malformed: send it as a JSON object or as a form.'
-_JSON_AS_FORM = (
-    'The table request is JSON under the Content-Type of a form, and another part of the app has read it as a form: '
-    "set contentType: 'application/json' beside submitAs: 'json' on the page."
+_READ_AS_FORM = (
+    'Another part of the app read the body of the table request as a form, and no table request is left of it. If the '
+    "page sends JSON (submitAs: 'json'), set contentType: 'application/json' beside it; a middleware must call "
+    '`await request.body()` before `await request.form()`.'
 )
 _DISCONNECTED = 'The request body could not be read: the client disconnected; send the request again.'
 #: The most fields a form is read with: PRD-P22's values, of which each field holds at least one, so a form of more
@@ -149,13 +150,14 @@ def _taken(request: Request, form: Sequence[tuple[str, object]]) -> Sequence[tup
     """
     if form[0][0].lstrip().startswith('{') if form else _is_lost(request):
         log.warning(MalformedRequestError.event, extra={'parameter': None})  # as `parse_request` logs its own
-        raise MalformedRequestError(_JSON_AS_FORM)
+        raise MalformedRequestError(_READ_AS_FORM)
     return form
 
 
 def _is_lost(request: Request) -> bool:
     """Whether a urlencoded body gave no field though it was not empty: python-multipart before 0.0.25 drops a last name
-    without a ``=``, which JSON is to it."""
+    without a ``=``, which JSON is to it, and a middleware that read the form leaves none. A chunked body is not
+    told."""
     return _media_type(request) != 'multipart/form-data' and request.headers.get('content-length', '0') != '0'
 
 
