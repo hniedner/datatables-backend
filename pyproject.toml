@@ -119,7 +119,7 @@ mutation = [
     "cosmic-ray==8.9.0",
 ]
 docs = [
-    "zensical==0.1.6",
+    "zensical==0.1.7",
 ]
 # Flask and Django, for tests/test_recipes.py, which runs the views of docs/flask.md and docs/django.md. CI installs it
 # on one tests leg; without it those tests skip. The package never depends on either.
