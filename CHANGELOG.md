@@ -35,7 +35,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 **Checks at the start of your app:**
 
 - **`check_vector_search` on PostgreSQL** warns of an index whose own iterative scan is off also where the column has a second index, of the other kind, whose scan is on. PostgreSQL may choose either of the two, and the answers of the first can hold fewer rows than asked for.
-- **`check_vector_search` on Elasticsearch** returns `False` with a warning when a shard of the index did not answer, as while a cluster starts, or when its search timed out. It said before that all was well, though a server that refuses scripts could have gone unseen. Requests are answered as before.
+- **`check_vector_search` on Elasticsearch** returns `False` with a warning when some shards of the index answered and others did not, as while a cluster starts, or when its search timed out. It said before that all was well, though a server that refuses scripts could have gone unseen. Requests are answered as before.
 
 **Caches and lists:**
 
