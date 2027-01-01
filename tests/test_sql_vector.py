@@ -4340,6 +4340,18 @@ SLOWER_FINDINGS = [
     ),
     pytest.param(
         SlowerFinding(
+            ('Enable ivfflat.iterative_scan.',),
+            settings=dict(HNSW_ON),
+            unnamed=('Enable hnsw',),
+            local=(
+                'CREATE INDEX dtb_test_vec_items_ivf ON dtb_test_vec_items '
+                'USING ivfflat (embedding vector_cosine_ops) WITH (lists = 1)',
+            ),
+        ),
+        id='an IVFFlat index whose own scan is off, beside an HNSW index whose scan is on',
+    ),
+    pytest.param(
+        SlowerFinding(
             ('strict_order', 'relaxed_order'),
             settings={'hnsw.iterative_scan': 'strict_order', 'ivfflat.iterative_scan': 'off'},
         ),
