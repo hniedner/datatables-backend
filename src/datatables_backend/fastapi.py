@@ -71,8 +71,10 @@ async def parse_datatables_request(request: Request) -> DTParams:
 
     A request the library cannot read answers 422 with
     ``{"detail": {"message": ..., "event": ..., "parameter": ..., "draw": ...}}``: the message names at most a
-    parameter, never a value; ``event`` is the fixed name it is logged under; ``parameter`` is the request parameter it
-    names, left out when it names none; and ``draw`` is the request's own, left out when it could not be read.
+    parameter, never a value; ``event`` is the fixed name ``parse_request`` logs it under; ``parameter`` is the request
+    parameter it names, left out when it names none; and ``draw`` is the request's own, left out when it could not be
+    read. A body refused before ``parse_request`` sees it (no UTF-8, a JSON key given twice, too many fields) carries
+    the same ``event`` and is not logged.
 
     A client that disconnects while the body is read answers 400 with a text that names no value, as FastAPI's own body
     parsing does, and nothing is logged: it is neither the integrator's mistake nor the user's, so it is no 422, and no
@@ -268,7 +270,7 @@ DataTablesParams = Annotated[DTParams, Depends(parse_datatables_request)]
 
 class DataTablesMalformedRequestDetail(TypedDict):
     """What is wrong with the request: a message that may name a parameter and never a value; the fixed event name
-    it is logged under (``datatables_request_malformed``, or ``datatables_length_refused`` for a page longer than
+    of the mistake (``datatables_request_malformed``, or ``datatables_length_refused`` for a page longer than
     allowed); the request parameter it names, when it names one; and the request's own ``draw`` when it could be
     read."""
 

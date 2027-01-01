@@ -752,8 +752,8 @@ class DTResponse(_Model):
         ISO text, a ``Decimal`` as text, NaN as ``None``, so any JSON encoder sends what a FastAPI route annotated
         ``-> DTResponse`` sends. ``data`` keeps the rows' own values; ``model_dump()`` gives them too, but for binary
         values, which every dump writes as text (PRD-R1). Unset ``recordsFilteredBounded``, ``error``, ``errorCode``
-        and option lists are left out. A value ``None`` inside them stays: the empty entry of an option list has the
-        ``value`` ``null``.
+        and option lists are left out. A value ``None`` inside them stays: the empty entry of a SearchPanes list has
+        the ``value`` ``null`` (of a ColumnControl list ``''``).
 
         Raises:
             pydantic_core.PydanticSerializationError: a value of a row that no JSON can hold, naming its column, its
@@ -774,9 +774,9 @@ _UNSET_LEFT_OUT = ('recordsFilteredBounded', 'error', 'errorCode', 'searchPanes'
 
 
 class DataTablesError(Exception):
-    """The base of every exception the library raises for its own reasons: ``MalformedRequestError``,
-    ``PartialResultError`` and ``SchemaError``, which keep ``ValueError`` and ``RuntimeError`` as bases too. An app
-    catches them all with one ``except DataTablesError``; a database's or a client's own error is not one."""
+    """The base of ``MalformedRequestError``, ``PartialResultError`` and ``SchemaError``, which keep ``ValueError`` and
+    ``RuntimeError`` as bases too. An app catches the three with one ``except DataTablesError``; a wrong argument of a
+    call (a plain ``TypeError`` or ``ValueError``) and a database's or a client's own error are none."""
 
 
 class MalformedRequestError(DataTablesError, ValueError):
@@ -817,8 +817,8 @@ class PartialResultError(DataTablesError, RuntimeError):
 
 class SchemaError(DataTablesError, RuntimeError):
     """The table's declaration cannot be served (a column the source lacks, analysed text declared orderable): the
-    server's mistake, not the user's, raised when the table is built, or, for a table whose source comes with the
-    request (a ``DjangoTable``'s QuerySet), when that source is passed."""
+    server's mistake, not the user's, raised when the table is built, by one of its checks, or by a request, where only
+    the request brings what does not fit (a QuerySet, a ``scope``, the database or the engine it runs on)."""
 
 
 #: The most digits of a list index in a flat key (PRD-P7): it bounds the indexes a key may hold

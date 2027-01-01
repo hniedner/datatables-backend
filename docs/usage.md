@@ -222,7 +222,8 @@ With the sync client (`redis.Redis`, and `Retry` from `redis.retry`), the same m
 - An exception from the store propagates and the request fails (Redis is down, say). To count again instead, catch it
   inside the store and return `None` from `get`.
 - The protocol has no `clear`. An application that must show a write at once gives the table a store of its own and
-  empties that store after the write.
+  empties that store after the write. A request that was counting at that moment still hands over the older total, which
+  only the store can turn away.
 - What the name must hold, as said above, matters more here: a name that is too short shares a total across every process.
 
 ## A bounded filtered count
@@ -375,8 +376,8 @@ PRD-E6 for the refusal, PRD-C12 for the refusal of all rows and PRD section 5 fo
 These names serve code that sits beside a table, not inside `fetch`:
 
 - `datatables_backend.DataTablesError` is the base of `MalformedRequestError`, `PartialResultError` and `SchemaError`
-  (which keep `ValueError` and `RuntimeError` as bases too), so one `except DataTablesError` catches what the library
-  raises for its own reasons; a database's or a client's own error is not one.
+  (which keep `ValueError` and `RuntimeError` as bases too), so one `except DataTablesError` catches the three. A
+  wrong argument of a call (a plain `TypeError` or `ValueError`) and a database's or a client's own error are none.
 - `SyncSource` and `AsyncSource` (`datatables_backend.sqlalchemy`), and `SearchClient`, `AsyncSearchClient`,
   `MappingClient` and `AsyncMappingClient` (`datatables_backend.opensearch`, and the same in
   `datatables_backend.elasticsearch`) are the handles `fetch_sync`, `fetch` and `check_mapping[_sync]` take, for an

@@ -43,7 +43,8 @@ class TotalStore(Protocol):
     for whose data it is; without one the store is not asked at all. It may change between releases of this library,
     which gives a miss and never a wrong total. The store decides when a total ends; the library registers no hook that
     would tell it about a write, so an application that must show a write at once gives the table a store of its own and
-    empties it after the write.
+    empties it after the write. A request that was counting at that moment still hands the store the older total, which
+    only the store can turn away (``TotalCache`` does, after its ``clear``).
 
     An exception from ``get`` or ``put`` propagates and the request fails (a Redis that is down, say). A caller who
     prefers to count again catches it inside the store and returns None from ``get``. Under ``fetch`` a sync store runs
