@@ -60,8 +60,10 @@ log = logging.getLogger('datatables_backend')
 #: The tail of the operator class an index needs for each distance (PRD-D25), after the type's name: the class alone
 #: orders by the declared operator
 _OPERATOR_CLASS_TAILS: dict[Distance, str] = {'cosine': 'cosine_ops', 'l2': 'l2_ops', 'inner_product': 'ip_ops'}
+#: pgvector's types that a request can be answered on
+_KNOWN_TYPES = ('halfvec', 'vector')
 #: The types of a vector column each ``vector_type`` computes its distance over (PRD-D25)
-_COLUMN_TYPES: dict[VectorType, tuple[str, ...]] = {'vector': ('vector',), 'halfvec': ('halfvec', 'vector')}
+_COLUMN_TYPES: dict[VectorType, tuple[str, ...]] = {'vector': ('vector',), 'halfvec': _KNOWN_TYPES}
 _PG_EXTENSION = table(
     'pg_extension',
     sql_column('extname', String()),
@@ -492,7 +494,7 @@ def column_findings(
             f'{name} (its schema, the schema_translate_map and the search_path decide).'
         ), None
     spelled, type_name, held, kind = found
-    if type_name not in _COLUMN_TYPES['halfvec'] or held not in (-1, declaration.dimensions):
+    if type_name not in _KNOWN_TYPES or held not in (-1, declaration.dimensions):
         return _column_type_error(column, spelled, type_name, declaration), None
     return None, _column_warning((name, column), (spelled, type_name, held, kind), declaration)
 

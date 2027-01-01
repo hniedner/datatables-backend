@@ -76,8 +76,9 @@ def _told_apart(values: dict[str, object]) -> Shown | None:
     return tuple(shown.items()) if texts != list(shown) and len(set(texts)) == len(texts) else None
 
 
-class _AsShown(TypeDecorator[str]):
-    """Reads each stored label as the text that a cell shows."""
+class _AsShown(TypeDecorator[str | Decimal]):
+    """Reads each stored label as the text that a cell shows, or with ``numbers`` a label other than its text as
+    that number, by which a list is in order (``kept_list``, which writes the same text)."""
 
     impl: type[String] = String  # pyright: ignore[reportIncompatibleVariableOverride]
     cache_ok: bool | None = True
@@ -88,12 +89,11 @@ class _AsShown(TypeDecorator[str]):
         self.numbers: bool = numbers
 
     @override
-    def process_result_value(self, value: str | None, dialect: Dialect) -> str | None:
+    def process_result_value(self, value: str | None, dialect: Dialect) -> str | Decimal | None:
         if value is None:
             return None
         text = dict(self.shown).get(value, value)
-        # the numbers of an enum as numbers: a list has them in that order (``kept_list``) and writes the same text
-        return cast('str', cast('object', Decimal(text))) if self.numbers and value != text else text
+        return Decimal(text) if self.numbers and value != text else text
 
 
 def as_shown(column: Expr, dialect: Dialect) -> Expr | None:

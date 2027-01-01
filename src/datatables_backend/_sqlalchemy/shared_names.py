@@ -188,13 +188,16 @@ def _given_to_all(places: Places, given: Given) -> Iterator[_Meant]:
 def _refuse_two_meanings(meant: Iterable[_Meant], dialect: Dialect) -> None:
     first: dict[str, _Meant] = {}
     for one in meant:
-        _refuse(first.setdefault(one[0].key, one), one, dialect)
+        name = one[0].key
+        if name in LIBRARY_NAMES:
+            raise SchemaError(
+                f'A limit or the source names a value "{name}", a name of the library. Give it another name.'
+            )
+        _refuse(first.setdefault(name, one), one, dialect)
 
 
 def _refuse(one: _Meant, other: _Meant, dialect: Dialect) -> None:
     name = other[0].key
-    if name in LIBRARY_NAMES:
-        raise SchemaError(f'A limit or the source names a value "{name}", a name of the library. Give it another name.')
     if not _is_one_value(one[1], other[1]):
         raise SchemaError(
             f'Two values of the limits and the source are named "{name}", and SQLAlchemy sends one value for a name. '

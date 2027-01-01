@@ -467,7 +467,7 @@ class BuilderCriterion(_Model):
     @classmethod
     def _not_an_array(cls, value: object) -> object:
         """Refuses a finished criterion of the ``array`` type. An unfinished ``without``, SearchBuilder's one array
-        condition outside the 16, is read as no condition, so that it adds nothing (PRD-F30) as the others do."""
+        condition outside the 16, adds nothing (PRD-F30) as the others do, or is refused later (``_without``)."""
         fields = _array_criterion(value)
         if fields is None:
             return value

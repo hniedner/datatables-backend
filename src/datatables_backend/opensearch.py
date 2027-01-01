@@ -84,8 +84,8 @@ from ._opensearch.declaration import checked_key
 from ._opensearch.declaration import held_column
 from ._opensearch.exact import Exact
 from ._opensearch.exact import exact_refusal
+from ._opensearch.exact import handle_failure
 from ._opensearch.exact import log_approximate
-from ._opensearch.exact import log_failure
 from ._opensearch.exact import log_unscored
 from ._opensearch.exact import nested_count
 from ._opensearch.exact import refuses_scripts
@@ -326,11 +326,12 @@ class _CountBody(TypedDict):
 @dataclass(frozen=True)
 class _Request:
     search: _SearchBody
-    count: _CountBody | None  # None: nothing filters, so the filtered count is the total
+    #: The count of the limits alone, ``recordsTotal``; None: nothing filters, so the filtered count is the total
+    total_count: _CountBody | None
     #: The counts run first (PRD-C11): the page is past the result window, or all rows (`length` -1) are asked for,
     #: which the filtered count sizes
-    counted: bool
-    flipped: list[Query]  # the sort of a reversed page (PRD-C10), if counted
+    counts_first: bool
+    flipped: list[Query]  # the sort of a reversed page (PRD-C10), if ``counts_first``
     #: The exact JSON of the total's count (the base filter and this request's scope), which the total cache's key is
     #: built from. It belongs to the request, since two async requests of one table run half way together. None: not
     #: cached (no cache, or no exact text)
@@ -363,8 +364,8 @@ class _Request:
 class _Counting(TypedDict):
     """The parts of ``_Request`` that say what is counted (``SearchTable._counting``)."""
 
-    count: _CountBody | None
-    counted: bool
+    total_count: _CountBody | None
+    counts_first: bool
     flipped: list[Query]
     key: str | None
     list_query: Query
@@ -664,7 +665,7 @@ class SearchTable:
         """The answer to a request without a mistake, by the way its page is found."""
         if request.nearest is not None:
             return await self._fetch_nearest(params, request, request.nearest, waits)
-        if request.counted:
+        if request.counts_first:
             return await self._fetch_counted(params, request, waits)
         return await self._fetch_within(params, request, waits)
 
@@ -757,12 +758,12 @@ class SearchTable:
 
     async def _scored(self, waits: _Waits, exact: Exact) -> list[Document] | None:
         """The documents of ``exact``'s search, a document without a distance, whose score is 0, left out; None, after a
-        WARNING, where the engine refused it (``log_failure``) or answered it in part: the ``knn`` search then answers
-        what it always did."""
+        WARNING, where the engine refused it (``handle_failure``) or answered it in part: the ``knn`` search then
+        answers what it always did."""
         try:
             answer = await waits.search(index=self._index, body=exact.search)
         except Exception as error:
-            log_failure(exact.vector, error)
+            handle_failure(exact.vector, error)
             return None
         if not whole(answer):
             log_unscored(exact.vector, 'partial answer')
@@ -1005,7 +1006,7 @@ class SearchTable:
         listed = self._ranked_clauses(request)
         must = [*limits, *(clause for _, clause in clauses), *listed]
         drawn = (vector, text) != (None, None)
-        counted, start, size = _paging(params, request, drawn, self._max_result_window)
+        counts_first, start, size = _paging(params, request, drawn, self._max_result_window)
         # A query vector or text filters: its count is the draw's, the total is counted, and so are the panes (PRD-F49,
         # PRD-F50, PRD-R8)
         filters = request.filtered or drawn
@@ -1014,7 +1015,7 @@ class SearchTable:
         nearest = None if not drawn else self._nearest((vector, text), must, last_pane, (request, lists))
         return _Request(
             search=self._search_body(request, all_of(must), start, size),
-            **self._counting(params, request, limits, filters=filters, counted=counted),
+            **self._counting(params, request, limits, filters=filters, counts_first=counts_first),
             listing=lists,
             asked=clauses,
             last_pane=last_pane,
@@ -1045,16 +1046,16 @@ class SearchTable:
         return body
 
     def _counting(
-        self, params: DTParams, request: Plan, limits: Sequence[Query], *, filters: bool, counted: bool
+        self, params: DTParams, request: Plan, limits: Sequence[Query], *, filters: bool, counts_first: bool
     ) -> _Counting:
-        """What the request counts: the filtered count's body when it filters (else the total answers it), the reversed
-        sort of a page counted first (PRD-C10), the total's cache key (None: not cached), the lists' query and whether
-        the counts of PRD-R8 are asked for."""
+        """What the request counts: the total's body, under the limits alone, when it filters (else the filtered
+        count answers it), the reversed sort of a page counted first (PRD-C10), the total's cache key (None: not
+        cached), the lists' query and whether the counts of PRD-R8 are asked for."""
         limited = all_of(limits)
         return {
-            'count': {'query': limited} if filters else None,
-            'counted': counted,
-            'flipped': sort_entries(request, self._unique_key, flip=True) if counted else [],
+            'total_count': {'query': limited} if filters else None,
+            'counts_first': counts_first,
+            'flipped': sort_entries(request, self._unique_key, flip=True) if counts_first else [],
             'key': exact_json(limits) if self._total_cache is not None else None,
             'list_query': limited,
             'counts_asked': counts_asked(params, filtered=filters),
@@ -1106,7 +1107,7 @@ class SearchTable:
         """``recordsTotal``: ``filtered`` when the request filters nothing, else the store's, else a count of the
         limits. Every total not read from the store is written to it: the page's on each request that filters
         nothing, and a count's; not after a ``clear`` since ``cleared``."""
-        body = request.count
+        body = request.total_count
         key = self._key(waits, request.key) if self._total_cache is not None else None
         if body is None:
             await keep_total(waits, self._total_cache, (key, filtered), cleared)

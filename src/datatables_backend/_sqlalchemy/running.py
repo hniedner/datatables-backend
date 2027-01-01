@@ -82,7 +82,7 @@ class SyncSQL(SyncWaits):
         self.dialect: Dialect
 
     async def running(self, statement: ClauseElement) -> Engine | Connection | AsyncConnection | None:
-        """What ``statement`` runs on, whose options the cache key reads, asked for only when a cache is read: a
+        """What ``statement`` runs on, whose options the cache key reads and by which ``connected`` connects: a
         session's own connection (any object with ``get_bind``, scoped sessions included), else the connection
         itself; None for a source of another kind, which then reads no cache (``_running``)."""
         if callable(getattr(self.source, 'get_bind', None)):

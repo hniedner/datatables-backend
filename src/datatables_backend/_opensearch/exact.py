@@ -175,9 +175,9 @@ def unscored(error: str) -> str:
     )
 
 
-def log_failure(vector: Vector, error: Exception) -> None:
-    """Log why the engine failed an exact draw, and remember a cluster that refuses scripts. The count ran under the
-    same filters, so a 400 is the script's; any other ``error`` is raised."""
+def handle_failure(vector: Vector, error: Exception) -> None:
+    """Raise the ``error`` of an exact draw unless it is a 400, which is the script's, as the count ran under the same
+    filters: then log why, and remember a cluster that refuses scripts."""
     if not bad_request(error):
         raise error
     allow = refusal(error)

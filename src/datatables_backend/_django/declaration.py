@@ -635,8 +635,9 @@ def key_beside_the_primary_key(
 ) -> dict[str, Apart] | None:
     """The stored field that each column of ``unique_key`` reads, under its alias, where the primary key of ``model``
     may name several rows: an unmanaged model, as over a view. A row is read again by these too then
-    (``queryset_rows``, ``selected_text``). None where one of them is computed: read a second time, over other rows,
-    it may have another value."""
+    (``queryset_rows``, ``selected_text``). An empty mapping for a managed model, whose primary key is enough, and
+    without a ``unique_key``; None where one of them is computed: read a second time, over other rows, it may have
+    another value."""
     names = [] if unique_key is None or _is_managed(model) else _names_of(unique_key)
     return _stored_ones({alias: _stored_path(source, annotations) for alias, source in _read(columns, aliases, names)})
 
@@ -851,7 +852,7 @@ def under_other_names(rows: QuerySet[Model]) -> QuerySet[Model]:
     return rows
 
 
-def check_names(queryset: QuerySet[Model]) -> None:
+def probe_names(queryset: QuerySet[Model]) -> None:
     """Let the database read ``queryset`` by itself, for no row: SQL text that names a table it does not join is its
     error then. For a table whose annotations are SQL text too, which name the rows' tables as they are, so that these
     cannot get other names (``under_other_names``). Not while a table is built, as each request lets it again."""

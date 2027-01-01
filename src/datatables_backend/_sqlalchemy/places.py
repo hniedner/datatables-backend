@@ -47,7 +47,7 @@ class Places(_Compiler):
         self._params: list[tuple[Given, _Around]] = []
         self._calls: list[FrameType] = []
         self._in_ctes: dict[str, list[_Found]] = {}
-        super().__init__(dialect, statement)
+        super().__init__(dialect, statement)  # the dialect's compiler, which writes the statement here
         self._calls.clear()  # which refer to this object
 
     def places(self) -> list[Place]:
@@ -130,10 +130,10 @@ def params_of(element: object) -> Given:
 
 
 @cache
-def _noting(compiler: type[SQLCompiler]) -> type[Places]:
+def _places_class(compiler: type[SQLCompiler]) -> type[Places]:
     return cast('type[Places]', type(f'Noting{compiler.__name__}', (Places, compiler), {}))
 
 
 def with_places(statement: ClauseElement, dialect: Dialect) -> Places:
     """``statement`` compiled anew, with this request's values, and what its values mean."""
-    return _noting(dialect.statement_compiler)(dialect, statement)
+    return _places_class(dialect.statement_compiler)(dialect, statement)
