@@ -749,7 +749,7 @@ OpenSearch's spaces `cosinesimil`, `l2` and `innerproduct`, and Elasticsearch's 
 for those Elasticsearch is asked to score exactly (PRD-C21), which come ranked by the declared distance. A set `extension_schema`,
 `vector_type='halfvec'`, a `top_k` above `max_result_window`, or `field` `_id` raises `ValueError` when the table is
 built. `max_exact_rows` is Elasticsearch's: the table learns its engine from the client, so on OpenSearch, where the library has no exact side, a set one raises
-`SchemaError` for a request with a query vector, before anything is sent, and in the check. The rows are found again by the hit's `_id`, so any
+`SchemaError` for a request with a query vector, before anything is sent, and in the check. The rows are found again by the hit's index and `_id`, so any
 `unique_key` serves, one of several columns included. Which engine a client serves is told by its library
 (elasticsearch-py serves Elasticsearch alone), and the nearest-rows query is written in that engine's form.
 On `SearchTable` `distance_column` is read by one `script_score` search after the page's, of the page's documents
@@ -866,7 +866,7 @@ a set `max_exact_rows` is a finding that raises.
   dimensions and one on `halfvec` at 4,000, and models of 3,072 are common; the index on a `vector` column is used only
   when the cast names the dimensions (decision 029), and one cast in both draws ranks the exact and the index's rows in
   the same precision (agreed with the advisor 2026-12-20, #576). On the search engines the hits are the nearest rows
-  and `_id` their identity, so no key column is checked; the filters inside the nearest-rows query apply before the
+  and the index with the `_id` their identity, so no key column is checked; the filters inside the nearest-rows query apply before the
   rows are picked, as on SQL (agreed with the advisor 2026-12-20, #577).
 - **Priority:** should
 
@@ -1726,9 +1726,8 @@ number of rows the filters leave; a bounded filtered count (PRD-C20) cuts it at 
 default, adds nothing. A row without a usable vector (NULL, or a zero vector under cosine, whose distance is not a
 number, and on SQLite one with an element that is NaN) takes no part. The search text keeps its meaning (PRD-F1): a query vector does not replace it, as a key list
 does not. On SQL the table's unique key is one column of the kinds PRD-F48 takes, checked as it checks them, and the
-rows are found again by it; on `SearchTable` they are found again by the hit's `_id` under the request's filters, so
-a document outside the scope never comes back for one that shares its `_id` in another index (one inside it can,
-section 5). The app's mistakes raise `TypeError` or `ValueError` before anything is queried, with a message that
+rows are found again by it; on `SearchTable` they are found again by the hit's index and `_id` under the request's filters, so
+a document of another index that shares the `_id` never takes its place. The app's mistakes raise `TypeError` or `ValueError` before anything is queried, with a message that
 never quotes the vector: a query vector for a table without a vector column, or together with `ranked`; a vector that is
 not a sized, ordered iterable of real numbers (a `str`, `bytes`, a mapping, a set, an element that is no `numbers.Real`
 or is a `bool`, such as text or a nested sequence, is refused, with a message that names `.tolist()`; each element is
@@ -1778,7 +1777,7 @@ the unique key, at most `top_k`; without a query vector these are the rows kept,
 applies none, and with one the vector half is the nearest rows of PRD-F49 and PRD-C21. The page reads the kept rows'
 keys back as it reads a query vector's: on PostgreSQL and DuckDB one array, on SQLite one JSON array, on Oracle one
 bound key each in a list padded to the next power of two (at most 1,000) by the last key, so that Oracle parses one
-statement for each of 11 lengths, on every other SQL database one bound key each, and on `SearchTable` by `_id`. On `SQLTable` the text
+statement for each of 11 lengths, on every other SQL database one bound key each, and on `SearchTable` by index and `_id`. On `SQLTable` the text
 may be in a child table that holds any number of texts per row: `child_text=ChildText(source, parent_key)` from
 `datatables_backend.sqlalchemy`, beside `full_text_search`, names it as `ChildVectors` names a child of vectors
 (PRD-D26), with the same rules, raised when the table is built, and `full_text_search`'s pair is then over the child's
@@ -1794,8 +1793,8 @@ aggregates or reads no field of the related model raise `SchemaError`, when the 
 each request, with a message that never shows the text; a pair across a many-valued relation without `child_text`
 stays refused as above, its message naming `child_text`. On `SearchTable` the app's query can be a `nested` one. On
 `SearchTable` the text
-half is the hits of the app's query under every filter, by `_score` and then the key, at most `top_k`, whose `_id`s join
-the nearest documents' (a document of another index that shares an `_id` is one row of the fusion, section 5). Each row
+half is the hits of the app's query under every filter, by `_score` and then the key, at most `top_k`, which are fused
+with the nearest documents by index and `_id`. Each row
 of either half scores `1/(60 + place)` for each half it is in, its place counted from 1, the sum taken exactly; the rows
 kept are the `top_k` best. A row found by one half alone is kept, so a row without a usable vector can enter through the
 text half; on every table that declares them, `SearchTable` with `NestedVectors` included, it carries its row fields
@@ -3528,14 +3527,6 @@ decides. Each difference is stated here; every other answer is the same.
   (#681).
   - **Between:** A search by meaning and a vector store's own answer
   - **Requirement:** PRD-O10
-- On `SearchTable` the nearest documents are found again by `_id`, which is unique per index only: over several
-  indices whose `_id`s repeat, a document that shares a nearest one's `_id` and passes the request's filters can take
-  its place on the page and in the counts, unnoticed (one outside the scope never does). Telling them apart needs the
-  index in every query of the page, which this release does not send. With a query text (PRD-F50), two such
-  documents found one by each half are one row of the fusion, and an `_id` a half lists twice counts at its first
-  place.
-  - **Between:** A table over one index, and one over several whose `_id`s repeat
-  - **Requirement:** PRD-F49, PRD-F50
 
 ## 6. Risks
 

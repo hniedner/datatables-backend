@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from .query import Query
     from .query_vector import Vector
 
-#: A document of the page: its index and its ``_id``, as ``_id`` is unique within an index only
+#: A document: its index and its ``_id``, as ``_id`` is unique within an index only
 type Document = tuple[str | None, str]
 
 
@@ -147,7 +147,7 @@ def fields_body(fields: RowFields, vector: Vector, hits: Sequence[Hit], within: 
     declaration = vector.declaration
     script = exact_script(vector)
     has_vector: Query = {'exists': {'field': declaration.field}}
-    page = _page_ids(hits)
+    page = these_documents([document_of(hit) for hit in hits])
     if vector.nested is None:
         query: Query = {'script_score': {'query': {'bool': {'filter': [page, within, has_vector]}}, 'script': script}}
     else:
@@ -212,12 +212,14 @@ _SCRIPTS: dict[tuple[str, bool], str] = {
 }
 
 
-def _page_ids(hits: Sequence[Hit]) -> Query:
-    """The page's documents: each index's ids under a ``term`` on ``_index``, as an ``_id`` repeats across indices
-    (PRD-F49); one index's clause, else a ``should`` of them."""
+def these_documents(documents: Sequence[Document]) -> Query:
+    """The query that finds ``documents``: each index's ids under a ``term`` on ``_index``, as an ``_id`` repeats across
+    indices (PRD-F49); one index's clause, else a ``should`` of them. It finds none for no document."""
     by_index: dict[str | None, list[str]] = {}
-    for hit in hits:
-        by_index.setdefault(hit.get('_index'), []).append(hit_id(hit))
+    for index, document_id in documents:
+        by_index.setdefault(index, []).append(document_id)
+    if not by_index:
+        return {'ids': {'values': []}}  # an empty ``should`` would find every document
     branches: list[Query] = [
         {'bool': {'filter': [{'term': {'_index': index}}, {'ids': {'values': ids}}]}} for index, ids in by_index.items()
     ]

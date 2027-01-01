@@ -14,6 +14,7 @@ from .._meaning import vector_declaration
 from ..columns import MOST_CANDIDATES
 from .columns import DOCUMENT_ID
 from .exact import exact_draw
+from .fields import these_documents
 from .query import Query
 from .query import all_of
 
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
     from ..columns import FullTextSearch
     from ..columns import VectorSearch
     from .exact import Exact
+    from .fields import Document
     from .query_vector import Vector
 
 #: The neighbours a draw under a filter asks OpenSearch for, the most it takes (#704, decision 042): it walks its graph
@@ -37,8 +39,8 @@ LEAST_SCORED_AGAIN = 2_000
 
 @dataclass(frozen=True)
 class Draw:
-    """The search of the nearest documents, and with a query text the search of its matches, whose ids are fused with
-    the nearest ones (PRD-F50)."""
+    """The search of the nearest documents, and with a query text the search of its matches, which are fused with the
+    nearest ones (PRD-F50)."""
 
     nearest: Query | None
     matched: Query | None
@@ -49,7 +51,7 @@ class Draw:
 @dataclass(frozen=True)
 class Nearest:
     """A query vector's draw (PRD-F49, decision 029): the search of the nearest documents under the request's filters,
-    ``within``, under which the page and the counts find its hits' ids again, and the draw of the pane
+    ``within``, under which the page and the counts find its hits again, and the draw of the pane
     ``searchPanesLast`` names (PRD-R8)."""
 
     draw: Draw
@@ -260,8 +262,7 @@ def _text_body(matched: Query, query: Query, key: list[Query], top_k: int) -> Qu
     }
 
 
-def within_ids(ids: Sequence[str], query: Query) -> Query:
-    """The documents of a draw whose ids are ``ids``, found again under ``query``, the filters they were drawn under,
-    so that a document of another index that shares an id, one outside the scope among them, never comes back
-    (PRD-F49)."""
-    return {'bool': {'filter': [{'ids': {'values': list(ids)}}, query]}}
+def within_draw(drawn: Sequence[Document], query: Query) -> Query:
+    """The documents a draw kept, ``drawn``, found again under ``query``, the filters they were drawn under, as one may
+    have changed since (PRD-F49)."""
+    return {'bool': {'filter': [these_documents(drawn), query]}}

@@ -61,7 +61,6 @@ from ._opensearch.clients import ask_info
 from ._opensearch.clients import ask_info_async
 from ._opensearch.clients import day_not_held
 from ._opensearch.clients import forbidden
-from ._opensearch.clients import hit_id
 from ._opensearch.clients import is_elastic
 from ._opensearch.clients import is_partial
 from ._opensearch.clients import lower_bound
@@ -123,7 +122,7 @@ from ._opensearch.vector import draw_of
 from ._opensearch.vector import engine_full_text
 from ._opensearch.vector import engine_vector
 from ._opensearch.vector import text_query
-from ._opensearch.vector import within_ids
+from ._opensearch.vector import within_draw
 from ._opensearch.vector_check import NOT_ASKED
 from ._opensearch.vector_check import VectorCheck
 from ._opensearch.vector_check import VectorRead
@@ -414,14 +413,16 @@ def _shown(params: DTParams, matched: int) -> int:
     return matched - params.start if params.length == ALL_ROWS else params.length
 
 
-def _nearest_body(search: _SearchBody, nearest: Nearest, ids: Sequence[str], window: tuple[int, int]) -> _SearchBody:
-    """The search of a query vector's page (PRD-F49) for the draw's ``ids`` under the request's filters, ``window``
-    being the page's start and size: from the first id in the draw's order, as the page puts the hits in it, else
+def _nearest_body(
+    search: _SearchBody, nearest: Nearest, drawn: Sequence[Document], window: tuple[int, int]
+) -> _SearchBody:
+    """The search of a query vector's page (PRD-F49) for the documents ``drawn`` under the request's filters, ``window``
+    being the page's start and size: from the first one in the draw's order, as the page puts the hits in it, else
     from the start under the applied order."""
     start, size = window
     return {
         **search,
-        'query': within_ids(ids, nearest.within),
+        'query': within_draw(drawn, nearest.within),
         'from': 0 if nearest.by_rank else start,
         'size': size,
         'track_total_hits': False,
@@ -698,8 +699,8 @@ class SearchTable:
 
     async def _fetch_nearest(self, params: DTParams, request: _Request, nearest: Nearest, waits: _Waits) -> DTResponse:
         """A query vector's page (PRD-F49, PRD-C21): the draw first, whose hits are the rows kept and their count; then
-        the total (``_total``), the page, which finds the draw's ids again under the request's filters, and the lists.
-        All rows are refused over the maximum as any others (``_counted_page``)."""
+        the total (``_total``), the page, which finds the draw's documents again under the request's filters, and the
+        lists. All rows are refused over the maximum as any others (``_counted_page``)."""
         cleared = times_cleared(self._total_cache)
         drawn = await self._drawn(waits, nearest.draw)
         total = await self._total(waits, request, len(drawn), cleared)
@@ -710,36 +711,36 @@ class SearchTable:
             response = DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=len(drawn), data=rows)
         return await self._with_lists(response, request, waits, drawn)
 
-    async def _drawn(self, waits: _Waits, draw: Draw) -> list[str]:
-        """The ids a draw keeps: its nearest documents' (``_hit_ids``), fused with its text half's matches when there
-        is a query text (PRD-F50)."""
-        ids = await self._nearest_ids(waits, draw)
+    async def _drawn(self, waits: _Waits, draw: Draw) -> list[Document]:
+        """The documents a draw keeps: its nearest, fused with its text half's matches when there is a query text
+        (PRD-F50)."""
+        found = await self._nearest_documents(waits, draw)
         if draw.matched is None:
-            return ids
-        return fused(ids, await self._hit_ids(waits, draw.matched, 'text matches'), self._text_top_k)
+            return found
+        return fused(found, await self._documents(waits, draw.matched, 'text matches'), self._text_top_k)
 
-    async def _nearest_ids(self, waits: _Waits, draw: Draw) -> list[str]:
-        """The ids of a draw's nearest documents, none for a query text alone: by its exact side where it has one and
-        the cluster takes scripts (``_exact_ids``), else by the ``knn`` search."""
+    async def _nearest_documents(self, waits: _Waits, draw: Draw) -> list[Document]:
+        """A draw's nearest documents, none for a query text alone: by its exact side where it has one and
+        the cluster takes scripts (``_exact_documents``), else by the ``knn`` search."""
         if draw.nearest is None:
             return []
         if draw.exact is None or refuses_scripts(draw.exact.vector):
-            return await self._hit_ids(waits, draw.nearest, 'nearest documents')
-        return await self._exact_ids(waits, draw.nearest, draw.exact)
+            return await self._documents(waits, draw.nearest, 'nearest documents')
+        return await self._exact_documents(waits, draw.nearest, draw.exact)
 
-    async def _exact_ids(self, waits: _Waits, nearest: Query, exact: Exact) -> list[str]:
-        """The ids of a filtered draw on Elasticsearch: by the score of each vector where few enough match (PRD-C21,
-        #727), else by the ``knn`` search (``nearest``), with a WARNING where too many do. A count of no vector is left
-        to it too: the table may not name the nested field that holds them."""
+    async def _exact_documents(self, waits: _Waits, nearest: Query, exact: Exact) -> list[Document]:
+        """The documents of a filtered draw on Elasticsearch: by the score of each vector where few enough match
+        (PRD-C21, #727), else by the ``knn`` search (``nearest``), with a WARNING where too many do. A count of no
+        vector is left to it too: the table may not name the nested field that holds them."""
         matching = await self._vectors_matching(waits, exact)
         if 0 < matching <= exact.most:
             scored = await self._scored(waits, exact)
             if scored is not None:
                 return scored
-        ids = await self._hit_ids(waits, nearest, 'nearest documents')
+        found = await self._documents(waits, nearest, 'nearest documents')
         if matching > exact.most:
-            log_approximate(exact.vector, len(ids))
-        return ids
+            log_approximate(exact.vector, len(found))
+        return found
 
     async def _vectors_matching(self, waits: _Waits, exact: Exact) -> int:
         """How many vectors ``exact`` would score; 0 where the count does not cover every shard or timed out, which the
@@ -754,8 +755,8 @@ class SearchTable:
         )  # whole, but told where it has no shard, as ``_filtered`` tells it
         return nested_count(answer)
 
-    async def _scored(self, waits: _Waits, exact: Exact) -> list[str] | None:
-        """The ids of ``exact``'s search, a document without a distance, whose score is 0, left out; None, after a
+    async def _scored(self, waits: _Waits, exact: Exact) -> list[Document] | None:
+        """The documents of ``exact``'s search, a document without a distance, whose score is 0, left out; None, after a
         WARNING, where the engine refused it (``log_failure``) or answered it in part: the ``knn`` search then answers
         what it always did."""
         try:
@@ -766,13 +767,13 @@ class SearchTable:
         if not whole(answer):
             log_unscored(exact.vector, 'partial answer')
             return None
-        return [hit_id(hit) for hit in cast('SearchAnswer', answer)['hits']['hits'] if hit.get('_score')]
+        return [document_of(hit) for hit in cast('SearchAnswer', answer)['hits']['hits'] if hit.get('_score')]
 
-    async def _hit_ids(self, waits: _Waits, body: Query, what: str) -> list[str]:
-        """The ids of a search's hits, in its order (PRD-F49): never its ``hits.total``, which counts about ``k`` per
-        shard on a ``knn`` search (decision 029)."""
+    async def _documents(self, waits: _Waits, body: Query, what: str) -> list[Document]:
+        """The documents of a search's hits, in its order (PRD-F49): never its ``hits.total``, which counts about ``k``
+        per shard on a ``knn`` search (decision 029)."""
         hits = self._hits(await waits.search(index=self._index, body=body), what)
-        return [hit_id(hit) for hit in hits]
+        return [document_of(hit) for hit in hits]
 
     def _hits(self, answer: Mapping[str, object], what: str) -> list[Hit]:
         """The hits of a search's ``answer`` of ``what``; ``PartialResultError`` unless it covers every shard."""
@@ -781,19 +782,19 @@ class SearchTable:
         return cast('SearchAnswer', answer)['hits']['hits']
 
     async def _nearest_page(
-        self, params: DTParams, request: _Request, nearest: Nearest, drawn: Sequence[str], waits: _Waits
+        self, params: DTParams, request: _Request, nearest: Nearest, drawn: Sequence[Document], waits: _Waits
     ) -> list[dict[str, object]]:
-        """The page of a query vector's documents (PRD-F49): in the draw's order the search finds the window's ids and
-        the hits are put in the draw's order; under an applied order it finds every id of the draw, sorted, and cuts
-        its own window. A page that finds fewer documents than the window's ids logs ``lost_rows``."""
+        """The page of a query vector's documents (PRD-F49): in the draw's order the search finds the window's documents
+        and the hits are put in the draw's order; under an applied order it finds every document of the draw, sorted,
+        and cuts its own window. A page that finds fewer than the window's logs ``lost_rows``."""
         shown = (params.start, _shown(params, len(drawn)))
         if not (window := draw_window(drawn, shown, by_rank=True)):
             return []
-        ids = draw_window(drawn, shown, by_rank=nearest.by_rank)
-        body = _nearest_body(request.search, nearest, ids, (params.start, len(window)))
+        read = draw_window(drawn, shown, by_rank=nearest.by_rank)
+        body = _nearest_body(request.search, nearest, read, (params.start, len(window)))
         hits = self._hits(await waits.search(index=self._index, body=body), 'nearest page')
         if nearest.by_rank:
-            hits = ranked_rows(hits, window, hit_id)
+            hits = ranked_rows(hits, window, document_of)
         if len(hits) < len(window):
             lost_rows(len(window) - len(hits), DOCUMENT_ID, LOST_DOCUMENTS)
         return self._rows(hits, await self._row_fields(nearest, hits, waits))
@@ -1171,7 +1172,7 @@ class SearchTable:
         return refused_with_counts(params, beyond, total, filtered)
 
     async def _with_lists(
-        self, response: DTResponse, request: _Request, waits: _Waits, drawn: Sequence[str] = ()
+        self, response: DTResponse, request: _Request, waits: _Waits, drawn: Sequence[Document] = ()
     ) -> DTResponse:
         """``response`` with the option lists it carries (PRD-R8), read after the page; a refusal carries only
         ColumnControl's. A list the options cache holds is not searched for (PRD-C19). With a query vector the counts
@@ -1197,7 +1198,7 @@ class SearchTable:
         return kept
 
     async def _pane_counts(
-        self, counted: Sequence[tuple[str, Column]], request: _Request, waits: _Waits, drawn: Sequence[str]
+        self, counted: Sequence[tuple[str, Column]], request: _Request, waits: _Waits, drawn: Sequence[Document]
     ) -> dict[str, KeptList]:
         """The counts of PRD-R8 for the ``counted`` columns, by key: in one search (``counts_body``); with a query
         vector each within a draw (``_nearest_counts``)."""
@@ -1208,15 +1209,15 @@ class SearchTable:
         return await self._nearest_counts(counted, request.nearest, waits, drawn)
 
     async def _nearest_counts(
-        self, counted: Sequence[tuple[str, Column]], nearest: Nearest, waits: _Waits, drawn: Sequence[str]
+        self, counted: Sequence[tuple[str, Column]], nearest: Nearest, waits: _Waits, drawn: Sequence[Document]
     ) -> dict[str, KeptList]:
         """The counts within a draw (PRD-R8): every column's within ``drawn``, the request's draw, but that of the pane
         ``searchPanesLast`` names, which takes its own draw without its selection, as on SQL."""
         pane, draw, without = nearest.last or ('', Draw(None, None), {})
         own, others = pane_apart(counted, pane)
-        counts = await self._counted_within(others, within_ids(drawn, nearest.within), waits)
+        counts = await self._counted_within(others, within_draw(drawn, nearest.within), waits)
         if own:
-            counts |= await self._counted_within(own, within_ids(await self._drawn(waits, draw), without), waits)
+            counts |= await self._counted_within(own, within_draw(await self._drawn(waits, draw), without), waits)
         return counts
 
     async def _counted_within(

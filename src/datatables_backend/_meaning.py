@@ -265,8 +265,7 @@ def fused[K](nearest: Sequence[K], matched: Sequence[K], top_k: int) -> list[K]:
 
 
 def _first_places[K](keys: Sequence[K]) -> dict[K, int]:
-    """Each key's first place in ``keys``, counted from 1: a search over several indices whose ids repeat can list one
-    id twice (PRD-F50, section 5)."""
+    """Each key's first place in ``keys``, counted from 1."""
     places: dict[K, int] = {}
     for place, key in enumerate(keys, start=1):
         _ = places.setdefault(key, place)
