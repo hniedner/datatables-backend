@@ -635,8 +635,9 @@ def key_beside_the_primary_key(
 ) -> dict[str, Apart] | None:
     """The stored field that each column of ``unique_key`` reads, under its alias, where the primary key of ``model``
     may name several rows: an unmanaged model, as over a view. A row is read again by these too then
-    (``queryset_rows``, ``selected_text``). An empty mapping for a managed model, whose primary key is enough; None
-    where one of them is computed: read a second time, over other rows, it may have another value."""
+    (``queryset_rows``, ``selected_text``). An empty mapping for a managed model, whose primary key is enough, and
+    without a ``unique_key``; None where one of them is computed: read a second time, over other rows, it may have
+    another value."""
     names = [] if unique_key is None or _is_managed(model) else _names_of(unique_key)
     return _stored_ones({alias: _stored_path(source, annotations) for alias, source in _read(columns, aliases, names)})
 

@@ -130,10 +130,10 @@ def params_of(element: object) -> Given:
 
 
 @cache
-def _with_places_mixed_in(compiler: type[SQLCompiler]) -> type[Places]:
+def _places_class(compiler: type[SQLCompiler]) -> type[Places]:
     return cast('type[Places]', type(f'Noting{compiler.__name__}', (Places, compiler), {}))
 
 
 def with_places(statement: ClauseElement, dialect: Dialect) -> Places:
     """``statement`` compiled anew, with this request's values, and what its values mean."""
-    return _with_places_mixed_in(dialect.statement_compiler)(dialect, statement)
+    return _places_class(dialect.statement_compiler)(dialect, statement)

@@ -77,8 +77,8 @@ def _told_apart(values: dict[str, object]) -> Shown | None:
 
 
 class _AsShown(TypeDecorator[str | Decimal]):
-    """Reads each stored label as the text that a cell shows, or with ``numbers`` as that number, by which a list is in
-    order (``kept_list``, which writes the same text)."""
+    """Reads each stored label as the text that a cell shows, or with ``numbers`` a label other than its text as
+    that number, by which a list is in order (``kept_list``, which writes the same text)."""
 
     impl: type[String] = String  # pyright: ignore[reportIncompatibleVariableOverride]
     cache_ok: bool | None = True

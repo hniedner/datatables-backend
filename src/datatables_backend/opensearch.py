@@ -1049,9 +1049,8 @@ class SearchTable:
         self, params: DTParams, request: Plan, limits: Sequence[Query], *, filters: bool, counts_first: bool
     ) -> _Counting:
         """What the request counts: the total's body, under the limits alone, when it filters (else the filtered
-        count answers it), the reversed
-        sort of a page counted first (PRD-C10), the total's cache key (None: not cached), the lists' query and whether
-        the counts of PRD-R8 are asked for."""
+        count answers it), the reversed sort of a page counted first (PRD-C10), the total's cache key (None: not
+        cached), the lists' query and whether the counts of PRD-R8 are asked for."""
         limited = all_of(limits)
         return {
             'total_count': {'query': limited} if filters else None,

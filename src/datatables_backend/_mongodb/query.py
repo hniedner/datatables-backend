@@ -246,7 +246,7 @@ def _one_of(node: AnyOneOf) -> Query:
     PRD-F20), which is never one of the values."""
     if node.empty and not node.values:
         return empty_clause(node.column, node.type)
-    clauses = _listed(node)  # of no value: one that finds no document
+    clauses = _listed(node)  # no value, as a hook may leave: an ``$in`` that finds no document
     if node.empty:
         clauses.append(empty_clause(node.column, node.type))
     return clauses[0] if len(clauses) == 1 else {'$or': clauses}
