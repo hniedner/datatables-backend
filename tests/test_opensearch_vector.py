@@ -5379,6 +5379,26 @@ async def test_on_elasticsearch_the_check_warns_where_only_some_shards_or_cluste
     assert [level for level, text in told(caplog) if 'candidates' in text] == ['WARNING', 'WARNING']
 
 
+@pytest.mark.parametrize(
+    'unanswered',
+    [
+        pytest.param({'_shards': {'total': 2, 'successful': 1, 'skipped': 0, 'failed': 0}}, id='a-missing-shard'),
+        pytest.param({'timed_out': True}, id='a-timeout'),
+    ],
+)
+async def test_on_elasticsearch_the_check_warns_where_a_shard_did_not_answer_the_script(
+    unanswered: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25: a shard no node holds at the moment is missing from the answer without counting as failed, and a search
+    can time out; both checks return False with one WARNING each that says to check again, and do not say that a script
+    was refused. Catches an app started beside an index not yet whole that is told every shard scores by a script."""
+    partial = {**answer([], 0), **unanswered}
+    monkeypatch.setattr(ElasticIndices, 'probed', lambda _self, *, index, body: elastic_answer(partial))
+    assert [result for result, _ in await both_checks(vector_table())] == [False, False]
+    assert [level for level, text in told(caplog) if 'Check again' in text] == ['WARNING', 'WARNING']
+    assert [text for _, text in told(caplog) if 'candidates' in text] == []
+
+
 async def test_on_elasticsearch_the_check_treats_another_failure_of_the_script_search_as_of_its_other_calls(
     caplog: pytest.LogCaptureFixture,
 ):

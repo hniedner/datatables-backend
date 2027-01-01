@@ -624,12 +624,11 @@ def _strict(column: str, serving: list[str], hnsw: str | None) -> list[str]:
 def _scan_off(column: str, serving: list[str], settings: tuple[str | None, str | None]) -> list[str]:
     """The WARNING of serving indexes whose own iterative scan is off while the other's is on, whose short answers
     are kept (PRD-D25)."""
-    on = {method for method, setting in zip(('hnsw', 'ivfflat'), settings, strict=True) if setting not in (None, 'off')}
-    if not on or on & set(serving):
+    off = {method for method, setting in zip(('hnsw', 'ivfflat'), settings, strict=True) if setting in (None, 'off')}
+    if off == {'hnsw', 'ivfflat'}:  # neither is on: an error of its own
         return []
-    methods = sorted(set(serving))
-    settings_to_enable = ' or '.join(map('{}.iterative_scan'.format, methods))
     return [
-        f'the index on the column {column} is {", ".join(methods)}, whose own iterative scan is off while the '
-        f'other is on: answers above max_exact_rows can come back short, and are kept. Enable {settings_to_enable}.'
+        f'the index on the column {column} is {method}, whose own iterative scan is off while the other is on: answers '
+        f'above max_exact_rows can come back short, and are kept. Enable {method}.iterative_scan.'
+        for method in off & set(serving)  # an index of another extension has no such setting
     ]

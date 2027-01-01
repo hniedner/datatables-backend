@@ -23,6 +23,7 @@ from .clients import forbidden
 from .clients import is_elastic
 from .clients import lost_clusters
 from .clients import shard_counts
+from .clients import whole
 from .exact import answers_exactly
 from .exact import error_type
 from .exact import exact_refusal
@@ -302,10 +303,17 @@ async def scripts_answered_async(client: _Searches, check: VectorCheck) -> bool:
 
 def _every_shard(answer: object, check: VectorCheck) -> bool:
     """Whether every shard and cluster scored by the script; False after a WARNING where one did not, as a node or a
-    remote cluster that alone refuses scripts leaves the others' hits."""
+    remote cluster that alone refuses scripts leaves the others' hits, and a shard no node holds is in no answer."""
+    if whole(answer):
+        return True
     fields = cast('Mapping[str, object]', answer_body(answer))
     if not shard_counts(fields)['failed'] and not lost_clusters(fields):
-        return True
+        return _warned(
+            check,
+            'not every shard is known to have answered a search scored by a script, as while an index starts or where '
+            'a search times out, so a node that refuses inline scripts can have gone unseen. Check again once every '
+            'shard of the index is available.',
+        )
     return _warned(
         check,
         'some shards or clusters failed a search scored by a script. A filtered search by meaning they answer in part '

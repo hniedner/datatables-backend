@@ -264,8 +264,7 @@ def shard_counts(answer: Mapping[str, object]) -> dict[str, int | None]:
 
 
 def whole(answer: object) -> bool:
-    """Whether a search's answer is known to cover every shard (``partial_answer``), logged nowhere: for a search
-    another one can stand in for."""
+    """Whether a search's answer is known to cover every shard (``partial_answer``), logged nowhere."""
     body = answer_body(answer)
     if not isinstance(body, Mapping):
         return False

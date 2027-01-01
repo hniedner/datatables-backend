@@ -853,7 +853,7 @@ supported and raises. With `nested_vectors` on OpenSearch the check reads the se
 On OpenSearch, while `candidates` is unset, an index whose mapping of the field can have full vectors read again (`mode: on_disk` but at `1x` or `2x`, or a
 `compression_level` of `4x` or more but `4x` under `mode: in_memory`, the `sq` encoder at 1, 2 or 4 bits, on `faiss` or `lucene`, or the `flat` method, which OpenSearch compresses unasked) is named at `INFO`, as `datatables_vector_search_candidates`, which does not change the result; a check that raises names none.
 On Elasticsearch the check sends one search of no hits with a script's score, which a request with a filter needs (PRD-C21): a cluster that refuses or fails it, or answers it in part, logs one WARNING that names the
-setting or the engine's type of the error, and so does a 403. A declaration that sets `candidates` without `max_exact_rows` sends no such search, and an `INFO` record of the same name says that it gives up the exact answers. On OpenSearch
+setting or the engine's type of the error, and so does a 403; where a shard did not answer it or it timed out, the WARNING says to check again. A declaration that sets `candidates` without `max_exact_rows` sends no such search, and an `INFO` record of the same name says that it gives up the exact answers. On OpenSearch
 a set `max_exact_rows` is a finding that raises.
 
 - **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters inside

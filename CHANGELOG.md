@@ -30,6 +30,13 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - **`DjangoTable`:** a sum over a small integer field, also in a window or a subquery, and every value that a column of a positive field holds on SQLite, MySQL and MariaDB, are no longer refused as out of range; on MySQL and MariaDB a number below zero is, for such a column. A `FilteredRelation` among the annotations, an annotation over many related rows under a default manager with `distinct()`, also in a window with an order, a related model's key as `unique_key` beside `child_text`, and a parent's key beside `child_text` or child vectors where the child has another key of its own are refused when the table is built, with what to do.
 - **The FastAPI dependency** reads a form that another dependency or a `Form()` parameter of the route has read already. JSON that was read so (`submitAs: 'json'`) is refused with what to set on the page ([more](docs/usage.md#the-pages-request-a-form-or-json)).
 
+- **A ranked list (`ranked`) on a SQL table** takes keys of a text class of your own that defines `__eq__` and no `__hash__`. Each request failed with `unhashable type` before.
+
+**Checks at the start of your app:**
+
+- **`check_vector_search` on PostgreSQL** warns of an index whose own iterative scan is off also where the column has a second index, of the other kind, whose scan is on. PostgreSQL may choose either of the two, and the answers of the first can hold fewer rows than asked for.
+- **`check_vector_search` on Elasticsearch** returns `False` with a warning when some shards of the index answered and others did not, as while a cluster starts, or when its search timed out. It said before that all was well, though a server that refuses scripts could have gone unseen. Requests are answered as before.
+
 **Caches and lists:**
 
 - **`clear()` while another request is counting:** that request no longer stores the old total or list, on every backend. A request whose transaction began before the change still counts the old rows. A store of your own must see to that itself.
