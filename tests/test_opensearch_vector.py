@@ -767,7 +767,7 @@ def test_a_top_k_at_the_tables_max_result_window_is_built_and_drawn_whole():
 
 @THROUGH
 async def test_any_unique_key_serves_one_of_several_columns_included_and_the_draw_breaks_ties_by_each(through: str):
-    """PRD-D25, PRD-O10: the rows are found again by the hit's `_id`, so a key of two columns, which SQL refuses beside
+    """PRD-D25, PRD-O10: the rows are found again by the hit's index and `_id`, so a key of two columns, which SQL refuses beside
     a query vector, serves: the draw sorts by the score, then by each key column ascending, and the rows come nearest
     first. Catches the SQL key rule applied to the engines, and a draw that breaks ties by the first key column only."""
     client = cluster(through)

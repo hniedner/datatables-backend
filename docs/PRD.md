@@ -749,7 +749,7 @@ OpenSearch's spaces `cosinesimil`, `l2` and `innerproduct`, and Elasticsearch's 
 for those Elasticsearch is asked to score exactly (PRD-C21), which come ranked by the declared distance. A set `extension_schema`,
 `vector_type='halfvec'`, a `top_k` above `max_result_window`, or `field` `_id` raises `ValueError` when the table is
 built. `max_exact_rows` is Elasticsearch's: the table learns its engine from the client, so on OpenSearch, where the library has no exact side, a set one raises
-`SchemaError` for a request with a query vector, before anything is sent, and in the check. The rows are found again by the hit's `_id`, so any
+`SchemaError` for a request with a query vector, before anything is sent, and in the check. The rows are found again by the hit's index and `_id`, so any
 `unique_key` serves, one of several columns included. Which engine a client serves is told by its library
 (elasticsearch-py serves Elasticsearch alone), and the nearest-rows query is written in that engine's form.
 On `SearchTable` `distance_column` is read by one `script_score` search after the page's, of the page's documents
@@ -866,7 +866,7 @@ a set `max_exact_rows` is a finding that raises.
   dimensions and one on `halfvec` at 4,000, and models of 3,072 are common; the index on a `vector` column is used only
   when the cast names the dimensions (decision 029), and one cast in both draws ranks the exact and the index's rows in
   the same precision (agreed with the advisor 2026-12-20, #576). On the search engines the hits are the nearest rows
-  and `_id` their identity, so no key column is checked; the filters inside the nearest-rows query apply before the
+  and the index with the `_id` their identity, so no key column is checked; the filters inside the nearest-rows query apply before the
   rows are picked, as on SQL (agreed with the advisor 2026-12-20, #577).
 - **Priority:** should
 
@@ -1793,8 +1793,8 @@ aggregates or reads no field of the related model raise `SchemaError`, when the 
 each request, with a message that never shows the text; a pair across a many-valued relation without `child_text`
 stays refused as above, its message naming `child_text`. On `SearchTable` the app's query can be a `nested` one. On
 `SearchTable` the text
-half is the hits of the app's query under every filter, by `_score` and then the key, at most `top_k`, whose `_id`s join
-the nearest documents' (a document of another index that shares an `_id` is one row of the fusion, section 5). Each row
+half is the hits of the app's query under every filter, by `_score` and then the key, at most `top_k`, which are fused
+with the nearest documents by index and `_id`. Each row
 of either half scores `1/(60 + place)` for each half it is in, its place counted from 1, the sum taken exactly; the rows
 kept are the `top_k` best. A row found by one half alone is kept, so a row without a usable vector can enter through the
 text half; on every table that declares them, `SearchTable` with `NestedVectors` included, it carries its row fields

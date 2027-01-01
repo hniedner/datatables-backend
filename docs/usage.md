@@ -1549,7 +1549,7 @@ The limits, plainly ([differences.md](differences.md#search-by-meaning) gives ea
   that clause, and with `max_exact_rows` unset only above 500,000 matching rows.
 - On SQL the unique key is one column of the kinds `ranked` takes (whole numbers, text, UUIDs): the rows are found
   again by it, and another key raises at `fetch` (PRD-F49). On the search engines the documents are found again by
-  `_id`.
+  index and `_id`.
 - With SearchPanes' `cascade` or `viewTotal`, a count is taken within the nearest rows, and a click on the entry
   takes the nearest rows again under the new filter: a count of 3 can be followed by up to `top_k` rows.
 - If pgvector is installed in a schema the search_path does not reach, declare it:
