@@ -2307,7 +2307,22 @@ DataTables 3.1.5 keeps the form's Content-Type for `submitAs: 'json'` unless the
 not run), so the JSON travels under the form type. **0.1.0rc1 reads a JSON body only under
 `Content-Type: application/json`**, and answers this request with a 422: with rc1, add `contentType: 'application/json'`
 beside `submitAs`. The release after it reads the body whatever its Content-Type, and `submitAs: 'json'` alone is
-enough.
+enough, with one exception.
+
+**The exception: another part of a FastAPI app reads the form first,** as a dependency with `await request.form()` or a
+`Form()` parameter of the route does. Starlette then takes the JSON for a form, as its Content-Type says, and the body
+is gone: the table request is answered 422, with what to set on the page:
+
+```js
+ajax: { url: '/users/table', type: 'POST', submitAs: 'json', contentType: 'application/json' },
+```
+
+The app's own form fields, such as a CSRF token, are not found in a JSON body, whatever its Content-Type. If your app
+reads one, keep DataTables' default POST, which is a form, or send the value in a header (`ajax.headers`).
+
+A middleware (`BaseHTTPMiddleware`) that calls `await request.form()` uses up the body of every request sent as a
+form, the default POST too: call `await request.body()` before it there. And a form that another part of the app reads has Starlette's
+limit of 1,000 fields, about 160 columns, or 70 with ColumnControl; `await request.form(max_fields=...)` raises it.
 
 Use `submitAs` rather than building the JSON yourself in `ajax.data`: hooks such as ColumnControl's `preXhr` run after
 `ajax.data` and add their parts to the request object, which would by then be a string. (READ from DataTables 3.1.5,

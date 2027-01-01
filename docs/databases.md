@@ -1619,10 +1619,19 @@ documents = SQLTable(documents_table, [Column('id'), Column('title')], full_text
   parts those digits. A UUID without its hyphens finds none; SearchBuilder's `=` takes it in any spelling. Where the
   digits are stored the search puts the hyphens in, so it reads every row, as a search with a wildcard on both sides
   does anyway.
+- **One exception, for a UUID stored in mixed letters:** `Uuid(as_uuid=False)` stores the digits in the letters the app
+  wrote, where the database has no UUID type, and the table shows small letters. An exact match looks for the digits in
+  small letters and in capitals. Where one UUID mixes both, as `F81d4fae-...` does, and the database tells them apart,
+  `=` and a list of values do not find the row, and `!=` still shows it. The search box and `contains` find it. In a
+  type of your own (a `TypeDecorator`) over such a `Uuid`, capitals are missed too, since its value is compared as sent.
+- **What to do then:** store small letters, as `str(uuid.UUID(text))` writes them, and change the rows that are there
+  once, with `UPDATE ... SET ref = lower(ref)`. The library does not compare `lower(ref)` itself: a plain index on the
+  column would then no longer serve the match, in any app.
 - **How it is known:** pinned by `tests/test_sql.py`
   (`test_a_text_search_of_a_uuid_column_reads_the_uuid_as_the_table_shows_it` and
   `test_a_text_search_reads_a_uuid_declared_as_digits_with_its_hyphens`), which every SQL job of CI runs, and for a
-  `UUIDField` by `tests/test_django.py`.
+  `UUIDField` by `tests/test_django.py`; the exception by `tests/test_sql_search.py`
+  (`test_a_uuid_stored_in_mixed_letters_is_found_by_contains`).
 - **Requirement:** PRD-F23.
 
 ### `= 1e-400` finds a row holding zero on MySQL and MariaDB

@@ -12,6 +12,7 @@ from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 import json
+import logging
 from typing import TYPE_CHECKING
 from typing import Annotated
 from typing import NotRequired
@@ -45,7 +46,14 @@ __all__ = [
     'parse_datatables_request',
 ]
 
+log = logging.getLogger('datatables_backend')
+
 _MALFORMED = 'The table request is malformed: send it as a JSON object or as a form.'
+_READ_AS_FORM = (
+    'Another part of the app read the body of the table request as a form, and no table request is left of it. If the '
+    "page sends JSON (submitAs: 'json'), set contentType: 'application/json' beside it; a middleware must call "
+    '`await request.body()` before `await request.form()`.'
+)
 _DISCONNECTED = 'The request body could not be read: the client disconnected; send the request again.'
 #: The most fields a form is read with: PRD-P22's values, of which each field holds at least one, so a form of more
 #: is refused while it is read. 1,024 columns as DataTables posts them with ColumnControl are 14,341 fields
@@ -109,7 +117,7 @@ async def _data(request: Request) -> Mapping[str, object] | Sequence[tuple[str, 
     empty, else the body as a JSON object when it is one, else as a form."""
     form = _form_read(request)
     if form is not None:
-        return form or _query(request)
+        return _taken(request, form) or _query(request)
     body = await _body(request)
     if not body.strip():
         return _query(request)
@@ -132,6 +140,25 @@ def _form_read(request: Request) -> Sequence[tuple[str, object]] | None:
     form = None if '_body' in held else cast('object', held.get('_form'))
     # of a body that is no form Starlette makes an empty one, and leaves the body to be read
     return form.multi_items() if isinstance(form, FormData) and _media_type(request) in _FORMS else None
+
+
+def _taken(request: Request, form: Sequence[tuple[str, object]]) -> Sequence[tuple[str, object]]:
+    """``form`` as it was read, unless it is a JSON object taken for one, whose body is gone.
+
+    Raises:
+        MalformedRequestError: the first name of ``form`` opens a JSON object, or a body that was there gave no field.
+    """
+    if form[0][0].lstrip().startswith('{') if form else _is_lost(request):
+        log.warning(MalformedRequestError.event, extra={'parameter': None})  # as `parse_request` logs its own
+        raise MalformedRequestError(_READ_AS_FORM)
+    return form
+
+
+def _is_lost(request: Request) -> bool:
+    """Whether a urlencoded body gave no field though it was not empty: python-multipart before 0.0.25 drops a last name
+    without a ``=``, which JSON is to it, and a middleware that read the form leaves none. A chunked body is not
+    told."""
+    return _media_type(request) != 'multipart/form-data' and request.headers.get('content-length', '0') != '0'
 
 
 _FORMS = ('multipart/form-data', 'application/x-www-form-urlencoded')
