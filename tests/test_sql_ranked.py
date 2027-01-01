@@ -404,6 +404,23 @@ def test_ranked_keys_count_among_no_list_of_the_request(session: Session):
     assert ids(response) == [1]
 
 
+class Unhashed(str):
+    """Text without a hash, as a class of an app's is that defines ``__eq__`` alone."""
+
+    __slots__ = ()
+
+    def __hash__(self) -> int:
+        raise TypeError('unhashable type')
+
+
+def test_a_ranked_key_of_a_text_class_of_the_apps_is_read_as_its_plain_text(session: Session):
+    """PRD-F48, PRD-O9: a key whose class has no hash ranks its row as the same plain text does. Catches a list that
+    fails the request with "unhashable type"."""
+    served = loaded(String(10), {'a': 'first', 'b': 'second'}, session)
+    response = served.fetch_sync(request('label'), session, **ranking([Unhashed('b'), Unhashed('a')]))
+    assert [row['label'] for row in response.data] == ['second', 'first']
+
+
 async def test_a_ranked_list_of_none_answers_as_no_list(session: Session, async_session: AsyncSession):
     """PRD-F48: `None`, the default, adds nothing, through `fetch_sync` and `fetch`, on a table with a bound of the
     filtered count: a request that filters nothing keeps PRD-C8's exact total, the key false, and one that filters

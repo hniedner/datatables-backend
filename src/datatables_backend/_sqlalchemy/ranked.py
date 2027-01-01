@@ -202,10 +202,11 @@ def _declared_range(stored: TypeEngine[object]) -> tuple[int, int, str, str] | N
 
 
 def _text_key(place: int, value: object, wrong: str) -> str:
-    """``value`` as the text it is: text every database binds, which encodes as UTF-8 (no lone surrogate) and holds no
-    NUL, which PostgreSQL stores in no text."""
+    """``value`` as the plain text it is: text every database binds, which encodes as UTF-8 (no lone surrogate) and
+    holds no NUL, which PostgreSQL stores in no text."""
     if not isinstance(value, str):
         raise TypeError(wrong)
+    value = str.__str__(value)  # a class of the app's may have no hash, and the list holds each key once by its hash
     try:
         _ = value.encode()
     except UnicodeEncodeError:

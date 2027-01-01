@@ -1249,7 +1249,7 @@ Elasticsearch; for a dotted field also a client without `field_caps`, and a refu
 `indices:data/read/field_caps` on OpenSearch and `view_index_metadata` or `read` on Elasticsearch, as `check_mapping`
 does; and with `nested_vectors` on OpenSearch a server before 3.5.0 (below) or a version it could not read through
 `info()`, which needs `cluster:monitor/main`. On Elasticsearch one more search, of no hits, asks whether the cluster scores by a script, which the exact answers need, unless `candidates`
-is set without `max_exact_rows`; a cluster that refuses it is a WARNING too. It returns `False` exactly when it logged a WARNING (PRD-D25).
+is set without `max_exact_rows`; a cluster that refuses it is a WARNING too, and so is an answer that lacks some shards, as while the cluster starts. It returns `False` exactly when it logged a WARNING (PRD-D25).
 
 ### How many neighbours to ask for
 
