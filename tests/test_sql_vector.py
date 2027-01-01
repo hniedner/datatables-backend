@@ -4201,6 +4201,15 @@ class SlowerFinding:
     local: tuple[str, ...] = ()
     #: The tail of a `CREATE INDEX CONCURRENTLY` whose build fails, which leaves an invalid index behind
     invalid: str | None = None
+    #: The tail of a second index, committed: in ``local`` the second session would wait for the first one's index
+    second: str | None = None
+
+
+def with_second_index(session: Session, tail: str | None) -> None:
+    """A second index ``tail`` describes, committed, so that another session sees it; None: no such index."""
+    if tail is not None:
+        session.execute(text(f'CREATE INDEX dtb_test_vec_items_second ON dtb_test_vec_items {tail}'))
+        session.commit()
 
 
 def left_invalid(session: Session, tail: str) -> None:
@@ -4343,10 +4352,7 @@ SLOWER_FINDINGS = [
             ('Enable ivfflat.iterative_scan.',),
             settings=dict(HNSW_ON),
             unnamed=('Enable hnsw',),
-            local=(
-                'CREATE INDEX dtb_test_vec_items_ivf ON dtb_test_vec_items '
-                'USING ivfflat (embedding vector_cosine_ops) WITH (lists = 1)',
-            ),
+            second='USING ivfflat (embedding vector_cosine_ops) WITH (lists = 1)',
         ),
         id='an IVFFlat index whose own scan is off, beside an HNSW index whose scan is on',
     ),
@@ -4627,6 +4633,7 @@ async def test_each_finding_that_costs_speed_or_leaves_something_unchecked_logs_
     created(session, finding.vector_type, finding.index)
     if finding.invalid is not None:
         left_invalid(session, finding.invalid)
+    with_second_index(session, finding.second)
     table = finding.on() if finding.on else checking(**finding.options)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     set_locally(session, finding.settings)
