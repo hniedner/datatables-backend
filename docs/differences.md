@@ -92,10 +92,6 @@ past 9999).
   error and no WARNING: without a count of the matching documents, which a nearest-documents search does not give
   ([decision 029](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)), a cut answer looks the same as
   fewer matches.
-- On the search engines the nearest documents are found again by `_id`, which is unique per index only: over several indices
-  whose `_id`s repeat, a document that shares a nearest one's `_id` and passes the request's filters can take its
-  place on the page and in the counts, unnoticed (one outside the scope never does). Telling them apart needs the index
-  in every query of the page, which this release does not send.
 - On the search engines the mapping's space or similarity ranks the documents, but for Elasticsearch's exact answers, which the declared `distance` ranks: a
   `distance` the mapping contradicts goes unnoticed until `check_vector_search` runs, which raises for it.
 - On Elasticsearch a `dot_product` field takes unit-length vectors only, and Elasticsearch refuses a query vector of

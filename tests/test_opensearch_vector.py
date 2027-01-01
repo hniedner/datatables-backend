@@ -688,12 +688,13 @@ def conjuncts(query: Mapping[str, Any]) -> list[str]:
 
 
 def split_ids(query: Mapping[str, Any]) -> tuple[list[str], list[str]]:
-    """A page's query as the `_id`s of its one `ids` clause, sorted, and its other clauses (`conjuncts`)."""
-    clauses = conjuncts(query)
-    found = [json.loads(clause)['ids'] for clause in clauses if set(json.loads(clause)) == {'ids'}]
-    assert len(found) == 1, clauses
-    others = [clause for clause in clauses if set(json.loads(clause)) != {'ids'}]
-    return sorted(found[0]['values']), others
+    """A page's query over documents of `docs-1` alone as the `_id`s of its one `ids` clause, sorted, and its other
+    clauses (`conjuncts`), without the one that names the index."""
+    clauses = [json.loads(clause) for clause in conjuncts(query)]
+    [found] = [clause['ids'] for clause in clauses if set(clause) == {'ids'}]
+    assert [leaf(clause['term'])[1] for clause in clauses if on_index(clause)] == ['docs-1'], clauses
+    others = [clause for clause in clauses if set(clause) != {'ids'} and not on_index(clause)]
+    return sorted(found['values']), [json.dumps(clause, sort_keys=True) for clause in others]
 
 
 def plain_page(params: DTParams, **keywords: Any) -> Mapping[str, Any]:
@@ -994,14 +995,37 @@ def test_a_document_outside_the_scope_never_comes_back_for_a_hit_that_shares_its
     assert response.recordsFiltered == 4
 
 
-def test_a_document_inside_the_scope_that_shares_a_hits_id_takes_its_place_a_stated_limit():
-    """PRD-F49, section 5 (today's result, pinned): a twin of the hit `a0`'s `_id` in another index, inside the scope
-    and with no vector, passes the page's `ids` query and its filters, so it takes a nearest row's place unnoticed:
-    `k5` drops out and no row is logged lost. A page that tells the indices apart turns this red: then pin the fix."""
+@pytest.mark.parametrize(
+    ('order', 'expected'),
+    [
+        pytest.param([], DRAWN, id='nearest-first'),
+        pytest.param([{'column': 0, 'dir': 'asc'}], ['k2', 'k3', 'k4', 'k5'], id='by-the-key'),
+    ],
+)
+def test_a_document_inside_the_scope_that_shares_a_hits_id_does_not_take_its_place(
+    order: list[dict[str, Any]], expected: list[str]
+):
+    """PRD-F49: over an alias of two indices, `a0` shares the `_id` of the hit `k2`, passes every filter and holds no
+    vector, so it is not among the nearest and not on the page. Its key sorts first. Catches the hits found again by
+    their `_id` alone: `a0` is shown, and a nearest row drops out."""
     twin = replace(stored('doc-2', 'a0', 'blue', 'b', None), index='docs-2')
-    response = vector_table().fetch_sync(request(*NAMES), Cluster([twin, *DOCUMENTS]), scope=SCOPE, **nearest(QUERY))
-    assert 'a0' in row_keys(response)
+    client = Cluster([twin, *DOCUMENTS])
+    response = vector_table().fetch_sync(request(*NAMES, order=order), client, scope=SCOPE, **nearest(QUERY))
+    assert row_keys(response) == expected
     assert response.recordsFiltered == 4
+
+
+def test_two_hits_that_share_an_id_are_two_rows_each_at_its_own_place():
+    """PRD-F49, PRD-O10: `k2` (0.95, the nearest) and `k9` (0.80, the third) share their `_id` in two indices: each is a
+    row at its own place, on a page of its own too. Catches the two taken for one document, and put at one place."""
+    twin = replace(stored('doc-2', 'k9', 'red', 'b', 0.80), index='docs-2')
+    client = Cluster([twin, *DOCUMENTS])
+    nearest_first = request(*NAMES, order=[])
+    response = vector_table().fetch_sync(nearest_first, client, scope=SCOPE, **nearest(QUERY))
+    assert row_keys(response) == ['k2', 'k5', 'k9', 'k3']
+    third = request(*NAMES, order=[], start=2, length=1)
+    response = vector_table().fetch_sync(third, client, scope=SCOPE, **nearest(QUERY))
+    assert row_keys(response) == ['k9']
 
 
 def asked(max_length: int, *, start: int = 0, length: int = -1) -> DTParams:
@@ -1175,6 +1199,48 @@ async def test_a_query_vector_alone_is_a_filter_whose_nearest_rows_the_counts_ar
         'active': {'false': (2, 2), 'true': (4, 1)},
     }
     assert len(draws(client)) == 1
+
+
+@pytest.mark.parametrize(
+    ('panes', 'expected'),
+    [
+        pytest.param(
+            {},
+            {
+                'team': {'blue': (2, 1), 'green': (2, 0), 'red': (3, 2)},
+                'active': {'false': (3, 2), 'true': (4, 1)},
+            },
+            id='the-requests-draw',
+        ),
+        pytest.param(
+            {'searchPanes': {'team': ['red']}, 'searchPanesLast': 'team'},
+            {
+                'team': {'blue': (2, 1), 'green': (2, 0), 'red': (3, 2)},
+                'active': {'false': (3, 1), 'true': (4, 2)},
+            },
+            id='the-last-panes-own-draw',
+        ),
+    ],
+)
+def test_searchpanes_do_not_count_a_document_that_shares_a_hits_id(
+    panes: dict[str, Any], expected: dict[str, dict[str | None, tuple[int, int]]]
+):
+    """PRD-R8, PRD-F49: a green, inactive document of another index shares the `_id` of the hit `k1` and holds no vector:
+    it is in the totals and not in the counts. Catches a draw's documents counted by their `_id` alone (green 1)."""
+    twin = replace(stored('p-1', 'k7', 'green', 'g', None, active=False), index='docs-2')
+    params = request(*NAMES, **panes, **CASCADE)
+    searched = vector_table(vector={'top_k': 3})
+    response = searched.fetch_sync(params, Cluster([twin, *PANE_DOCUMENTS]), **nearest(QUERY))
+    assert pane_counts(response) == expected
+
+
+def test_a_draw_of_no_document_counts_none():
+    """PRD-R8, PRD-F49: where no document holds a vector, the page is empty and every count is 0. Catches a query for no
+    document that finds them all."""
+    documents = [replace(each, score=None) for each in PANE_DOCUMENTS]
+    response = vector_table().fetch_sync(request(*NAMES, **CASCADE), Cluster(documents), **nearest(QUERY))
+    assert (row_keys(response), response.recordsFiltered) == ([], 0)
+    assert {count for counts in pane_counts(response).values() for _, count in counts.values()} == {0}
 
 
 def test_without_a_last_pane_every_panes_counts_are_read_within_the_requests_draw_whatever_its_name():
@@ -2965,6 +3031,16 @@ async def test_searchpanes_counts_are_read_within_the_fused_documents_and_the_la
     without, own = sorted((knn_filters(half['query']['bool']) for half in text_halves(client)), key=len)
     assert [clause for clause in without if clause not in own] == []
     assert len([clause for clause in own if clause not in without]) == 1  # the selection of team `red`
+
+
+def test_two_documents_that_share_an_id_one_found_by_each_half_are_two_rows():
+    """PRD-F50: `k1` is the one nearest document and `k2`, of another index and with the same `_id`, the one match of
+    the text: two rows, the nearest first as both are first in their half. Catches the two fused into one."""
+    near = stored('f-1', 'k1', 'red', 'plum', 0.9)
+    text = replace(stored('f-1', 'k2', 'red', 'kiwi', None), index='docs-2')
+    client = Cluster([text, near])
+    response = fusing().fetch_sync(request(*NAMES, order=[]), client, **nearest(QUERY), **fused_text('kiwi'))
+    assert (row_keys(response), response.recordsFiltered) == (['k1', 'k2'], 2)
 
 
 def test_two_query_texts_share_one_cached_total_and_each_is_counted():

@@ -332,7 +332,7 @@ clause in the build's PRD edit; it is no finding against `ranked`.
   (PRD-C21, and docs/databases.md on why it carries a vector cast).
 
 Not covered: a table over several indices whose `_id`s repeat (`_id` is unique per index only, so the `ids`
-query could find a foreign document); tables above 1,000,000 rows (at 20,000,000 a 0.1% filter matches 20,000 rows, above T, and the draw leans
+query could find a foreign document; the library has asked for index and `_id` since January 2027); tables above 1,000,000 rows (at 20,000,000 a 0.1% filter matches 20,000 rows, above T, and the draw leans
 on the planner's exact choice or comes back short); reproducibility under inserts (only `REINDEX` was measured, so
 the draw is reproducible on unchanged data and index); ties at the draw's edge (duplicate embeddings: the index's
 choice); PostgreSQL 15 to 17, a cold cache, partitioned tables, MongoDB, IVFFlat, `halfvec` latency at 1,000,000 rows

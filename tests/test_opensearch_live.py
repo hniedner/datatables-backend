@@ -3759,6 +3759,22 @@ async def test_rows_whose_ids_repeat_across_two_indices_each_carry_their_own_dis
         assert distances(response) == expected
 
 
+async def test_a_document_that_shares_the_nearest_ones_id_in_another_index_is_not_shown_on_the_cluster(
+    twin_client: SearchClient, async_client: AsyncSearchClient
+):
+    """PRD-F49 on the cluster, through `fetch_sync` and `fetch`: `a` alone is drawn, and `a2`, which shares its `_id` in
+    the twin index, sorts first under the applied order. Catches `a2` shown in place of `a`."""
+    searched = SearchTable(
+        f'{VECTOR_INDEX},{TWIN_INDEX}',
+        VECTOR_COLUMNS,
+        unique_key='id',
+        vector_search=VectorSearch('embedding', 3, top_k=1),
+    )
+    params = request('id', 'team', order=[{'column': 0, 'dir': 'desc'}])
+    for response in await vector_answers(searched, params, twin_client, async_client):
+        assert ([row['id'] for row in response.data], response.recordsFiltered) == (['a'], 1)
+
+
 def nearest_chunk(key: str, distance: str) -> tuple[object, str | None, int | None]:
     """The fields of ``key``'s row: its nearest chunk's distance to `VECTOR_QUERY` under ``distance``, a tie by the
     earlier chunk, that chunk's text and its page; None for each where no chunk holds a vector."""

@@ -1195,10 +1195,8 @@ documents = SearchTable(
 A `distance` the mapping contradicts goes unnoticed without the check below: the mapping's space ranks the documents, but for the exact answers of
 Elasticsearch (below), which the declared distance ranks. One search, but for those, draws the `top_k`
 nearest documents with every filter of the request, the `base_filter` and the `scope` inside its `knn` clause, sorted
-by the score and then the key; the page and the SearchPanes counts find them again by `_id` under the same filters,
-so a document outside the scope never comes back for one that shares its `_id` in another index. Over several indices
-whose `_id`s repeat, a document inside the scope can take a nearest one's place, unnoticed: keep `_id`s unique across
-the indices `index` names. Any `unique_key` serves, one of several columns too.
+by the score and then the key; the page and the SearchPanes counts find them again by index and `_id` under the
+same filters, so the `_id`s may repeat across the indices `index` names. Any `unique_key` serves, one of several columns too.
 
 On OpenSearch the answer is the engine's at every size, so a set `max_exact_rows` raises `SchemaError` for a request with a query vector; on Elasticsearch it bounds
 the exact answers. `extension_schema`, `vector_type='halfvec'` and a `top_k` above `max_result_window` raise when the table is built. An engine asked for `top_k` neighbours
@@ -1530,9 +1528,8 @@ documents = SearchTable(
 )
 ```
 
-The text half is the best `top_k` hits by `_score`, then the key, under every filter; their `_id`s are fused with the
-nearest documents' as on SQL. Over several indices whose `_id`s repeat, two documents that share an `_id`, one found by
-each half, are one row of the fusion (section 5 of the PRD).
+The text half is the best `top_k` hits by `_score`, then the key, under every filter; they are fused with the
+nearest documents as on SQL.
 
 The limits, plainly ([differences.md](differences.md#search-by-meaning) gives each reason):
 

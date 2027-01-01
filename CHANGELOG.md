@@ -20,6 +20,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - **A time stamp declared `type='string'`:** the search box and the column search look in its whole text too, as SearchBuilder does. On SQL Server that text is `2026-07-15 23:59:00.000` now, not `Jul 15 2026 11:59PM`, for an exact match too.
 - **A full-text search over a table joined to the source:** a row with many hits takes one place among the `top_k`, and no longer pushes other rows out.
 - **MongoDB:** very large whole numbers stored as doubles are listed in every digit, so that choosing one finds its rows; and in a collection that ignores capitals an option's count is no longer 0 beside a row that is there.
+- **A search by meaning over several indices** (an alias or a pattern) on OpenSearch and Elasticsearch: two documents with the same `_id` in two indices are told apart. Before, one that was not among the nearest could stand on the page in place of the one that was, and the SearchPanes counted both. No document outside the `base_filter` or the `scope` was shown.
 - **OpenSearch and Elasticsearch:** a column that reads a field in a list of objects, such as `authors.name`, shows the list of the values. Its cell was empty before. So does such a column inside the nearest nested object (`NestedVectors`).
 
 **An error where an answer was expected, or an answer where an error was due:**
