@@ -40,7 +40,6 @@ from ._django.declaration import annotated_fields
 from ._django.declaration import annotations_group
 from ._django.declaration import annotations_window
 from ._django.declaration import check_full_text
-from ._django.declaration import check_names
 from ._django.declaration import check_path
 from ._django.declaration import check_queryset
 from ._django.declaration import check_store
@@ -48,6 +47,7 @@ from ._django.declaration import django_pair
 from ._django.declaration import key_beside_the_primary_key
 from ._django.declaration import on_one_database
 from ._django.declaration import own_vector
+from ._django.declaration import probe_names
 from ._django.declaration import queryset_rows
 from ._django.declaration import reads_across
 from ._django.declaration import selected_text
@@ -451,7 +451,7 @@ class DjangoTable:
         """``values``, in which the SQL text of ``queryset`` reads no table of the rows'."""
         if not self._written:
             return under_other_names(values)
-        check_names(queryset)
+        probe_names(queryset)
         return values
 
 

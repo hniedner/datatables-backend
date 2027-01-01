@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import logging
 import re
 from typing import TYPE_CHECKING
+from typing import Literal
 from typing import Protocol
 from typing import cast
 
@@ -532,24 +533,27 @@ def path_findings(
     return _by_severity(filter(None, found), engine)  # an index without a finding gives None
 
 
-def _by_severity(found: Iterable[tuple[bool | None, str]], engine: Engine) -> tuple[list[str], list[str]]:
-    """The errors and the WARNINGs among the path's findings, in order: one unsupported on both engines (True) is an
-    error, a contradiction of ``nested_vectors`` (False) an error on OpenSearch and a WARNING on Elasticsearch, and a
-    path left unchecked (None) a WARNING."""
+#: What a finding on the vector field's path is: what neither engine supports, an error; a contradiction of
+#: ``nested_vectors``, an error on OpenSearch and a WARNING on Elasticsearch; or a path left unchecked, a WARNING
+type _PathFinding = Literal['unsupported', 'contradiction', 'unchecked']
+
+
+def _by_severity(found: Iterable[tuple[_PathFinding, str]], engine: Engine) -> tuple[list[str], list[str]]:
+    """The errors and the WARNINGs among the path's findings, in order (``_PathFinding``)."""
     errors: list[str] = []
     warnings: list[str] = []
-    for unsupported, text in found:
-        error = unsupported or (unsupported is False and engine is OPENSEARCH)
+    for finding, text in found:
+        error = finding == 'unsupported' or (finding == 'contradiction' and engine is OPENSEARCH)
         (errors if error else warnings).append(text)
     return errors, warnings
 
 
 def _index_path_problem(
     index: str, path: tuple[list[str], list[str | None]], field: str, declared: tuple[str | None, set[str]]
-) -> tuple[bool | None, str] | None:
-    """``_path_problem`` of one index, the types of the ``path``'s object fields in it, or a WARNING (None as the
-    first item) under ``nested_vectors`` when the answer leaves out the path of an index that maps the vector field;
-    None for no finding, or an index that does not map the path (``get_field_mapping``'s findings name it)."""
+) -> tuple[_PathFinding, str] | None:
+    """What ``_path_problem`` finds of one index, the types of the ``path``'s object fields in it, or
+    ``_path_left_out`` where the answer leaves the path out; None for no finding, or an index that does not map the
+    path (``get_field_mapping``'s findings name it)."""
     parents, kinds = path
     if kinds[0] is None:
         return _path_left_out(index, parents[0], declared)
@@ -557,12 +561,14 @@ def _index_path_problem(
     return _path_problem(index, field, declared[0], found)
 
 
-def _path_left_out(index: str, outermost: str, declared: tuple[str | None, set[str]]) -> tuple[None, str] | None:
-    """The WARNING that the path is not checked in ``index``, whose ``outermost`` object field the answer gives no
+def _path_left_out(
+    index: str, outermost: str, declared: tuple[str | None, set[str]]
+) -> tuple[_PathFinding, str] | None:
+    """The finding that the path is not checked in ``index``, whose ``outermost`` object field the answer gives no
     type of: under ``nested_vectors``, where the index maps the vector field; else no finding."""
     nested, mapped = declared
     if nested is not None and index in mapped:
-        return None, f'field_caps gives no type of {outermost} in "{index}", so its path is not checked.'
+        return 'unchecked', f'field_caps gives no type of {outermost} in "{index}", so its path is not checked.'
     return None
 
 
@@ -586,11 +592,11 @@ def _kind_in(by_type: Mapping[str, Mapping[str, object]], index: str) -> str | N
     return None
 
 
-def _path_problem(index: str, field: str, nested: str | None, found: list[str]) -> tuple[bool, str] | None:
-    """What contradicts ``nested`` among the nested fields ``found`` on ``field``'s path in ``index``, and whether it
-    is unsupported on both engines; None for no contradiction."""
+def _path_problem(index: str, field: str, nested: str | None, found: list[str]) -> tuple[_PathFinding, str] | None:
+    """What is unsupported or contradicts ``nested`` among the nested fields ``found`` on ``field``'s path in ``index``;
+    None for neither."""
     if len(found) > 1:
-        return True, (
+        return 'unsupported', (
             f'In "{index}", {found[1]} is a nested field inside the nested field {found[0]}, on the path of {field}: '
             'a nested field inside another is not supported. Map the vectors in one nested field.'
         )
@@ -598,11 +604,11 @@ def _path_problem(index: str, field: str, nested: str | None, found: list[str]) 
     if mapped == nested:
         return None
     if mapped is not None:
-        return False, (
+        return 'contradiction', (
             f'In "{index}", {mapped} is a nested field and nested_vectors does not name it, so on OpenSearch every '
             f'request finds no document: declare nested_vectors={mapped!r}.'
         )
-    return False, (
+    return 'contradiction', (
         f'In "{index}", {nested} is mapped as an object, not as a nested field, and nested_vectors names it, so '
         f'OpenSearch refuses every request: map {nested} as "type": "nested", or leave nested_vectors unset.'
     )

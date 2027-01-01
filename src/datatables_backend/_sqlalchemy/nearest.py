@@ -178,7 +178,9 @@ def fields_statement(
     keyed = select(read.label('k')).select_from(joined).where(*conditions)
     if not shown.columns:
         return _least(keyed, computed, read, kept)
-    return _nearest_child(shown, _child_distances(shown, (keyed, key), computed, kept), usable, ordered=kept is None)
+    return _nearest_child(
+        shown, _child_distances(shown, (keyed, key), computed, kept), usable, holds_unusable=kept is None
+    )
 
 
 def _least(
@@ -218,15 +220,15 @@ def _nearest_child(
     distances: Subquery,
     usable: Callable[[ColumnElement[float]], ColumnElement[bool]],
     *,
-    ordered: bool,
+    holds_unusable: bool,
 ) -> RowsSelect:
     """Each row's key, its least usable distance among its child rows in ``distances`` and the child columns of that
-    child row, a tie by the child's ``unique_key``: ranked once per row, an unusable distance last (where ``ordered``;
-    else ``distances`` holds no unusable one, and MariaDB has no ``NULLS LAST``) and its row then left out, so a row
-    with no usable distance is not found. The window's order is no index's: an index would serve ``ORDER BY distance``
-    and filter by row after it, which can miss a row's nearest child row."""
+    child row, a tie by the child's ``unique_key``: ranked once per row, an unusable distance last (where ``distances``
+    ``holds_unusable`` ones; on MariaDB and SQL Server, which have no ``NULLS LAST``, it holds none) and its row then
+    left out, so a row with no usable distance is not found. The window's order is no index's: an index would serve
+    ``ORDER BY distance`` and filter by row after it, which can miss a row's nearest child row."""
     child = cast('FromClause', shown.child)
-    nearest = nulls_last(distances.c.d) if ordered else distances.c.d
+    nearest = nulls_last(distances.c.d) if holds_unusable else distances.c.d
     rank = func.row_number().over(partition_by=distances.c.k, order_by=(nearest, distances.c.t))
     ranked = select(distances, cast('Expr', rank.label('dtb_rank'))).subquery('dtb_ranked')
     winner = and_(ranked.c.p == child.columns[shown.parent_key], child.columns[shown.tie] == ranked.c.t)

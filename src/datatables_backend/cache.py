@@ -591,13 +591,13 @@ async def keep_total(
     key, total = kept
     if store is None or key is None:
         return
-    if _keeps_itself(store):
+    if _uses_builtin_put(store):
         store._keep(key, total, cleared)  # pyright: ignore[reportPrivateUsage]  # this module's own
     elif times_cleared(store) == cleared:  # a class of the app's keeps a total in its own way
         await waits.write_total(store, key, total)
 
 
-def _keeps_itself(store: TotalStore | AsyncTotalStore) -> TypeGuard[TotalCache]:
+def _uses_builtin_put(store: TotalStore | AsyncTotalStore) -> TypeGuard[TotalCache]:
     return isinstance(store, TotalCache) and type(store).put is TotalCache.put and 'put' not in vars(store)
 
 

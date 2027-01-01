@@ -244,7 +244,9 @@ def _equals_clause(node: AnyEquals) -> Query:
 def _one_of(node: AnyOneOf) -> Query:
     """A list of exact values, and the documents with no value where the list holds an empty entry (PRD-F17,
     PRD-F20), which is never one of the values."""
-    clauses = _listed(node) if node.values or not node.empty else []
+    if node.empty and not node.values:
+        return empty_clause(node.column, node.type)
+    clauses = _listed(node)  # of no value: one that finds no document
     if node.empty:
         clauses.append(empty_clause(node.column, node.type))
     return clauses[0] if len(clauses) == 1 else {'$or': clauses}

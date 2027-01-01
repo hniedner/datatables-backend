@@ -77,7 +77,7 @@ from .._plan import folds
 from .._plan import mistake
 from .._plan import without_trailing_zeros
 from .converted import AsStored
-from .converted import takes_no_plain_moment
+from .converted import raises_for_a_plain_moment
 from .converted import whole_beside
 from .functions import DayStart
 from .functions import cast_text
@@ -818,7 +818,7 @@ def _midnight_of(column: Expr, day: date, declared: Column, dialect: Dialect) ->
     if not isinstance(kind, TypeDecorator):
         return _bound(column, midnight, declared, dialect, aware=_aware(_day_type(column, dialect)))
     aware, stored = _aware(stored_type(column)), stored_on(kind, dialect)
-    if aware or not takes_no_plain_moment(kind, midnight, dialect):
+    if aware or not raises_for_a_plain_moment(kind, midnight, dialect):
         return _bound(column, midnight, declared, dialect, aware=aware)
     return (
         DayStart(literal(midnight, stored))

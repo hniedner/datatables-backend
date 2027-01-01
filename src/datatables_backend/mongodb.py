@@ -351,9 +351,10 @@ class MongoTable:
         share a cached total; those with different ones never do (PRD-C15).
 
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once, before
-        anything is sent. The page is read first, then the counts; a request for all rows (``length`` -1) counts first
-        (PRD-C11) and is answered when at most the ``max_length`` the request was read with match, else refused with
-        ``page_out_of_range`` and the counts. Any other failure raises, as PyMongo raises it.
+        the page or a count is read; a refused answer then reads only ColumnControl's lists (PRD-R8). The page
+        is read first, then the counts; a request for all rows (``length`` -1) counts first (PRD-C11) and is answered
+        when at most the ``max_length`` the request was read with match, else refused with ``page_out_of_range`` and
+        the counts. Any other failure raises, as PyMongo raises it.
 
         ``ranked`` is a list of row keys, best first, such as a semantic search answers: the documents are those whose
         unique key it holds, together with every other filter, and with no applied order they come in the list's
@@ -515,7 +516,7 @@ class MongoTable:
         """All rows (``length`` -1): the counts first (PRD-C11), then the ``filtered - start`` rows from ``start``. The
         empty page when ``start`` is at or past the end, with no ``find`` (PRD-C3); a refusal with the counts when more
         rows match than the request's maximum, or when the count is bounded (PRD-C12, PRD-C20). PyMongo reads
-        ``limit`` 0 as no limit, so it is never sent."""
+        ``limit`` 0 as no limit, which an empty page must not ask for."""
         counted, total = await self._counts(waits, request)
         filtered, bounded = self._bounded(request, counted)
         if params.start >= filtered:
@@ -761,8 +762,10 @@ def _sort(request: Plan, key: tuple[Column, ...]) -> list[tuple[str, int]]:
     descending = request.key_descending
     entries = [(item.column.source, item.descending) for item in request.order]
     entries += [(column.source, descending) for column in key]
-    first = dict(reversed(entries))  # each field with its first entry's direction, in the order of its first entry
-    return [(field, _DIRECTION[first.pop(field)]) for field, _ in entries if field in first]
+    first: dict[str, bool] = {}
+    for field, falling in entries:
+        _ = first.setdefault(field, falling)
+    return [(field, _DIRECTION[falling]) for field, falling in first.items()]
 
 
 #: The most fields MongoDB sorts by (MEASURED on 8.0.40: 33 fail, "too many compound keys")

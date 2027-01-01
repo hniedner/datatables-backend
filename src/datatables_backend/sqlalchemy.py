@@ -674,7 +674,7 @@ class SQLTable:
         for name, given in (('query_text', query[1]), ('query_vector', query[0])):
             if given is not None:
                 _ = ranked_key(ranked_key_column(self._tie_breakers, name), dialect, name)
-        if query[0] is not None:
+        if query[0] is not None:  # again: whether a server is MariaDB or MySQL is told by its connection alone
             refuse_unanswered(dialect, query[0][0], subject='query_vector')
         if ranked is None:
             return None, *query
@@ -1165,17 +1165,17 @@ class SQLTable:
         pair = cast('tuple[ClauseElement, ...]', (match, score))
         if self._child_text is None:
             rows, joined = self._beside_a_search(rows, pair), joined_by(pair, self._source)
-            # best first, a NULL score last, written as each database takes it (MySQL and SQL Server have no NULLS LAST)
-            matched = rows.with_only_columns(key.label('k')).where(match).order_by(self._by(score, True, dialect), key)
-            matched = matched.limit(nearest.top_k)
             if not joined:
-                return replace(nearest, text=matched, words=text)
+                # a NULL score last, written as each database takes it (MySQL and SQL Server have no NULLS LAST)
+                best_first = self._by(score, True, dialect), key
+                matched = rows.with_only_columns(key.label('k')).where(match).order_by(*best_first)
+                return replace(nearest, text=matched.limit(nearest.top_k), words=text)
         else:
             rows = self._with_children(rows, self._child_text)
         # a row may match several times, by its child rows or by those of a table the query joins: its best counts
         scored = rows.with_only_columns(key.label('k'), score.label('s')).where(match)
-        best_first = partial(self._by, descending=True, dialect=dialect)
-        matched = best_children(scored, nearest.top_k, best_first, unflattened=_unflattened(dialect))
+        by_score = partial(self._by, descending=True, dialect=dialect)
+        matched = best_children(scored, nearest.top_k, by_score, unflattened=_unflattened(dialect))
         return replace(nearest, text=matched, words=text)
 
     def _beside_a_search(self, rows: RowsSelect, pair: tuple[ClauseElement, ...]) -> RowsSelect:
@@ -1533,10 +1533,10 @@ async def _nearest_keys(
 ) -> Sequence[object]:
     """The keys of a query vector's nearest rows, nearest first (PRD-F49): the exact draw when at most
     ``exact_up_to`` rows with a vector match, else what a filtered draw finds (``_filtered_keys``), else the one an
-    index serves (PRD-C21); without a count (SQLite), an exact engine's (``_exact_keys``)."""
+    index serves (PRD-C21); without a count (SQLite), an exact engine's (``_exact_engine_keys``)."""
     exact, index = draws
     if nearest.counted is None:
-        return await _exact_keys(waits, nearest, exact)
+        return await _exact_engine_keys(waits, nearest, exact)
     matching = (await waits.execute(nearest.counted)).scalar_one()
     if matching <= nearest.exact_up_to:
         return (await waits.execute(exact)).scalars().all()
@@ -1544,7 +1544,7 @@ async def _nearest_keys(
     return await _index_keys(waits, nearest, index) if found is None else found
 
 
-async def _exact_keys(waits: Waits, nearest: Nearest, exact: Select[object]) -> Sequence[object]:
+async def _exact_engine_keys(waits: Waits, nearest: Nearest, exact: Select[object]) -> Sequence[object]:
     """The keys of the nearest rows on an engine that answers exact: what its index finds, where the table asks for it
     and that is ``top_k`` rows (``_indexed_keys``), else the exact draw's at every size."""
     found = await _indexed_keys(waits, nearest)
