@@ -73,8 +73,8 @@ async def parse_datatables_request(request: Request) -> DTParams:
     ``{"detail": {"message": ..., "event": ..., "parameter": ..., "draw": ...}}``: the message names at most a
     parameter, never a value; ``event`` is the fixed name ``parse_request`` logs it under; ``parameter`` is the request
     parameter it names, left out when it names none; and ``draw`` is the request's own, left out when it could not be
-    read. A body refused before ``parse_request`` sees it (no UTF-8, a JSON key given twice, too many fields) carries
-    the same ``event`` and is not logged.
+    read. A body that is not UTF-8, repeats a JSON key or holds too many fields is refused before ``parse_request``,
+    with the event ``datatables_request_malformed`` and no log record.
 
     A client that disconnects while the body is read answers 400 with a text that names no value, as FastAPI's own body
     parsing does, and nothing is logged: it is neither the integrator's mistake nor the user's, so it is no 422, and no

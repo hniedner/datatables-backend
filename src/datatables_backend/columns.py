@@ -49,9 +49,10 @@ class Column:
             with ``searchbuilder_options=True`` (PRD-R8). So every request whose columns include it reads every row of
             the column (or every entry of its index): give the table an ``options_cache`` (PRD-C19).
         many: Whether its field holds several values, an array of scalars (a scalar counting as an array of one): a
-            filter then matches a row when any of them matches, a negation a row where none does, and the row shows them
-            as a list. Only a ``MongoTable`` takes it (the other tables raise ``SchemaError``); such a column is not
-            orderable, and declaring it ``orderable=True`` raises ``SchemaError`` (#489).
+            filter then matches a row when any of them matches, a negation a row where none does ("empty" a row with no
+            element that is not empty), and the row shows them as a list. Only a ``MongoTable`` takes it (the other
+            tables raise ``SchemaError``); such a column is not orderable, and declaring it ``orderable=True`` raises
+            ``SchemaError`` (#489).
     """
 
     name: str

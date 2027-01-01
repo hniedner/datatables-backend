@@ -541,9 +541,9 @@ class SQLTable:
         that pass it among the 1,000 nearest without it, or exact ones up to 500,000 matching rows (PRD-C21); on
         SQLite, DuckDB, Oracle, MariaDB and SQL Server they are exact at every size, but on Oracle above a
         ``max_exact_rows`` the table sets. A row whose vector is NULL, or a zero vector under cosine, is never among the
-        nearest; beside a ``query_text`` its text can still find it. The vector is a sized, ordered iterable of
-        ``dimensions`` real numbers (a NumPy array passes), and the table's unique key is one column of the kinds
-        ``ranked`` takes.
+        nearest (before DuckDB 2.0 a zero vector ranks last instead); beside a ``query_text`` its text can still find
+        it. The vector is a sized, ordered iterable of ``dimensions`` real numbers (a NumPy array passes), and the
+        table's unique key is one column of the kinds ``ranked`` takes.
 
         ``query_text`` is the user's text, beside its ``query_vector``, on a table built with ``full_text_search``: the
         rows are at most ``top_k``, the best when the text's full-text ranking and the nearest rows are fused by

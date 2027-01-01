@@ -137,7 +137,7 @@ before it names the condition.
 - **A request the library cannot read is the integration's mistake, not the user's.** `parse_request` raises
   `MalformedRequestError`, whose message names the request parameter and never a key or value, and whose `draw` is the
   request's own when that could be read. The FastAPI dependency answers it with HTTP 422 in FastAPI's own shape: the
-  `detail` is an object with a `message`, the `event` it is logged under, the `parameter` it names when it names one,
+  `detail` is an object with a `message`, the `event` that names the mistake, the `parameter` it names when it names one,
   and, when `draw` could be read, the request's `draw` (PRD-A10). A request with a `draw` of 5 and a `length` of `abc`:
 
   ```json
@@ -224,8 +224,8 @@ declared `orderable=False` and is not the key is first told to drop it or declar
 string, to drop it or declare the column searchable (the key is not known where the first message is built).
 
 **Paging past the window.** OpenSearch reads at most `max_result_window` rows (10,000 by default; give the table the
-index's own) from the start of a search. The first pages are read as they come, and so are the last: a page that ends
-within that many rows of the last row is read by reversing the sort (every entry, the unique key included) and is shown
+index's own) from the start of a search. The first pages are read as they come, and so are the last: a page that starts
+among the last that many rows is read by reversing the sort (every entry, the unique key included) and is shown
 in order, so "last page" works on a result of any size. A page in the middle of a larger result is refused with
 `page_out_of_range` and the real counts, and the library never changes the cluster's setting. A last page is read after
 a count, so it can drift if the index changes in between, as offset paging always can (no point in time is held). A

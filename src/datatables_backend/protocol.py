@@ -776,7 +776,7 @@ _UNSET_LEFT_OUT = ('recordsFilteredBounded', 'error', 'errorCode', 'searchPanes'
 class DataTablesError(Exception):
     """The base of ``MalformedRequestError``, ``PartialResultError`` and ``SchemaError``, which keep ``ValueError`` and
     ``RuntimeError`` as bases too. An app catches the three with one ``except DataTablesError``; a wrong argument of a
-    call (a plain ``TypeError`` or ``ValueError``) and a database's or a client's own error are none."""
+    call (a plain ``TypeError`` or ``ValueError``) and a database's or a client's own error are not caught by it."""
 
 
 class MalformedRequestError(DataTablesError, ValueError):
@@ -817,8 +817,8 @@ class PartialResultError(DataTablesError, RuntimeError):
 
 class SchemaError(DataTablesError, RuntimeError):
     """The table's declaration cannot be served (a column the source lacks, analysed text declared orderable): the
-    server's mistake, not the user's, raised when the table is built, by one of its checks, or by a request, where only
-    the request brings what does not fit (a QuerySet, a ``scope``, the database or the engine it runs on)."""
+    server's mistake, not the user's, raised when the table is built, by one of its checks, or by a request, when the
+    mismatch shows only then (with its QuerySet, its ``scope``, or the database or engine it runs on)."""
 
 
 #: The most digits of a list index in a flat key (PRD-P7): it bounds the indexes a key may hold
