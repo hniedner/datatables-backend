@@ -1085,9 +1085,9 @@ class SearchTable:
         return Nearest(draw_of(vector, matched, within, key, self._text_top_k), within, not request.order, last, vector)
 
     def _limits(self, scope: Mapping[str, object] | None) -> list[Query]:
-        """The base filter and the scope, which limit every count; an empty mapping is no clause, which OpenSearch would
-        refuse."""
-        return [limit for limit in (copied(self._base_filter), query_limit(scope, 'scope')) if limit]
+        """The base filter and the scope, which ``_fetch`` copied, and which limit every count; an empty mapping is no
+        clause, which OpenSearch would refuse."""
+        return [dict(limit) for limit in (copied(self._base_filter), scope) if limit]
 
     def _limits_query(self, scope: Mapping[str, object] | None) -> Query:
         """The query of the base filter and the scope, the one option lists are read under (PRD-R8)."""
