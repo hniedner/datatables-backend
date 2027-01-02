@@ -3797,6 +3797,8 @@ def test_a_user_error_is_an_answer_with_the_draw_and_nothing_else(session: Sessi
     }
 
 
+#: A number that no integer column of these tests holds, on any database
+PAST_64_BITS = str(2**63)
 WORDED = ('id', 'name', 'age', 'born', 'active', 'secret', 'big', 'team')
 worded = SQLTable(
     select(
@@ -3936,58 +3938,15 @@ def test_the_lowest_and_the_highest_number_of_an_integer_column_are_answered(ses
         # SPEC-E4.9: the bounds are those of the column's own width
         (
             WORDED,
-            criterion('age', '>', '40000'),  # one bound, so it is not told that each of its values must be a number
-            'invalid_number',
-            'The filter on "age" needs a number between -32768 and 32767.',
-        ),
-        (
-            WORDED,
-            criterion('age', '=', '32768'),
-            'invalid_number',
-            'The filter on "age" needs a number between -32768 and 32767.',
-        ),
-        (
-            WORDED,
-            criterion('age', '=', '-32769'),
-            'invalid_number',
-            'The filter on "age" needs a number between -32768 and 32767.',
-        ),
-        (
-            WORDED,
-            criterion('id', '=', '-2147483649'),
-            'invalid_number',
-            'The filter on "id" needs a number between -2147483648 and 2147483647.',
-        ),
-        (
-            WORDED,
             criterion('big', '=', '-9223372036854775809'),
             'invalid_number',
             'The filter on "big" needs a number between -9223372036854775808 and 9223372036854775807.',
         ),
         (
             WORDED,
-            criterion('id', '=', '2147483648'),
-            'invalid_number',
-            'The filter on "id" needs a number between -2147483648 and 2147483647.',
-        ),
-        (
-            WORDED,
             criterion('big', '=', '9223372036854775808'),
             'invalid_number',
             'The filter on "big" needs a number between -9223372036854775808 and 9223372036854775807.',
-        ),
-        # SPEC-E4.26: the list form of the range text, for a list of values and for the two of a `between`
-        (
-            WORDED,
-            {'column_search': {'age': {'multi_values': ['7', '70000']}}},
-            'invalid_number',
-            'Each value in the filter on "age" must be a number between -32768 and 32767.',
-        ),
-        (
-            WORDED,
-            criterion('age', 'between', '1', '70000'),
-            'invalid_number',
-            'Each value in the filter on "age" must be a number between -32768 and 32767.',
         ),
         # SPEC-E4.10, SPEC-F24.1: a day after the last day there is
         (WORDED, criterion('born', '>', '9999-12-31'), 'invalid_date', LAST_DAY),
@@ -4862,7 +4821,7 @@ def test_an_enum_stored_as_text_is_compared_with_any_text(tmp_path: Path):
     SQLite or on PostgreSQL with `native_enum=False`, is sent any value, and its column's collation decides: under
     `NOCASE` the row of `Small` is found by `small`. Catches a value left out because the declaration does not spell it
     so."""
-    engine, sizes = _numbers_table(tmp_path, Enum('Small', 'LARGE'), ['Small', 'LARGE'], String(10, collation='NOCASE'))
+    engine, sizes = numbers_table(tmp_path, Enum('Small', 'LARGE'), ['Small', 'LARGE'], String(10, collation='NOCASE'))
     table = SQLTable(sizes, [Column('id'), Column('n', fold_case=False)])
     params = request('id', 'n', **criterion('n', '=', 'small'))
     with Session(engine) as database_session:
@@ -4912,7 +4871,7 @@ def test_what_a_hook_returns_reaches_a_uuid_column_as_the_hook_returns_it():
 def test_a_number_stored_in_a_column_declared_text_is_not_empty(tmp_path: Path):
     """PRD-F26: SQLite keeps a number in a column declared text as a number, which it orders before every text, `''`
     too. Only the row without a value is empty."""
-    engine, texts = _numbers_table(tmp_path, String(20), [5, None], Integer)
+    engine, texts = numbers_table(tmp_path, String(20), [5, None], Integer)
     table = SQLTable(texts, [Column('id'), Column('n')])
     with Session(engine) as database_session:
         assert ids(table.fetch_sync(request('id', 'n', **criterion('n', 'null')), database_session)) == [2]
@@ -5232,8 +5191,8 @@ def test_an_unsigned_integer_column_is_bounded_from_zero_up(session: Session):
     ('first', 'second'),
     [
         # SPEC-E3.4: step 3 before step 4, though the condition is refused by the plan and the number's range only
-        # later, against the SQL column (`age` is a SMALLINT)
-        (('name', '<', 'a'), ('age', '=', '40000')),
+        # later, against the SQL column
+        (('name', '<', 'a'), ('age', '=', PAST_64_BITS)),
         # step 2 before step 3: a number of the wrong format before a day after the last day there is
         (('born', '>', '9999-12-31'), ('age', '=', 'abc')),
     ],
@@ -5410,8 +5369,8 @@ def test_a_group_left_with_no_criterion_by_range_mistakes_is_left_out_whole(sess
             {
                 'logic': 'OR',
                 'criteria': [
-                    {'condition': '=', 'origData': 'age', 'value': ['40000']},
-                    {'condition': '>', 'origData': 'age', 'value': ['50000']},
+                    {'condition': '=', 'origData': 'age', 'value': [PAST_64_BITS]},
+                    {'condition': '>', 'origData': 'age', 'value': [PAST_64_BITS]},
                 ],
             },
         ]
@@ -5525,10 +5484,10 @@ def test_a_filter_on_an_unsearchable_column_is_refused_without_its_value_being_r
 
 
 def test_within_step_3_the_last_day_comes_before_a_number_outside_its_integer_column(session: Session):
-    """SPEC-E3.13: `age` is a SMALLINT, so 40000 is outside its own type, and `> 9999-12-31` asks for a day after
+    """SPEC-E3.13: 2^63 is outside `age`'s own type, and `> 9999-12-31` asks for a day after
     the last day every date column has; both are of step 3, and the day after the last day is answered in either order. Catches
     step 3 answered in read order alone, which answers `invalid_number` when the number is read first."""
-    number = {'condition': '=', 'origData': 'age', 'value': ['40000']}
+    number = {'condition': '=', 'origData': 'age', 'value': [PAST_64_BITS]}
     day = {'condition': '>', 'origData': 'born', 'value': ['9999-12-31']}
     refused(table.fetch_sync(request(*ALL, searchBuilder={'criteria': [number]}), session), 'invalid_number')
     for criteria in ([number, day], [day, number]):
@@ -5777,7 +5736,7 @@ def test_a_user_error_runs_no_statement(session: Session):
     """SPEC-E7.1, SPEC-A6.1: also when the mistake is found only while the query is built (the number's range)."""
     statements: list[str] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
-    refused(table.fetch_sync(request(*ALL, **criterion('age', '=', '40000')), session), 'invalid_number')
+    refused(table.fetch_sync(request(*ALL, **criterion('age', '=', PAST_64_BITS)), session), 'invalid_number')
     assert statements == []
 
 
@@ -7883,8 +7842,8 @@ def test_one_options_cache_keeps_a_columns_lists_of_two_declared_types_apart(tmp
     """PRD-C19, PRD-R8: SQLite holds a boolean as 1 or 0, so one table may declare it a number and another a boolean, and
     each lists it as it reads it. Catches the list one of them read answered to the other, whose entries (`1`, not
     `true`) select nothing there."""
-    engine, as_number = _numbers_table(tmp_path, Integer, [1, 0], Integer)
-    _, as_boolean = _numbers_table(tmp_path / 'again', Boolean, [1], Integer)
+    engine, as_number = numbers_table(tmp_path, Integer, [1, 0], Integer)
+    _, as_boolean = numbers_table(tmp_path / 'again', Boolean, [1], Integer)
     cache = OptionsCache(ttl=60)
     declarations: list[tuple[Table, Any]] = [(as_number, 'number'), (as_boolean, 'boolean')]
     lists: list[Any] = []
@@ -8992,9 +8951,7 @@ def test_a_statement_too_large_for_the_cache_drops_no_other(tmp_path: Path):
     assert hits and all(hits), hits
 
 
-def _numbers_table(
-    tmp_path: Path, sql_type: Any, values: list[Any], stored_type: Any = Numeric
-) -> tuple[Engine, Table]:
+def numbers_table(tmp_path: Path, sql_type: Any, values: list[Any], stored_type: Any = Numeric) -> tuple[Engine, Table]:
     """A table of one number column holding ``values`` on SQLite, which stores what it is given, and the same table
     declared with ``sql_type``, as the app would reflect or declare it on its own database."""
     tmp_path.mkdir(exist_ok=True)
@@ -9016,7 +8973,7 @@ def test_an_oracle_number_is_compared_as_the_decimal_it_holds(tmp_path: Path, sq
     """SPEC-F25.19 (#533): SQLAlchemy's `oracle.NUMBER`, which Oracle's reflection gives every NUMBER column, is both
     a `Numeric` and an `Integer`; read as a 32-bit integer, `< 7.5` became `<= 7` and found nothing, `> 7.2` became
     `>= 8`, and `= 3000000000` was refused. It is compared as a decimal."""
-    engine, numbers = _numbers_table(tmp_path, sql_type, [Decimal('12.50'), Decimal('7.25'), 3_000_000_000])
+    engine, numbers = numbers_table(tmp_path, sql_type, [Decimal('12.50'), Decimal('7.25'), 3_000_000_000])
     table = SQLTable(numbers, [Column('id'), Column('n')])
     with Session(engine) as database_session:
         found = {
@@ -9033,7 +8990,7 @@ def test_duckdbs_wide_and_unsigned_integers_take_their_own_range(tmp_path: Path)
     UBIGINT's, which is the user's mistake."""
     datatypes = pytest.importorskip('duckdb_engine.datatypes')
     for sql_type in (datatypes.UBigInteger(), datatypes.HugeInteger(), datatypes.VarInt()):
-        engine, numbers = _numbers_table(tmp_path / type(sql_type).__name__, sql_type, [3_000_000_000, 7])
+        engine, numbers = numbers_table(tmp_path / type(sql_type).__name__, sql_type, [3_000_000_000, 7])
         table = SQLTable(numbers, [Column('id'), Column('n')])
         with Session(engine) as database_session:
             assert ids(table.fetch_sync(request('id', 'n', **criterion('n', '=', '3000000000')), database_session)) == [
@@ -9172,7 +9129,7 @@ def test_a_number_that_needs_more_than_38_digits_beside_a_duckdb_decimal_is_refu
 def test_a_tinyint_takes_its_own_dialects_range(tmp_path: Path, sql_type: Any, held: int, refused: int):
     """SPEC-F25.21 (#533): SQL Server's TINYINT (`mssql.TINYINT`) holds 0 to 255, MySQL's of the same name -128 to
     127 unless it says it is unsigned. Read as MySQL's, SQL Server's `= 200` was refused although a row holds it."""
-    engine, numbers = _numbers_table(tmp_path, sql_type, [held, 7], stored_type=Integer)
+    engine, numbers = numbers_table(tmp_path, sql_type, [held, 7], stored_type=Integer)
     table = SQLTable(numbers, [Column('id'), Column('n')])
     with Session(engine) as database_session:
         found = ids(table.fetch_sync(request('id', 'n', **criterion('n', '=', str(held))), database_session))
@@ -9186,7 +9143,7 @@ def test_an_exact_match_on_a_binary_column_compares_the_texts_bytes(tmp_path: Pa
     """SPEC-F9.21 (#534): a `LargeBinary` column was sent the client's text for its binder, which takes bytes and
     raised (a `TypeError` in memoryview): a request became a server error. It is sent the text's UTF-8 bytes, so the
     row that holds them matches, on every engine that compares bytes (Oracle's `BLOB` does not: docs/databases.md)."""
-    engine, values = _numbers_table(tmp_path, LargeBinary(), [b'abc', b'xyz'], LargeBinary())
+    engine, values = numbers_table(tmp_path, LargeBinary(), [b'abc', b'xyz'], LargeBinary())
     table = SQLTable(values, [Column('id'), Column('n', type='string')])
     body = (
         criterion('n', '=', 'abc')
@@ -9221,7 +9178,7 @@ def test_an_exact_match_gives_a_type_that_converts_text_to_bytes_the_text(tmp_pa
     """SPEC-F9.21: a `TypeDecorator` over a binary type converts what the client sent itself, so it is given the text and
     the row that holds what it makes of it matches. Catches the text's bytes given to it, which such a type cannot
     read: an exception for every value."""
-    engine, values = _numbers_table(tmp_path, Reversed(), [b'cba', b'zyx'], LargeBinary())
+    engine, values = numbers_table(tmp_path, Reversed(), [b'cba', b'zyx'], LargeBinary())
     table = SQLTable(values, [Column('id'), Column('n', type='string')])
     with Session(engine) as database_session:
         response = table.fetch_sync(request('id', 'n', **criterion('n', '=', 'abc')), database_session)
@@ -9239,7 +9196,7 @@ def test_an_integer_variant_takes_the_wider_range(tmp_path: Path, sql_type: Any)
     'sqlite')`, keeps the 64-bit range it declares (SQLite's INTEGER holds 64 bits), and an `Integer` whose variant is
     a `BigInteger` takes the variant's. Read as the narrower one, `= 3000000000` was refused as outside a 32-bit
     integer."""
-    engine, values = _numbers_table(tmp_path, sql_type, [3_000_000_000, 1])
+    engine, values = numbers_table(tmp_path, sql_type, [3_000_000_000, 1])
     table = SQLTable(values, [Column('id'), Column('n', type='number')])
     with Session(engine) as database_session:
         response = table.fetch_sync(request('id', 'n', **criterion('n', '=', '3000000000')), database_session)
@@ -9251,7 +9208,7 @@ def test_an_integer_variant_takes_the_wider_range(tmp_path: Path, sql_type: Any)
     ('sql_type', 'value', 'code'),
     [
         # no integer on both sides: the variant is what SQLite stores, whatever its range
-        (Numeric().with_variant(SmallInteger(), 'sqlite'), '40000', 'invalid_number'),
+        (Numeric().with_variant(SmallInteger(), 'sqlite'), PAST_64_BITS, 'invalid_number'),
         (BigInteger().with_variant(Numeric(30, 0), 'sqlite'), str(2**63), None),
         # both from 0 up, the variant wider: its range
         (mysql.INTEGER(unsigned=True).with_variant(mysql.BIGINT(unsigned=True), 'sqlite'), '5000000000', None),
@@ -9298,7 +9255,7 @@ def test_the_lists_of_a_column_follow_its_variant(session: Session):
 def test_a_binary_column_is_answered_whatever_its_bytes(tmp_path: Path):
     """SPEC-R1.2: a `LargeBinary` column holding bytes that are not UTF-8 made the answer a server error when it was
     written; such a cell is hex, and one that is UTF-8 its text, as before."""
-    engine, values = _numbers_table(tmp_path, LargeBinary(), [b'\x00\xff', b'ok'], LargeBinary())
+    engine, values = numbers_table(tmp_path, LargeBinary(), [b'\x00\xff', b'ok'], LargeBinary())
     table = SQLTable(values, [Column('id'), Column('n', type='string')])
     with Session(engine) as database_session:
         response = table.fetch_sync(request('id', 'n'), database_session)

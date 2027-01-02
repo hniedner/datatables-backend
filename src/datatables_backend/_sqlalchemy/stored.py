@@ -18,7 +18,9 @@ from sqlalchemy import SmallInteger
 from sqlalchemy import String
 from sqlalchemy import type_coerce
 from sqlalchemy.sql import Select
+from sqlalchemy.sql.elements import ColumnClause
 from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.elements import TypeCoerce
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
 
@@ -156,6 +158,30 @@ _INTEGER_TYPES: dict[str, tuple[int, bool]] = {
     'UHugeInteger': (128, True),
     'VarInt': (1024, False),  # DuckDB's has no range; this one holds every number a request may carry (255 digits)
 }
+
+
+#: The signed 64 bits that SQLite holds in every integer column, and a sum of integers on every database
+_IN_64_BITS = (-(2**63), 2**63 - 1)
+
+
+def held_range(column: Expr, dialect: Dialect) -> tuple[int, int]:
+    """The lowest and the highest whole number an integer column holds on ``dialect``: its type's (``integer_range``),
+    and 64 bits at least on SQLite, whatever width the column declares, and for a value the source computes:
+    SQLAlchemy types the sum of an ``Integer`` as an ``Integer``, and the database gives it more bits. An unsigned type
+    holds no negative number there either, and a type of another database's own keeps its range on SQLite."""
+    kind = stored_on(column.type, dialect)
+    low, high = integer_range(kind)
+    on_sqlite = dialect.name == 'sqlite' and type(kind).__name__ not in _INTEGER_TYPES
+    if on_sqlite or _is_computed(column):
+        return min(low, _IN_64_BITS[0]) if low else 0, max(high, _IN_64_BITS[1])
+    return low, high
+
+
+def _is_computed(column: Expr) -> bool:
+    """Whether ``column`` is, at the root of the source's subqueries, anything but a column: a sum, a product."""
+    while isinstance(column, TypeCoerce):  # `as_variant` writes one
+        column = cast('Expr', column.clause)
+    return any(not isinstance(root, ColumnClause) or root.is_literal for root in column.base_columns)
 
 
 def integer_range(sql_type: TypeEngine[object]) -> tuple[int, int]:
