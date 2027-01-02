@@ -1408,7 +1408,7 @@ One of no conditions raises `SchemaError` too, wherever it stands in a scope or 
 OpenSearch a `bool` query that asks for one of an empty `should`. No row meets it, but the database reads it as no
 condition. On OpenSearch so do a `should` that only scores (beside a `must` or a `filter` without
 `minimum_should_match`), a `should`, a `dis_max` or a `hybrid` one part of which asks for nothing (but where `minimum_should_match` asks for all and another one limits), such a part of a `must_not` inside another, a `terms` lookup by a query that asks for nothing, a `range` without a bound or with `None` for one, `None`
-in place of clauses, and a `wrapper` query, which cannot be read; on MongoDB an `$or` one part of which asks for nothing, and such a part of a `$nor` inside another or inside a `$not`; what an `$expr` denies and what a `$jsonSchema` joins is not read for it.
+in place of clauses, and a `wrapper` query, which cannot be read; on MongoDB an `$or` one part of which asks for nothing, and such a part of a `$nor` inside another or inside a `$not`, in an `$expr` and in the `anyOf` of a `$jsonSchema` too.
 
 - **Reason:** A rewritten limit was found to mean something else than what the app wrote, in six ways, one of which showed
   a user another's rows. The database pairs every row with every row of a table that nothing joins, so where that table has one

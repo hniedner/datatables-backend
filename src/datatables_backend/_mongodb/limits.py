@@ -90,8 +90,8 @@ def _holds_an_open_or(query: object, *, left_out: bool = False) -> bool:
 
 
 def _is_an_open_or(name: str, asked: object, *, left_out: bool) -> bool:
-    if name == '$expr':
-        return not left_out and _computes_an_open_or(asked)
+    if name in _INSIDE:
+        return _INSIDE[name](asked, left_out=left_out)
     denied = _fields_of(asked).get('$not')
     return _has_open_parts(name, asked, left_out=left_out) or _denies_an_open_or(name, denied, left_out=left_out)
 
@@ -121,14 +121,37 @@ def _filters_in(name: str, asked: object) -> list[object]:
 _OPENED_IN = {'$or': False, '$nor': True}
 
 
-def _computes_an_open_or(expression: object) -> bool:
-    """The same in the expression of an ``$expr``."""
-    joined = cast('Query', expression).items() if isinstance(expression, dict) else ()
-    return any(_is_an_open_or_of(name, asked) for name, asked in joined if name in _JOINING)
+def _computes_an_open_or(expression: object, *, left_out: bool) -> bool:
+    """The same in the expression of an ``$expr``, where ``$not`` denies."""
+    joined = _fields_of(expression).items()
+    return any(
+        _is_an_open_or_of(name, asked, left_out=left_out)
+        for name, asked in joined
+        if name in _JOINING or name == '$not'
+    )
 
 
-def _is_an_open_or_of(operator: str, asked: object) -> bool:
-    return (operator == '$or' and _is_true_by(operator, asked)) or any(map(_computes_an_open_or, _each(asked)))
+def _is_an_open_or_of(operator: str, asked: object, *, left_out: bool) -> bool:
+    inside = left_out != (operator == '$not')
+    opened = _COMPUTED_IN.get(operator) is left_out and any(map(_is_true, _each(asked)))
+    return opened or any(_computes_an_open_or(each, left_out=inside) for each in _each(asked))
+
+
+#: As ``_OPENED_IN``, in an expression
+_COMPUTED_IN = {'$or': False, '$not': True}
+
+
+def _holds_an_open_any_of(schema: object, *, left_out: bool) -> bool:
+    """The same of a ``$jsonSchema`` that is to be met: one of its ``anyOf`` is met by every document."""
+    rules = _fields_of(schema)
+    any_of, all_of = (_each(rules.get(name, [])) for name in ('anyOf', 'allOf'))
+    return not left_out and (
+        any(map(_is_any_schema, any_of)) or any(_holds_an_open_any_of(each, left_out=False) for each in any_of + all_of)
+    )
+
+
+#: What a condition that holds no filters holds
+_INSIDE: dict[str, Callable[..., bool]] = {'$expr': _computes_an_open_or, '$jsonSchema': _holds_an_open_any_of}
 
 
 def _fields_of(asked: object) -> Query:

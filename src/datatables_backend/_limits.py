@@ -44,9 +44,15 @@ def copied(limit: dict[str, object] | None) -> dict[str, object] | None:
 
 def _copied(part: object) -> object:
     """``part`` with mappings and lists of its own, so that a list the app fills or a mapping it changes while a request
-    waits, or after the table is built, changes no limit. A value is kept as it is."""
+    waits, or after the table is built, changes no limit. A query object of a client's own library, as
+    ``Q('term', owner=7)``, is read as the mapping its ``to_dict`` gives; any other value is kept as it is."""
     if isinstance(part, Mapping):
         return {name: _copied(each) for name, each in cast('Mapping[str, object]', part).items()}
     if isinstance(part, list | tuple):
         return [_copied(each) for each in cast('list[object]', cast('object', part))]
-    return part
+    return _written(part)
+
+
+def _written(value: object) -> object:
+    writes = cast('object', getattr(value, 'to_dict', None))
+    return _copied(writes()) if callable(writes) and not isinstance(value, type) else value
