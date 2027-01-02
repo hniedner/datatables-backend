@@ -110,7 +110,18 @@ def _of_name(name: str, asked: object) -> Iterator[tuple[str, Query]]:
     if isinstance(asked, dict):
         yield name, cast('Query', asked)
     if name not in _LEAVES:
-        yield from _named(cast('object', asked))
+        yield from _named(_beneath(name, cast('object', asked)))
+
+
+#: The queries that name a field of the app's where others name a query, and hold their filter beneath it
+_BY_FIELD = frozenset(('knn', 'neural'))
+
+
+def _beneath(name: str, asked: object) -> object:
+    """What the query ``name`` holds, where a field that is called as a query is, ``shape``, is taken for none."""
+    if name not in _BY_FIELD:
+        return asked
+    return {f'field {each}': part for each, part in _keys_of(asked).items()}
 
 
 def _wrong(query: object) -> Iterator[str]:
@@ -145,7 +156,7 @@ def _sided(part: object, *, left_out: bool = False) -> Iterator[tuple[str, objec
         for name, asked in _keys_of(each).items():
             yield name, asked, left_out
             if name not in _LEAVES:
-                yield from _sided(_finding(name, asked), left_out=left_out != (name in _NOT))
+                yield from _sided(_beneath(name, _finding(name, asked)), left_out=left_out != (name in _NOT))
 
 
 def _finding(name: str, asked: object) -> object:

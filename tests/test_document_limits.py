@@ -606,6 +606,7 @@ async def test_a_child_of_which_nothing_is_asked_is_refused_with_the_way_out(lim
 
 
 _LOOKUP = {'index': 'teams', 'path': 'owner'}
+AT_LEAST = {'minimum_should_match': 1}
 
 
 @pytest.mark.parametrize(
@@ -625,6 +626,30 @@ _LOOKUP = {'index': 'teams', 'path': 'owner'}
         (
             {'knn': {'functions': {'vector': [1], 'k': 2, 'filter': {'dis_max': {'queries': [_OWNER, {'bool': {}}]}}}}},
             'whose queries',
+        ),
+        *(
+            (
+                {
+                    kind: {
+                        field: {
+                            'k': 2,
+                            'filter': {'bool': {'filter': [_OWNER], 'should': [_OWNER, {'bool': {}}]} | AT_LEAST},
+                        }
+                    }
+                },
+                'whose should',
+            )
+            for kind, field in (('knn', 'shape'), ('knn', 'match'), ('neural', 'prefix'), ('neural', 'terms'))
+        ),
+        (
+            {
+                'knn': {
+                    'field': 'shape',
+                    'k': 2,
+                    'filter': [{'bool': {'should': [_OWNER, {'bool': {}}]}}],
+                }
+            },
+            'whose should',
         ),
         # values looked up to be left out, of which too few are found
         (
@@ -712,6 +737,8 @@ async def test_one_of_whose_parts_all_ask_for_something_is_sent(around: Any, one
         {'terms': {'tenant': []}},
         # a field, or a rule of another query, named as a query is
         {'match': {'wrapper': {'query': 'x'}}},
+        {'knn': {'range': {'vector': [1], 'k': 2, 'filter': _OWNER}}},
+        {'knn': {'bool': {'vector': [1], 'k': 2, 'filter': {'bool': {'should': [_OWNER], 'must_not': _OWNER}}}}},
         {'intervals': {'range': {'match': {'query': 'x'}}}},
         {'geo_shape': {'range': {'shape': {'type': 'point', 'coordinates': [1, 2]}}}},
         {'percolate': {'field': 'q', 'document': {'range': {'min': 1}}}},
