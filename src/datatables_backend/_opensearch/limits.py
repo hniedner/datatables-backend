@@ -68,7 +68,7 @@ def query_limit(limit: object, argument: str) -> dict[str, object] | None:
     query = document_limit(limit, argument)
     if (wrong := next(_wrong(query), None)) is not None:
         raise SchemaError(f'{argument} holds {wrong}')
-    if _admits_all(query):
+    if _admits_all(query) and not _asks_for_a_relation(query):
         raise asks_for_nothing(argument)
     if (wrong := next(_open_parts(query), None)) is not None:
         raise SchemaError(f'{argument} holds {wrong}')
@@ -86,6 +86,10 @@ _LEAVES = frozenset(
         )
     ).split()
 )
+
+
+def _asks_for_a_relation(query: object) -> bool:
+    return any(name in _RELATED for name, _ in _named(query))
 
 
 def _named(part: object) -> Iterator[tuple[str, Query]]:
@@ -114,16 +118,19 @@ def _wrong(query: object) -> Iterator[str]:
 #: The queries that show what any one of their parts does, and where they hold them
 _ONE_OF = {'bool': ('should',), 'dis_max': ('queries',), 'hybrid': ('queries',), 'pinned': ('organic',)}
 _NOT = ('must_not', 'mustNot')
-#: What a query holds for the score alone
-_SCORING = frozenset(('functions', 'negative'))
+#: What a query holds for the score alone, unless that decides what is found (``min_score``)
+_SCORING = {'function_score': 'functions', 'boosting': 'negative'}
+#: The queries of a document's children or its parent, met by every document that has one where theirs asks for nothing.
+#: As a whole limit one still limits
+_RELATED = frozenset(('has_child', 'has_parent'))
 
 
-def _open_parts(query: object) -> Iterator[str]:
+def _open_parts(query: object, *, left_out: bool = False) -> Iterator[str]:
     """What is wrong with each query in ``query`` of which one part is met by every document, where that one opens it:
     a part of a "one of", wherever it stands, and a ``must_not`` in what another one leaves out, as "not private, but
     for mine" is."""
-    for name, asked, left_out in _sided(query):
-        for parts in _opening(name, left_out=left_out):
+    for name, asked, is_left_out in _sided(query, left_out=left_out):
+        for parts in _opening(name, left_out=is_left_out):
             if _is_open(_keys_of(asked), parts):
                 yield _OPEN_PART.format(name, parts)
 
@@ -133,8 +140,16 @@ def _sided(part: object, *, left_out: bool = False) -> Iterator[tuple[str, objec
     for each in _listed(part):
         for name, asked in _keys_of(each).items():
             yield name, asked, left_out
-            if name not in _LEAVES | _SCORING:
-                yield from _sided(asked, left_out=left_out != (name in _NOT))
+            if name not in _LEAVES:
+                yield from _sided(_finding(name, asked), left_out=left_out != (name in _NOT))
+
+
+def _finding(name: str, asked: object) -> object:
+    """What the query ``name`` holds but for what only scores."""
+    held = _keys_of(asked)
+    if name not in _SCORING or held.get('min_score') is not None:
+        return asked
+    return {each: part for each, part in held.items() if each != _SCORING[name]}
 
 
 def _opening(name: str, *, left_out: bool) -> tuple[str, ...]:
@@ -146,16 +161,9 @@ def _opening(name: str, *, left_out: bool) -> tuple[str, ...]:
 def _is_open(asked: Query, parts: str) -> bool:
     """Whether one of the ``parts`` of ``asked`` that every document meets lets the others limit less: each does, but
     where a ``minimum_should_match`` asks for all of them."""
-    met = list(map(_is_met, _listed(asked.get(parts))))
+    met = list(map(_admits_all, _listed(asked.get(parts))))
     wanted = _needed(str(_at_least(asked) or 1), len(met)) if parts == 'should' else 1
     return any(met) and (all(met) or wanted < len(met))
-
-
-def _is_met(part: object) -> bool:
-    """Whether every document meets ``part``, or every one that has a child or a parent, whatever that is."""
-    held = _keys_of(part)
-    related = (_keys_of(held.get(each)).get('query') for each in ('has_child', 'has_parent'))
-    return _admits_all(part) or any(map(_admits_all, related))
 
 
 def _keys_of(part: object) -> Query:
@@ -183,6 +191,8 @@ _HOLDING = {
     'script_score': 'query',
     'hybrid': 'queries',
     'nested': 'query',
+    'has_child': 'query',
+    'has_parent': 'query',
     'pinned': 'organic',
     'rule': 'organic',
 }
@@ -279,7 +289,9 @@ def _in_terms(fields: Query) -> Iterator[str]:
     """What is wrong with the query by which OpenSearch looks up the values of a field (from 3.10)."""
     for query in filter(None, (_keys_of(each).get('query') for each in fields.values())):
         yield from _wrong(query)
+        # A lookup that finds too little opens a limit that leaves its values out, so either side counts
         yield from (_OPEN_LOOKUP,) if _admits_all(query) else _open_parts(query)
+        yield from _open_parts(query, left_out=True)
 
 
 def _in_wrapper(query: Query) -> Iterator[str]:

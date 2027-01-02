@@ -1933,11 +1933,12 @@ bound values, and nothing without a `cache_namespace` (PRD-C15).
   `minimum_should_match: 1` and beside a `must_not` too. An empty `should` beside a `must` or a `filter` is refused too: leave it out.
   So is a `should` (or the `queries` of a `dis_max` or a `hybrid`) one part of which is a `bool` query of no clauses (`{'bool': {'filter': []}}`), at any depth:
   the engine reads that part as every document, and "the tenant's documents that are public or mine" shows the whole tenant to a user whose list is empty.
-  So is such a part of a `must_not` inside another `must_not`, as in "not private, unless it is mine". Only where `minimum_should_match` asks for all the parts is an open one harmless, and sent.
-- **What the check cannot see:** an empty text, which `prefix`, `match_bool_prefix` and a `range` from `''` take for every document that has the field; a `min_score` that every document reaches;
-  and a query object of the client's own library inside a dictionary: pass what its `to_dict()` gives.
+  So is such a part of a `must_not` inside another `must_not`, as in "not private, unless it is mine", and a `terms` query that looks its values up by a query of no clauses.
+  One is sent where it opens nothing: where `minimum_should_match` asks for all the parts and another one limits, and in what only scores (the `functions` of a `function_score`, the `negative` of a `boosting`).
   The same error meets what else reads as a limit and is none: a `should` beside a `must` or a `filter` without `minimum_should_match`, which only scores; `None` for a bound of a
   `range` or for a list of clauses; and a `wrapper` query, which the check cannot read.
+- **What the check does not see:** an empty text, as `prefix` with `''` on a keyword field or a `range` from `''`, which every document with the field meets; a `min_score` that every document reaches; a `template` query;
+  and a query object of the client's own library inside a dictionary: pass what its `to_dict()` gives.
 - **Example:** `{'bool': {'should': [{'term': {'team': team}} for team in teams]}}` for a user of no team. Write
   `{'terms': {'team': teams}}`, whose empty list matches no document.
 - **How it is known:** MEASURED 2026-12-23 on OpenSearch 3.10.0 and 2.19.7 and Elasticsearch 9.5.7 and 8.19.26, and run

@@ -227,6 +227,8 @@ async def test_an_or_of_no_list_is_refused_with_the_argument_named(limit: dict[s
         {'tenant': 1, '$nor': [{'$and': [{'private': True}, {'$nor': [{'owner': 1}, {}]}]}]},
         {'tenant': 1, '$nor': [{'$nor': [{'$or': [{'owner': 1}, {}]}]}]},
         {'readers': {'$elemMatch': {'level': 1, '$nor': [{'user': 1, '$nor': [{}]}]}}},
+        {'tenant': 1, 'readers': {'$not': {'$elemMatch': {'blocked': True, '$nor': [{}]}}}},
+        {'tenant': 1, '$nor': [{'readers': {'$not': {'$elemMatch': {'level': 1, '$or': [{'user': 1}, {}]}}}}]},
     ],
     ids=repr,
 )
@@ -271,6 +273,9 @@ async def test_an_or_with_a_part_that_asks_for_nothing_is_refused_beside_another
         {'tenant': 1, '$nor': [{'private': True, '$nor': [{'owner': 1}]}]},
         {'tenant': 1, '$nor': [{'$or': [{'owner': 1}, {}]}]},
         {'$nor': [{'$nor': [{'$nor': [{}]}]}]},
+        {'tenant': 1, 'readers': {'$not': {'$elemMatch': {'blocked': True, '$nor': [{'owner': 1}]}}}},
+        {'tenant': 1, 'readers': {'$not': {'$elemMatch': {'level': 1, '$or': [{'user': 1}, {}]}}}},
+        {'tenant': {'$not': {'$in': [2]}}},
         {'$jsonSchema': {'properties': {'owner': {'enum': [1]}}}},
         {'$jsonSchema': {'title': 'docs', 'required': ['owner']}},
         {'$jsonSchema': {'not': {}}},
@@ -482,6 +487,7 @@ _OPEN: list[dict[str, Any]] = [
     {'nested': {'path': 'readers', 'query': {'bool': {'filter': []}}}},
     {'has_child': {'type': 'grant', 'query': {'bool': {'filter': []}}}},
     {'has_parent': {'parent_type': 'folder', 'query': {'bool': {'filter': []}}}},
+    {'bool': {'filter': [{'has_child': {'type': 'grant', 'query': {'bool': {'filter': []}}}}]}},
 ]
 #: "One of these", as the engines take it
 _ONE_OF: list[Any] = [
@@ -534,6 +540,32 @@ _LOOKUP = {'index': 'teams', 'path': 'owner'}
 @pytest.mark.parametrize(
     ('limit', 'word'),
     [
+        # the score decides what is found, and a field named as what only scores
+        (
+            {
+                'function_score': {
+                    'query': _OWNER,
+                    'functions': [{'filter': {'bool': {'should': [_OWNER, {'bool': {}}]}}, 'weight': 2}],
+                    'min_score': 2,
+                }
+            },
+            'whose should',
+        ),
+        (
+            {'knn': {'functions': {'vector': [1], 'k': 2, 'filter': {'dis_max': {'queries': [_OWNER, {'bool': {}}]}}}}},
+            'whose queries',
+        ),
+        # values looked up to be left out, of which too few are found
+        (
+            {
+                'bool': {
+                    'must_not': {
+                        'terms': {'team': {**_LOOKUP, 'query': {'bool': {'must': _OWNER, 'must_not': {'bool': {}}}}}}
+                    }
+                }
+            },
+            'whose must_not',
+        ),
         # each part open, so that asking for all of them asks for nothing
         (
             {'bool': {'filter': [_OWNER, {'bool': {'should': [{'bool': {}}] * 2, 'minimum_should_match': 2}}]}},
@@ -637,6 +669,7 @@ async def test_one_of_whose_parts_all_ask_for_something_is_sent(around: Any, one
         {'bool': {'must_not': [{'bool': {}}]}},
         {'bool': {'must_not': [{'bool': {'must_not': [{'bool': {'must_not': [{'bool': {}}]}}]}}]}},
         {'has_child': {'type': 'grant', 'query': {'bool': {}}}},
+        {'bool': {'filter': [{'has_parent': {'parent_type': 'folder', 'query': {'bool': {}}}}]}},
         # of two clauses all but one, half, all as neither rule is for so few, and what the engine reads or refuses itself
         *(
             {

@@ -92,6 +92,13 @@ def _holds_an_open_or(query: object, *, left_out: bool = False) -> bool:
 def _is_an_open_or(name: str, asked: object, *, left_out: bool) -> bool:
     if name == '$expr':
         return not left_out and _computes_an_open_or(asked)
+    denied = _fields_of(asked).get('$not')
+    return _has_open_parts(name, asked, left_out=left_out) or (
+        denied is not None and _is_an_open_or(name, denied, left_out=not left_out)
+    )
+
+
+def _has_open_parts(name: str, asked: object, *, left_out: bool) -> bool:
     return _is_opened(name, asked, left_out=left_out) or any(
         _holds_an_open_or(each, left_out=left_out != (name == '$nor')) for each in _filters_in(name, asked)
     )
@@ -105,7 +112,7 @@ def _filters_in(name: str, asked: object) -> list[object]:
     return _each(asked) if name in _JOINING or name == '$nor' else _parts_of(asked)
 
 
-#: The operators that one open part opens, and whether only in what a ``$nor`` leaves out
+#: The operators that one open part opens, and whether only in what a ``$nor`` or a ``$not`` leaves out
 _OPENED_IN = {'$or': False, '$nor': True}
 
 
@@ -119,9 +126,13 @@ def _is_an_open_or_of(operator: str, asked: object) -> bool:
     return (operator == '$or' and _is_true_by(operator, asked)) or any(map(_computes_an_open_or, _each(asked)))
 
 
+def _fields_of(asked: object) -> Query:
+    return cast('Query', asked) if isinstance(asked, dict) else {}
+
+
 def _parts_of(asked: object) -> list[object]:
     """The filters that a field's ``$elemMatch`` has for a part of it, those in an ``$all`` too."""
-    held = cast('Query', asked) if isinstance(asked, dict) else {}
+    held = _fields_of(asked)
     return [held.get('$elemMatch'), *chain.from_iterable(map(_parts_of, _each(held.get('$all', []))))]
 
 
