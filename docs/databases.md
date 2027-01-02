@@ -1937,7 +1937,8 @@ bound values, and nothing without a `cache_namespace` (PRD-C15).
   One is sent where it opens nothing: where `minimum_should_match` asks for all the parts and another one limits, and in what only scores (the `functions` of a `function_score`, the `negative` of a `boosting`).
   The same error meets what else reads as a limit and is none: a `should` beside a `must` or a `filter` without `minimum_should_match`, which only scores; `None` for a bound of a
   `range` or for a list of clauses; and a `wrapper` query, which the check cannot read.
-- **What the check does not see:** an empty text, as `prefix` with `''` on a keyword field or a `range` from `''`, which every document with the field meets; and a `min_score` above 0 that every document reaches. It is sent: an empty prefix or range can be meant.
+- **What the check does not see:** an empty text, as `prefix` with `''` on a keyword field or a `range` from `''`, which every document with the field meets; a `min_score` that every document reaches; an empty part inside a `template` query,
+  and inside a query object of the client's own library (`Q(...)`) in a dictionary: pass what its `to_dict()` gives, and write a list that may be empty as `terms`, as the object leaves an empty `should` out. Such a limit is sent as it is.
 - **Example:** `{'bool': {'should': [{'term': {'team': team}} for team in teams]}}` for a user of no team. Write
   `{'terms': {'team': teams}}`, whose empty list matches no document.
 - **How it is known:** MEASURED 2026-12-23 on OpenSearch 3.10.0 and 2.19.7 and Elasticsearch 9.5.7 and 8.19.26, and run

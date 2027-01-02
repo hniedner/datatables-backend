@@ -3,13 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
 from typing import cast
 
 from .protocol import SchemaError
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 def document_limit(limit: object, argument: str) -> dict[str, object] | None:
@@ -48,18 +44,9 @@ def copied(limit: dict[str, object] | None) -> dict[str, object] | None:
 
 def _copied(part: object) -> object:
     """``part`` with mappings and lists of its own, so that a list the app fills or a mapping it changes while a request
-    waits, or after the table is built, changes no limit. A query object of a client's own library, as
-    ``Q('term', owner=7)``, is read as the mapping its ``to_dict`` gives; any other value is kept as it is."""
+    waits, or after the table is built, changes no limit. A value is kept as it is."""
     if isinstance(part, Mapping):
         return {name: _copied(each) for name, each in cast('Mapping[str, object]', part).items()}
     if isinstance(part, list | tuple):
         return [_copied(each) for each in cast('list[object]', cast('object', part))]
-    return _written(part)
-
-
-def _written(value: object) -> object:
-    """``value``, or the mapping a query object of opensearch-py or elasticsearch writes: known by the class that both
-    make theirs of, as a value of the app's own may have a ``to_dict`` that means something else."""
-    if not any(each.__name__ == 'DslBase' for each in type(value).__mro__):
-        return value
-    return _copied(cast('Callable[[], object]', getattr(value, 'to_dict'))())  # noqa: B009 - typed nowhere
+    return part

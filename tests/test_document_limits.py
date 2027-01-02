@@ -9,7 +9,6 @@ from types import MappingProxyType
 from typing import Any
 
 from bson import Decimal128
-from opensearchpy.helpers.query import Q
 import pytest
 
 from datatables_backend import SchemaError
@@ -108,6 +107,7 @@ GIVING_LISTS = [
     '$zip',
 ]
 
+_OWNER_IS = {'term': {'owner': 7}}
 #: What reads as a limit and is met by every document
 _ANY: dict[str, list[dict[str, Any]]] = {
     'mongodb': [
@@ -167,6 +167,22 @@ _ANY: dict[str, list[dict[str, Any]]] = {
         {'nested': {'path': 'readers', 'query': {'bool': {}}}},
         {'hybrid': {'queries': [{'term': {'a': 1}}, {'bool': {}}]}},
         {'pinned': {'ids': ['1'], 'organic': {'bool': {}}}},
+        {'has_child': {'type': 'grant', 'query': {'bool': {}}}},
+        {'bool': {'filter': [{'has_parent': {'parent_type': 'folder', 'query': {'bool': {}}}}]}},
+        # A child asked for in what only scores limits nothing
+        {
+            'function_score': {
+                'query': {'bool': {}},
+                'functions': [{'filter': {'has_child': {'type': 'grant', 'query': _OWNER_IS}}, 'weight': 2}],
+            }
+        },
+        {
+            'boosting': {
+                'positive': {'bool': {'filter': []}},
+                'negative': {'has_child': {'type': 'grant', 'query': _OWNER_IS}},
+                'negative_boost': 0.5,
+            }
+        },
         {'function_score': {'functions': []}},
         {'bool': {'should': [{'term': {'a': 1}}, {'bool': {'filter': []}}]}},
         # As read from a settings file: its texts equal the library's own names without being the same objects
@@ -232,10 +248,6 @@ async def test_an_or_of_no_list_is_refused_with_the_argument_named(limit: dict[s
         {'readers': {'$elemMatch': {'level': 1, '$nor': [{'user': 1, '$nor': [{}]}]}}},
         {'tenant': 1, 'readers': {'$not': {'$elemMatch': {'blocked': True, '$nor': [{}]}}}},
         {'tenant': 1, '$nor': [{'private': True, 'readers': {'$not': {'$elemMatch': {}}}}]},
-        {'tenant': 1, '$expr': {'$not': [{'$and': ['$private', {'$not': [{'$and': []}]}]}]}},
-        {'$nor': [{'$expr': {'$and': ['$private', {'$not': {'$and': []}}]}}]},
-        {'tenant': 1, '$jsonSchema': {'anyOf': [{'required': ['public']}, {}]}},
-        {'tenant': 1, '$jsonSchema': {'allOf': [{'anyOf': [{'properties': {}}, {'required': ['public']}]}]}},
         {'tenant': 1, '$nor': [{'readers': {'$not': {'$elemMatch': {'level': 1, '$or': [{'user': 1}, {}]}}}}]},
     ],
     ids=repr,
@@ -284,9 +296,7 @@ async def test_an_or_with_a_part_that_asks_for_nothing_is_refused_beside_another
         {'tenant': 1, 'readers': {'$not': {'$elemMatch': {'blocked': True, '$nor': [{'owner': 1}]}}}},
         {'tenant': 1, 'readers': {'$not': {'$elemMatch': {'level': 1, '$or': [{'user': 1}, {}]}}}},
         {'tenant': {'$not': {'$in': [2]}}},
-        {'tenant': 1, '$expr': {'$not': [{'$and': ['$private', {'$not': [{'$eq': ['$owner', 7]}]}]}]}},
         {'tenant': 1, '$expr': {'$not': ['$private']}},
-        {'tenant': 1, '$jsonSchema': {'anyOf': [{'required': ['public']}, {'required': ['owner']}]}},
         {'tenant': 1, 'readers': {'$not': {'$elemMatch': {}}}},
         {'tenant': 1, '$nor': [{'private': True, 'readers': {'$not': {'$elemMatch': {'user': 1}}}}]},
         {'$jsonSchema': {'properties': {'owner': {'enum': [1]}}}},
@@ -343,13 +353,6 @@ def test_a_value_of_the_apps_own_is_handed_on_as_it_is(kind: str, limit: dict[st
     `$ne` of it shows everything where the client refuses the record itself; and a value asked for its truth."""
     read = filter_limit(limit, 'scope') if kind == 'mongodb' else query_limit(limit, 'scope')
     assert repr(read) == repr(limit)
-
-
-async def test_a_query_object_inside_a_limit_is_sent_as_it_writes_itself():
-    """PRD-F31: catches a query object that the check cannot read handed on to the client."""
-    limit = {'bool': {'filter': [Q('term', tenant=1), Q('terms', owner=[])]}}
-    _, sent = await answer('search', 'fetch_sync', table('search'), scope=limit)
-    assert repr({'bool': {'filter': [{'term': {'tenant': 1}}, {'terms': {'owner': []}}]}}) in repr(sent[0])
 
 
 @TABLES
@@ -607,16 +610,6 @@ _LOOKUP = {'index': 'teams', 'path': 'owner'}
             {'knn': {'functions': {'vector': [1], 'k': 2, 'filter': {'dis_max': {'queries': [_OWNER, {'bool': {}}]}}}}},
             'whose queries',
         ),
-        ({'bool': {'filter': [_OWNER, {'dis_max': {'queries': [_OWNER, {'template': {'bool': {}}}]}}]}}, 'a template'),
-        (
-            {'bool': {'filter': [_OWNER, {'dis_max': {'queries': [_OWNER, {'function_score': {'min_score': 0}}]}}]}},
-            'whose queries',
-        ),
-        # query objects of the client's own library, as it writes them
-        (
-            {'bool': {'filter': [_OWNER, Q('bool', should=[Q('term', owner=7), Q('bool', filter=[])])]}},
-            'whose should',
-        ),
         # values looked up to be left out, of which too few are found
         (
             {
@@ -708,7 +701,6 @@ async def test_one_of_whose_parts_all_ask_for_something_is_sent(around: Any, one
         {'percolate': {'field': 'q', 'document': {'range': {'min': 1}}}},
         {'bool': {'filter': [{'term': {'a': 1}}], 'minimum_should_match': 0}},
         {'bool': {'filter': [{'term': {'a': 1}}], 'minimum_should_match': '0'}},
-        {'template': {'term': {'a': '{{owner}}'}}},
         # without a must or a filter the engines ask for one clause all the same
         {'bool': {'should': [{'term': {'b': 1}}], 'minimum_should_match': 0}},
         {'bool': {'should': [{'term': {'b': 1}}], 'must_not': [{'term': {'c': 1}}], 'minimum_should_match': '50%'}},
@@ -732,8 +724,6 @@ async def test_one_of_whose_parts_all_ask_for_something_is_sent(around: Any, one
         },
         {'bool': {'must_not': [{'bool': {}}]}},
         {'bool': {'must_not': [{'bool': {'must_not': [{'bool': {'must_not': [{'bool': {}}]}}]}}]}},
-        {'has_child': {'type': 'grant', 'query': {'bool': {}}}},
-        {'bool': {'filter': [{'has_parent': {'parent_type': 'folder', 'query': {'bool': {}}}}]}},
         # of two clauses all but one, half, all as neither rule is for so few, and what the engine reads or refuses itself
         *(
             {

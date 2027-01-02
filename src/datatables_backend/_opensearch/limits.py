@@ -46,10 +46,6 @@ _OPEN_PART = (
     'does not hold as it reads. Leave that part out, or write what it is to ask for: for a list that may be empty a '
     'terms query, which then matches no document.'
 )
-_OPEN_TEMPLATE = (
-    'a template query that asks for nothing. The engine takes it for every document. Leave it out, or write what it is '
-    'to ask for.'
-)
 _OPEN_LOOKUP = (
     'a terms query that looks its values up by a query that asks for nothing, so it takes those of every document. '
     'Write what that query is to ask for.'
@@ -72,7 +68,7 @@ def query_limit(limit: object, argument: str) -> dict[str, object] | None:
     query = document_limit(limit, argument)
     if (wrong := next(_wrong(query), None)) is not None:
         raise SchemaError(f'{argument} holds {wrong}')
-    if _admits_all(query) and not _asks_for_a_relation(query):
+    if _admits_all(query):
         raise asks_for_nothing(argument)
     if (wrong := next(_open_parts(query), None)) is not None:
         raise SchemaError(f'{argument} holds {wrong}')
@@ -90,10 +86,6 @@ _LEAVES = frozenset(
         )
     ).split()
 )
-
-
-def _asks_for_a_relation(query: object) -> bool:
-    return any(name in _RELATED for name, _ in _named(query))
 
 
 def _named(part: object) -> Iterator[tuple[str, Query]]:
@@ -124,9 +116,6 @@ _ONE_OF = {'bool': ('should',), 'dis_max': ('queries',), 'hybrid': ('queries',),
 _NOT = ('must_not', 'mustNot')
 #: What a query holds for the score alone, unless that decides what is found (``min_score``)
 _SCORING = {'function_score': 'functions', 'boosting': 'negative'}
-#: The queries of a document's children or its parent, met by every document that has one where theirs asks for nothing.
-#: As a whole limit one still limits
-_RELATED = frozenset(('has_child', 'has_parent'))
 
 
 def _open_parts(query: object, *, left_out: bool = False) -> Iterator[str]:
@@ -218,8 +207,7 @@ def _held_in(named: Query) -> Iterator[object]:
 def _scores_all(name: str, asked: Query) -> bool:
     """Whether ``asked``, the query ``name`` without one of its own, shows every document: a ``function_score`` leaves
     out those under a ``min_score`` alone."""
-    least = asked.get('min_score')
-    return name == 'function_score' and (least is None or (isinstance(least, int | float) and least <= 0))
+    return name == 'function_score' and asked.get('min_score') is None
 
 
 def _asks_nothing(clauses: Query) -> bool:
@@ -301,11 +289,6 @@ def _in_terms(fields: Query) -> Iterator[str]:
         yield from _open_parts(query, left_out=True)
 
 
-def _in_template(query: Query) -> Iterator[str]:
-    if _admits_all(query):
-        yield _OPEN_TEMPLATE
-
-
 def _in_wrapper(query: Query) -> Iterator[str]:
     if 'query' in query:
         yield _UNREADABLE
@@ -319,7 +302,6 @@ def _none_among(part: Query, keys: frozenset[str], told: str) -> Iterator[str]:
 _CHECKS: dict[str, Callable[[Query], Iterator[str]]] = {
     'bool': _in_bool,
     'range': _in_range,
-    'template': _in_template,
     'terms': _in_terms,
     'wrapper': _in_wrapper,
 }
