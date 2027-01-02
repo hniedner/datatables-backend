@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 from typing import cast
 
 from .protocol import SchemaError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def document_limit(limit: object, argument: str) -> dict[str, object] | None:
@@ -54,5 +58,8 @@ def _copied(part: object) -> object:
 
 
 def _written(value: object) -> object:
-    writes = cast('object', getattr(value, 'to_dict', None))
-    return _copied(writes()) if callable(writes) and not isinstance(value, type) else value
+    """``value``, or the mapping a query object of opensearch-py or elasticsearch writes: known by the class that both
+    make theirs of, as a value of the app's own may have a ``to_dict`` that means something else."""
+    if not any(each.__name__ == 'DslBase' for each in type(value).__mro__):
+        return value
+    return _copied(cast('Callable[[], object]', getattr(value, 'to_dict'))())  # noqa: B009 - typed nowhere

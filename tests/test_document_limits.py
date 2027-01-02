@@ -13,6 +13,8 @@ from opensearchpy.helpers.query import Q
 import pytest
 
 from datatables_backend import SchemaError
+from datatables_backend._mongodb.limits import filter_limit
+from datatables_backend._opensearch.limits import query_limit
 from datatables_backend.mongodb import MongoTable
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import SearchTable
@@ -309,6 +311,38 @@ async def test_a_filter_that_asks_for_something_is_sent_as_it_is(limit: dict[str
     answered, sent = await answer('mongodb', 'fetch', table('mongodb'), scope=limit)
     assert not isinstance(answered, Exception), answered
     assert sent
+
+
+class Owner:
+    """A record of the app's, passed by mistake in place of its `id`."""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {'id': 7}
+
+
+class Vector:
+    """A value that has no truth of its own, as an array of numpy's."""
+
+    def __bool__(self) -> bool:
+        raise ValueError('the truth value of an array is ambiguous')
+
+
+@pytest.mark.parametrize(
+    ('kind', 'limit'),
+    [
+        ('mongodb', {'owner': {'$ne': Owner()}}),
+        ('mongodb', {'owner': Owner()}),
+        ('search', {'term': {'owner': Owner()}}),
+        ('search', {'bool': {'filter': [{'knn': {'v': {'vector': Vector(), 'k': 5}}}]}}),
+        ('search', {'knn': {'field': 'v', 'query_vector': Vector(), 'k': 5, 'filter': {'term': {'tenant': 1}}}}),
+    ],
+    ids=['denied', 'equal', 'term', 'vector', 'query-vector'],
+)
+def test_a_value_of_the_apps_own_is_handed_on_as_it_is(kind: str, limit: dict[str, Any]):
+    """PRD-F31: catches a record with a `to_dict` of its own written as a document, which no stored value equals, so that
+    `$ne` of it shows everything where the client refuses the record itself; and a value asked for its truth."""
+    read = filter_limit(limit, 'scope') if kind == 'mongodb' else query_limit(limit, 'scope')
+    assert repr(read) == repr(limit)
 
 
 async def test_a_query_object_inside_a_limit_is_sent_as_it_writes_itself():

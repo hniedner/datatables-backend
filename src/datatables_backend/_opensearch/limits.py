@@ -141,7 +141,9 @@ def _open_parts(query: object, *, left_out: bool = False) -> Iterator[str]:
 
 def _sided(part: object, *, left_out: bool = False) -> Iterator[tuple[str, object, bool]]:
     """Every query in ``part`` of a query by its name, and whether what it finds is left out (``left_out``)."""
-    for each in _listed(part):
+    for each in (
+        cast('list[object]', part) if isinstance(part, list) else [part]
+    ):  # a value may have no truth of its own
         for name, asked in _keys_of(each).items():
             yield name, asked, left_out
             if name not in _LEAVES:
