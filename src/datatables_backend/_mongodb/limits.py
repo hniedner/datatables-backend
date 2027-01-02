@@ -93,9 +93,14 @@ def _is_an_open_or(name: str, asked: object, *, left_out: bool) -> bool:
     if name == '$expr':
         return not left_out and _computes_an_open_or(asked)
     denied = _fields_of(asked).get('$not')
-    return _has_open_parts(name, asked, left_out=left_out) or (
-        denied is not None and _is_an_open_or(name, denied, left_out=not left_out)
-    )
+    return _has_open_parts(name, asked, left_out=left_out) or _denies_an_open_or(name, denied, left_out=left_out)
+
+
+def _denies_an_open_or(name: str, denied: object, *, left_out: bool) -> bool:
+    """The same of what a field's ``$not`` denies."""
+    if left_out and _is_of_any_part(denied):
+        return True
+    return denied is not None and _is_an_open_or(name, denied, left_out=not left_out)
 
 
 def _has_open_parts(name: str, asked: object, *, left_out: bool) -> bool:
