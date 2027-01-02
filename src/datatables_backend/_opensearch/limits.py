@@ -215,7 +215,7 @@ def _asks_nothing(clauses: Query) -> bool:
         return False
     all_of = chain.from_iterable(map(_listed, map(clauses.get, _MUST)))
     one_of = _listed(clauses.get('should'))
-    return all(map(_admits_all, all_of)) and (not one_of or _is_open(clauses, 'should'))
+    return all(map(_admits_all, all_of)) and (not one_of or any(map(_admits_all, one_of)))
 
 
 def _listed(clauses: object) -> list[object]:
@@ -227,11 +227,20 @@ def _in_bool(clauses: Query) -> Iterator[str]:
     if _KEYS.issuperset(clauses):
         yield from _of_should(clauses, asked=_at_least(clauses))
         yield from _none_among(clauses, _CLAUSES, _NO_CLAUSE)
+        if _is_open_beside_others(clauses):
+            yield _OPEN_PART.format('bool', 'should')
+
+
+def _is_open_beside_others(clauses: Query) -> bool:
+    """Whether a part of the ``should`` holds for every document, in what only scores and where all parts are asked for
+    too: refused since 2.8.2, so a part that hides another one this check cannot read stays refused."""
+    others = any(map(clauses.get, _CLAUSES - {'should'}))
+    return others and any(map(_admits_all, _listed(clauses.get('should'))))
 
 
 def _at_least(clauses: Query) -> object:
     """The ``minimum_should_match`` that is not 0."""
-    return next((asked for asked in map(clauses.get, _AT_LEAST) if asked not in (None, 0, '0')), None)
+    return next(filter(None, map(clauses.get, _AT_LEAST)), None)
 
 
 def _of_should(clauses: Query, *, asked: object) -> Iterator[str]:

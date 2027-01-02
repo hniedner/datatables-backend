@@ -1934,7 +1934,7 @@ bound values, and nothing without a `cache_namespace` (PRD-C15).
   So is a `should` (or the `queries` of a `dis_max` or a `hybrid`) one part of which is a `bool` query of no clauses (`{'bool': {'filter': []}}`), at any depth:
   the engine reads that part as every document, and "the tenant's documents that are public or mine" shows the whole tenant to a user whose list is empty.
   So is such a part of a `must_not` inside another `must_not`, as in "not private, unless it is mine", and a `terms` query that looks its values up by a query of no clauses.
-  One is sent where it opens nothing: where `minimum_should_match` asks for all the parts and another one limits, and in what only scores (the `functions` of a `function_score`, the `negative` of a `boosting`).
+  Some such parts that open nothing are refused too; leave them out.
   The same error meets what else reads as a limit and is none: a `should` beside a `must` or a `filter` without `minimum_should_match`, which only scores; `None` for a bound of a
   `range` or for a list of clauses; and a `wrapper` query, which the check cannot read.
 - **What the check does not see:** an empty text, as `prefix` with `''` on a keyword field or a `range` from `''`, which every document with the field meets; a `min_score` that every document reaches; an empty part inside a `template` query,

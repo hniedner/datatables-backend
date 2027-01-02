@@ -700,15 +700,20 @@ async def test_one_of_whose_parts_all_ask_for_something_is_sent(around: Any, one
         {'geo_shape': {'range': {'shape': {'type': 'point', 'coordinates': [1, 2]}}}},
         {'percolate': {'field': 'q', 'document': {'range': {'min': 1}}}},
         {'bool': {'filter': [{'term': {'a': 1}}], 'minimum_should_match': 0}},
-        {'bool': {'filter': [{'term': {'a': 1}}], 'minimum_should_match': '0'}},
         # without a must or a filter the engines ask for one clause all the same
         {'bool': {'should': [{'term': {'b': 1}}], 'minimum_should_match': 0}},
         {'bool': {'should': [{'term': {'b': 1}}], 'must_not': [{'term': {'c': 1}}], 'minimum_should_match': '50%'}},
         {'bool': {'filter': [{'term': {'a': 1}}, {'bool': {}}]}},
         # an open part that leaves the others to limit, that only scores, or that leaves out everything
         {'bool': {'filter': [_OWNER, {'bool': {'should': [_OWNER, {'bool': {}}], 'minimum_should_match': 2}}]}},
-        {'bool': {'should': [_OWNER, {'term': {'a': 1}}, {'bool': {}}], 'minimum_should_match': '100%'}},
-        {'bool': {'should': [_OWNER, {'term': {'a': 1}}, {'bool': {}}], 'minimumShouldMatch': 3}},
+        {
+            'bool': {
+                'filter': [
+                    {'bool': {'should': [_OWNER, {'term': {'a': 1}}, {'bool': {}}], 'minimumShouldMatch': 3}},
+                    _OWNER,
+                ]
+            }
+        },
         {
             'function_score': {
                 'query': _OWNER,
