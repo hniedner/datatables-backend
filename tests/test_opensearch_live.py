@@ -388,6 +388,36 @@ def test_the_cluster_reads_a_bool_of_an_empty_should_as_every_document(client: S
     assert (found(nobody), nobody.recordsTotal) == ([], 0)
 
 
+@pytest.mark.parametrize(
+    'one_of',
+    [
+        lambda *parts: {'bool': {'should': [*parts]}},
+        lambda *parts: {'bool': {'should': [*parts], 'minimum_should_match': 1}},
+        lambda *parts: {'dis_max': {'queries': [*parts]}},
+    ],
+    ids=['should', 'at-least-one', 'dis_max'],
+)
+@pytest.mark.parametrize(
+    'part', [{'bool': {'filter': []}}, {'constant_score': {'filter': {'bool': {}}}}], ids=['bool', 'constant_score']
+)
+def test_the_cluster_reads_one_of_with_an_open_part_as_every_document(client: SearchClient, one_of: Any, part: Any):
+    """PRD-F31: why the table refuses "b2, or mine" in a filter where "mine" is a `bool` of an empty list: the cluster
+    counts every document for it, where a `terms` query of an empty list leaves b2 alone. Catches an engine that changes
+    either, and the scope sent."""
+
+    def counted(asked: dict[str, Any]) -> int:
+        return cast('Any', client).count(index=INDEX, body={'query': asked})['count']
+
+    def limit(mine: dict[str, Any]) -> dict[str, Any]:
+        return {'bool': {'filter': [{'exists': {'field': 'id'}}, one_of({'term': {'id': 'b2'}}, mine)]}}
+
+    assert counted(limit(part)) == counted({'match_all': {}}) > 1
+    with pytest.raises(SchemaError, match='one part of whose'):
+        table.fetch_sync(request(*NAMES), client, scope=limit(part))
+    mine = table.fetch_sync(request(*NAMES), client, scope=limit({'terms': {'id': []}}))
+    assert (found(mine), mine.recordsTotal) == (['b2'], 1)
+
+
 SHOULD = 'dtb-test-docs-should'
 #: `minimum_should_match` as nobody writes it, as a number, a share and a rule by the number of clauses
 LEAST = [

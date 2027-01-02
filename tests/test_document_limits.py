@@ -463,6 +463,78 @@ async def test_a_query_that_only_reads_as_a_limit_is_refused(entry: str, limit: 
         table('search', base_filter=limit)
 
 
+#: What an app builds of a list that is empty for a user, which every document meets, by itself or among its children
+_OPEN: list[dict[str, Any]] = [
+    {'bool': {}},
+    {'bool': {'filter': []}},
+    {'bool': {'must': [], 'must_not': []}},
+    {'bool': {'should': [{'term': {'b': 1}}, {'bool': {'filter': []}}]}},
+    {'constant_score': {'filter': {'bool': {'filter': []}}}},
+    {'nested': {'path': 'readers', 'query': {'bool': {'filter': []}}}},
+    {'has_child': {'type': 'grant', 'query': {'bool': {'filter': []}}}},
+    {'has_parent': {'parent_type': 'folder', 'query': {'bool': {'filter': []}}}},
+]
+#: "One of these", as the engines take it
+_ONE_OF: list[Any] = [
+    lambda one, other: {'bool': {'should': [one, other]}},
+    lambda one, other: {'bool': {'should': [other, one], 'minimum_should_match': 1}},
+    lambda one, other: {'bool': {'should': (one, other)}},
+    lambda one, other: {'dis_max': {'queries': [one, other]}},
+    lambda one, other: {'hybrid': {'queries': [one, other]}},
+]
+#: Where an app writes "one of these" in a limit, beside what limits otherwise
+_AROUND_ONE_OF: list[Any] = [
+    lambda one_of: {'bool': {'filter': [_OWNER, one_of]}},
+    lambda one_of: {'bool': {'must': one_of, 'filter': [_OWNER]}},
+    lambda one_of: {'bool': {'filter': [_OWNER, {'bool': {'must': [one_of]}}]}},
+    lambda one_of: {'bool': {'filter': [_OWNER], 'must_not': [{'bool': {'must_not': [one_of]}}]}},
+    lambda one_of: {'bool': {'should': [{'bool': {'filter': [_OWNER, one_of]}}, {'term': {'tenant': 2}}]}},
+    lambda one_of: {'constant_score': {'filter': {'bool': {'filter': [_OWNER, one_of]}}}},
+    lambda one_of: {'bool': {'filter': [_OWNER, {'constant_score': {'filter': one_of}}]}},
+    lambda one_of: {'bool': {'filter': [_OWNER, {'nested': {'path': 'readers', 'query': one_of}}]}},
+    lambda one_of: {'function_score': {'query': {'bool': {'filter': [_OWNER, one_of]}}}},
+]
+
+
+@ENTRIES
+@pytest.mark.parametrize('around', _AROUND_ONE_OF)
+@pytest.mark.parametrize('one_of', _ONE_OF)
+@pytest.mark.parametrize('part', _OPEN, ids=repr)
+async def test_one_of_with_an_open_part_is_refused_wherever_it_stands(entry: str, around: Any, one_of: Any, part: Any):
+    """PRD-F31: "the tenant's documents that are public or mine" for a user whose list is empty, which the engines answer
+    with all of the tenant (tests/test_opensearch_live.py). Catches one sent, however deep it stands and whatever
+    stands beside it."""
+    limit = around(one_of({'term': {'public': True}}, part))
+    refused, sent = await answer('search', entry, table('search'), scope=limit)
+    assert isinstance(refused, SchemaError), refused
+    assert sent == []
+    with pytest.raises(SchemaError, match=r'^base_filter holds '):
+        table('search', base_filter=limit)
+
+
+@pytest.mark.parametrize('around', _AROUND_ONE_OF)
+@pytest.mark.parametrize('one_of', _ONE_OF)
+@pytest.mark.parametrize(
+    'part',
+    [
+        {'terms': {'owner': []}},
+        {'match_all': {}},
+        {'bool': {'must_not': [_OWNER]}},
+        {'bool': {'filter': [_OWNER, {'bool': {}}]}},
+        {'nested': {'path': 'readers', 'query': {'term': {'readers.user': 1}}}},
+        {'has_child': {'type': 'grant', 'query': {'match_all': {}}}},
+    ],
+    ids=repr,
+)
+async def test_one_of_whose_parts_all_ask_for_something_is_sent(around: Any, one_of: Any, part: Any):
+    """PRD-F31: catches a right limit refused, as by a list that is empty and says so, or a `match_all` somebody wrote."""
+    found, sent = await answer(
+        'search', 'fetch_sync', table('search'), scope=around(one_of({'term': {'public': True}}, part))
+    )
+    assert not isinstance(found, Exception), found
+    assert sent
+
+
 @pytest.mark.parametrize(
     'limit',
     [
@@ -519,8 +591,8 @@ async def test_a_query_that_only_reads_as_a_limit_is_refused(entry: str, limit: 
     ids=repr,
 )
 async def test_a_query_that_is_no_empty_should_is_sent_as_it_is(limit: Any):
-    """PRD-F31: a query builder writes every clause list, empty ones too: an empty `should` beside another clause is
-    none, and a `bool` that asks for nothing adds nothing, as `{}` does. Catches a refusal of either."""
+    """PRD-F31: a query builder writes every clause list, empty ones too, and a `bool` that asks for nothing adds nothing
+    beside another clause that must hold. Catches a refusal of it."""
     found, sent = await answer('search', 'fetch_sync', table('search'), scope=limit)
     assert found.error is None
     assert repr(limit) in repr(sent[0])

@@ -690,7 +690,7 @@ And to get it right:
   `team__in=teams` on Django, `{'terms': {'team': teams}}`, `{'team': {'$in': teams}}`. One of no conditions, `or_(*[])`
   or a `bool` query of an empty `should`, shows every row, so it raises `SchemaError` where the library sees it.
 - With a query builder the library cannot see an empty list. The builder removes it, and what is left (`{'bool': {}}`, or
-  the other clauses alone) limits nothing or, inside an "or", admits everything. On Django an empty list of `Q()` objects
+  the other clauses alone) limits nothing or, inside an "or", admits everything, which raises `SchemaError` where the empty part is still there. On Django an empty list of `Q()` objects
   joined by `|` is no filter. Test the list before you build "one of" from it, or write it as `terms`, which matches nothing
   for an empty one.
 - Decide what a user without a tenant sees before you build the scope. A `None` in it is a value: `users.c.tenant == None`, `filter(tenant=None)` and

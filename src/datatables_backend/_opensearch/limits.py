@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from collections.abc import Iterable
 from collections.abc import Iterator
 from itertools import chain
 from itertools import takewhile
@@ -42,8 +41,8 @@ _SCORES_ONLY = (
     'a bool query whose should limits nothing: it stands beside a must or a filter without minimum_should_match, or '
     'its minimum_should_match asks for none. Write "minimum_should_match": 1, or take the should out.'
 )
-_OPEN_SHOULD = (
-    'a bool query one part of whose should asks for nothing, so the should limits nothing. Leave that part out, or '
+_OPEN_PART = (
+    'a {0} query one part of whose {1} asks for nothing, so the {1} limits nothing. Leave that part out, or '
     'write what it is to ask for.'
 )
 _NO_CLAUSE = 'a bool query with None in place of clauses, which the engine reads as none. ' + _DECIDE
@@ -66,6 +65,8 @@ def query_limit(limit: object, argument: str) -> dict[str, object] | None:
         raise SchemaError(f'{argument} holds {wrong}')
     if _admits_all(query):
         raise asks_for_nothing(argument)
+    if (found := next(_open_parts(query), None)) is not None:
+        raise SchemaError(f'{argument} holds {_OPEN_PART.format(*found)}')
     return query
 
 
@@ -82,21 +83,40 @@ _LEAVES = frozenset(
 )
 
 
-def _wrong(part: object) -> Iterator[str]:
-    """What is wrong with ``part`` of a query and with every part of it."""
-    if isinstance(part, dict):
-        for name, each in cast('dict[str, object]', part).items():
-            yield from _wrong_as(name, each)
-            if name not in _LEAVES:
-                yield from _wrong(each)
-    elif isinstance(part, list):
-        yield from chain.from_iterable(map(_wrong, cast('list[object]', part)))
+def _named(part: object) -> Iterator[tuple[str, Query]]:
+    """Every query in ``part`` of a query, at any depth, by its name, each before those it holds."""
+    if isinstance(part, list):
+        yield from chain.from_iterable(map(_named, cast('list[object]', part)))
+    elif isinstance(part, dict):
+        for name, asked in cast('dict[str, object]', part).items():
+            yield from _of_name(name, asked)
 
 
-def _wrong_as(name: str, asked: object) -> Iterable[str]:
-    """What is wrong with ``asked`` as the query ``name``."""
-    check = _CHECKS.get(name)
-    return check(cast('Query', asked)) if check is not None and isinstance(asked, dict) else ()
+def _of_name(name: str, asked: object) -> Iterator[tuple[str, Query]]:
+    if isinstance(asked, dict):
+        yield name, cast('Query', asked)
+    if name not in _LEAVES:
+        yield from _named(cast('object', asked))
+
+
+def _wrong(query: object) -> Iterator[str]:
+    """What is wrong with each query in ``query`` by itself."""
+    for name, asked in _named(query):
+        if (check := _CHECKS.get(name)) is not None:
+            yield from check(asked)
+
+
+#: The queries that show what any one of their parts does, and where they hold them
+_ONE_OF = {'bool': 'should', 'dis_max': 'queries', 'hybrid': 'queries'}
+
+
+def _open_parts(query: object) -> Iterator[tuple[str, str]]:
+    """Each query in ``query`` one part of which every document meets, so that it limits nothing, and where that part
+    stands: wherever the query is and whatever is beside it."""
+    for name, asked in _named(query):
+        parts = _ONE_OF.get(name)
+        if parts is not None and any(map(_admits_all, _listed(asked.get(parts)))):
+            yield name, parts
 
 
 def _admits_all(query: object) -> bool:
@@ -119,6 +139,8 @@ _HOLDING = {
     'script_score': 'query',
     'hybrid': 'queries',
     'nested': 'query',
+    'has_child': 'query',
+    'has_parent': 'query',
     'pinned': 'organic',
 }
 
@@ -157,14 +179,6 @@ def _in_bool(clauses: Query) -> Iterator[str]:
     if _KEYS.issuperset(clauses):
         yield from _of_should(clauses, asked=next(filter(None, map(clauses.get, _AT_LEAST)), None))
         yield from _none_among(clauses, _CLAUSES, _NO_CLAUSE)
-        if _is_open_beside_others(clauses):
-            yield _OPEN_SHOULD
-
-
-def _is_open_beside_others(clauses: Query) -> bool:
-    """Whether a part of the ``should`` holds for every document; alone, the whole query does (``_admits_all``)."""
-    others = any(map(clauses.get, _CLAUSES - {'should'}))
-    return others and any(map(_admits_all, _listed(clauses.get('should'))))
 
 
 def _of_should(clauses: Query, *, asked: object) -> Iterator[str]:
