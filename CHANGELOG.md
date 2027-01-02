@@ -5,14 +5,6 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
-## [2.8.5] - 2027-01-01
-
-A release of fixes: filters find rows they missed, sorted pages of a `DjangoTable` on PostgreSQL are faster, and some declarations that gave wrong rows are refused with what to write instead.
-
-**Upgrade impact:** some limits, tables and requests get an error that says what to do, where they were answered wrongly before: they stand under "An error where an answer was expected". Some filters and searches find rows that they missed.
-
-**Security:** a limit on OpenSearch, Elasticsearch or MongoDB with an empty part in a "one of" could show too many documents and is refused now.
-
 ### Changed
 
 - `DjangoTable` on PostgreSQL: a page sorted by a field of the model itself without `null=True`, or by the primary key, can be read from the field's index. The order said where empty values go, though such a field has none, and PostgreSQL then sorted the whole table for each page. With 200,000 rows and an index on the date, the first page took 11 ms in place of 49, and a search over eight columns 334 ms in place of 684. A QuerySet with SQL text or a `distinct('field')`, or filtered by a window function, is sorted as before. A field that can be NULL, a `GeneratedField`, one of a related or parent model, and any of a model with `managed = False` still need [an index of its own kind](docs/databases.md#an-index-in-the-default-order-does-not-serve-a-sort-on-a-column-that-can-hold-null).
