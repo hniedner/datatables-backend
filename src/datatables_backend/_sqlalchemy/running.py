@@ -178,7 +178,7 @@ def schema_map(bind: Engine | Connection | AsyncConnection, source: AsyncSource 
 def _maps(
     bind: Engine | Connection | AsyncConnection, source: AsyncSource | SyncSource
 ) -> tuple[Mapping[object, object], Mapping[object, object]]:
-    of_session = getattr(_held_by(source), 'execution_options', None)
+    of_session = getattr(_synced(source), 'execution_options', None)
     return _map_of(synced_bind(bind).get_execution_options()), _map_of(of_session)
 
 
@@ -299,15 +299,21 @@ def _sends_each(source: object) -> bool:
     return sends_as_written(source, _PACKAGES) or only_adds_names(source, _PACKAGES, _ASKED)
 
 
+#: Where SQLAlchemy's scoped sessions are written, which alone keep a session for each thread or task in ``registry``
+_SCOPED = frozenset(('sqlalchemy.orm.scoping', 'sqlalchemy.ext.asyncio.scoping'))
+
+
 def _held_by(source: object) -> object:
-    """The session that an async one sends its statements through; a session itself, whatever the app set on it."""
+    """The session that a scoped or an async one sends its statements through; a session itself, whatever names the app
+    set on it."""
+    if any(each.__module__ in _SCOPED for each in type(source).__mro__):
+        return cast('Callable[[], object]', getattr(source, 'registry', None))()
+    return _synced(source)
+
+
+def _synced(source: object) -> object:
+    """The session of an async one; any other source itself."""
     return source if isinstance(source, Session) else getattr(source, 'sync_session', source)
-
-
-def _of_scoped(source: object) -> object:
-    """The session that a scoped one hands each statement to; None for any other."""
-    registry = None if isinstance(source, Session) else getattr(source, 'registry', None)
-    return registry() if callable(registry) else None
 
 
 def _session_changes(source: object) -> str | None:
@@ -315,7 +321,7 @@ def _session_changes(source: object) -> str | None:
     each, in words for the log; None for nothing. Each object from ``source`` to the session it stands for is asked."""
     if not _sends_each(source):
         return f'the class {type(source).__name__} of your own'
-    held = _of_scoped(source) or _held_by(source)
+    held = _held_by(source)
     if held is not source:
         return _session_changes(held)
     listens = getattr(getattr(source, 'dispatch', None), 'do_orm_execute', False)

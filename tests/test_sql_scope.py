@@ -2064,6 +2064,18 @@ async def test_a_name_with_two_values_is_refused_and_two_names_are_answered(db: 
         assert ids(same) == [1]
 
 
+class Untold(UserDefinedType[Any]):
+    """A type of the app's by its name alone, which SQLAlchemy writes beside no value."""
+
+    cache_ok = True
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def get_col_spec(self, **_how: Any) -> str:
+        return self.name
+
+
 class OfTheApp(TypeDecorator[Any]):
     """A type of the app's over ``kind``, which sends each value as that does."""
 
@@ -2089,7 +2101,10 @@ class OfTheApp(TypeDecorator[Any]):
         # a type of the app's that the database is told of as of the plain one
         (OfTheApp(DateTime(timezone=True)), DateTime(timezone=True), datetime(2027, 1, 2, 15, tzinfo=UTC), False),
         (OfTheApp(Uuid()), Uuid(), UUID(int=1), False),
+        (OfTheApp(Boolean()), Boolean(), True, False),
         (OfTheApp(Date()), DateTime(), datetime(2027, 1, 2, 15), True),
+        # two that the database is told nothing of
+        (Untold('DATE'), type('Other', (Untold,), {})('TIMESTAMP'), datetime(2027, 1, 2, 15), True),
     ],
     ids=str,
 )
@@ -3997,6 +4012,13 @@ class HoldsAnother(WithMore):
         setattr(self, self.name, other if self.name == 'sync_session' else lambda: other)
 
 
+class Counted(OfTenant):
+    """One of the user's that tells how many objects are new in it, and so is false to Python where none is."""
+
+    def __len__(self) -> int:
+        return len(self.new)
+
+
 class ConnectionOfTenant(Connection):
     """A connection of the app's that adds the user's rows itself."""
 
@@ -4023,6 +4045,7 @@ OWN_HANDLES: dict[str, Callable[[Engine], Any]] = {
     'a session': OfTenant,
     'of a sessionmaker': lambda engine: sessionmaker(engine, class_=OfTenant)(),
     'of a scoped session': lambda engine: scoped_session(sessionmaker(engine, class_=OfTenant)),
+    'of a scoped session, false to Python': lambda engine: scoped_session(sessionmaker(engine, class_=Counted)),
     'a function in place of its execute': ReplacedLate,
     'one that listens and shows another': ListensToItself,
     'one that listens and holds another': HoldsAnother,
@@ -4410,6 +4433,29 @@ async def test_an_async_session_inside_a_class_of_the_apps_shares_no_cache_entry
         totals.append(
             (await table.fetch(request('id'), typing_cast('Any', Around()), cache_namespace='app')).recordsTotal
         )
+    assert totals == [1, 3]
+
+
+async def test_an_async_session_that_names_another_registry_shares_no_cache_entry(db: Databases):
+    """PRD-C15: only a scoped session keeps its session in `registry`. Catches what a class of the app's calls so asked in
+    its place, and the listener that adds the user's rows not seen."""
+    asking, other = [1], Session()
+
+    class Registered(AsyncSession):
+        def __init__(self, *args: Any, **given: Any) -> None:
+            super().__init__(*args, **given)
+            self.registry = lambda: other
+            event.listen(self.sync_session, 'do_orm_execute', self.limit)
+
+        @staticmethod
+        def limit(state: Any) -> None:
+            state.statement = state.statement.options(with_loader_criteria(Person, Person.id <= asking[0]))
+
+    table = SQLTable(select(Person).subquery(), [Column('id')], total_cache=TotalCache(60))
+    totals = []
+    for asking[0] in (1, 3):
+        async with Registered(db.async_session.bind) as session:
+            totals.append((await table.fetch(request('id'), session, cache_namespace='app')).recordsTotal)
     assert totals == [1, 3]
 
 

@@ -262,8 +262,14 @@ def _has_a_zone(kind: TypeEngine[object]) -> bool:
 
 
 def _as_told(kind: TypeEngine[object], dialect: Dialect) -> str:
-    """How a statement tells the database the type of a value: ``$1::DATE``."""
-    return str(bindparam('told', type_=kind).compile(dialect=dialect))
+    """How a statement tells the database the type of a value, ``$1::DATE``; the type's name where it tells none."""
+    written = str(bindparam('told', type_=kind).compile(dialect=dialect))
+    if '::' in written:
+        return written
+    try:
+        return kind.compile(dialect=dialect)
+    except CompileError:  # of no type that SQLAlchemy knows
+        return written
 
 
 def _refuse_names_sent_alike(compiled: Compiled) -> None:
