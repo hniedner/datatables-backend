@@ -178,7 +178,7 @@ def schema_map(bind: Engine | Connection | AsyncConnection, source: AsyncSource 
 def _maps(
     bind: Engine | Connection | AsyncConnection, source: AsyncSource | SyncSource
 ) -> tuple[Mapping[object, object], Mapping[object, object]]:
-    of_session = getattr(getattr(source, 'sync_session', source), 'execution_options', None)
+    of_session = getattr(_held_by(source), 'execution_options', None)
     return _map_of(synced_bind(bind).get_execution_options()), _map_of(of_session)
 
 
@@ -299,13 +299,23 @@ def _sends_each(source: object) -> bool:
     return sends_as_written(source, _PACKAGES) or only_adds_names(source, _PACKAGES, _ASKED)
 
 
+def _held_by(source: object) -> object:
+    """The session that an async one sends its statements through; a session itself, whatever the app set on it."""
+    return source if isinstance(source, Session) else getattr(source, 'sync_session', source)
+
+
+def _of_scoped(source: object) -> object:
+    """The session that a scoped one hands each statement to; None for any other."""
+    registry = None if isinstance(source, Session) else getattr(source, 'registry', None)
+    return registry() if callable(registry) else None
+
+
 def _session_changes(source: object) -> str | None:
     """What of the app's may change a statement on its way through the session, as one that adds the user's tenant to
     each, in words for the log; None for nothing. Each object from ``source`` to the session it stands for is asked."""
     if not _sends_each(source):
         return f'the class {type(source).__name__} of your own'
-    scoped = getattr(source, 'registry', None)
-    held = cast('object', scoped() if callable(scoped) else getattr(source, 'sync_session', source))
+    held = _of_scoped(source) or _held_by(source)
     if held is not source:
         return _session_changes(held)
     listens = getattr(getattr(source, 'dispatch', None), 'do_orm_execute', False)

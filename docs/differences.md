@@ -183,8 +183,8 @@ past 9999).
 - Oracle stores an empty string as NULL, so "empty" is NULL alone there. A number an Oracle `NUMBER` cannot hold is
   refused (`invalid_number`) where its driver would fail the query. python-oracledb writes an aware datetime's wall
   time in the session's zone, so an app writes UTC under a UTC session. An Oracle `INTEGER` is bounded as 32 bits,
-  as the declared type is everywhere, though Oracle's holds 38 digits: declare such a column `BigInteger` or
-  `Numeric(38, 0)` to search beyond. An Oracle `BLOB` takes no exact match and no order: declare it
+  as the declared type is on every database but SQLite, though Oracle's holds 38 digits: declare such a column
+  `BigInteger` or `Numeric(38, 0)` to search beyond. An Oracle `BLOB` takes no exact match and no order: declare it
   `searchable=False, orderable=False`. A `Text` column is a `CLOB` there, which takes no exact match, no order and no list:
   declare it `orderable=False`, without `options=True` ([the entries](databases.md)).
 - DuckDB has no async driver, so only `fetch_sync` runs on it. A number wider than DuckDB compares with a `Numeric`

@@ -1291,7 +1291,7 @@ unless an entry says otherwise.
 
 - **What you see:** Oracle has no binary integer: its `INTEGER` and `SMALLINT` are a `NUMBER(38)`, which its
   reflection gives SQLAlchemy's generic `INTEGER`. The library bounds a number by the declared SQLAlchemy type, alike
-  on every database (PRD-F25), so `= 3000000000` on such a column is `invalid_number` although a row may hold it.
+  on every database but SQLite (PRD-F25), so `= 3000000000` on such a column is `invalid_number` although a row may hold it.
 - **What to do:** declare the column `BigInteger` (64 bits) or `Numeric(38, 0)` in the table the app gives the
   library.
 - **How it is known:** READ in SQLAlchemy's Oracle reflection (`NUMBER` with no precision and scale 0 is `INTEGER`)

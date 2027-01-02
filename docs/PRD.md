@@ -3153,8 +3153,8 @@ decides. Each difference is stated here; every other answer is the same.
   - **Between:** Oracle and PostgreSQL, MySQL, MariaDB
   - **Requirement:** PRD-F25
 - On Oracle an `INTEGER` column, which Oracle's reflection gives SQLAlchemy's generic `INTEGER` though it is a
-  `NUMBER(38)`, is bounded as 32 bits, as the declared type is on every database: `= 3000000000` is `invalid_number`
-  although a row may hold it. Declaring the column `BigInteger` or `Numeric(38, 0)` lifts the bound.
+  `NUMBER(38)`, is bounded as 32 bits, as the declared type is on every database but SQLite, which holds 64 bits in
+  each: `= 3000000000` is `invalid_number` although a row may hold it. Declaring the column `BigInteger` or `Numeric(38, 0)` lifts the bound.
   - **Between:** Oracle and the other SQL databases
   - **Requirement:** PRD-F25
 - On Oracle a `BLOB` column takes no exact match and no search: Oracle compares no `BLOB` with `=` and casts none to

@@ -2064,6 +2064,17 @@ async def test_a_name_with_two_values_is_refused_and_two_names_are_answered(db: 
         assert ids(same) == [1]
 
 
+class OfTheApp(TypeDecorator[Any]):
+    """A type of the app's over ``kind``, which sends each value as that does."""
+
+    impl = String
+    cache_ok = True
+
+    def __init__(self, kind: TypeEngine[Any]) -> None:
+        super().__init__()
+        self.impl = kind
+
+
 @pytest.mark.parametrize(
     ('one', 'other', 'value', 'refused'),
     [
@@ -2073,6 +2084,12 @@ async def test_a_name_with_two_values_is_refused_and_two_names_are_answered(db: 
         (Integer(), BigInteger(), 2, False),
         (String(), Text(), 'Ann', False),
         (Numeric(10, 2), Numeric(12, 4), Decimal('1.5'), False),
+        (ARRAY(Date()), ARRAY(DateTime()), [datetime(2027, 1, 2, 15)], True),
+        (ARRAY(String()), ARRAY(Text()), ['Ann'], False),
+        # a type of the app's that the database is told of as of the plain one
+        (OfTheApp(DateTime(timezone=True)), DateTime(timezone=True), datetime(2027, 1, 2, 15, tzinfo=UTC), False),
+        (OfTheApp(Uuid()), Uuid(), UUID(int=1), False),
+        (OfTheApp(Date()), DateTime(), datetime(2027, 1, 2, 15), True),
     ],
     ids=str,
 )
@@ -3964,6 +3981,22 @@ class ListensToItself(WithMore):
         return self.other
 
 
+class HoldsAnother(WithMore):
+    """One that listens to its own statements, and holds another session by a name that the library reads."""
+
+    name = 'sync_session'
+
+    def __init__(self, *args: Any, **given: Any) -> None:
+        super().__init__(*args, **given)
+        mine, other = with_loader_criteria(Person, Person.id <= OfTenant.last), Session(*args, **given)
+
+        def limit(state: Any) -> None:
+            state.statement = state.statement.options(mine)
+
+        event.listen(self, 'do_orm_execute', limit)
+        setattr(self, self.name, other if self.name == 'sync_session' else lambda: other)
+
+
 class ConnectionOfTenant(Connection):
     """A connection of the app's that adds the user's rows itself."""
 
@@ -3992,6 +4025,8 @@ OWN_HANDLES: dict[str, Callable[[Engine], Any]] = {
     'of a scoped session': lambda engine: scoped_session(sessionmaker(engine, class_=OfTenant)),
     'a function in place of its execute': ReplacedLate,
     'one that listens and shows another': ListensToItself,
+    'one that listens and holds another': HoldsAnother,
+    'one that holds another as a scoped session does': type('Held', (HoldsAnother,), {'name': 'registry'}),
     'a mixin behind the session': type('App', (Session, LimitedLast), {}),
     'of a package named alike': type('Session', (OfTenant,), {'__module__': 'sqlalchemy_tenants.session'}),
     'a connection': ConnectionOfTenant,
@@ -5098,6 +5133,28 @@ def test_a_limit_by_the_usual_type_of_a_uuid_keeps_a_total_for_each_user(db: Dat
         scope = type_coerce(first, String) == bindparam('me', user, type_=kept if one_type else Guid())
         totals.append(table.fetch_sync(searched, db.session, scope=scope, cache_namespace='app').recordsTotal)
     assert (totals, store.puts) == ([1, 0, 1, 0], 2)
+
+
+class OnPostgres(TypeDecorator[str]):
+    """A type that one database alone knows, and that says so on any other."""
+
+    impl = String
+    cache_ok = True
+
+    @override
+    def load_dialect_impl(self, dialect: Any) -> Any:
+        if dialect.name != 'postgresql':
+            raise NotImplementedError(dialect.name)
+        return dialect.type_descriptor(postgresql.CITEXT())
+
+
+def test_a_type_for_another_database_fails_no_request_with_a_cache(db: Databases):
+    """PRD-C15: SQLAlchemy asks no variant of a type for another database than the one it reads. Catches the library
+    asking it, and the request failing by what it says."""
+    name = type_coerce(people.c.name, String().with_variant(OnPostgres(), 'postgresql'))
+    table = SQLTable(people, [Column('id')], total_cache=TotalCache(60))
+    shown = table.fetch_sync(request('id'), db.session, scope=name == 'Ann', cache_namespace='app')
+    assert ids(shown) == list(db.session.scalars(select(people.c.id).where(people.c.name == 'Ann')))
 
 
 class lower(FunctionElement[str]):  # noqa: N801  # the name of a function that asks nothing

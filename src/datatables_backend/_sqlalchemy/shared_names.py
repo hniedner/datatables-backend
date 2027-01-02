@@ -246,8 +246,24 @@ def _are_of_a_kind(one: TypeEngine[object], other: TypeEngine[object]) -> bool:
 def _is_read_as_one(one: TypeEngine[object], other: TypeEngine[object], dialect: Dialect) -> bool:
     """Whether the database reads a value of two types as one of them at both places: asyncpg gives one name one number,
     which PostgreSQL reads as the type of its first place."""
-    zones = {bool(getattr(each, 'timezone', False)) for each in (one, other)}
-    return dialect.driver == 'asyncpg' and not (len(zones) == 1 and _are_of_a_kind(one, other))
+    if dialect.driver != 'asyncpg' or _as_told(one, dialect) == _as_told(other, dialect):
+        return False
+    item, another = _item_of(one), _item_of(other)
+    return _has_a_zone(item) != _has_a_zone(another) or not _are_of_a_kind(item, another)
+
+
+def _item_of(kind: TypeEngine[object]) -> TypeEngine[object]:
+    """The type of an array's items; ``kind`` itself where it is none."""
+    return cast('TypeEngine[object]', getattr(kind, 'item_type', kind))
+
+
+def _has_a_zone(kind: TypeEngine[object]) -> bool:
+    return bool(getattr(kind, 'timezone', False))
+
+
+def _as_told(kind: TypeEngine[object], dialect: Dialect) -> str:
+    """How a statement tells the database the type of a value: ``$1::DATE``."""
+    return str(bindparam('told', type_=kind).compile(dialect=dialect))
 
 
 def _refuse_names_sent_alike(compiled: Compiled) -> None:

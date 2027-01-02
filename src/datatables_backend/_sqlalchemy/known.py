@@ -61,7 +61,10 @@ class _Writers:
         return self._seen[id(held)][1]
 
     def _writes(self, kind: TypeEngine[object]) -> bool:
-        return any(defines(each, _WRITERS) for each in chain((kind,), self._stood_for(kind)))
+        try:
+            return any(defines(each, _WRITERS) for each in chain((kind,), self._stood_for(kind)))
+        except Exception:  # a type for another database, which SQLAlchemy does not ask here
+            return True
 
     def _stood_for(self, kind: TypeEngine[object]) -> Iterator[TypeEngine[object]]:
         """What each type of the app's in ``kind`` stands for, with all that it stands for in turn."""
