@@ -72,8 +72,21 @@ def limit(connection, cursor, *_statement):
     cursor.connection.set_progress_handler(lambda: time.monotonic() > end, 10_000)
 ```
 
-On an async engine write `create_async_engine` in the same place for PostgreSQL (psycopg), MySQL and MariaDB. For Oracle listen on `engine.sync_engine` and set `connection.driver_connection.call_timeout`. aioodbc (SQL Server) and
-aiosqlite offer no such setting: use a sync engine and `fetch_sync` for such a route. DuckDB has none either.
+On an async engine write `create_async_engine` in the same place for PostgreSQL (psycopg), MySQL and MariaDB. For Oracle listen on `engine.sync_engine` and set `connection.driver_connection.call_timeout`. On aiosqlite
+listen on `engine.sync_engine` too, and set the same handler through SQLAlchemy's `await_only`:
+
+```python
+from sqlalchemy.util import await_only
+
+
+@event.listens_for(engine.sync_engine, 'before_cursor_execute')
+def limit_async(connection, cursor, *_statement):
+    end = time.monotonic() + 5  # seconds
+    sqlite = connection.connection.driver_connection
+    await_only(sqlite.set_progress_handler(lambda: time.monotonic() > end, 10_000))
+```
+
+aioodbc (SQL Server) offers no such setting: use a sync engine and `fetch_sync` for such a route. DuckDB has none either.
 
 - **Django** takes the same settings in `DATABASES`: `'OPTIONS': {'options': '-c statement_timeout=5000'}` on PostgreSQL, and `'OPTIONS': {'init_command': 'SET SESSION max_execution_time = 5000'}` on MySQL.
 - **MongoDB:** `MongoClient('mongodb://db.example.org/?timeoutMS=5000')`.
@@ -153,9 +166,9 @@ users = SQLTable(users_table, columns, total_cache=cache)
   and the query; on MongoDB the database's and the collection's names and the query. A source the table recognises
   as neither a session nor a connection reads and keeps nothing in a cache.
 - **What is counted on each request, whatever the `cache_namespace`.** The library keeps nothing where two users' statements may be the same and their answers not, and logs the WARNING `datatables_cache_unused` once, with the table and what decided it:
-  - a session, a connection, an engine, its pool, a PyMongo database or a search client (or its transport) of any class of your own, around the driver's object or made from it, whatever it does (of an `AsyncEngine`, the engine in it is asked). Pass the driver's own object to keep the cache. SQLAlchemy's sessions, also of a `sessionmaker()` or a `scoped_session()`, those of SQLModel and Flask-SQLAlchemy, and an engine that OpenTelemetry or Sentry traces keep it;
+  - a session, a connection, an engine, its pool, a PyMongo database or a search client (or its transport) of any class of your own, around the driver's object or made from it, whatever it does (of an `AsyncEngine`, the engine in it is asked). Pass the driver's own object to keep the cache. SQLAlchemy's sessions, also of a `sessionmaker()` or a `scoped_session()`, those of SQLModel and Flask-SQLAlchemy, a session class of your own that only adds attributes and methods and overrides none but `__init__`, and an engine that OpenTelemetry or Sentry traces keep it;
   - a session with a `do_orm_execute` listener, an engine with a `before_execute` one, a Django connection with an `execute_wrapper` or a method replaced on it;
-  - in a limit: SQL text, a construct of your own, a `bindparam(callable_=...)`, a function or an operator that the library does not know to answer everybody alike. Write the limit with the user's value to keep the cache, `docs.c.tenant == user.tenant`;
+  - in a limit: SQL text, a construct of your own, a `bindparam(callable_=...)`, a function or an operator that the library does not know to answer everybody alike. Write the limit with the user's value to keep the cache, `docs.c.tenant == user.tenant`. With the ORM write `Doc.owner_id == user.id` and not `Doc.owner == user`: both show the same rows, and SQLAlchemy asks a function for the value of the second, so its count is read on every request;
   - SQL that calls such a function or operator anywhere, names a variable of the session (`current_user`, `current_setting('app.tenant')`) or a table that the library knows as the database's own, or holds anything but words, numbers, quoted texts and names (with a space before the quote), brackets, commas, points and the known operators, as a comment, a backslash, a dollar quote or `E'...'`. In a QuerySet, SQL text without these keeps its cache;
   - a MongoDB limit that names `$$USER_ROLES`;
   - an option list alone: of a column whose type is a class of yours that changes a value as it is read (`process_result_value`), or of a MongoDB database with a `TypeDecoder` or a `document_class` of your own.
@@ -320,7 +333,7 @@ params = parse_request(request_json, max_length=200)
 ```
 
 All rows (`length` -1) are what DataTables asks for whenever paging is off (`paging: false`) and for an "All" entry of
-`lengthMenu`. `fetch` answers them with every row from `start` when at most `max_length` match, and otherwise with
+`lengthMenu`. `fetch` answers them with every row from `start` when at most `max_length` remain from there, and otherwise with
 `page_out_of_range` and the real counts, whose `error` tells the user to narrow the search. The rows are never cut
 short: with paging off, the user could not reach the rows past a cut. The counts run before the page for such a
 request, on SQL as on OpenSearch, so a refusal runs no page query. If your table is refused this way, turn paging on,
@@ -627,7 +640,7 @@ mapped by itself has the whole value in `owner.keyword`. `None` is the way to pa
 
 - SQL text, an operator or a construct of your own with an `OR` beside another condition, as in `and_(text('a OR b'), c)`, which the database reads as `a OR (b AND c)`: write `text('(a OR b)')`. An `OR` in a `CASE` counts too, and any behind a quote or a comment that databases read in different ways (a backslash, `$$`, `#`). It does not find one in a construct that can only be written inside a statement, or one that a listener of your session adds.
 - In a `MongoTable`, an `$expr` that is always true: an object (`{'$expr': {'owner': 7}}`) or a list (`$setIntersection`, `$filter`), which MongoDB takes for true also when it is empty. It refuses an object (`$mergeObjects`, `$arrayToObject`), `$allElementsTrue` of a list written out whose every value is true, also an empty one, a `$not` of `False` and a `$jsonSchema` without a rule too. It cannot tell of a field: `{'$expr': '$teams'}` is true for every document that has the list, and `{'$allElementsTrue': ['$approvals']}` for one whose list is empty. Compare: `{'$gt': [{'$size': ...}, 0]}`.
-- One name for two values, in the limits, the source, a child table or a full-text pair: SQLAlchemy sends the last value for both. Give each a name of its own, or write the value itself, `docs.c.owner == user.id`. So is one name for two values that are equal to Python alone, as `1` and `True` or one moment in two time zones: both must be of one type and written alike, so a UUID that asyncpg read from the database is another than Python's `uuid.UUID` too. So is one name compared with columns of two types where the two send its value in two forms. That is not seen everywhere: through PostgreSQL's drivers one name beside a `Date` and a `DateTime`, or an `Integer` and a `Numeric`, passes, and the database reads the value as one of the two at both places, so rows that a limit hides may be shown. Give each a name of its own there too. A name without a value is refused too. Give no name that ends in `_1` or another number: SQLAlchemy makes such names. Before 2.0.56 and before 2.1.6 it also gives the values of a list of `team` the names of those of a column `team_1`: use a later one.
+- One name for two values, in the limits, the source, a child table or a full-text pair: SQLAlchemy sends the last value for both. Give each a name of its own, or write the value itself, `docs.c.owner == user.id`. So is one name for two values that are equal to Python alone, as `1` and `True` or one moment in two time zones: both must be of one type and written alike, so a UUID that asyncpg read from the database is another than Python's `uuid.UUID` too. So is one name compared with columns of two types where the two send its value in two forms. Through asyncpg one name beside a `Date` and a `DateTime`, an `Integer` and a `Numeric`, a time with a zone and one without, or a typed value and a `.params()` of a `text()`, which has no type, is refused whatever the value, since PostgreSQL would read it as one of the two at both places and show rows that a limit hides. psycopg does the same with a value given as text, and there nobody is told: give a `Date` and a `DateTime` Python's `date` and `datetime`, not `'2027-01-02 15:00'`, or a name each. A name without a value is refused too. Give no name that ends in `_1` or another number: SQLAlchemy makes such names. Before 2.0.56 and before 2.1.6 it also gives the values of a list of `team` the names of those of a column `team_1`: use a later one.
 - A value where a condition should be, as `scope=docs.c.tenant`.
 - SQL text that closes a parenthesis it does not open.
 - A subquery of one limit over a table that the other limit joins to the source: read an alias of the table there.
@@ -2520,6 +2533,11 @@ async def users_table_route(params: DataTablesParams, session: SessionDep) -> di
 The answer is HTTP 200 with `errorCode` `query_failed` and the text "The table query failed.", which names nothing of
 the request; pass a text of yours as `message` (RUN 2026-11-29 with FastAPI's test client, on a table whose `fetch`
 raised). `USER_ERROR_CODES` tells the two apart where you read answers.
+
+One stored value that its column's type cannot read fails every page that holds its row, as it does with SQLAlchemy
+alone: a name that an `Enum` no longer has, or on SQLite an empty text or `3/5/2024` in a `Date` column, as an import
+leaves it. Python's error names neither the row nor always the column. [How to show such a table all the
+same](databases.md#one-stored-value-that-its-type-cannot-read-fails-the-page).
 
 ## A table called from your own code
 

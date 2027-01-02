@@ -887,8 +887,11 @@ def _joins(query: DjangoQuery) -> bool:
 
 
 def _repeating_join(query: DjangoQuery) -> bool:
-    """Whether ``query`` joins over a many-valued relation, or tables of its own (``extra()``)."""
-    return bool(query.extra_tables) or any(_repeats(join) for join in query.alias_map.values())
+    """Whether ``query`` joins over a many-valued relation, or tables of its own (``extra()``). A join that nothing
+    refers to is not written: Django leaves one behind for the order once it has run the QuerySet, and the table drops
+    the QuerySet's order."""
+    joins = (join for alias, join in query.alias_map.items() if query.alias_refcount[alias])
+    return bool(query.extra_tables) or any(map(_repeats, joins))
 
 
 def annotations_group(model: type[Model], annotations: Mapping[str, Expression]) -> bool:

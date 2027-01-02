@@ -45,7 +45,7 @@ other checks, the tests on real servers with what they own there, and the oldest
 ## Tests on real servers
 
 CI runs these tests; here they need the servers: `uv sync --group containers`, then
-`uv run pytest tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_sql_vector.py
+`uv run pytest tests/test_sql.py tests/test_sql_paging.py tests/test_sql_ranked.py tests/test_sql_whole_numbers.py tests/test_sql_search.py tests/test_sql_vector.py
 tests/test_limits_sql.py tests/test_limits_ledger.py tests/test_cache_namespace.py tests/test_types_of_the_app.py tests/test_shown_values.py
 tests/test_reference_properties.py`
 with `DTB_SQL_URL` and `DTB_SQL_ASYNC_URL` naming a database called `dtb`, `dtb_test` or `dtb_test_...` (e.g. `postgresql+psycopg://...` and

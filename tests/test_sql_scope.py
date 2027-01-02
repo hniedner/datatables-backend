@@ -38,6 +38,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import sqlalchemy
+from sqlalchemy import CHAR
 from sqlalchemy import JSON
 from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
@@ -58,6 +59,7 @@ from sqlalchemy import Numeric
 from sqlalchemy import Select
 from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy import Text
 from sqlalchemy import Uuid
 from sqlalchemy import and_
 from sqlalchemy import any_
@@ -84,6 +86,7 @@ from sqlalchemy import values
 from sqlalchemy.dialects import mysql
 from sqlalchemy.dialects import oracle
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects import sqlite
 from sqlalchemy.dialects.postgresql import asyncpg
 from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import make_url
@@ -112,6 +115,7 @@ from sqlalchemy.sql.visitors import InternalTraversal
 from sqlalchemy.types import ARRAY
 from sqlalchemy.types import NullType
 from sqlalchemy.types import TypeDecorator
+from sqlalchemy.types import TypeEngine
 from sqlalchemy.types import UserDefinedType
 from sqlalchemy.util import immutabledict
 
@@ -130,6 +134,7 @@ from datatables_backend._sqlalchemy.compiled import COMPILED
 from datatables_backend._sqlalchemy.joined_limits import grouped
 from datatables_backend._sqlalchemy.known import unknown_part
 from datatables_backend._sqlalchemy.session import asks_the_session
+from datatables_backend._sqlalchemy.shared_names import refuse_shared_names
 from datatables_backend.sqlalchemy import ChildText
 from datatables_backend.sqlalchemy import ChildVectors
 from datatables_backend.sqlalchemy import SQLTable
@@ -2059,6 +2064,76 @@ async def test_a_name_with_two_values_is_refused_and_two_names_are_answered(db: 
         assert ids(same) == [1]
 
 
+class Untold(UserDefinedType[Any]):
+    """A type of the app's by its name alone, which SQLAlchemy writes beside no value."""
+
+    cache_ok = True
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def get_col_spec(self, **_how: Any) -> str:
+        return self.name
+
+
+class Nameless(UserDefinedType[Any]):
+    """A type of an app that only reads tables, and creates none."""
+
+    cache_ok = True
+
+
+class OfTheApp(TypeDecorator[Any]):
+    """A type of the app's over ``kind``, which sends each value as that does."""
+
+    impl = String
+    cache_ok = True
+
+    def __init__(self, kind: TypeEngine[Any]) -> None:
+        super().__init__()
+        self.impl = kind
+
+
+@pytest.mark.parametrize(
+    ('one', 'other', 'value', 'refused'),
+    [
+        (Date(), DateTime(), datetime(2027, 1, 2, 15), True),
+        (Integer(), Numeric(10, 2), Decimal('1.5'), True),
+        (DateTime(), DateTime(timezone=True), datetime(2027, 1, 2, 15), True),
+        (Integer(), BigInteger(), 2, False),
+        (String(), Text(), 'Ann', False),
+        (Numeric(10, 2), Numeric(12, 4), Decimal('1.5'), False),
+        (ARRAY(Date()), ARRAY(DateTime()), [datetime(2027, 1, 2, 15)], True),
+        (ARRAY(String()), ARRAY(Text()), ['Ann'], False),
+        # a type of the app's that the database is told of as of the plain one
+        (OfTheApp(DateTime(timezone=True)), DateTime(timezone=True), datetime(2027, 1, 2, 15, tzinfo=UTC), False),
+        (OfTheApp(Uuid()), Uuid(), UUID(int=1), False),
+        (OfTheApp(Boolean()), Boolean(), True, False),
+        # by one that has no name for a `CREATE TABLE`, which SQLAlchemy asks in no SELECT
+        (Nameless(), Nameless(), 'Ann', False),
+        (OfTheApp(Nameless()), Nameless(), 'Ann', False),
+        (OfTheApp(Date()), DateTime(), datetime(2027, 1, 2, 15), True),
+        # two that the database is told nothing of
+        (Untold('DATE'), type('Other', (Untold,), {})('TIMESTAMP'), datetime(2027, 1, 2, 15), True),
+    ],
+    ids=str,
+)
+def test_one_name_for_columns_of_two_types_is_refused_for_asyncpg_alone(
+    one: Any, other: Any, value: Any, refused: bool
+):
+    """PRD-F31: asyncpg gives the values of one name one number, which PostgreSQL reads as the type of its first place,
+    so a limit by the other type shows rows that it hides. Catches it sent, and it refused through a driver that
+    answers rightly."""
+    limits = [
+        column('a', one) >= bindparam('now', value, type_=one),
+        column('b', other) >= bindparam('now', value, type_=other),
+    ]
+    for order in (limits, limits[::-1]):
+        statement = select(literal(1)).where(*order)
+        _ = refuse_shared_names(statement, make_url('postgresql+psycopg2://').get_dialect()())
+        with pytest.raises(SchemaError, match='columns of two types') if refused else nullcontext():
+            _ = refuse_shared_names(statement, asyncpg.dialect())
+
+
 def test_a_callable_under_one_name_beside_columns_of_two_types_is_refused(db: Databases):
     """PRD-F31: SQLAlchemy asks it once and sends the answer as one of the two types writes it. It is not asked before, so
     the types alone decide. Catches it passed, and one beside two columns of a type refused."""
@@ -3893,6 +3968,66 @@ class OfTenant(Session):
         return super().execute(statement.options(with_loader_criteria(Person, Person.id <= self.last)), *args, **given)
 
 
+class WithMore(Session):
+    """A session of the app's that only has a method more."""
+
+    def __init__(self, *args: Any, **given: Any) -> None:
+        super().__init__(*args, **given)
+        self.user = 1
+
+    def owned(self) -> Any:
+        return Person.id == self.user
+
+
+class ReplacedLate(WithMore):
+    """One that puts a function in place of its ``execute()`` as it is made."""
+
+    def __init__(self, *args: Any, **given: Any) -> None:
+        super().__init__(*args, **given)
+        mine, send = with_loader_criteria(Person, Person.id <= OfTenant.last), self.execute
+        self.__dict__['execute'] = lambda statement, *args, **given: send(statement.options(mine), *args, **given)
+
+
+class ListensToItself(WithMore):
+    """One that shows the library another session in its place, and listens to its own statements."""
+
+    def __init__(self, *args: Any, **given: Any) -> None:
+        super().__init__(*args, **given)
+        mine, self.other = with_loader_criteria(Person, Person.id <= OfTenant.last), Session(*args, **given)
+
+        def limit(state: Any) -> None:
+            state.statement = state.statement.options(mine)
+
+        event.listen(self, 'do_orm_execute', limit)
+
+    @property
+    def sync_session(self) -> Session:
+        return self.other
+
+
+class HoldsAnother(WithMore):
+    """One that listens to its own statements, and holds another session by a name that the library reads."""
+
+    name = 'sync_session'
+
+    def __init__(self, *args: Any, **given: Any) -> None:
+        super().__init__(*args, **given)
+        mine, other = with_loader_criteria(Person, Person.id <= OfTenant.last), Session(*args, **given)
+
+        def limit(state: Any) -> None:
+            state.statement = state.statement.options(mine)
+
+        event.listen(self, 'do_orm_execute', limit)
+        setattr(self, self.name, other if self.name == 'sync_session' else lambda: other)
+
+
+class Counted(OfTenant):
+    """One of the user's that tells how many objects are new in it, and so is false to Python where none is."""
+
+    def __len__(self) -> int:
+        return len(self.new)
+
+
 class ConnectionOfTenant(Connection):
     """A connection of the app's that adds the user's rows itself."""
 
@@ -3919,6 +4054,11 @@ OWN_HANDLES: dict[str, Callable[[Engine], Any]] = {
     'a session': OfTenant,
     'of a sessionmaker': lambda engine: sessionmaker(engine, class_=OfTenant)(),
     'of a scoped session': lambda engine: scoped_session(sessionmaker(engine, class_=OfTenant)),
+    'of a scoped session, false to Python': lambda engine: scoped_session(sessionmaker(engine, class_=Counted)),
+    'a function in place of its execute': ReplacedLate,
+    'one that listens and shows another': ListensToItself,
+    'one that listens and holds another': HoldsAnother,
+    'one that holds another as a scoped session does': type('Held', (HoldsAnother,), {'name': 'registry'}),
     'a mixin behind the session': type('App', (Session, LimitedLast), {}),
     'of a package named alike': type('Session', (OfTenant,), {'__module__': 'sqlalchemy_tenants.session'}),
     'a connection': ConnectionOfTenant,
@@ -3969,7 +4109,7 @@ def test_no_secret_of_a_url_is_in_a_key_or_a_log_line(tmp_path: Path, caplog: py
     its digest is of, by which a guess at it can be tried."""
 
     class Mine(Session):
-        pass
+        commit = Session.commit
 
     caplog.set_level('DEBUG')
     store, table = Store(), 'numbered'
@@ -4225,9 +4365,19 @@ def test_a_filter_that_a_callable_gives_is_told_to_have_no_cache(
         lambda engine: scoped_session(sessionmaker(engine)),
         type('Session', (Session,), {'__module__': 'sqlmodel.orm.session', 'execute': Session.execute}),
         type('Session', (Session,), {'__module__': 'flask_sqlalchemy.session', 'execute': Session.execute}),
+        WithMore,
+        lambda engine: sessionmaker(engine, class_=WithMore)(),
         lambda engine: engine.connect(),
     ],
-    ids=['of-a-sessionmaker', 'of-a-scoped-session', 'of-sqlmodel', 'of-flask-sqlalchemy', 'a-connection'],
+    ids=[
+        'of-a-sessionmaker',
+        'of-a-scoped-session',
+        'of-sqlmodel',
+        'of-flask-sqlalchemy',
+        'of-a-class-that-adds-a-method',
+        'of-a-sessionmaker-of-it',
+        'a-connection',
+    ],
 )
 def test_a_handle_whose_classes_are_known_keeps_its_cache(db: Databases, handle: Callable[[Engine], Any]):
     """PRD-C15: catches the cache unused for the handles that apps have, as SQLAlchemy makes a class for each maker."""
@@ -4238,6 +4388,29 @@ def test_a_handle_whose_classes_are_known_keeps_its_cache(db: Databases, handle:
         table.fetch_sync(request('id', column_search={'id': {'value': '1'}}), opened, cache_namespace='app')
         opened.close()
     assert store.puts == 1
+
+
+def test_a_session_whose_engine_is_a_property_of_the_apps_shares_no_total(db: Databases):
+    """PRD-C15: SQLAlchemy sets and reads `bind` on the session itself, so no class of its has the name. Catches such a
+    class taken for one that only has a name more, though each statement may go to another engine."""
+
+    class Picks(Session):
+        picked: Any = None
+
+        @property
+        def bind(self) -> Any:
+            return self.picked
+
+        @bind.setter
+        def bind(self, engine: Any) -> None:  # pyright: ignore[reportIncompatibleVariableOverride]  # as an app may
+            self.picked = engine
+
+    store = Store()
+    table = SQLTable(people, [Column('id')], total_cache=store)
+    searched = request('id', column_search={'id': {'value': '1'}})
+    with Picks(db.session.connection().engine) as session:
+        assert table.fetch_sync(searched, session, cache_namespace='app').recordsTotal == len(EVERY)
+    assert store.puts == 0
 
 
 def test_a_session_with_a_method_of_the_apps_on_it_shares_no_total(db: Databases, monkeypatch: pytest.MonkeyPatch):
@@ -4269,6 +4442,29 @@ async def test_an_async_session_inside_a_class_of_the_apps_shares_no_cache_entry
         totals.append(
             (await table.fetch(request('id'), typing_cast('Any', Around()), cache_namespace='app')).recordsTotal
         )
+    assert totals == [1, 3]
+
+
+async def test_an_async_session_that_names_another_registry_shares_no_cache_entry(db: Databases):
+    """PRD-C15: only a scoped session keeps its session in `registry`. Catches what a class of the app's calls so asked in
+    its place, and the listener that adds the user's rows not seen."""
+    asking, other = [1], Session()
+
+    class Registered(AsyncSession):
+        def __init__(self, *args: Any, **given: Any) -> None:
+            super().__init__(*args, **given)
+            self.registry = lambda: other
+            event.listen(self.sync_session, 'do_orm_execute', self.limit)
+
+        @staticmethod
+        def limit(state: Any) -> None:
+            state.statement = state.statement.options(with_loader_criteria(Person, Person.id <= asking[0]))
+
+    table = SQLTable(select(Person).subquery(), [Column('id')], total_cache=TotalCache(60))
+    totals = []
+    for asking[0] in (1, 3):
+        async with Registered(db.async_session.bind) as session:
+            totals.append((await table.fetch(request('id'), session, cache_namespace='app')).recordsTotal)
     assert totals == [1, 3]
 
 
@@ -4814,9 +5010,13 @@ class StandsFor(TypeDecorator[str]):
     impl = String
     cache_ok = True
 
+    def __init__(self, other: type[TypeEngine[Any]] = Masked) -> None:
+        super().__init__()
+        self.other = other
+
     @override
     def load_dialect_impl(self, dialect: Any) -> Any:
-        return Masked()
+        return self.other()
 
 
 class Wrapping(TypeDecorator[str]):
@@ -4957,7 +5157,59 @@ def test_a_stored_total_that_is_no_count_is_counted_again(db: Databases, stored:
 def test_a_common_limit_that_answers_everybody_alike_keeps_its_cache(limit: Any):
     """PRD-C15: catches a total counted again on each request without a reason, where 2.7.0 kept it. Not through the
     public API: PostgreSQL alone runs them."""
-    assert unknown_part((limit,), frozenset()) is None
+    assert unknown_part((limit,), frozenset(), sqlite.dialect()) is None
+
+
+class Guid(TypeDecorator[UUID]):
+    """A type for a UUID on any database, as SQLAlchemy's documentation writes it."""
+
+    impl = CHAR
+    cache_ok = True
+
+    @override
+    def load_dialect_impl(self, dialect: Any) -> Any:
+        return dialect.type_descriptor(postgresql.UUID() if dialect.name == 'postgresql' else CHAR(32))
+
+    @override
+    def process_bind_param(self, value: UUID | None, dialect: Any) -> Any:
+        return None if value is None else value.hex
+
+
+@pytest.mark.parametrize('one_type', [True, False], ids=['of the column', 'made for each limit'])
+def test_a_limit_by_the_usual_type_of_a_uuid_keeps_a_total_for_each_user(db: Databases, one_type: bool):
+    """PRD-C15: catches the cache lost to every app whose keys are of such a type, and one user's total shown to another."""
+    store, kept = Store(), Guid()
+    table = SQLTable(people, [Column('id')], total_cache=store)
+    users = UUID(int=1), UUID(int=2)
+    first = func.replace(people.c.id, '1', '1'.zfill(32))  # of the first person only, as a UUID is stored
+    searched = request('id', column_search={'id': {'value': '1'}})
+    totals = []
+    for user in (*users, *users):
+        scope = type_coerce(first, String) == bindparam('me', user, type_=kept if one_type else Guid())
+        totals.append(table.fetch_sync(searched, db.session, scope=scope, cache_namespace='app').recordsTotal)
+    assert (totals, store.puts) == ([1, 0, 1, 0], 2)
+
+
+class OnPostgres(TypeDecorator[str]):
+    """A type that one database alone knows, and that says so on any other."""
+
+    impl = String
+    cache_ok = True
+
+    @override
+    def load_dialect_impl(self, dialect: Any) -> Any:
+        if dialect.name != 'postgresql':
+            raise NotImplementedError(dialect.name)
+        return dialect.type_descriptor(postgresql.CITEXT())
+
+
+def test_a_type_for_another_database_fails_no_request_with_a_cache(db: Databases):
+    """PRD-C15: SQLAlchemy asks no variant of a type for another database than the one it reads. Catches the library
+    asking it, and the request failing by what it says."""
+    name = type_coerce(people.c.name, String().with_variant(OnPostgres(), 'postgresql'))
+    table = SQLTable(people, [Column('id')], total_cache=TotalCache(60))
+    shown = table.fetch_sync(request('id'), db.session, scope=name == 'Ann', cache_namespace='app')
+    assert ids(shown) == list(db.session.scalars(select(people.c.id).where(people.c.name == 'Ann')))
 
 
 class lower(FunctionElement[str]):  # noqa: N801  # the name of a function that asks nothing
@@ -4974,7 +5226,8 @@ ASKING: dict[str, tuple[Any, str]] = {
     'a known name of the apps own': (people.c.name == lower(), 'the function lower'),
     'a type that writes a value': (people.c.name == literal('a', type('Writes', (String,), {'bind_expression': None})()), 'the type Writes'),
     'a type that writes a column': (column('a', type('Reads', (String,), {'column_expression': None})()) == 'a', 'the type Reads'),
-    'a type that stands for another': (people.c.name == literal('a', StandsFor()), 'the type StandsFor'),
+    'a type that stands for one that writes': (people.c.name == literal('a', StandsFor(type('Writes', (String,), {'bind_expression': None}))), 'the type StandsFor'),
+    'such a type in a list': (people.c.name == literal('a', ARRAY(StandsFor(type('Writes', (String,), {'bind_expression': None})))), 'the type ARRAY'),
     'an unknown operator': (people.c.name.op('ASKS')('a'), 'the operator ASKS'),
     'a construct': (Hidden(people.c.id > 0), 'a limit with a Hidden'),
 }  # fmt: skip
@@ -4984,7 +5237,7 @@ ASKING: dict[str, tuple[Any, str]] = {
 def test_a_limit_that_may_ask_who_the_user_is_is_told_by_its_parts(limit: Any, told: str):
     """PRD-C15: each part of a limit that no list of the library's knows. Catches one passed, which only the reading of
     the SQL would then find, if it shows there. Not through the public API: these do not run on SQLite."""
-    assert told in (unknown_part((people.c.id > 0, limit), frozenset()) or '')
+    assert told in (unknown_part((people.c.id > 0, limit), frozenset(), sqlite.dialect()) or '')
 
 
 @pytest.mark.parametrize(

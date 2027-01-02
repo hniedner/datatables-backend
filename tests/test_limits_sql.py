@@ -1433,6 +1433,35 @@ async def test_asyncpg_reads_a_limit_by_the_last_day_itself_as_infinity(async_se
     assert _ids(response) == list(alone) == [*PAST, *LASTING]
 
 
+#: Two limits that give one value to columns of two types, each by a name; PostgreSQL reads a value that asyncpg numbers
+#: as the type of its first place, and so the other limit by the day alone, by the whole number or by another time
+TWO_TYPES: dict[str, Callable[[Any, Any], tuple[Any, Any]]] = {
+    'a day and a time': lambda one, other: (
+        one <= bindparam('now', datetime(2024, 3, 3, 15), type_=Date()),
+        other >= bindparam('now', datetime(2024, 3, 3, 15), type_=DateTime()),
+    ),
+    'a time and one with a zone': lambda one, other: (
+        one <= bindparam('now', datetime(2024, 3, 3, 15), type_=DateTime()),
+        other >= bindparam('now', datetime(2024, 3, 3, 15), type_=DateTime(timezone=True)),
+    ),
+}
+
+
+@pytest.mark.parametrize('kind', TWO_TYPES)
+async def test_one_name_for_columns_of_two_types_is_refused_where_asyncpg_sends_one_number(
+    async_session: AsyncSession, kind: str
+):
+    """PRD-F31: catches rows that one of two limits hides, shown through asyncpg since the value of their one name is
+    read as the other column's type."""
+    stamps = await async_session.run_sync(partial(_open_ended, last='9999-12-31'))
+    if async_session.get_bind().dialect.driver != 'asyncpg':
+        pytest.skip('only asyncpg gives the values of one name one number')
+    base, scope = TWO_TYPES[kind](stamps.c.until, cast(stamps.c.until, DateTime))
+    table = SQLTable(stamps, [Column('id')], base_filter=base)
+    with pytest.raises(SchemaError, match='compared with columns of two types'):
+        await table.fetch(request('id'), async_session, scope=scope)
+
+
 class OwnDay(date):
     """A day of the app's, which Python cannot hash."""
 

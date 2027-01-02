@@ -3,6 +3,7 @@ statements, and what a cache key reads of the connection (PRD-C15, PRD-C17, PRD-
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
 import logging
@@ -24,6 +25,7 @@ from ..cache import cache_identity
 from ..cache import cache_key
 from ..cache import named_data
 from ..cache import note_uncached
+from ..cache import only_adds_names
 from ..cache import sends_as_written
 from .compiled import COMPILED
 from .compiled import asks_a_function
@@ -64,6 +66,10 @@ _OWN_CACHE: Mapping[str, object] = {'compiled_cache': COMPILED}
 ANEW: Mapping[str, object] = {'compiled_cache': None}
 
 
+def _nothing_unknown(_dialect: Dialect) -> None:
+    return None
+
+
 class SyncSQL(SyncWaits):
     """``fetch_sync``'s handle in the one flow: each statement runs at once. On a session, a statement that names no
     table of the app's (the catalogue, the settings: ``beside``) runs with a select of ``table``, the table's source,
@@ -76,8 +82,9 @@ class SyncSQL(SyncWaits):
         self.table: FromClause = table
         #: The app's name for the data source, which a cache key holds in place of the engine's pool (PRD-C15)
         self.namespace: str | None = namespace
-        #: What of the request's limits may ask who the user is (``unknown_part``), so that nothing is kept
-        self.unknown: str | None = None
+        #: What of the request's limits may ask who the user is on a database (``unknown_part``), so that nothing is
+        #: kept; asked only where there is a cache
+        self.unknown: Callable[[Dialect], str | None] = _nothing_unknown
         #: Its database's (``connected``)
         self.dialect: Dialect
 
@@ -111,7 +118,7 @@ class AsyncSQL(AsyncWaits):
         #: As ``SyncSQL.namespace``
         self.namespace: str | None = namespace
         #: As ``SyncSQL.unknown``
-        self.unknown: str | None = None
+        self.unknown: Callable[[Dialect], str | None] = _nothing_unknown
         #: As ``SyncSQL.dialect``
         self.dialect: Dialect
 
@@ -171,7 +178,7 @@ def schema_map(bind: Engine | Connection | AsyncConnection, source: AsyncSource 
 def _maps(
     bind: Engine | Connection | AsyncConnection, source: AsyncSource | SyncSource
 ) -> tuple[Mapping[object, object], Mapping[object, object]]:
-    of_session = getattr(getattr(source, 'sync_session', source), 'execution_options', None)
+    of_session = getattr(_synced(source), 'execution_options', None)
     return _map_of(synced_bind(bind).get_execution_options()), _map_of(of_session)
 
 
@@ -283,13 +290,38 @@ _PACKAGES = frozenset(('sqlalchemy', 'sqlmodel', 'flask_sqlalchemy'))
 UNKEPT = 'datatables_unkept'
 
 
+#: What the library asks of a handle to find the session or the connection behind it
+_ASKED = frozenset(('registry', 'sync_session', 'sync_connection', 'sync_engine', 'engine', 'get_bind', 'dispatch'))
+
+
+def _sends_each(source: object) -> bool:
+    """Whether ``source`` hands on each statement as it is, also as a class of the app's that only has methods more."""
+    return sends_as_written(source, _PACKAGES) or only_adds_names(source, _PACKAGES, _ASKED)
+
+
+#: Where SQLAlchemy's scoped sessions are written, which alone keep a session for each thread or task in ``registry``
+_SCOPED = frozenset(('sqlalchemy.orm.scoping', 'sqlalchemy.ext.asyncio.scoping'))
+
+
+def _held_by(source: object) -> object:
+    """The session that a scoped or an async one sends its statements through; a session itself, whatever names the app
+    set on it."""
+    if any(each.__module__ in _SCOPED for each in type(source).__mro__):
+        return cast('Callable[[], object]', getattr(source, 'registry', None))()
+    return _synced(source)
+
+
+def _synced(source: object) -> object:
+    """The session of an async one; any other source itself."""
+    return source if isinstance(source, Session) else getattr(source, 'sync_session', source)
+
+
 def _session_changes(source: object) -> str | None:
     """What of the app's may change a statement on its way through the session, as one that adds the user's tenant to
     each, in words for the log; None for nothing. Each object from ``source`` to the session it stands for is asked."""
-    if not sends_as_written(source, _PACKAGES):
+    if not _sends_each(source):
         return f'the class {type(source).__name__} of your own'
-    scoped = getattr(source, 'registry', None)
-    held = cast('object', scoped() if callable(scoped) else getattr(source, 'sync_session', source))
+    held = _held_by(source)
     if held is not source:
         return _session_changes(held)
     listens = getattr(getattr(source, 'dispatch', None), 'do_orm_execute', False)
@@ -334,7 +366,8 @@ async def statements_key(waits: Waits, statement: _Counted, *others: _Counted, f
 
 def _changes(waits: Waits, running: Engine | Connection | AsyncConnection) -> bool:
     """Whether what the statements go through, or a limit in them, may answer by who asks."""
-    unknown = _session_changes(waits.source) or waits.unknown or _engine_changes(running)
+    dialect = synced_bind(running).dialect
+    unknown = _session_changes(waits.source) or waits.unknown(dialect) or _engine_changes(running)
     if unknown is not None:
         note_uncached(called(waits.table), unknown)
     return unknown is not None

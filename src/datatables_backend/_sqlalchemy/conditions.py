@@ -22,6 +22,7 @@ from typing import override
 import unicodedata
 import uuid
 
+from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
 from sqlalchemy import Date
 from sqlalchemy import DateTime
@@ -92,6 +93,7 @@ from .shown import shown_as_empty
 from .shown import shown_condition
 from .shown import values_for
 from .stored import Expr
+from .stored import held_range
 from .stored import integer_range
 from .stored import is_integer
 from .stored import python_type_of
@@ -326,9 +328,10 @@ def _number(column: Expr, value: int | Decimal, declared: Column, dialect: Diale
     """``value`` as the column compares it, by the type the column stores (PRD-F25).
 
     An integer column has a range (as SQL Server's and PostgreSQL's integers have it): 16 bits for a ``SmallInteger``,
-    64 for a ``BigInteger``, 32 for any other ``Integer``, from zero up where the type says it is unsigned (MySQL's). On
-    SQL Server a ``Numeric`` column takes a number of at most 38 digits in all, before and after the decimal point (a
-    fraction's trailing zeros not counted), whatever the column declares: its driver refuses a longer one (measured). A
+    64 for a ``BigInteger``, 32 for any other ``Integer``, from zero up where the type says it is unsigned (MySQL's);
+    on SQLite, and for a value the source computes, 64 at least (``held_range``). On SQL Server a ``Numeric`` column
+    takes a number of at most 38 digits in all, before and after the decimal point (a fraction's trailing zeros not
+    counted), whatever the column declares: its driver refuses a longer one (measured). A
     number outside the integer range or past the 38 digits is the user's mistake, as is one wider than DuckDB compares
     with the column (``_duckdb_decimal``) or one an Oracle ``NUMBER`` cannot hold (``_oracle_number``). No other
     database bounds a ``Numeric`` column here: ``< 1000`` on a ``Numeric(5, 2)`` is a fair question, and they answer
@@ -456,10 +459,20 @@ def _integer(column: Expr, value: int | Decimal, needed: str, declared: Column, 
 
 
 def _in_range(column: Expr, number: int, needed: str, declared: Column, dialect: Dialect) -> _Compared:
-    low, high = integer_range(stored_on(column.type, dialect))
+    low, high = held_range(column, dialect)
     if not low <= number <= high:
         raise mistake('datatables_number_out_of_range', f'{needed} between {low} and {high}.', declared)
-    return _duckdb_varint(column, number) if dialect.name == 'duckdb' and not _in_64_bits(number) else number
+    if dialect.name == 'duckdb' and not _in_64_bits(number):
+        return _duckdb_varint(column, number)
+    kind = stored_on(column.type, dialect)
+    return number if _declares(kind, number) else literal(number, BigInteger())
+
+
+def _declares(kind: TypeEngine[object], number: int) -> bool:
+    """Whether ``number`` lies in the range of ``kind``. One that only ``held_range`` allows is bound as 64 bits:
+    psycopg 3 and asyncpg would cast it to the declared type."""
+    low, high = integer_range(kind)
+    return low <= number <= high
 
 
 def _beside(column: Expr, value: int | Decimal, dialect: Dialect) -> tuple[AsStored, AsStored] | None:
@@ -469,10 +482,10 @@ def _beside(column: Expr, value: int | Decimal, dialect: Dialect) -> tuple[AsSto
 def _stored(column: Expr, number: AsStored, needed: str, declared: Column, dialect: Dialect) -> Expr:
     """``number``, which a type of the app's made, as the integer column under it stores it, if that holds it."""
     kind = stored_on(column.type, dialect)
-    low, high = integer_range(kind)
+    low, high = held_range(column, dialect)
     if not low <= number <= high:
         raise mistake('datatables_number_out_of_range', f'{needed} that the column can hold.', declared)
-    return literal(int(number), kind)
+    return literal(int(number), kind if _declares(kind, int(number)) else BigInteger())
 
 
 def _duckdb_varint(column: Expr, number: int) -> _Compared:
