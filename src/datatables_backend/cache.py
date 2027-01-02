@@ -415,6 +415,29 @@ def sends_as_written(handle: object, packages: frozenset[str]) -> bool:
     return known and not has_a_method_replaced(handle)
 
 
+#: What Python or a type checker writes into every class, and ``__init__``: what it sets on the object is asked there
+_OF_EVERY_CLASS = frozenset((
+    '__module__', '__doc__', '__qualname__', '__init__', '__annotations__', '__annotate_func__',
+    '__annotations_cache__', '__firstlineno__', '__static_attributes__', '__dict__', '__weakref__', '__slots__',
+    '__orig_bases__', '__parameters__',
+))  # fmt: skip
+
+
+def only_adds_names(handle: object, packages: frozenset[str], read: frozenset[str]) -> bool:
+    """Whether the classes of the app's in that of ``handle`` only add names to those of ``packages``, which call none
+    of them: no name that these have, none of ``read``, which the library asks of any handle, and no ``__getattr__``."""
+    theirs = _classes_of(handle, lambda package: package in packages | _PLAIN)
+    had = read.union({'__getattr__', '__getattribute__'}, *map(vars, theirs)) - _OF_EVERY_CLASS
+    added = frozenset[str]().union(*map(vars, _classes_of(handle, lambda package: package not in packages | _PLAIN)))
+    known = type(type(handle)) is type and any(_classes_of(handle, packages.__contains__))
+    return known and added.isdisjoint(had) and not has_a_method_replaced(handle)
+
+
+def _classes_of(handle: object, of: Callable[[str], bool]) -> list[type]:
+    """The classes that ``handle`` is made of, of the packages that ``of`` holds for."""
+    return [each for each in type(handle).__mro__ if of(each.__module__.partition('.')[0])]
+
+
 def has_a_method_replaced(handle: object) -> bool:
     """Whether a method of ``handle``'s class was set on the object itself, as a patch does."""
     return any(map(partial(_is_a_method, type(handle)), _own_names(handle)))

@@ -38,6 +38,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import sqlalchemy
+from sqlalchemy import CHAR
 from sqlalchemy import JSON
 from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
@@ -85,6 +86,7 @@ from sqlalchemy import values
 from sqlalchemy.dialects import mysql
 from sqlalchemy.dialects import oracle
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects import sqlite
 from sqlalchemy.dialects.postgresql import asyncpg
 from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import make_url
@@ -113,6 +115,7 @@ from sqlalchemy.sql.visitors import InternalTraversal
 from sqlalchemy.types import ARRAY
 from sqlalchemy.types import NullType
 from sqlalchemy.types import TypeDecorator
+from sqlalchemy.types import TypeEngine
 from sqlalchemy.types import UserDefinedType
 from sqlalchemy.util import immutabledict
 
@@ -3924,6 +3927,43 @@ class OfTenant(Session):
         return super().execute(statement.options(with_loader_criteria(Person, Person.id <= self.last)), *args, **given)
 
 
+class WithMore(Session):
+    """A session of the app's that only has a method more."""
+
+    def __init__(self, *args: Any, **given: Any) -> None:
+        super().__init__(*args, **given)
+        self.user = 1
+
+    def owned(self) -> Any:
+        return Person.id == self.user
+
+
+class ReplacedLate(WithMore):
+    """One that puts a function in place of its ``execute()`` as it is made."""
+
+    def __init__(self, *args: Any, **given: Any) -> None:
+        super().__init__(*args, **given)
+        mine, send = with_loader_criteria(Person, Person.id <= OfTenant.last), self.execute
+        self.__dict__['execute'] = lambda statement, *args, **given: send(statement.options(mine), *args, **given)
+
+
+class ListensToItself(WithMore):
+    """One that shows the library another session in its place, and listens to its own statements."""
+
+    def __init__(self, *args: Any, **given: Any) -> None:
+        super().__init__(*args, **given)
+        mine, self.other = with_loader_criteria(Person, Person.id <= OfTenant.last), Session(*args, **given)
+
+        def limit(state: Any) -> None:
+            state.statement = state.statement.options(mine)
+
+        event.listen(self, 'do_orm_execute', limit)
+
+    @property
+    def sync_session(self) -> Session:
+        return self.other
+
+
 class ConnectionOfTenant(Connection):
     """A connection of the app's that adds the user's rows itself."""
 
@@ -3950,6 +3990,8 @@ OWN_HANDLES: dict[str, Callable[[Engine], Any]] = {
     'a session': OfTenant,
     'of a sessionmaker': lambda engine: sessionmaker(engine, class_=OfTenant)(),
     'of a scoped session': lambda engine: scoped_session(sessionmaker(engine, class_=OfTenant)),
+    'a function in place of its execute': ReplacedLate,
+    'one that listens and shows another': ListensToItself,
     'a mixin behind the session': type('App', (Session, LimitedLast), {}),
     'of a package named alike': type('Session', (OfTenant,), {'__module__': 'sqlalchemy_tenants.session'}),
     'a connection': ConnectionOfTenant,
@@ -4000,7 +4042,7 @@ def test_no_secret_of_a_url_is_in_a_key_or_a_log_line(tmp_path: Path, caplog: py
     its digest is of, by which a guess at it can be tried."""
 
     class Mine(Session):
-        pass
+        commit = Session.commit
 
     caplog.set_level('DEBUG')
     store, table = Store(), 'numbered'
@@ -4256,9 +4298,19 @@ def test_a_filter_that_a_callable_gives_is_told_to_have_no_cache(
         lambda engine: scoped_session(sessionmaker(engine)),
         type('Session', (Session,), {'__module__': 'sqlmodel.orm.session', 'execute': Session.execute}),
         type('Session', (Session,), {'__module__': 'flask_sqlalchemy.session', 'execute': Session.execute}),
+        WithMore,
+        lambda engine: sessionmaker(engine, class_=WithMore)(),
         lambda engine: engine.connect(),
     ],
-    ids=['of-a-sessionmaker', 'of-a-scoped-session', 'of-sqlmodel', 'of-flask-sqlalchemy', 'a-connection'],
+    ids=[
+        'of-a-sessionmaker',
+        'of-a-scoped-session',
+        'of-sqlmodel',
+        'of-flask-sqlalchemy',
+        'of-a-class-that-adds-a-method',
+        'of-a-sessionmaker-of-it',
+        'a-connection',
+    ],
 )
 def test_a_handle_whose_classes_are_known_keeps_its_cache(db: Databases, handle: Callable[[Engine], Any]):
     """PRD-C15: catches the cache unused for the handles that apps have, as SQLAlchemy makes a class for each maker."""
@@ -4845,9 +4897,13 @@ class StandsFor(TypeDecorator[str]):
     impl = String
     cache_ok = True
 
+    def __init__(self, other: type[TypeEngine[Any]] = Masked) -> None:
+        super().__init__()
+        self.other = other
+
     @override
     def load_dialect_impl(self, dialect: Any) -> Any:
-        return Masked()
+        return self.other()
 
 
 class Wrapping(TypeDecorator[str]):
@@ -4988,7 +5044,37 @@ def test_a_stored_total_that_is_no_count_is_counted_again(db: Databases, stored:
 def test_a_common_limit_that_answers_everybody_alike_keeps_its_cache(limit: Any):
     """PRD-C15: catches a total counted again on each request without a reason, where 2.7.0 kept it. Not through the
     public API: PostgreSQL alone runs them."""
-    assert unknown_part((limit,), frozenset()) is None
+    assert unknown_part((limit,), frozenset(), sqlite.dialect()) is None
+
+
+class Guid(TypeDecorator[UUID]):
+    """A type for a UUID on any database, as SQLAlchemy's documentation writes it."""
+
+    impl = CHAR
+    cache_ok = True
+
+    @override
+    def load_dialect_impl(self, dialect: Any) -> Any:
+        return dialect.type_descriptor(postgresql.UUID() if dialect.name == 'postgresql' else CHAR(32))
+
+    @override
+    def process_bind_param(self, value: UUID | None, dialect: Any) -> Any:
+        return None if value is None else value.hex
+
+
+@pytest.mark.parametrize('one_type', [True, False], ids=['of the column', 'made for each limit'])
+def test_a_limit_by_the_usual_type_of_a_uuid_keeps_a_total_for_each_user(db: Databases, one_type: bool):
+    """PRD-C15: catches the cache lost to every app whose keys are of such a type, and one user's total shown to another."""
+    store, kept = Store(), Guid()
+    table = SQLTable(people, [Column('id')], total_cache=store)
+    users = UUID(int=1), UUID(int=2)
+    first = func.replace(people.c.id, '1', '1'.zfill(32))  # of the first person only, as a UUID is stored
+    searched = request('id', column_search={'id': {'value': '1'}})
+    totals = []
+    for user in (*users, *users):
+        scope = type_coerce(first, String) == bindparam('me', user, type_=kept if one_type else Guid())
+        totals.append(table.fetch_sync(searched, db.session, scope=scope, cache_namespace='app').recordsTotal)
+    assert (totals, store.puts) == ([1, 0, 1, 0], 2)
 
 
 class lower(FunctionElement[str]):  # noqa: N801  # the name of a function that asks nothing
@@ -5005,7 +5091,8 @@ ASKING: dict[str, tuple[Any, str]] = {
     'a known name of the apps own': (people.c.name == lower(), 'the function lower'),
     'a type that writes a value': (people.c.name == literal('a', type('Writes', (String,), {'bind_expression': None})()), 'the type Writes'),
     'a type that writes a column': (column('a', type('Reads', (String,), {'column_expression': None})()) == 'a', 'the type Reads'),
-    'a type that stands for another': (people.c.name == literal('a', StandsFor()), 'the type StandsFor'),
+    'a type that stands for one that writes': (people.c.name == literal('a', StandsFor(type('Writes', (String,), {'bind_expression': None}))), 'the type StandsFor'),
+    'such a type in a list': (people.c.name == literal('a', ARRAY(StandsFor(type('Writes', (String,), {'bind_expression': None})))), 'the type ARRAY'),
     'an unknown operator': (people.c.name.op('ASKS')('a'), 'the operator ASKS'),
     'a construct': (Hidden(people.c.id > 0), 'a limit with a Hidden'),
 }  # fmt: skip
@@ -5015,7 +5102,7 @@ ASKING: dict[str, tuple[Any, str]] = {
 def test_a_limit_that_may_ask_who_the_user_is_is_told_by_its_parts(limit: Any, told: str):
     """PRD-C15: each part of a limit that no list of the library's knows. Catches one passed, which only the reading of
     the SQL would then find, if it shows there. Not through the public API: these do not run on SQLite."""
-    assert told in (unknown_part((people.c.id > 0, limit), frozenset()) or '')
+    assert told in (unknown_part((people.c.id > 0, limit), frozenset(), sqlite.dialect()) or '')
 
 
 @pytest.mark.parametrize(

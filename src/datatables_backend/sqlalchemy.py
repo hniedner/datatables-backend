@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
+from functools import cache
 from functools import cached_property
 from functools import partial
 from typing import TYPE_CHECKING
@@ -699,7 +700,7 @@ class SQLTable:
         if beside[1] is not None and (refusal := await incapable(waits, dialect, subject='query_vector')) is not None:
             raise SchemaError(refusal)
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
-        waits.unknown = unknown_part((self._base_filter, scope), own_tables(self._source))
+        waits.unknown = cache(partial(unknown_part, (self._base_filter, scope), own_tables(self._source)))
         try:
             statements = self._statements(params, dialect, scope, lists, beside)
         except InvalidFilterError as found:
