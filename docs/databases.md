@@ -972,10 +972,11 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 ### A time-zone-aware column keeps no offset
 
-- **What you see:** SQLite stores the text it is given, so a value written with an offset is read back without it, as
-  UTC. The application must write UTC. The rule is in [Types and matching](rules.md#types-and-matching).
-- **Example:** `2026-07-16 01:00:00+02:00` (23:00 UTC on the 15th) is read as 01:00 UTC on the 16th: `=` `2026-07-16`
-  finds it and `=` `2026-07-15` does not.
+- **What you see:** SQLite stores the text it is given, so a value written with an offset keeps it in the cell, and
+  `=` takes its day as written, without the offset, while the search box takes the day in UTC. The application must write
+  UTC; SQLAlchemy itself writes no offset. The rule is in [Types and matching](rules.md#types-and-matching).
+- **Example:** `2026-07-16 01:00:00+02:00` (23:00 UTC on the 15th) is compared as 01:00 UTC on the 16th: `=` `2026-07-16`
+  finds it and `=` `2026-07-15` does not. In the search box it is the other way round.
 - **How it is known:** pinned by `tests/test_sql.py`
   (`test_an_aware_value_written_with_an_offset_is_read_without_it_on_sqlite`), which CI's `tests` job runs.
 - **Requirement:** PRD-F21.
@@ -1082,7 +1083,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 ## DuckDB
 
-CI's `duckdb` job runs `tests/test_sql.py`, `tests/test_sql_paging.py`, `tests/test_sql_ranked.py`, `tests/test_sql_search.py` and `tests/test_reference_properties.py` on a
+CI's `duckdb` job runs `tests/test_sql.py`, `tests/test_sql_paging.py`, `tests/test_sql_ranked.py`, `tests/test_sql_whole_numbers.py`, `tests/test_sql_search.py` and `tests/test_reference_properties.py` on a
 DuckDB file through duckdb-engine (CI's `tests` job on 3.14 runs `tests/test_sql_vector_duckdb.py` on files of its own), at the versions `uv.lock` pins (DuckDB 2.0.1, duckdb-engine 0.17.0 on 2026-12-15).
 A day of a `DateTime` is its date and a timezone-aware column's day is its UTC day, by DuckDB's own forms
 (`src/datatables_backend/_sqlalchemy/functions.py`, `_day_text_duckdb` and `utc`); the generic ones kept a timestamp's
@@ -1209,7 +1210,7 @@ time and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the ru
 
 ## Oracle
 
-CI's `oracle` job runs `tests/test_sql.py`, `tests/test_sql_paging.py`, `tests/test_sql_ranked.py`, `tests/test_sql_search.py`,
+CI's `oracle` job runs `tests/test_sql.py`, `tests/test_sql_paging.py`, `tests/test_sql_ranked.py`, `tests/test_sql_whole_numbers.py`, `tests/test_sql_search.py`,
 `tests/test_reference_properties.py` and `tests/test_sql_vector_oracle.py` on Oracle Database Free 23.26.4 through python-oracledb in its thin mode, sync and
 async (`oracle+oracledb` and `oracle+oracledb_async`), on the locked SQLAlchemy and on the lowest supported, 2.0.31.
 The measurements below are of that release with python-oracledb 26.2.0 and SQLAlchemy 2.1.9, MEASURED 2026-12-16
@@ -1594,11 +1595,33 @@ documents = SQLTable(documents_table, [Column('id'), Column('title')], full_text
   tests declare a case-sensitive collation on each engine.
 - **Requirement:** PRD-F9.
 
+### One stored value that its type cannot read fails the page
+
+- **What you see:** a page whose rows hold a value that the column's SQLAlchemy type cannot read raises Python's error, and
+  so does every request that reads the row, also with SQLAlchemy alone. An `Enum` raises `LookupError` for a name its class
+  does not have, one that was renamed or that a newer version of the app wrote; an option list shows that name, and picking
+  it fails too. On SQLite, which takes any text for any type, `''` or `3/5/2024` in a `Date`, `DateTime`, `Numeric`, `Uuid` or
+  `JSON` column raises, as a CSV import leaves it. `DjangoTable` shows an empty cell for a date of `''`.
+- **What to do:** correct the value, or give the table a source that reads it:
+
+  ```python
+  rows = select(
+      docs.c.id,
+      type_coerce(docs.c.state, String).label('state'),  # an Enum, each name as it is stored
+      func.nullif(docs.c.day, '', type_=Date).label('day'),  # an empty text as no day
+  ).subquery()
+  ```
+
+- **How it is known:** RUN 2027-01-01 on SQLite, and for the `Enum` on DuckDB. On other databases it is INFERRED.
+- **Requirement:** PRD-A11.
+
 ### A number's search text is the database's own spelling of it
 
 - **What you see:** the table shows a float in its shortest form, and a search for that finds the row on a double
-  precision, a single precision and a decimal column on every engine. The other spellings are each engine's own:
-  `17.0` for a whole float on SQLite only, an exponent as `1.0e+20`, `1e+20`, `1e20` or `1E+20`, `0.0000001` for
+  precision, a single precision and a decimal column on every engine, but for a float of 16 or 17 digits on SQLite: of
+  computed ones, as an average or a percentage, the search box misses one in six to one in three by all their digits.
+  Search for the first digits, or use `=`, which finds each. The other spellings are each engine's own:
+  `17.0` for a whole float on SQLite and DuckDB only, an exponent as `1.0e+20`, `1e+20`, `1e20` or `1E+20`, `0.0000001` for
   1e-7 on MySQL, and a decimal's trailing zeros (`12.50`), which SQLite drops. A search for `17.0` finds the float
   17.0 on SQLite and a decimal 17.00 elsewhere. MySQL and MariaDB show a single precision `FLOAT` with six digits
   (see its entry). Oracle's spelling is the library's own, as its `CAST` follows the session (see its entry). The
@@ -1667,10 +1690,11 @@ This is a fault of the database, with plain SQL too.
 ### An interval is searched by each engine's own text of it
 
 - **What you see:** an interval column (SQLAlchemy's `Interval`, PostgreSQL's `INTERVAL`) is a string (PRD-D8), and a
-  search matches the text the database casts it to. PostgreSQL stores an interval and writes it as `1 day 02:00:00`;
+  search matches the text the database casts it to. The cell shows another one, `P1DT2H`, which no search finds.
+  PostgreSQL and DuckDB store an interval and write it as `1 day 02:00:00`;
   the other databases have no interval type, so SQLAlchemy stores the date-time that far after 1970-01-01, and its
   text is matched: `1970` finds every row there. An exact match (`=`, `!=`, a list entry, a pane selection) compares
-  the same text, so on PostgreSQL `1 day` finds the rows shown as that there, and a text that is no interval none.
+  the same text, so on PostgreSQL `1 day` finds the rows of one day, and a text that is no interval none.
   Declare the column `searchable=False` if a
   search on it would mislead, or declare an expression that yields a number from it, such as its seconds, as `number`.
 - **Example:** an `Interval` column holding 1 day 2 hours is matched as `1970-01-02 02:00:00.000000` on SQLite, so
@@ -1843,7 +1867,8 @@ bound values, and nothing without a `cache_namespace` (PRD-C15).
 - **What you see:** a number column (seconds since 1970, or a day written `20240305`) declared `date` raises
   `SchemaError` when the table is built (PRD-D22). Declare instead an expression that yields a date, with a date type,
   as [Options and patterns](usage.md#a-column-compared-as-another-type) shows. Each engine has its own function for
-  it: for seconds since 1970, `to_timestamp(col)` on PostgreSQL, `FROM_UNIXTIME(col)` on MySQL,
+  it: for seconds since 1970, `to_timestamp(col)` on PostgreSQL, `FROM_UNIXTIME(col)` on MySQL (in a session at `+00:00`, as it
+  gives the time in the session's zone),
   `DATEADD(second, col, '1970-01-01')` on SQL Server and `datetime(col, 'unixepoch')` on SQLite.
 - **Example:** `func.to_timestamp(events.c.created, type_=DateTime(timezone=True)).label('created')` declared `date`
   on PostgreSQL.
@@ -1876,9 +1901,11 @@ bound values, and nothing without a `cache_namespace` (PRD-C15).
   A key of a ranked list (PRD-F48) longer than the limit matches nothing either, as any exact match of the value does.
   On any column of `text='text+keyword'`, the default for a mapping that the cluster made, a filter by "starts with" misses
   such a row, and "does not start with" finds it, without an error (MEASURED 2026-12-30 on OpenSearch 3.10). "contains" and
-  the search box find it by whole words, and miss it by a part of a word.
-- **What to do:** declare the key `IndexColumn(..., text='keyword')` (a `keyword` field has no such limit by default),
-  or use a number.
+  the search box find it by whole words, and miss it by a part of a word. **A sort by the column puts such rows among the
+  empty ones,** first ascending and last descending, though their cells show a text.
+- **What to do:** map the field as `keyword` (which has no such limit by default), or raise `ignore_above` of its subfield,
+  and index the documents again; then declare a `keyword` field `IndexColumn(..., text='keyword')`. Declaring alone is
+  wrong: the field that dynamic mapping made is a `text`. For a key a number does too.
 - **How it is known:** documented, not run. OpenSearch's page on `ignore_above` says a string longer than the limit is
   not indexed and so is not in the index or doc values, and stays in `_source`
   (https://docs.opensearch.org/latest/mappings/mapping-parameters/ignore-above/, opened 2026-11-23). That dynamic
@@ -2954,8 +2981,9 @@ in CI) unless an entry says otherwise.
   date). Searching it and listing it are not supported: its text conditions are regular expressions, which MongoDB
   matches against strings only, and its SearchPanes, ColumnControl and SearchBuilder lists read strings only, so the
   ObjectIds are not found and not listed, while a string of the same hex is.
-- **What to do:** for an exact match, give the column a `search_value` hook that returns `ObjectId(text)` for a
-  24-digit hex text; or store the field's text in a string field of its own and declare the column on that field.
+- **What to do:** for an exact match, give the column the hook
+  `search_value=lambda text: ObjectId(text) if ObjectId.is_valid(text) else None`. The search box calls it for each word
+  typed too, where `ObjectId` alone would raise and fail the request; or store the field's text in a string field of its own and declare the column on that field.
 - **How it is known:** MEASURED in CI, pinned by `tests/test_mongodb_live.py`
   (`test_a_string_column_over_object_ids_shows_and_sorts_them_and_no_text_condition_or_list_reads_them`,
   SPEC-M1.24; #526).

@@ -72,8 +72,21 @@ def limit(connection, cursor, *_statement):
     cursor.connection.set_progress_handler(lambda: time.monotonic() > end, 10_000)
 ```
 
-On an async engine write `create_async_engine` in the same place for PostgreSQL (psycopg), MySQL and MariaDB. For Oracle listen on `engine.sync_engine` and set `connection.driver_connection.call_timeout`. aioodbc (SQL Server) and
-aiosqlite offer no such setting: use a sync engine and `fetch_sync` for such a route. DuckDB has none either.
+On an async engine write `create_async_engine` in the same place for PostgreSQL (psycopg), MySQL and MariaDB. For Oracle listen on `engine.sync_engine` and set `connection.driver_connection.call_timeout`. On aiosqlite
+listen on `engine.sync_engine` too, and set the same handler through SQLAlchemy's `await_only`:
+
+```python
+from sqlalchemy.util import await_only
+
+
+@event.listens_for(engine.sync_engine, 'before_cursor_execute')
+def limit_async(connection, cursor, *_statement):
+    end = time.monotonic() + 5  # seconds
+    sqlite = connection.connection.driver_connection
+    await_only(sqlite.set_progress_handler(lambda: time.monotonic() > end, 10_000))
+```
+
+aioodbc (SQL Server) offers no such setting: use a sync engine and `fetch_sync` for such a route. DuckDB has none either.
 
 - **Django** takes the same settings in `DATABASES`: `'OPTIONS': {'options': '-c statement_timeout=5000'}` on PostgreSQL, and `'OPTIONS': {'init_command': 'SET SESSION max_execution_time = 5000'}` on MySQL.
 - **MongoDB:** `MongoClient('mongodb://db.example.org/?timeoutMS=5000')`.
@@ -320,7 +333,7 @@ params = parse_request(request_json, max_length=200)
 ```
 
 All rows (`length` -1) are what DataTables asks for whenever paging is off (`paging: false`) and for an "All" entry of
-`lengthMenu`. `fetch` answers them with every row from `start` when at most `max_length` match, and otherwise with
+`lengthMenu`. `fetch` answers them with every row from `start` when at most `max_length` remain from there, and otherwise with
 `page_out_of_range` and the real counts, whose `error` tells the user to narrow the search. The rows are never cut
 short: with paging off, the user could not reach the rows past a cut. The counts run before the page for such a
 request, on SQL as on OpenSearch, so a refusal runs no page query. If your table is refused this way, turn paging on,
@@ -2520,6 +2533,11 @@ async def users_table_route(params: DataTablesParams, session: SessionDep) -> di
 The answer is HTTP 200 with `errorCode` `query_failed` and the text "The table query failed.", which names nothing of
 the request; pass a text of yours as `message` (RUN 2026-11-29 with FastAPI's test client, on a table whose `fetch`
 raised). `USER_ERROR_CODES` tells the two apart where you read answers.
+
+One stored value that its column's type cannot read fails every page that holds its row, as it does with SQLAlchemy
+alone: a name that an `Enum` no longer has, or on SQLite an empty text or `3/5/2024` in a `Date` column, as an import
+leaves it. Python's error names neither the row nor always the column. [How to show such a table all the
+same](databases.md#one-stored-value-that-its-type-cannot-read-fails-the-page).
 
 ## A table called from your own code
 

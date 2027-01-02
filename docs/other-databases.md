@@ -177,7 +177,7 @@ uv pip install YOUR-DIALECT
 export DTB_SQL_URL='yourdb+driver://user:password@host/dtb_test'
 export DTB_SQL_ASYNC_URL='yourdb+asyncdriver://user:password@host/dtb_test'
 export DTB_SQL_DIALECT='yourdb'  # the `dialect` the warning names
-uv run --no-sync pytest tests/test_sql.py tests/test_sql_paging.py tests/test_sql_search.py tests/test_sql_ranked.py
+uv run --no-sync pytest tests/test_sql.py tests/test_sql_paging.py tests/test_sql_search.py tests/test_sql_ranked.py tests/test_sql_whole_numbers.py
 ```
 
 - Without an async driver, leave `DTB_SQL_ASYNC_URL` out and add the dialect's name to `SYNC_ONLY` in

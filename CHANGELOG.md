@@ -30,7 +30,9 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - **A saved choice of an `Enum` value that no longer exists** finds no row, also with `validate_strings=True` and inside a `TypeDecorator`. Every request failed before. A `TypeDecorator` that raises a `KeyError` for such a value itself, as `Color[value]` does, still fails the request, since that may be a fault of the app: let it hand on a value that it does not know, as `Color.__members__.get(value, value)` does.
 - **`DjangoTable`:** a sum over a small integer field, also in a window or a subquery, and every value that a column of a positive field holds on SQLite, MySQL and MariaDB, are no longer refused as out of range; on MySQL and MariaDB a number below zero is, for such a column. A `FilteredRelation` among the annotations, an annotation over many related rows under a default manager with `distinct()`, also in a window with an order, a related model's key as `unique_key` beside `child_text`, and a parent's key beside `child_text` or child vectors where the child has another key of its own are refused when the table is built, with what to do.
 - **The FastAPI dependency** reads a form that another dependency or a `Form()` parameter of the route has read already. JSON that was read so (`submitAs: 'json'`) is refused with what to set on the page ([more](docs/usage.md#the-pages-request-a-form-or-json)).
-
+- **Whole numbers above 2,147,483,647 on SQLite, and in a computed column such as a `func.sum()`,** can be filtered. SearchBuilder refused them with `invalid_number`, though the rows showed them.
+- **`DjangoTable` with a QuerySet that was ordered over a many-valued relation** and had run before is answered. It was refused as one that repeats rows.
+- **One name for values beside two column types, through asyncpg,** as `bindparam('now', ..., Date)` in one limit and `bindparam('now', ..., DateTime)` in the other, raises `SchemaError`. PostgreSQL read the value as one type at both places, so a row that one of the limits leaves out could be shown. Give each value a name of its own, or write the value itself.
 - **A ranked list (`ranked`) on a SQL table** takes keys of a text class of your own that defines `__eq__` and no `__hash__`. Each request failed with `unhashable type` before.
 
 **Checks at the start of your app:**
@@ -42,6 +44,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 - **`clear()` while another request is counting:** that request no longer stores the old total or list, on every backend. A request whose transaction began before the change still counts the old rows. A store of your own must see to that itself.
 - **The option list of an `Enum` of numbers,** as an `IntEnum`, is in the order of the numbers: 1, 2, 10. Decimals with zeros at the end, such as `2.50`, stay in the order of texts.
+- **A limit by a UUID type of your own** that picks its type for each database (`load_dialect_impl`), as SQLAlchemy's documentation writes one, keeps its totals and lists in the cache, and so does a session class of your own that only adds attributes and methods. Both were counted on each request.
 - The log line `datatables_cache_unused` says where to read what to do, and names the table beside the name of a subquery.
 - **The guide's SearchPanes example** names the columns that have a list (`searchPanes: { columns: [...] }`). Without it, a page with `stateSave` showed an empty pane for each column without a list after a reload.
 

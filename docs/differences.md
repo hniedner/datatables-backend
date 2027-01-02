@@ -184,8 +184,9 @@ past 9999).
   refused (`invalid_number`) where its driver would fail the query. python-oracledb writes an aware datetime's wall
   time in the session's zone, so an app writes UTC under a UTC session. An Oracle `INTEGER` is bounded as 32 bits,
   as the declared type is everywhere, though Oracle's holds 38 digits: declare such a column `BigInteger` or
-  `Numeric(38, 0)` to search beyond. An Oracle `BLOB` takes no exact match and no search: declare it
-  `searchable=False` ([the entries](databases.md)).
+  `Numeric(38, 0)` to search beyond. An Oracle `BLOB` takes no exact match and no order: declare it
+  `searchable=False, orderable=False`. A `Text` column is a `CLOB` there, which takes no exact match, no order and no list:
+  declare it `orderable=False`, without `options=True` ([the entries](databases.md)).
 - DuckDB has no async driver, so only `fetch_sync` runs on it. A number wider than DuckDB compares with a `Numeric`
   column is refused (`invalid_number`) where DuckDB would fail the query. duckdb-engine reads and writes a `Numeric`
   through a float unless the engine sets `supports_native_decimal` ([the entries](databases.md)).
@@ -199,7 +200,7 @@ past 9999).
   the least value ascending and the greatest descending ([the rule](rules.md#opensearch)).
 - A column declared `text='text'` has no whole string to sort by, so it is unorderable. Such a column of analysed text
   only answers the word search, `contains` and `!contains`, `null` and `!null`, and a list of only empty entries;
-  SQL answers every condition ([the rule](rules.md#opensearch)).
+  SQL answers every condition, but for Oracle's `CLOB` and `BLOB` ([the rule](rules.md#opensearch)).
 - A page in the middle of more than `max_result_window` rows is refused (`page_out_of_range`); the first and last pages
   work, and SQL serves every page ([paging past the window](rules.md#opensearch)).
 - On OpenSearch 3.10 a filter for "not empty" on analysed text can count too few rows where a value holds no word, as `-`, so later pages

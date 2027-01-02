@@ -229,7 +229,6 @@ no search or sort: shape it in `RowHooks`, or leave it out. If the stored key ma
   gives it aware; on PostgreSQL it is aware when `USE_TZ` is true. A database with a `TIME_ZONE` of its own in
   `DATABASES` is another matter on SQLite, MySQL and MariaDB: Django stores the times of that zone there, so the table
   shows them and reads a searched day in that zone, not in UTC.
-- **A QuerySet with an `order_by()` over a many-valued relation** is refused, as one that repeats rows, once Django has run it or written its SQL (`list(rows)`, `str(rows.query)`): pass `rows.order_by()`, as the request orders the rows.
 - **The primary key breaks ties.** Every order ends on the model's primary key, or on `unique_key`. A model whose
   primary key is not unique in its rows (over a view) needs `managed = False` in its `Meta` and a `unique_key` that
   names stored columns of the view, whose values together are unique. Such a table

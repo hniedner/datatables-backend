@@ -1167,8 +1167,8 @@ class SearchTable:
             return body, True
         beyond = mistake(
             'datatables_page_out_of_range',
-            f'This table can be paged through its first {self._max_result_window:,} rows only. Go back to an earlier '
-            'page, or narrow the search so fewer rows match.',
+            f'This table can be paged through its first and its last {self._max_result_window:,} rows only. Go to one '
+            'of those pages, or narrow the search so fewer rows match.',
         )
         return refused_with_counts(params, beyond, total, filtered)
 

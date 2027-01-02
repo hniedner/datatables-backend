@@ -470,8 +470,8 @@ def test_a_page_beyond_the_result_window_asks_for_the_count_and_never_for_a_page
             NAMES,
             {'start': 4, 'length': 3},
             'page_out_of_range',
-            'This table can be paged through its first 3 rows only. Go back to an earlier page, or narrow the search '
-            'so fewer rows match.',
+            'This table can be paged through its first and its last 3 rows only. Go to one of those pages, or narrow the '
+            'search so fewer rows match.',
         ),
     ],
     ids=[
