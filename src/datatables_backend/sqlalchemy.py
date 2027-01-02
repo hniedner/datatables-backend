@@ -540,18 +540,18 @@ class SQLTable:
         database's answer under the index, and one with a filter, unless the table sets ``max_exact_rows``, the rows
         that pass it among the 1,000 nearest without it, or exact ones up to 500,000 matching rows (PRD-C21); on
         SQLite, DuckDB, Oracle, MariaDB and SQL Server they are exact at every size, but on Oracle above a
-        ``max_exact_rows`` the table sets. A row whose vector is NULL, or a
-        zero vector under cosine, is never kept. The vector is a sized, ordered iterable of ``dimensions`` real numbers
-        (a NumPy array passes), and the table's unique key is one column of the kinds
-        ``ranked`` takes.
+        ``max_exact_rows`` the table sets. A row whose vector is NULL, or a zero vector under cosine, is never among the
+        nearest (before DuckDB 2.0 a zero vector ranks last instead); beside a ``query_text`` its text can still find
+        it. The vector is a sized, ordered iterable of ``dimensions`` real numbers (a NumPy array passes), and the
+        table's unique key is one column of the kinds ``ranked`` takes.
 
         ``query_text`` is the user's text, beside its ``query_vector``, on a table built with ``full_text_search``: the
         rows are at most ``top_k``, the best when the text's full-text ranking and the nearest rows are fused by
         reciprocal rank, each half under every filter (PRD-F50); with no applied order they come in fused order, a tie
         by the place among the nearest rows, then among the text matches (PRD-O11); without ``query_vector`` the rows
-        are the text's best ``top_k``. A control character is answered ``invalid_character`` and more than 1,000
-        characters ``value_too_long``, with a message of its own (the search text's bound is 255); a text empty once
-        trimmed is none.
+        are the text's best ``top_k``. It too needs a unique key of one column of those kinds. A control character is
+        answered ``invalid_character`` and more than 1,000 characters ``value_too_long``, with a message of its own (the
+        search text's bound is 255); a text empty once trimmed is none.
 
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once, before
         any statement of the page runs; a refused answer then reads only ColumnControl's lists (PRD-R8). Any other
@@ -568,13 +568,13 @@ class SQLTable:
                 without ``vector_search``, or beside ``ranked``, or is no sized, ordered iterable of real numbers
                 (text, bytes, a mapping, a set, an iterator, or an element that is a bool or no ``numbers.Real``), or
                 the table's key column is of a kind ``ranked`` refuses; or ``query_text`` is given for a table
-                without ``full_text_search``, beside ``ranked``, or is no ``str``.
+                without ``full_text_search`` or with such a key column, beside ``ranked``, or is no ``str``.
             ValueError: ``cache_namespace`` is empty, ``ranked`` holds a whole number outside the range the key
                 column declares, a ``Decimal`` that is no whole number, text that is no UUID for a UUID key column,
                 text that does not encode as UTF-8 or holds a NUL character, or more than 256 different keys; or
                 ``query_vector`` holds another number of elements than ``dimensions``, an element that is NaN,
-                infinite or larger in magnitude than 3.4028235e38, or is the zero vector under cosine; or either is
-                given and the table's unique key has several columns.
+                infinite or larger in magnitude than 3.4028235e38, or is the zero vector under cosine; or one of
+                the three is given and the table's unique key has several columns.
             SchemaError: ``query_vector`` is given on a database other than PostgreSQL with pgvector, SQLite with
                 sqlite-vec, DuckDB, Oracle, MariaDB or SQL Server 2025, or on SQLite, DuckDB, Oracle, MariaDB or SQL
                 Server beside what only pgvector has (``extension_schema``, ``vector_type='halfvec'``, and on SQLite
@@ -631,7 +631,8 @@ class SQLTable:
             SchemaError: one, listing every finding by which a request would raise: another database than PostgreSQL,
                 SQLite, DuckDB, Oracle, MariaDB or SQL Server 2025; on PostgreSQL no pgvector or one before 0.8.0, the
                 extension in another schema than ``extension_schema`` (or where the search_path does not find it), a
-                vector column that does not exist or is no ``vector`` of ``dimensions``, or neither iterative scan on;
+                vector column that does not exist, is of other dimensions or of no type of pgvector's that a request
+                reads (a ``halfvec`` under ``vector_type='vector'`` is a WARNING), or neither iterative scan on;
                 on SQLite, DuckDB, Oracle, MariaDB and SQL Server what a request refuses there, a vector column the
                 table cannot read or of another type, and, but on MariaDB and SQL Server, the rows whose value is no
                 vector of ``dimensions`` (their number and the condition that finds them; on SQLite also sqlite-vec

@@ -33,9 +33,9 @@ class Column:
         search_value: Transforms a string the user searches this column for before it reaches the query, for example
             to encrypt or encode it the way the source stores it. The column must be a string (PRD-D14, else
             ``SchemaError``), and its searches compare the whole transformed value by equality (PRD-D15 to PRD-D18).
-            The result is sent as it is: SQL binds it, OpenSearch sends it as its JSON value (opensearch-py writes a
-            datetime in ISO form, with a ``T``), and MongoDB as PyMongo encodes it under the client's codec options, so
-            return the value as the source holds it.
+            The result is sent as it is: SQL binds it, OpenSearch sends it as its JSON value (a ``Decimal`` as a float,
+            and opensearch-py writes a datetime in ISO form, with a ``T``), and MongoDB as PyMongo encodes it under the
+            client's codec options, so return the value as the source holds it.
         fold_case: Whether an exact match on a string column (SearchBuilder's ``=`` and ``!=``, a multi-select, a
             ``multi_values`` list) ignores case. ``False`` sends a plain comparison, which a plain index on the
             column can serve and which matches case as the column's collation or the field's mapping decides (an
@@ -49,9 +49,10 @@ class Column:
             with ``searchbuilder_options=True`` (PRD-R8). So every request whose columns include it reads every row of
             the column (or every entry of its index): give the table an ``options_cache`` (PRD-C19).
         many: Whether its field holds several values, an array of scalars (a scalar counting as an array of one): a
-            filter then matches a row when any of them matches, and the row shows them as a list. Only a
-            ``MongoTable`` takes it (the other tables raise ``SchemaError``); such a column is not orderable, and
-            declaring it ``orderable=True`` raises ``SchemaError`` (#489).
+            filter then matches a row when any of them matches, a negation a row where none does ("empty" a row with no
+            element that is not empty), and the row shows them as a list. Only a ``MongoTable`` takes it (the other
+            tables raise ``SchemaError``); such a column is not orderable, and declaring it ``orderable=True`` raises
+            ``SchemaError`` (#489).
     """
 
     name: str

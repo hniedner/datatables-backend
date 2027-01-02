@@ -4,9 +4,9 @@
                                       Column('created', type='date')], unique_key='id')
     response = await reports.fetch(params, AsyncOpenSearch(...))
 
-Requests are plain bodies (``client.search(index=..., body=...)``): no DSL library is needed, and any client with
-that call shape works: opensearch-py's and elasticsearch-py's (``datatables_backend.elasticsearch`` offers the same
-names).
+Requests are plain bodies (``client.search(index=..., body=...)``, and ``client.count`` in the same form): no DSL
+library is needed, and any client with these two calls works: opensearch-py's and elasticsearch-py's
+(``datatables_backend.elasticsearch`` offers the same names).
 """
 
 from __future__ import annotations
@@ -449,10 +449,10 @@ class SearchTable:
         total_cache: Keeps ``recordsTotal`` for requests that filter: a ``TotalCache``, or any ``TotalStore``
             (``AsyncTotalStore`` for ``fetch`` only), PRD-C18; without a callable ``get`` and ``put``, ``TypeError``.
             One store per cluster.
-        max_result_window: The index's ``max_result_window``. A page beyond it that ends within that many rows of
-            the last row is read by a reversed sort after the counts (PRD-C10); any other is refused with the real
-            counts, or answered empty when ``start`` is past the last row. Raises ``TypeError`` or ``ValueError``
-            unless a whole number of at least 1.
+        max_result_window: The index's ``max_result_window``. A page beyond it that starts among the last that many rows
+            is read by a reversed sort after the counts (PRD-C10); any other is refused with the real counts, or
+            answered empty when ``start`` is past the last row. Raises ``TypeError`` or ``ValueError`` unless a whole
+            number of at least 1.
         max_options: The most entries of one option list (PRD-R8); a column with more gets no list, and a WARNING
             ``datatables_too_many_options`` names it. Raises ``TypeError`` or ``ValueError`` unless a whole number of
             at least 1.

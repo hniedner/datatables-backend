@@ -276,8 +276,8 @@ class MongoTable:
         collection: The name of the collection (or view) to read, in the database passed to ``fetch``.
         columns: The columns the client may see, search and sort on; only their fields are read. A ``field`` may be a
             dotted path into sub-documents (``address.city``). ``type`` decides each comparison, a string when it is
-            ``None``, and a number or a date is searched as its text (PRD-F23); a field holding an array is not
-            supported (its elements would match one by one).
+            ``None``, and a number or a date is searched as its text (PRD-F23); a field holding an array needs a column
+            declared ``many=True``.
         unique_key: The name of a declared column, or of several, whose values are unique for every document: the
             tie-breaker of every order (PRD-O3). ``None`` breaks ties on the document id ``_id``, which every
             document has and which is unique in a collection (a view that repeats it needs a key of its own).
@@ -290,8 +290,8 @@ class MongoTable:
         max_options: The most entries of one option list (PRD-R8). Raises ``TypeError`` or ``ValueError`` unless a
             whole number of at least 1.
         options_cache: Keeps each option list for its TTL (PRD-C19); an ``OptionsCache``, else ``TypeError``.
-        searchbuilder_options: Whether every answer carries SearchBuilder's option lists (PRD-R8). Raises
-            ``TypeError`` unless a bool.
+        searchbuilder_options: Whether every answer that is not refused carries SearchBuilder's option lists (PRD-R8),
+            of its columns declared ``options=True``. Raises ``TypeError`` unless a bool.
         max_filtered_count: Bounds the filtered count of a request that filters (PRD-C20): past this many matches,
             ``recordsFiltered`` is this number, ``recordsFilteredBounded`` is True, and the pages are the first this
             many matches; ``count_documents`` then stops one match past it. ``None``, the default, counts every match
@@ -360,9 +360,10 @@ class MongoTable:
         unique key it holds, together with every other filter, and with no applied order they come in the list's
         order (PRD-F48, PRD-O9). It is a filter, so ``recordsTotal`` and both caches' keys do not change. A field
         declares no type, so each key is sent as it is: an ``ObjectId``, a ``str``, an ``int`` within signed 64 bits
-        or a ``uuid.UUID``, and a key of another kind than the stored values matches no document. A ``str`` of 24 hex
-        digits also matches the ``ObjectId`` of that text, as a row shows an ``ObjectId``. At most 256 different keys,
-        each taking one condition of the request's budget.
+        or a ``uuid.UUID``, and a key of another kind than the stored values matches no document, but an
+        ``int`` also matches a double or a ``Decimal128`` equal to it, and a ``str`` of 24 hex digits also matches the
+        ``ObjectId`` of that text, as a row shows an ``ObjectId``. At most 256 different keys, each taking one
+        condition of the request's budget.
 
         Raises:
             TypeError: ``cache_namespace`` is not a ``str``; or ``ranked`` is given for a database without PyMongo's

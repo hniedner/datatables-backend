@@ -222,7 +222,8 @@ With the sync client (`redis.Redis`, and `Retry` from `redis.retry`), the same m
 - An exception from the store propagates and the request fails (Redis is down, say). To count again instead, catch it
   inside the store and return `None` from `get`.
 - The protocol has no `clear`. An application that must show a write at once gives the table a store of its own and
-  empties that store after the write.
+  empties that store after the write. A request that was counting at that moment still hands over the older total, and
+  nothing tells the store that it is old: let it ignore `put` for a moment after it was emptied.
 - What the name must hold, as said above, matters more here: a name that is too short shares a total across every process.
 
 ## A bounded filtered count
@@ -375,8 +376,8 @@ PRD-E6 for the refusal, PRD-C12 for the refusal of all rows and PRD section 5 fo
 These names serve code that sits beside a table, not inside `fetch`:
 
 - `datatables_backend.DataTablesError` is the base of `MalformedRequestError`, `PartialResultError` and `SchemaError`
-  (which keep `ValueError` and `RuntimeError` as bases too), so one `except DataTablesError` catches what the library
-  raises for its own reasons; a database's or a client's own error is not one.
+  (which keep `ValueError` and `RuntimeError` as bases too), so one `except DataTablesError` catches the three. A
+  wrong argument of a call (a plain `TypeError` or `ValueError`) and a database's or a client's own error are not caught by it.
 - `SyncSource` and `AsyncSource` (`datatables_backend.sqlalchemy`), and `SearchClient`, `AsyncSearchClient`,
   `MappingClient` and `AsyncMappingClient` (`datatables_backend.opensearch`, and the same in
   `datatables_backend.elasticsearch`) are the handles `fetch_sync`, `fetch` and `check_mapping[_sync]` take, for an
@@ -1540,7 +1541,7 @@ The limits, plainly ([differences.md](differences.md#search-by-meaning) gives ea
   those. `query_vector` is not in the `SyncTable` and
   `AsyncTable` Protocols.
 - A row without a vector (not yet embedded, NULL), or with a zero vector under cosine, is never found by meaning,
-  however well it matches the filters.
+  however well it matches the filters (before DuckDB 2.0 a zero vector ranks last instead).
 - The rows carry no score: the rank is their order while the request applies none. On SQL they can carry their
   distance and their nearest chunk's columns ([below](#the-distance-and-the-nearest-chunk-in-the-rows)), shown, never
   searched or ordered by.
@@ -1651,8 +1652,8 @@ async def documents_route(
   OpenSearch the declared type decides: a `str` for a keyword key, an `int` for a number key, which declares its
   field's kind, `IndexColumn('id', type='number', number='long')` for a `long` field, also when it is
   `searchable=False`. On MongoDB, whose fields declare no type, a key (an `ObjectId`, a `str`, an `int` or a
-  `uuid.UUID`) is sent as it is passed, and one of another type than the stored values matches no row; text of 24 hex
-  digits also matches the `ObjectId` of that text, and a key of none of these four types raises `TypeError`
+  `uuid.UUID`) is sent as it is passed, and one of another type than the stored values matches no row, but an `int`
+  also matches a double or a `Decimal128` equal to it, and text of 24 hex digits the `ObjectId` of that text, and a key of none of these four types raises `TypeError`
   ([the entry](databases.md#a-ranked-key-is-matched-in-the-type-it-is-passed-in)).
 - **Filter by tenant inside the vector search too.** The `scope` keeps other tenants' rows out of the answer, but a
   list filled with their keys leaves fewer of the tenant's rows to show.
@@ -2389,7 +2390,7 @@ and the fix ([Row hooks](#row-hooks)). Every dump of the answer (`to_dict()`, `m
 `error`, `errorCode`, `searchPanes`, `columnControl` and `searchBuilder` when they are unset, so a successful answer
 carries only `draw`, `recordsTotal`, `recordsFiltered` and `data`; the route's OpenAPI document still lists the five
 as optional. Code that read `model_dump()['error']` reads `answer.error` instead. A `null` inside them stays: the
-empty entry of an option list has the `value` `null`. `response_model_exclude_none=True` on the route would drop that
+empty entry of a SearchPanes list has the `value` `null`. `response_model_exclude_none=True` on the route would drop that
 `value` too, so leave it off.
 
 Outside FastAPI, send `model_dump_json()`, or `to_dict()` where the framework wants a dict: `to_dict()` holds the
