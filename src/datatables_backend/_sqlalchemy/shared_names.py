@@ -27,6 +27,7 @@ from .places import with_places
 from .sent import is_of_the_app
 from .sent import sent_as
 from .stored import python_type_of
+from .stored import stored_on
 from .stored import types_within
 
 if TYPE_CHECKING:
@@ -246,7 +247,9 @@ def _are_of_a_kind(one: TypeEngine[object], other: TypeEngine[object]) -> bool:
 def _is_read_as_one(one: TypeEngine[object], other: TypeEngine[object], dialect: Dialect) -> bool:
     """Whether the database reads a value of two types as one of them at both places: asyncpg gives one name one number,
     which PostgreSQL reads as the type of its first place."""
-    if dialect.driver != 'asyncpg' or _as_told(one, dialect) == _as_told(other, dialect):
+    if one is other or dialect.driver != 'asyncpg':
+        return False
+    if _as_told(one, dialect) == _as_told(other, dialect):
         return False
     item, another = _item_of(one), _item_of(other)
     return _has_a_zone(item) != _has_a_zone(another) or not _are_of_a_kind(item, another)
@@ -261,15 +264,10 @@ def _has_a_zone(kind: TypeEngine[object]) -> bool:
     return bool(getattr(kind, 'timezone', False))
 
 
-def _as_told(kind: TypeEngine[object], dialect: Dialect) -> str:
-    """How a statement tells the database the type of a value, ``$1::DATE``; the type's name where it tells none."""
+def _as_told(kind: TypeEngine[object], dialect: Dialect) -> object:
+    """How a statement tells the database the type of a value, ``$1::DATE``; its class where it tells none."""
     written = str(bindparam('told', type_=kind).compile(dialect=dialect))
-    if '::' in written:
-        return written
-    try:
-        return kind.compile(dialect=dialect)
-    except CompileError:  # of no type that SQLAlchemy knows
-        return written
+    return written if '::' in written else type(stored_on(kind, dialect))
 
 
 def _refuse_names_sent_alike(compiled: Compiled) -> None:

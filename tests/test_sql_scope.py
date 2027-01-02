@@ -2076,6 +2076,12 @@ class Untold(UserDefinedType[Any]):
         return self.name
 
 
+class Nameless(UserDefinedType[Any]):
+    """A type of an app that only reads tables, and creates none."""
+
+    cache_ok = True
+
+
 class OfTheApp(TypeDecorator[Any]):
     """A type of the app's over ``kind``, which sends each value as that does."""
 
@@ -2102,6 +2108,9 @@ class OfTheApp(TypeDecorator[Any]):
         (OfTheApp(DateTime(timezone=True)), DateTime(timezone=True), datetime(2027, 1, 2, 15, tzinfo=UTC), False),
         (OfTheApp(Uuid()), Uuid(), UUID(int=1), False),
         (OfTheApp(Boolean()), Boolean(), True, False),
+        # by one that has no name for a `CREATE TABLE`, which SQLAlchemy asks in no SELECT
+        (Nameless(), Nameless(), 'Ann', False),
+        (OfTheApp(Nameless()), Nameless(), 'Ann', False),
         (OfTheApp(Date()), DateTime(), datetime(2027, 1, 2, 15), True),
         # two that the database is told nothing of
         (Untold('DATE'), type('Other', (Untold,), {})('TIMESTAMP'), datetime(2027, 1, 2, 15), True),
