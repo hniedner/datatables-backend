@@ -1930,13 +1930,20 @@ bound values, and nothing without a `cache_namespace` (PRD-C15).
 ### A `bool` query of an empty `should` matches every document
 
 - **What you see:** `SchemaError` for a `scope` or `base_filter` that is such a query, or holds one anywhere. The engine reads "one of no clauses" as no clause, inside a `filter`, with
-  `minimum_should_match: 1` and beside a `must_not` too. An empty `should` beside a `must` or a `filter`, without `minimum_should_match`, asks for nothing and is sent.
+  `minimum_should_match: 1` and beside a `must_not` too. An empty `should` beside a `must` or a `filter` is refused too: leave it out.
+  So is a `should` (or the `queries` of a `dis_max` or a `hybrid`) one part of which is a `bool` query of no clauses (`{'bool': {'filter': []}}`), at any depth:
+  the engine reads that part as every document, and "the tenant's documents that are public or mine" shows the whole tenant to a user whose list is empty.
+  So is such a part of a `must_not` inside another `must_not`, as in "not private, unless it is mine", and a `terms` query that looks its values up by a query of no clauses.
+  Some such parts that open nothing are refused too; leave them out.
   The same error meets what else reads as a limit and is none: a `should` beside a `must` or a `filter` without `minimum_should_match`, which only scores; `None` for a bound of a
   `range` or for a list of clauses; and a `wrapper` query, which the check cannot read.
+- **What the check does not see:** an empty text, as `prefix` with `''` on a keyword field or a `range` from `''`, which every document with the field meets; a `min_score` that every document reaches; an empty part inside a `template` query,
+  and inside a query object of the client's own library (`Q(...)`) in a dictionary: pass what its `to_dict()` gives, and write a list that may be empty as `terms`, as the object leaves an empty `should` out. Such a limit is sent as it is.
 - **Example:** `{'bool': {'should': [{'term': {'team': team}} for team in teams]}}` for a user of no team. Write
   `{'terms': {'team': teams}}`, whose empty list matches no document.
 - **How it is known:** MEASURED 2026-12-23 on OpenSearch 3.10.0 and 2.19.7 and Elasticsearch 9.5.7 and 8.19.26, and run
-  by `test_the_cluster_reads_a_bool_of_an_empty_should_as_every_document` (`tests/test_opensearch_live.py`).
+  by `test_the_cluster_reads_a_bool_of_an_empty_should_as_every_document` (`tests/test_opensearch_live.py`). The open part in a `should`, a
+  `dis_max` and a `must_not`: MEASURED 2027-01-01 on the same four versions, `test_the_cluster_reads_one_of_with_an_open_part_as_every_document`.
 - **Requirement:** PRD-F31.
 
 ### OpenSearch sorts a `scaled_float` field wrongly, and the library asks for the scores too
