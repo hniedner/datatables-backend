@@ -48,7 +48,8 @@ def filter_limit(limit: object, argument: str) -> Query | None:
     Raises:
         TypeError: as ``document_limit``.
         SchemaError: ``limit`` is empty, or holds nothing but a ``$comment``, an ``$expr`` or a ``$jsonSchema`` that
-            asks for nothing, or an ``$or`` one part of which does, itself or beside other conditions.
+            asks for nothing, or an ``$or`` one part of which does, itself or beside other conditions, or such a
+            ``$nor`` in what another one leaves out.
     """
     query = document_limit(limit, argument)
     if _joins_no_list(query):
@@ -61,8 +62,8 @@ def filter_limit(limit: object, argument: str) -> Query | None:
         raise asks_for_nothing(argument)
     if _holds_an_open_or(query):
         raise SchemaError(
-            f'{argument} holds an $or one part of which asks for nothing, so the $or limits nothing. Leave that part '
-            'out, or write what it is to ask for.'
+            f'{argument} holds an $or one part of which asks for nothing, or such a $nor inside another $nor, so that '
+            'it limits nothing. Leave that part out, or write what it is to ask for.'
         )
     return query
 
@@ -81,16 +82,31 @@ def _is_no_list(operator: str, asked: object) -> bool:
     return any(map(_joins_no_list, cast('list[object]', asked)))
 
 
-def _holds_an_open_or(query: object) -> bool:
-    """Whether an ``$or`` in ``query``, beside other conditions too, has a part that every document meets."""
+def _holds_an_open_or(query: object, *, left_out: bool = False) -> bool:
+    """Whether an ``$or`` in ``query``, beside other conditions too, has a part that every document meets, or a ``$nor``
+    in what another one leaves out (``left_out``), as "not private, but for mine" is."""
     joined = cast('Query', query).items() if isinstance(query, dict) else ()
-    return any(_is_an_open_or(name, asked) for name, asked in joined)
+    return any(_is_an_open_or(name, asked, left_out=left_out) for name, asked in joined)
 
 
-def _is_an_open_or(name: str, asked: object) -> bool:
-    if name not in _JOINING:
-        return _computes_an_open_or(asked) if name == '$expr' else any(map(_holds_an_open_or, _parts_of(asked)))
-    return (name == '$or' and _holds_for_all(name, asked)) or any(map(_holds_an_open_or, cast('list[object]', asked)))
+def _is_an_open_or(name: str, asked: object, *, left_out: bool) -> bool:
+    if name == '$expr':
+        return not left_out and _computes_an_open_or(asked)
+    return _is_opened(name, asked, left_out=left_out) or any(
+        _holds_an_open_or(each, left_out=left_out != (name == '$nor')) for each in _filters_in(name, asked)
+    )
+
+
+def _is_opened(name: str, asked: object, *, left_out: bool) -> bool:
+    return _OPENED_IN.get(name) is left_out and any(map(_admits_all, _each(asked)))
+
+
+def _filters_in(name: str, asked: object) -> list[object]:
+    return _each(asked) if name in _JOINING or name == '$nor' else _parts_of(asked)
+
+
+#: The operators that one open part opens, and whether only in what a ``$nor`` leaves out
+_OPENED_IN = {'$or': False, '$nor': True}
 
 
 def _computes_an_open_or(expression: object) -> bool:

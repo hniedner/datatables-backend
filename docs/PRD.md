@@ -1407,8 +1407,8 @@ the app's to say, so it is answered as SQLAlchemy sends it, and one WARNING for 
 One of no conditions raises `SchemaError` too, wherever it stands in a scope or a base filter: on SQL an `or_()`, on
 OpenSearch a `bool` query that asks for one of an empty `should`. No row meets it, but the database reads it as no
 condition. On OpenSearch so do a `should` that only scores (beside a `must` or a `filter` without
-`minimum_should_match`), a `should`, a `dis_max` or a `hybrid` one part of which asks for nothing, a `range` without a bound or with `None` for one, `None`
-in place of clauses, and a `wrapper` query, which cannot be read; on MongoDB an `$or` one part of which asks for nothing.
+`minimum_should_match`), a `should`, a `dis_max` or a `hybrid` one part of which asks for nothing (but where `minimum_should_match` asks for all), such a part of a `must_not` inside another, a `range` without a bound or with `None` for one, `None`
+in place of clauses, and a `wrapper` query, which cannot be read; on MongoDB an `$or` one part of which asks for nothing, and such a part of a `$nor` inside another.
 
 - **Reason:** A rewritten limit was found to mean something else than what the app wrote, in six ways, one of which showed
   a user another's rows. The database pairs every row with every row of a table that nothing joins, so where that table has one

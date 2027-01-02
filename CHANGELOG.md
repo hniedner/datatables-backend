@@ -5,7 +5,13 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
-**Do you write a `scope` or a `base_filter` for OpenSearch or Elasticsearch that says "one of these", a `should` or a `dis_max`? Then read this.** Such a limit could show a user more documents than you meant: in `{'bool': {'filter': [tenant, {'bool': {'should': [public, mine]}}]}}`, where `mine` is a `bool` query built from a list that is empty for this user (`{'bool': {'filter': []}}`), the search engine takes `mine` for "every document", and the user saw all documents of the tenant. What stands beside the "one of these", here the tenant, still held. The library refused this in some places since 2.8.2, and refuses it everywhere now: **`fetch` raises `SchemaError`** ("one part of whose should asks for nothing") where it answered with too many documents. Leave `mine` out where its list is empty, or write it as `{'terms': {'owner': [...]}}`, which finds nothing for an empty list. A limit whose parts all ask for something is sent as before. SQL databases, Django and MongoDB are not concerned.
+## [2.8.5] - 2027-01-01
+
+**Do you write a `scope` or a `base_filter` for OpenSearch, Elasticsearch or MongoDB that says "one of these" or "not these, unless"? Then read this.** Such a limit could show a user more documents than you meant where one part of it was built from a list that is empty for this user. An example on OpenSearch: "the tenant's documents that are public or mine", `{'bool': {'filter': [tenant, {'bool': {'should': [public, mine]}}]}}`, where `mine` is `{'bool': {'filter': []}}`. The search engine takes such a `mine` for "every document", and the user saw all documents of the tenant. So it was with "not private, unless it is mine", a `must_not` inside a `must_not`, and on MongoDB a `$nor` inside a `$nor`. What stands beside it, here the tenant, still held.
+
+- **What changes:** the library raises `SchemaError`, which names the part ("one part of whose should asks for nothing"), where it answered with too many documents: for a `scope` on the request, for a `base_filter` when the table is built. Since 2.8.2 it refused this in some places, and now it does wherever the part stands.
+- **What to do:** leave the part out where its list is empty, or write it as `{'terms': {'owner': [...]}}`, on MongoDB `{'owner': {'$in': [...]}}`, which finds nothing for an empty list. A limit whose parts all ask for something is sent as before.
+- **Who is not concerned:** tables on SQL databases and on Django, and a limit without such a part.
 
 ### Changed
 

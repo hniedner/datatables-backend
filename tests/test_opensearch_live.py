@@ -394,8 +394,9 @@ def test_the_cluster_reads_a_bool_of_an_empty_should_as_every_document(client: S
         lambda *parts: {'bool': {'should': [*parts]}},
         lambda *parts: {'bool': {'should': [*parts], 'minimum_should_match': 1}},
         lambda *parts: {'dis_max': {'queries': [*parts]}},
+        lambda *parts: {'bool': {'must_not': [{'bool': {'must_not': [*parts]}}]}},
     ],
-    ids=['should', 'at-least-one', 'dis_max'],
+    ids=['should', 'at-least-one', 'dis_max', 'must_not'],
 )
 @pytest.mark.parametrize(
     'part', [{'bool': {'filter': []}}, {'constant_score': {'filter': {'bool': {}}}}], ids=['bool', 'constant_score']

@@ -4,6 +4,7 @@ or None for no limit. A limit that comes out as something else, or as one of no 
 It runs against clients that record what they are sent; tests/test_opensearch_live.py holds what the engines answer."""
 
 import json
+import re
 from types import MappingProxyType
 from typing import Any
 
@@ -221,6 +222,11 @@ async def test_an_or_of_no_list_is_refused_with_the_argument_named(limit: dict[s
         {'tenant': 1, '#readers': {'$elemMatch': {'$or': [{'user': 1}, {}]}}},
         {'readers': {'$all': [{'$elemMatch': {'user': 1}}, {'$elemMatch': {'level': 1, '$or': [{'user': 1}, {}]}}]}},
         {'tenant': 1, 'readers': {'$elemMatch': {'parts': {'$elemMatch': {'level': 1, '$or': [{}, {'user': 1}]}}}}},
+        # "not private, unless it is mine", and "one of these" by two denials
+        {'tenant': 1, '$nor': [{'private': True, '$nor': [{}]}]},
+        {'tenant': 1, '$nor': [{'$and': [{'private': True}, {'$nor': [{'owner': 1}, {}]}]}]},
+        {'tenant': 1, '$nor': [{'$nor': [{'$or': [{'owner': 1}, {}]}]}]},
+        {'readers': {'$elemMatch': {'level': 1, '$nor': [{'user': 1, '$nor': [{}]}]}}},
     ],
     ids=repr,
 )
@@ -262,6 +268,9 @@ async def test_an_or_with_a_part_that_asks_for_nothing_is_refused_beside_another
         {'$expr': False},
         {'$or': [{'tenant': 1}, {'$and': [{}, {'tenant': 2}]}]},
         {'$nor': [{}]},
+        {'tenant': 1, '$nor': [{'private': True, '$nor': [{'owner': 1}]}]},
+        {'tenant': 1, '$nor': [{'$or': [{'owner': 1}, {}]}]},
+        {'$nor': [{'$nor': [{'$nor': [{}]}]}]},
         {'$jsonSchema': {'properties': {'owner': {'enum': [1]}}}},
         {'$jsonSchema': {'title': 'docs', 'required': ['owner']}},
         {'$jsonSchema': {'not': {}}},
@@ -479,8 +488,12 @@ _ONE_OF: list[Any] = [
     lambda one, other: {'bool': {'should': [one, other]}},
     lambda one, other: {'bool': {'should': [other, one], 'minimum_should_match': 1}},
     lambda one, other: {'bool': {'should': (one, other)}},
+    lambda one, other: {'bool': {'should': [one, _OWNER, other], 'minimum_should_match': 2}},
     lambda one, other: {'dis_max': {'queries': [one, other]}},
     lambda one, other: {'hybrid': {'queries': [one, other]}},
+    lambda one, other: {'bool': {'must_not': [{'bool': {'must_not': [one, other]}}]}},
+    # "not what is not one, unless it is the other"
+    lambda one, other: {'bool': {'must_not': {'bool': {'must': {'bool': {'must_not': one}}, 'mustNot': other}}}},
 ]
 #: Where an app writes "one of these" in a limit, beside what limits otherwise
 _AROUND_ONE_OF: list[Any] = [
@@ -507,9 +520,54 @@ async def test_one_of_with_an_open_part_is_refused_wherever_it_stands(entry: str
     limit = around(one_of({'term': {'public': True}}, part))
     refused, sent = await answer('search', entry, table('search'), scope=limit)
     assert isinstance(refused, SchemaError), refused
+    assert re.search(
+        r'holds a (bool|dis_max|hybrid) query one part of whose (should|queries|must_not|mustNot) asks', str(refused)
+    )
     assert sent == []
-    with pytest.raises(SchemaError, match=r'^base_filter holds '):
+    with pytest.raises(SchemaError, match=r'^base_filter holds a \w+ query one part of whose'):
         table('search', base_filter=limit)
+
+
+_LOOKUP = {'index': 'teams', 'path': 'owner'}
+
+
+@pytest.mark.parametrize(
+    ('limit', 'word'),
+    [
+        # each part open, so that asking for all of them asks for nothing
+        (
+            {'bool': {'filter': [_OWNER, {'bool': {'should': [{'bool': {}}] * 2, 'minimum_should_match': 2}}]}},
+            'whose should',
+        ),
+        ({'bool': {'filter': [_OWNER, {'pinned': {'ids': ['1'], 'organic': {'bool': {}}}}]}}, 'whose organic'),
+        (
+            {'bool': {'filter': [_OWNER, {'dis_max': {'queries': [_OWNER, {'rule': {'organic': {'bool': {}}}}]}}]}},
+            'a dis_max',
+        ),
+        (
+            {'bool': {'filter': [_OWNER, {'terms': {'team': {**_LOOKUP, 'query': {'bool': {}}}}}]}},
+            'looks its values up',
+        ),
+        ({'terms': {'team': {**_LOOKUP, 'query': {'bool': {'should': []}}}}}, 'an empty should'),
+        (
+            {
+                'terms': {
+                    'team': {
+                        **_LOOKUP,
+                        'query': {'bool': {'filter': [_OWNER, {'bool': {'should': [_OWNER, {'bool': {}}]}}]}},
+                    }
+                }
+            },
+            'whose should',
+        ),
+    ],
+    ids=repr,
+)
+async def test_other_queries_that_an_open_part_opens_are_refused(limit: Any, word: str):
+    """PRD-F31: the queries only one of the engines knows. Catches one that passes unread."""
+    refused, sent = await answer('search', 'fetch', table('search'), scope=limit)
+    assert (type(refused), sent) == (SchemaError, [])
+    assert word in str(refused)
 
 
 @pytest.mark.parametrize('around', _AROUND_ONE_OF)
@@ -523,6 +581,7 @@ async def test_one_of_with_an_open_part_is_refused_wherever_it_stands(entry: str
         {'bool': {'filter': [_OWNER, {'bool': {}}]}},
         {'nested': {'path': 'readers', 'query': {'term': {'readers.user': 1}}}},
         {'has_child': {'type': 'grant', 'query': {'match_all': {}}}},
+        {'terms': {'team': {**_LOOKUP, 'query': {'term': {'user': 7}}}}},
     ],
     ids=repr,
 )
@@ -558,6 +617,26 @@ async def test_one_of_whose_parts_all_ask_for_something_is_sent(around: Any, one
         {'bool': {'should': [{'term': {'b': 1}}], 'minimum_should_match': 0}},
         {'bool': {'should': [{'term': {'b': 1}}], 'must_not': [{'term': {'c': 1}}], 'minimum_should_match': '50%'}},
         {'bool': {'filter': [{'term': {'a': 1}}, {'bool': {}}]}},
+        # an open part that leaves the others to limit, that only scores, or that leaves out everything
+        {'bool': {'filter': [_OWNER, {'bool': {'should': [_OWNER, {'bool': {}}], 'minimum_should_match': 2}}]}},
+        {'bool': {'should': [_OWNER, {'term': {'a': 1}}, {'bool': {}}], 'minimum_should_match': '100%'}},
+        {'bool': {'should': [_OWNER, {'term': {'a': 1}}, {'bool': {}}], 'minimumShouldMatch': 3}},
+        {
+            'function_score': {
+                'query': _OWNER,
+                'functions': [{'filter': {'bool': {'should': [_OWNER, {'bool': {}}]}}, 'weight': 2}],
+            }
+        },
+        {
+            'boosting': {
+                'positive': _OWNER,
+                'negative': {'dis_max': {'queries': [_OWNER, {'bool': {}}]}},
+                'negative_boost': 0.5,
+            }
+        },
+        {'bool': {'must_not': [{'bool': {}}]}},
+        {'bool': {'must_not': [{'bool': {'must_not': [{'bool': {'must_not': [{'bool': {}}]}}]}}]}},
+        {'has_child': {'type': 'grant', 'query': {'bool': {}}}},
         # of two clauses all but one, half, all as neither rule is for so few, and what the engine reads or refuses itself
         *(
             {

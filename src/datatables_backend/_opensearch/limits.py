@@ -42,8 +42,13 @@ _SCORES_ONLY = (
     'its minimum_should_match asks for none. Write "minimum_should_match": 1, or take the should out.'
 )
 _OPEN_PART = (
-    'a {0} query one part of whose {1} asks for nothing, so the {1} limits nothing. Leave that part out, or '
-    'write what it is to ask for.'
+    'a {} query one part of whose {} asks for nothing. The engine takes such a part for every document, so the limit '
+    'does not hold as it reads. Leave that part out, or write what it is to ask for: for a list that may be empty a '
+    'terms query, which then matches no document.'
+)
+_OPEN_LOOKUP = (
+    'a terms query that looks its values up by a query that asks for nothing, so it takes those of every document. '
+    'Write what that query is to ask for.'
 )
 _NO_CLAUSE = 'a bool query with None in place of clauses, which the engine reads as none. ' + _DECIDE
 _NO_BOUND = (
@@ -65,8 +70,8 @@ def query_limit(limit: object, argument: str) -> dict[str, object] | None:
         raise SchemaError(f'{argument} holds {wrong}')
     if _admits_all(query):
         raise asks_for_nothing(argument)
-    if (found := next(_open_parts(query), None)) is not None:
-        raise SchemaError(f'{argument} holds {_OPEN_PART.format(*found)}')
+    if (wrong := next(_open_parts(query), None)) is not None:
+        raise SchemaError(f'{argument} holds {wrong}')
     return query
 
 
@@ -107,16 +112,55 @@ def _wrong(query: object) -> Iterator[str]:
 
 
 #: The queries that show what any one of their parts does, and where they hold them
-_ONE_OF = {'bool': 'should', 'dis_max': 'queries', 'hybrid': 'queries'}
+_ONE_OF = {'bool': ('should',), 'dis_max': ('queries',), 'hybrid': ('queries',), 'pinned': ('organic',)}
+_NOT = ('must_not', 'mustNot')
+#: What a query holds for the score alone
+_SCORING = frozenset(('functions', 'negative'))
 
 
-def _open_parts(query: object) -> Iterator[tuple[str, str]]:
-    """Each query in ``query`` one part of which every document meets, so that it limits nothing, and where that part
-    stands: wherever the query is and whatever is beside it."""
-    for name, asked in _named(query):
-        parts = _ONE_OF.get(name)
-        if parts is not None and any(map(_admits_all, _listed(asked.get(parts)))):
-            yield name, parts
+def _open_parts(query: object) -> Iterator[str]:
+    """What is wrong with each query in ``query`` of which one part is met by every document, where that one opens it:
+    a part of a "one of", wherever it stands, and a ``must_not`` in what another one leaves out, as "not private, but
+    for mine" is."""
+    for name, asked, left_out in _sided(query):
+        for parts in _opening(name, left_out=left_out):
+            if _is_open(_keys_of(asked), parts):
+                yield _OPEN_PART.format(name, parts)
+
+
+def _sided(part: object, *, left_out: bool = False) -> Iterator[tuple[str, object, bool]]:
+    """Every query in ``part`` of a query by its name, and whether what it finds is left out (``left_out``)."""
+    for each in _listed(part):
+        for name, asked in _keys_of(each).items():
+            yield name, asked, left_out
+            if name not in _LEAVES | _SCORING:
+                yield from _sided(asked, left_out=left_out != (name in _NOT))
+
+
+def _opening(name: str, *, left_out: bool) -> tuple[str, ...]:
+    """Where the query ``name`` holds what one open part opens."""
+    one_of = _ONE_OF.get(name, ())
+    return (*one_of, *_NOT) if left_out and name == 'bool' else one_of
+
+
+def _is_open(asked: Query, parts: str) -> bool:
+    """Whether one of the ``parts`` of ``asked`` that every document meets lets the others limit less: each does, but
+    where a ``minimum_should_match`` asks for all of them."""
+    met = list(map(_is_met, _listed(asked.get(parts))))
+    wanted = _needed(str(_at_least(asked) or 1), len(met)) if parts == 'should' else 1
+    return any(met) and (all(met) or wanted < len(met))
+
+
+def _is_met(part: object) -> bool:
+    """Whether every document meets ``part``, or every one that has a child or a parent, whatever that is."""
+    held = _keys_of(part)
+    related = (_keys_of(held.get(each)).get('query') for each in ('has_child', 'has_parent'))
+    return _admits_all(part) or any(map(_admits_all, related))
+
+
+def _keys_of(part: object) -> Query:
+    """``part`` of a query where it is a mapping, else an empty one."""
+    return cast('Query', part) if isinstance(part, dict) else {}
 
 
 def _admits_all(query: object) -> bool:
@@ -139,9 +183,8 @@ _HOLDING = {
     'script_score': 'query',
     'hybrid': 'queries',
     'nested': 'query',
-    'has_child': 'query',
-    'has_parent': 'query',
     'pinned': 'organic',
+    'rule': 'organic',
 }
 
 
@@ -163,11 +206,11 @@ def _scores_all(name: str, asked: Query) -> bool:
 
 
 def _asks_nothing(clauses: Query) -> bool:
-    if not _KEYS.issuperset(clauses) or any(map(clauses.get, ('must_not', 'mustNot'))):
+    if not _KEYS.issuperset(clauses) or any(map(clauses.get, _NOT)):
         return False
     all_of = chain.from_iterable(map(_listed, map(clauses.get, _MUST)))
     one_of = _listed(clauses.get('should'))
-    return all(map(_admits_all, all_of)) and (not one_of or any(map(_admits_all, one_of)))
+    return all(map(_admits_all, all_of)) and (not one_of or _is_open(clauses, 'should'))
 
 
 def _listed(clauses: object) -> list[object]:
@@ -177,8 +220,13 @@ def _listed(clauses: object) -> list[object]:
 
 def _in_bool(clauses: Query) -> Iterator[str]:
     if _KEYS.issuperset(clauses):
-        yield from _of_should(clauses, asked=next(filter(None, map(clauses.get, _AT_LEAST)), None))
+        yield from _of_should(clauses, asked=_at_least(clauses))
         yield from _none_among(clauses, _CLAUSES, _NO_CLAUSE)
+
+
+def _at_least(clauses: Query) -> object:
+    """The ``minimum_should_match`` that is not 0."""
+    return next(filter(None, map(clauses.get, _AT_LEAST)), None)
 
 
 def _of_should(clauses: Query, *, asked: object) -> Iterator[str]:
@@ -227,6 +275,13 @@ def _in_range(fields: Query) -> Iterator[str]:
             yield from _none_among(given, _BOUNDS, _NO_BOUND) if _BOUNDS.intersection(given) else (_NO_BOUND,)
 
 
+def _in_terms(fields: Query) -> Iterator[str]:
+    """What is wrong with the query by which OpenSearch looks up the values of a field (from 3.10)."""
+    for query in filter(None, (_keys_of(each).get('query') for each in fields.values())):
+        yield from _wrong(query)
+        yield from (_OPEN_LOOKUP,) if _admits_all(query) else _open_parts(query)
+
+
 def _in_wrapper(query: Query) -> Iterator[str]:
     if 'query' in query:
         yield _UNREADABLE
@@ -237,4 +292,9 @@ def _none_among(part: Query, keys: frozenset[str], told: str) -> Iterator[str]:
         yield told
 
 
-_CHECKS: dict[str, Callable[[Query], Iterator[str]]] = {'bool': _in_bool, 'range': _in_range, 'wrapper': _in_wrapper}
+_CHECKS: dict[str, Callable[[Query], Iterator[str]]] = {
+    'bool': _in_bool,
+    'range': _in_range,
+    'terms': _in_terms,
+    'wrapper': _in_wrapper,
+}
