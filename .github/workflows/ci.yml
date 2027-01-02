@@ -861,7 +861,7 @@ jobs:
   oracle:
     name: oracle (${{ matrix.versions }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25  # the tests alone take up to 14 minutes, and the server's start one more
     strategy:
       fail-fast: false
       matrix:
