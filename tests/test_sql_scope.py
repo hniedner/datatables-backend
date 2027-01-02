@@ -4323,6 +4323,29 @@ def test_a_handle_whose_classes_are_known_keeps_its_cache(db: Databases, handle:
     assert store.puts == 1
 
 
+def test_a_session_whose_engine_is_a_property_of_the_apps_shares_no_total(db: Databases):
+    """PRD-C15: SQLAlchemy sets and reads `bind` on the session itself, so no class of its has the name. Catches such a
+    class taken for one that only has a name more, though each statement may go to another engine."""
+
+    class Picks(Session):
+        picked: Any = None
+
+        @property
+        def bind(self) -> Any:
+            return self.picked
+
+        @bind.setter
+        def bind(self, engine: Any) -> None:  # pyright: ignore[reportIncompatibleVariableOverride]  # as an app may
+            self.picked = engine
+
+    store = Store()
+    table = SQLTable(people, [Column('id')], total_cache=store)
+    searched = request('id', column_search={'id': {'value': '1'}})
+    with Picks(db.session.connection().engine) as session:
+        assert table.fetch_sync(searched, session, cache_namespace='app').recordsTotal == len(EVERY)
+    assert store.puts == 0
+
+
 def test_a_session_with_a_method_of_the_apps_on_it_shares_no_total(db: Databases, monkeypatch: pytest.MonkeyPatch):
     """PRD-C15: catches a statement changed by a function put in place of the session's `execute()`, and the cache kept."""
     store = Store()

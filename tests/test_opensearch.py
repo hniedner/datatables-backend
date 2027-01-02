@@ -413,7 +413,7 @@ def test_a_page_beyond_the_result_window_asks_for_the_count_and_never_for_a_page
     query (the total is its reuse, PRD-C8) runs before it, and no page search."""
     client = Client(count=20000)
     response = table.fetch_sync(request(*NAMES, start=9995, length=10), client)
-    assert 'its first 10,000 rows only' in refused(response, 'page_out_of_range')
+    assert 'its first and its last 10,000 rows only' in refused(response, 'page_out_of_range')
     assert (response.recordsTotal, response.recordsFiltered) == (20000, 20000)
     assert client.searches == []
     assert client.counts == [{'query': {'bool': {'must': [{'term': {'published': True}}]}}}]

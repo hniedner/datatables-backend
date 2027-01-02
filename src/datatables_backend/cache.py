@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import datetime
 from decimal import Decimal
 import enum
+from functools import lru_cache
 from functools import partial
 import hashlib
 import inspect
@@ -18,6 +19,7 @@ import json
 import logging
 import threading
 import time
+from types import CodeType
 from typing import Protocol
 from typing import TypeGuard
 from typing import cast
@@ -424,13 +426,29 @@ _OF_EVERY_CLASS = frozenset((
 
 
 def only_adds_names(handle: object, packages: frozenset[str], read: frozenset[str]) -> bool:
-    """Whether the classes of the app's in that of ``handle`` only add names to those of ``packages``, which call none
-    of them: no name that these have, none of ``read``, which the library asks of any handle, and no ``__getattr__``."""
+    """Whether the classes of the app's in that of ``handle`` only add names to those of ``packages``, which ask for
+    none of them: no name that these have or that their code names, as an attribute they set on the object, none of
+    ``read``, which the library asks of any handle, and no ``__getattr__``."""
     theirs = _classes_of(handle, lambda package: package in packages | _PLAIN)
-    had = read.union({'__getattr__', '__getattribute__'}, *map(vars, theirs)) - _OF_EVERY_CLASS
+    had = read.union({'__getattr__', '__getattribute__'}, *map(_names_in, theirs)) - _OF_EVERY_CLASS
     added = frozenset[str]().union(*map(vars, _classes_of(handle, lambda package: package not in packages | _PLAIN)))
     known = type(type(handle)) is type and any(_classes_of(handle, packages.__contains__))
     return known and added.isdisjoint(had) and not has_a_method_replaced(handle)
+
+
+@lru_cache(maxsize=64)
+def _names_in(kind: type) -> frozenset[str]:
+    """The names that ``kind`` has, and those in the code of its methods."""
+    codes = map(_code_of, cast('Iterable[object]', vars(kind).values()))
+    return frozenset(vars(kind)).union(*(code.co_names for code in codes if code is not None))
+
+
+def _code_of(held: object) -> CodeType | None:
+    """The code of a method, a property or a class method, behind what decorates it; None for anything else."""
+    written = cast('object', getattr(held, 'fget', None) or getattr(held, '__func__', held))
+    plain = cast('object', inspect.unwrap(written)) if callable(written) else None
+    code = cast('object', getattr(plain, '__code__', None))
+    return code if isinstance(code, CodeType) else None
 
 
 def _classes_of(handle: object, of: Callable[[str], bool]) -> list[type]:
