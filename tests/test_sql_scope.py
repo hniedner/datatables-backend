@@ -58,6 +58,7 @@ from sqlalchemy import Numeric
 from sqlalchemy import Select
 from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy import Text
 from sqlalchemy import Uuid
 from sqlalchemy import and_
 from sqlalchemy import any_
@@ -130,6 +131,7 @@ from datatables_backend._sqlalchemy.compiled import COMPILED
 from datatables_backend._sqlalchemy.joined_limits import grouped
 from datatables_backend._sqlalchemy.known import unknown_part
 from datatables_backend._sqlalchemy.session import asks_the_session
+from datatables_backend._sqlalchemy.shared_names import refuse_shared_names
 from datatables_backend.sqlalchemy import ChildText
 from datatables_backend.sqlalchemy import ChildVectors
 from datatables_backend.sqlalchemy import SQLTable
@@ -2057,6 +2059,35 @@ async def test_a_name_with_two_values_is_refused_and_two_names_are_answered(db: 
             assert (ids(answer), answer.recordsTotal, answer.recordsFiltered) == (kept, len(kept), len(kept))
         same = await db.answer(entry, table_of(people, base_filter=_up_to(1)), request('id'), scope=_up_to(1))
         assert ids(same) == [1]
+
+
+@pytest.mark.parametrize(
+    ('one', 'other', 'value', 'refused'),
+    [
+        (Date(), DateTime(), datetime(2027, 1, 2, 15), True),
+        (Integer(), Numeric(10, 2), Decimal('1.5'), True),
+        (DateTime(), DateTime(timezone=True), datetime(2027, 1, 2, 15), True),
+        (Integer(), BigInteger(), 2, False),
+        (String(), Text(), 'Ann', False),
+        (Numeric(10, 2), Numeric(12, 4), Decimal('1.5'), False),
+    ],
+    ids=str,
+)
+def test_one_name_for_columns_of_two_types_is_refused_for_asyncpg_alone(
+    one: Any, other: Any, value: Any, refused: bool
+):
+    """PRD-F31: asyncpg gives the values of one name one number, which PostgreSQL reads as the type of its first place,
+    so a limit by the other type shows rows that it hides. Catches it sent, and it refused through a driver that
+    answers rightly."""
+    limits = [
+        column('a', one) >= bindparam('now', value, type_=one),
+        column('b', other) >= bindparam('now', value, type_=other),
+    ]
+    for order in (limits, limits[::-1]):
+        statement = select(literal(1)).where(*order)
+        _ = refuse_shared_names(statement, make_url('postgresql+psycopg2://').get_dialect()())
+        with pytest.raises(SchemaError, match='columns of two types') if refused else nullcontext():
+            _ = refuse_shared_names(statement, asyncpg.dialect())
 
 
 def test_a_callable_under_one_name_beside_columns_of_two_types_is_refused(db: Databases):

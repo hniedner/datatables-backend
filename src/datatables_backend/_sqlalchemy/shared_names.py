@@ -204,7 +204,7 @@ def _refuse(one: _Meant, other: _Meant, dialect: Dialect) -> None:
             'Give each a name of its own, or write the value itself: owner == user.id. In a construct of your own use '
             'bindparam(..., unique=True).'
         )
-    if not _is_sent_alike(one, other, dialect):
+    if not _is_sent_alike(one, other, dialect) or _is_read_as_one(one[0].type, other[0].type, dialect):
         raise SchemaError(
             f'The value "{name}" of the limits and the source is compared with columns of two types, which send it to '
             'the database in two ways, and SQLAlchemy sends one value for a name. Give each a name of its own, or '
@@ -241,6 +241,13 @@ def _are_of_a_kind(one: TypeEngine[object], other: TypeEngine[object]) -> bool:
     ``DateTime``; of the app's own only two of one class."""
     own = any(map(is_of_the_app, chain(types_within(one), types_within(other))))
     return type(one) is type(other) or (not own and python_type_of(one) is python_type_of(other))
+
+
+def _is_read_as_one(one: TypeEngine[object], other: TypeEngine[object], dialect: Dialect) -> bool:
+    """Whether the database reads a value of two types as one of them at both places: asyncpg gives one name one number,
+    which PostgreSQL reads as the type of its first place."""
+    zones = {bool(getattr(each, 'timezone', False)) for each in (one, other)}
+    return dialect.driver == 'asyncpg' and not (len(zones) == 1 and _are_of_a_kind(one, other))
 
 
 def _refuse_names_sent_alike(compiled: Compiled) -> None:
