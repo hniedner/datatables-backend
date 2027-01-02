@@ -69,7 +69,7 @@ def query_limit(limit: object, argument: str) -> dict[str, object] | None:
     if (wrong := next(_wrong(query), None)) is not None:
         raise SchemaError(f'{argument} holds {wrong}')
     if _admits_all(query):
-        raise asks_for_nothing(argument)
+        raise _asks_for_a_relative(argument, query) or asks_for_nothing(argument)
     if (wrong := next(_open_parts(query), None)) is not None:
         raise SchemaError(f'{argument} holds {wrong}')
     return query
@@ -86,6 +86,15 @@ _LEAVES = frozenset(
         )
     ).split()
 )
+
+
+def _asks_for_a_relative(argument: str, query: object) -> SchemaError | None:
+    if not any(name in {'has_child', 'has_parent'} for name, _ in _named(query)):
+        return None
+    return SchemaError(
+        f'{argument} holds a has_child or has_parent query that asks nothing of the child or the parent, as one built '
+        'from an empty list does. For a document that has any write {"match_all": {}} as its query.'
+    )
 
 
 def _named(part: object) -> Iterator[tuple[str, Query]]:

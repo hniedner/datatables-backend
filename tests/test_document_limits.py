@@ -167,22 +167,6 @@ _ANY: dict[str, list[dict[str, Any]]] = {
         {'nested': {'path': 'readers', 'query': {'bool': {}}}},
         {'hybrid': {'queries': [{'term': {'a': 1}}, {'bool': {}}]}},
         {'pinned': {'ids': ['1'], 'organic': {'bool': {}}}},
-        {'has_child': {'type': 'grant', 'query': {'bool': {}}}},
-        {'bool': {'filter': [{'has_parent': {'parent_type': 'folder', 'query': {'bool': {}}}}]}},
-        # A child asked for in what only scores limits nothing
-        {
-            'function_score': {
-                'query': {'bool': {}},
-                'functions': [{'filter': {'has_child': {'type': 'grant', 'query': _OWNER_IS}}, 'weight': 2}],
-            }
-        },
-        {
-            'boosting': {
-                'positive': {'bool': {'filter': []}},
-                'negative': {'has_child': {'type': 'grant', 'query': _OWNER_IS}},
-                'negative_boost': 0.5,
-            }
-        },
         {'function_score': {'functions': []}},
         {'bool': {'should': [{'term': {'a': 1}}, {'bool': {'filter': []}}]}},
         # As read from a settings file: its texts equal the library's own names without being the same objects
@@ -587,6 +571,38 @@ async def test_one_of_with_an_open_part_is_refused_wherever_it_stands(entry: str
     assert sent == []
     with pytest.raises(SchemaError, match=r'^base_filter holds a \w+ query one part of whose'):
         table('search', base_filter=limit)
+
+
+@pytest.mark.parametrize(
+    'limit',
+    [
+        {'has_child': {'type': 'grant', 'query': {'bool': {}}}},
+        {'bool': {'filter': [{'has_parent': {'parent_type': 'folder', 'query': {'bool': {}}}}]}},
+        # A child asked for in what only scores limits nothing
+        {
+            'function_score': {
+                'query': {'bool': {}},
+                'functions': [{'filter': {'has_child': {'type': 'grant', 'query': _OWNER_IS}}, 'weight': 2}],
+            }
+        },
+        {
+            'boosting': {
+                'positive': {'bool': {'filter': []}},
+                'negative': {'has_child': {'type': 'grant', 'query': _OWNER_IS}},
+                'negative_boost': 0.5,
+            }
+        },
+    ],
+    ids=repr,
+)
+async def test_a_child_of_which_nothing_is_asked_is_refused_with_the_way_out(limit: dict[str, Any]):
+    """PRD-F31: catches it sent, which shows every document with a child, or every one where the child only scores; and
+    the way out refused."""
+    refused, sent = await answer('search', 'fetch', table('search'), scope=limit)
+    assert (type(refused), sent) == (SchemaError, [])
+    assert '{"match_all": {}}' in str(refused)
+    meant = {'has_child': {'type': 'grant', 'query': {'match_all': {}}}}
+    assert query_limit(meant, 'scope') == meant
 
 
 _LOOKUP = {'index': 'teams', 'path': 'owner'}
